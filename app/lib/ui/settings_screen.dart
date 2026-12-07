@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../audio_mode.dart';
 import '../main.dart';
+import '../updater.dart';
 import 'dialogs.dart';
 import 'theme.dart';
 
@@ -80,8 +81,8 @@ class SettingsScreen extends StatelessWidget {
               onTap: () => _deleteAccount(context),
             ),
             const SizedBox(height: 24),
-            const Center(
-              child: Text('$appName 0.1', style: TextStyle(color: mutedText, fontSize: 12)),
+            Center(
+              child: Text('$appName ${appVersion.isEmpty ? 'dev' : appVersion}', style: const TextStyle(color: mutedText, fontSize: 12)),
             ),
             const SizedBox(height: 24),
           ],

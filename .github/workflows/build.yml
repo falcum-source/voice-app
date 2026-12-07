@@ -16,6 +16,8 @@ on:
 
 env:
   FLUTTER_VERSION: 3.50.2
+  # Every build gets a higher version number; the Windows app updates itself when the site has a newer one.
+  APP_VERSION: 0.1.${{ github.run_number }}
 
 jobs:
   server:
@@ -41,17 +43,28 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: destinova-web, path: app/build/web }
 
-  # A ready-to-run copy of the server with the browser version inside, on the "deploy" branch.
+  # A ready-to-run copy of the server with the browser version and the app downloads inside, on the "deploy" branch.
   # Hostinger deploys from that branch, so it never has to build the Flutter app itself.
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [server, web]
+    needs: [server, web, android, windows]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: destinova-web, path: out/web }
+      - uses: actions/download-artifact@v4
+        with: { name: destinova-windows-installer, path: out/web/downloads }
+      - uses: actions/download-artifact@v4
+        with: { name: destinova-android, path: out/web/downloads }
+      # What the Windows app checks on start to see whether it should update itself.
+      - name: Announce the newest version
+        run: |
+          cd out/web/downloads
+          printf '{"version":"%s","windows":{"url":"downloads/DestinovaSetup.exe","sha256":"%s"},"android":{"url":"downloads/Destinova.apk"}}\n' \
+            "$APP_VERSION" "$(sha256sum DestinovaSetup.exe | cut -d' ' -f1)" > latest.json
+          cat latest.json
       - name: Put the server next to the browser version
         run: |
           cp server/package.json server/package-lock.json server/*.mjs server/.env.example out/
@@ -76,7 +89,7 @@ jobs:
         with: { distribution: temurin, java-version: 21 }
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
-      - run: flutter build apk --release${{ vars.API_URL && format(' --dart-define=API_URL={0}', vars.API_URL) || '' }}
+      - run: flutter build apk --release --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }}${{ vars.API_URL && format(' --dart-define=API_URL={0}', vars.API_URL) || '' }}
       - run: cp build/app/outputs/flutter-apk/app-release.apk build/Destinova.apk
       - uses: actions/upload-artifact@v4
         with: { name: destinova-android, path: app/build/Destinova.apk }
@@ -88,7 +101,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
-      - run: flutter build windows --release${{ vars.API_URL && format(' --dart-define=API_URL={0}', vars.API_URL) || '' }}
+      - run: flutter build windows --release --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }}${{ vars.API_URL && format(' --dart-define=API_URL={0}', vars.API_URL) || '' }}
       # The Microsoft C++ runtime the app needs, so it also starts on PCs that don't have it installed.
       - name: Add the C++ runtime
         shell: pwsh
@@ -102,7 +115,7 @@ jobs:
           if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
-          & $iscc "/DAppVersion=0.1.${{ github.run_number }}" windows\installer.iss
+          & $iscc "/DAppVersion=${{ env.APP_VERSION }}" windows\installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with: { name: destinova-windows-installer, path: app/build/installer/DestinovaSetup.exe }

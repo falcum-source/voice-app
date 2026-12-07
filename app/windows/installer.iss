@@ -39,3 +39,5 @@ Name: "{userdesktop}\Destinova"; Filename: "{app}\destinova.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\destinova.exe"; Description: "Open Destinova"; Flags: nowait postinstall skipifsilent
+; Auto-updates run this installer silently: reopen the app straight away.
+Filename: "{app}\destinova.exe"; Flags: nowait; Check: WizardSilent

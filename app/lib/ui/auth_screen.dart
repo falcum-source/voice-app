@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../main.dart';
@@ -245,6 +247,30 @@ class _AuthScreenState extends State<AuthScreen> {
                         ],
                         _Step.forgot => [TextButton(onPressed: () => go(_Step.signIn), child: const Text('Back to sign in'))],
                       },
+                      if (kIsWeb && (step == _Step.signIn || step == _Step.signUp)) ...[
+                        const SizedBox(height: 12),
+                        const Divider(),
+                        const SizedBox(height: 8),
+                        const Text('Get the app', textAlign: TextAlign.center, style: TextStyle(color: mutedText, fontSize: 12)),
+                        const SizedBox(height: 8),
+                        Row(children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => launchUrl(Uri.base.resolve('/downloads/DestinovaSetup.exe')),
+                              icon: const Icon(Icons.desktop_windows_outlined, size: 18),
+                              label: const Text('Windows'),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => launchUrl(Uri.base.resolve('/downloads/Destinova.apk')),
+                              icon: const Icon(Icons.android, size: 18),
+                              label: const Text('Android'),
+                            ),
+                          ),
+                        ]),
+                      ],
                       if (state.canChangeServer && (step == _Step.signIn || step == _Step.signUp))
                         TextButton.icon(
                           onPressed: editServer,

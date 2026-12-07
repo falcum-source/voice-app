@@ -433,7 +433,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   // ---------- The browser version ----------
   if (webDir && existsSync(webDir)) {
     app.use(express.static(webDir, {
-      setHeaders: (res, path) => res.set('cache-control', /index\.html$|flutter_service_worker|version\.json/.test(path) ? 'no-cache' : 'public, max-age=3600'),
+      // The app downloads and latest.json keep their names between versions, so they're always checked for changes.
+      setHeaders: (res, path) => {
+        res.set('cache-control', /index\.html$|flutter_service_worker|version\.json|[\\/]downloads[\\/]/.test(path) ? 'no-cache' : 'public, max-age=3600');
+        if (/\.apk$/.test(path)) res.set('content-type', 'application/vnd.android.package-archive');
+      },
     }));
     app.get('/{*path}', (_req, res) => res.sendFile('index.html', { root: webDir }));
   }
