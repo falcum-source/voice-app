@@ -1860,19 +1860,32 @@ class MembersView extends StatelessWidget {
           memberCount(group),
           style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600, fontSize: 13),
         ),
-        // Online people under their highest role (in the roles' order), then those without one, then everyone
-        // offline; each in name order, as the server lists them.
-        for (final (title, color, people) in _sections())
+        // The owner first, then online people under their highest role (in the roles' order, highest first), then
+        // those without one, then everyone offline; each in name order, as the server lists them.
+        for (final (title, color, people, role) in _sections())
           if (people.isNotEmpty) ...[
-            const SizedBox(height: 14),
-            Text(
-              '${title.toUpperCase()} — ${people.length}',
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: color ?? mutedText,
-                fontWeight: FontWeight.w700,
-                fontSize: 12,
-                letterSpacing: .8,
+            const SizedBox(height: 16),
+            // Like Discord: the role's icon (a crown for the owner, a dot in its colour otherwise), its name and how
+            // many are in it.
+            Padding(
+              padding: const EdgeInsets.only(left: 4),
+              child: Row(
+                children: [
+                  if (role != null && role.hasIcon)
+                    RoleIcon(role, size: 14)
+                  else if (title == 'Owner' && role == null)
+                    Icon(Icons.workspace_premium_rounded, size: 15, color: accent)
+                  else if (color != null)
+                    Container(width: 9, height: 9, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+                  if (role?.hasIcon == true || color != null || (title == 'Owner' && role == null)) const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      '$title — ${people.length}',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 13),
+                    ),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 4),
@@ -1884,23 +1897,39 @@ class MembersView extends StatelessWidget {
     );
   }
 
-  /// The member list's parts: (title, its colour, who is in it).
-  List<(String, Color?, List<User>)> _sections() {
+  /// The member list's parts: (title, its colour, who is in it, the role it's for).
+  ///
+  /// The owner is above every role, so they come first: under their highest role when that's the server's highest
+  /// role anyway, else under "Owner".
+  List<(String, Color?, List<User>, Role?)> _sections() {
     // Platform roles (Windows, Android, browser) say which app someone uses, not who they are: not a section.
     final roles = group.roles.where((r) => r.platform == null).toList();
+    Color? colorOf(Role role) => role.color == 0 ? null : Color(0xFF000000 | role.color);
     final online = group.members.where((m) => m.status != 'offline').toList();
     final placed = <String>{};
-    final sections = <(String, Color?, List<User>)>[];
+    final sections = <(String, Color?, List<User>, Role?)>[];
+    final owner = online.where((m) => m.id == group.ownerId).firstOrNull;
+    if (owner != null) {
+      placed.add(owner.id);
+      final top = roles.firstOrNull;
+      if (top != null && owner.roleIds.contains(top.id)) {
+        // Their role is the highest: the owner heads its section, with anyone else who has it.
+        sections.add((top.name, colorOf(top), [owner, for (final m in online) if (m != owner && m.roleIds.contains(top.id)) m], top));
+        placed.addAll(sections.last.$3.map((m) => m.id));
+      } else {
+        sections.add(('Owner', null, [owner], null));
+      }
+    }
     for (final role in roles) {
       final people = [
         for (final m in online)
           if (!placed.contains(m.id) && m.roleIds.contains(role.id)) m,
       ];
       placed.addAll(people.map((m) => m.id));
-      sections.add((role.name, role.color == 0 ? null : Color(0xFF000000 | role.color), people));
+      sections.add((role.name, colorOf(role), people, role));
     }
-    sections.add(('Online', null, [for (final m in online) if (!placed.contains(m.id)) m]));
-    sections.add(('Offline', null, group.members.where((m) => m.status == 'offline').toList()));
+    sections.add(('Online', null, [for (final m in online) if (!placed.contains(m.id)) m], null));
+    sections.add(('Offline', null, group.members.where((m) => m.status == 'offline').toList(), null));
     return sections;
   }
 
