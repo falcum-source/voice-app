@@ -286,13 +286,16 @@ class Avatar extends StatelessWidget {
     final picture = _picture(context);
     if (status == null) return picture;
     final dot = math.max(12.0, size * .36);
+    // The dot's centre sits on the picture's edge, down and to the right (the picture is inset by the speaking ring).
+    final radius = size / 2 - 4.5;
+    final at = size / 2 + radius * math.sqrt1_2 - dot / 2;
     return SizedBox.square(
       dimension: size,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
           picture,
-          Positioned(right: -2, bottom: -2, child: StatusDot(status!, size: dot, ring: (statusRing ?? panelColor).withValues(alpha: 1))),
+          Positioned(left: at, top: at, child: StatusDot(status!, size: dot, ring: (statusRing ?? panelColor).withValues(alpha: 1))),
         ],
       ),
     );
