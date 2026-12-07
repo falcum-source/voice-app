@@ -258,8 +258,67 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
       inVoice: inRooms.get(voiceRoom(room.id)).filter(id => names.has(id)).map(id => ({ id, username: names.get(id) })),
     }));
     const isOwner = group.owner_id === viewerId;
-    return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.invite_code, rooms, members,
-      channels: chat.channelsFor(group.id, viewerId) };
+    const roleIdsOf = new Map();
+    for (const r of rq.memberRoles.all(group.id)) roleIdsOf.set(r.user_id, [...(roleIdsOf.get(r.user_id) ?? []), r.role_id]);
+    return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.invite_code, rooms,
+      members: members.map(m => ({ ...m, roleIds: roleIdsOf.get(m.id) ?? [] })),
+      roles: rq.roles.all(group.id).map(roleJson),
+      channels: chat.channelsFor(group.id, viewerId),
+      ...(isOwner && { settings: settingsJson(group.id) }) };
+  }
+
+  // ---------- Roles and join/leave messages ----------
+  // The owner makes roles (a name and a colour), gives them to members, and can mark some as automatic: everyone
+  // who joins gets those. A server can also post a message in a text channel when someone joins or leaves.
+  const MAX_ROLES = 50;
+  const rq = {
+    roles: db.prepare('SELECT * FROM roles WHERE group_id = ? ORDER BY position, created_at'),
+    role: db.prepare('SELECT * FROM roles WHERE id = ?'),
+    roleCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS top FROM roles WHERE group_id = ?'),
+    insertRole: db.prepare('INSERT INTO roles (id, group_id, name, color, position, auto, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+    updateRole: db.prepare('UPDATE roles SET name = ?, color = ?, auto = ? WHERE id = ?'),
+    moveRole: db.prepare('UPDATE roles SET position = ? WHERE id = ?'),
+    deleteRole: db.prepare('DELETE FROM roles WHERE id = ?'),
+    autoRoles: db.prepare('SELECT id FROM roles WHERE group_id = ? AND auto = 1'),
+    memberRoles: db.prepare('SELECT user_id, role_id FROM member_roles WHERE group_id = ?'),
+    give: db.prepare('INSERT OR IGNORE INTO member_roles (role_id, group_id, user_id) VALUES (?, ?, ?)'),
+    takeAll: db.prepare('DELETE FROM member_roles WHERE group_id = ? AND user_id = ?'),
+    settings: db.prepare('SELECT * FROM server_settings WHERE group_id = ?'),
+    saveSettings: db.prepare(`INSERT INTO server_settings (group_id, welcome_channel_id, welcome_text, goodbye_channel_id, goodbye_text)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT(group_id) DO UPDATE SET welcome_channel_id = excluded.welcome_channel_id,
+      welcome_text = excluded.welcome_text, goodbye_channel_id = excluded.goodbye_channel_id, goodbye_text = excluded.goodbye_text`),
+    channelOf: db.prepare('SELECT id FROM channels WHERE id = ? AND group_id = ?'),
+  };
+  const roleJson = r => ({ id: r.id, name: r.name, color: r.color, auto: r.auto === 1 });
+  const defaultWelcome = 'Welcome {user} to {server}!';
+  const defaultGoodbye = '{user} left the server.';
+  function settingsJson(groupId) {
+    const s = rq.settings.get(groupId);
+    return {
+      welcomeChannelId: s?.welcome_channel_id ?? null, welcomeText: s?.welcome_text || defaultWelcome,
+      goodbyeChannelId: s?.goodbye_channel_id ?? null, goodbyeText: s?.goodbye_text || defaultGoodbye,
+    };
+  }
+  const fill = (template, user, group) => template.replaceAll('{user}', user.username).replaceAll('{server}', group.name);
+
+  function memberJoined(group, user) {
+    for (const r of rq.autoRoles.all(group.id)) rq.give.run(r.id, group.id, user.id);
+    const s = settingsJson(group.id);
+    if (s.welcomeChannelId) chat.postNotice(s.welcomeChannelId, user.id, 'join', fill(s.welcomeText, user, group));
+  }
+  function memberLeft(group, user) {
+    rq.takeAll.run(group.id, user.id);
+    const s = settingsJson(group.id);
+    if (s.goodbyeChannelId) chat.postNotice(s.goodbyeChannelId, user.id, 'leave', fill(s.goodbyeText, user, group));
+  }
+  const roleColor = value => {
+    const n = Number(value);
+    return Number.isInteger(n) && n >= 0 && n <= 0xffffff ? n : 0x99aab5;
+  };
+  function ownedRole(req) {
+    const role = rq.role.get(req.params.roleId);
+    if (!role) fail(404, 'That role was not found.');
+    return { role, group: ownedGroup(req, role.group_id) };
   }
 
   // ---------- Accounts ----------
@@ -388,9 +447,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
 
   // ---------- Profile pictures ----------
   // The app makes a still picture small and square before sending it, as the raw image bytes (PNG, JPEG or WebP).
-  // GIFs are sent as they are, so they stay animated, and may be bigger.
-  const MAX_AVATAR_BYTES = 512 * 1024;
-  const MAX_GIF_BYTES = 2 * 1024 * 1024;
+  // GIFs are sent as they are, so they stay animated. Up to 5 MB either way.
+  const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+  const avatarBody = express.raw({ type: () => true, limit: MAX_AVATAR_BYTES });
+  const readAvatar = (req, res, next) => avatarBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Profile pictures can be up to 5 MB.') : error));
   const imageType = bytes => {
     if (/^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('latin1'))) return 'image/gif';
     if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
@@ -398,11 +459,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
   };
   app.put('/api/me/avatar', auth, limiter(30, 3600e3, req => req.user.id),
-    express.raw({ type: () => true, limit: MAX_GIF_BYTES }), route(req => {
+    readAvatar, route(req => {
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const type = bytes.length && imageType(bytes);
       if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
-      if (type !== 'image/gif' && bytes.length > MAX_AVATAR_BYTES) fail(413, 'That picture is too big.');
       q.putAvatar.run(req.user.id, bytes, type, now());
     }));
   app.delete('/api/me/avatar', auth, route(req => { q.dropAvatar.run(req.user.id); }));
@@ -442,7 +502,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     const group = code && q.groupByCode.get(code);
     if (!group) fail(404, 'No server has that invite code.');
     if (q.banned.get(group.id, req.user.id)) fail(403, 'You were banned from that server.');
-    q.insertMember.run(group.id, req.user.id, now());
+    if (q.insertMember.run(group.id, req.user.id, now()).changes) memberJoined(group, req.user);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -482,7 +542,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   app.post('/api/groups/:groupId/leave', auth, route(req => {
     const group = memberGroup(req);
     if (group.owner_id === req.user.id) fail(400, 'You own this server: delete it instead of leaving.');
-    q.deleteMember.run(group.id, req.user.id);
+    if (q.deleteMember.run(group.id, req.user.id).changes) memberLeft(group, req.user);
     groupChanged(group.id);
   }));
 
@@ -491,10 +551,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     const group = ownedGroup(req);
     const target = req.params.userId;
     if (target === req.user.id) fail(400, 'You can’t remove yourself.');
-    transaction(() => {
-      q.deleteMember.run(group.id, target);
+    const removed = q.userById.get(target);
+    const left = transaction(() => {
+      const gone = q.deleteMember.run(group.id, target).changes;
       if (req.query.ban === '1' || req.body?.ban) q.insertBan.run(group.id, target);
+      return gone;
     });
+    if (left && removed) memberLeft(group, removed);
     await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
     groupChanged(group.id);
   }));
@@ -506,7 +569,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     if (!friend || !q.isFriend.get(req.user.id, friend.id)) fail(404, 'You can only add your friends.');
     if (q.banned.get(group.id, friend.id)) fail(403, `${friend.username} was banned from this server.`);
     if (q.member.get(group.id, friend.id)) fail(400, `${friend.username} is already in ${group.name}.`);
-    q.insertMember.run(group.id, friend.id, now());
+    if (q.insertMember.run(group.id, friend.id, now()).changes) memberJoined(group, friend);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -681,6 +744,78 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
       else if (target === group.owner_id) q.setOwner.run(q.handOverTo.get(group.id).user_id, group.id);
     });
     chat.changed(chat.firstChannel(group.id));
+  }));
+
+  app.post('/api/groups/:groupId/roles', auth, route(async req => {
+    const group = ownedGroup(req);
+    const { n, top } = rq.roleCount.get(group.id);
+    if (n >= MAX_ROLES) fail(400, `A server can have up to ${MAX_ROLES} roles.`);
+    rq.insertRole.run(randomUUID(), group.id, text(req.body.name, { max: 32, name: 'Role name' }), roleColor(req.body.color), top + 1,
+      req.body.auto ? 1 : 0, now());
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  app.patch('/api/roles/:roleId', auth, route(async req => {
+    const { role, group } = ownedRole(req);
+    rq.updateRole.run(
+      req.body.name == null ? role.name : text(req.body.name, { max: 32, name: 'Role name' }),
+      req.body.color == null ? role.color : roleColor(req.body.color),
+      req.body.auto == null ? role.auto : req.body.auto ? 1 : 0,
+      role.id,
+    );
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  app.delete('/api/roles/:roleId', auth, route(async req => {
+    const { role, group } = ownedRole(req);
+    rq.deleteRole.run(role.id);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // The roles' order, highest first: a member's name shows in the colour of their highest role.
+  app.put('/api/groups/:groupId/roles/order', auth, route(async req => {
+    const group = ownedGroup(req);
+    const ids = Array.isArray(req.body.roleIds) ? req.body.roleIds.map(String) : [];
+    const mine = new Set(rq.roles.all(group.id).map(r => r.id));
+    transaction(() => ids.filter(id => mine.has(id)).forEach((id, i) => rq.moveRole.run(i + 1, id)));
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // Sets exactly which roles a member has.
+  app.put('/api/groups/:groupId/members/:userId/roles', auth, route(async req => {
+    const group = ownedGroup(req);
+    const target = req.params.userId;
+    if (!q.member.get(group.id, target)) fail(404, 'That person isn’t in this server.');
+    const mine = new Set(rq.roles.all(group.id).map(r => r.id));
+    const ids = (Array.isArray(req.body.roleIds) ? req.body.roleIds.map(String) : []).filter(id => mine.has(id));
+    transaction(() => {
+      rq.takeAll.run(group.id, target);
+      for (const id of ids) rq.give.run(id, group.id, target);
+    });
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // The join and leave messages: which text channel each goes to (null: off) and what it says ({user}, {server}).
+  app.patch('/api/groups/:groupId/settings', auth, route(async req => {
+    const group = ownedGroup(req);
+    const current = settingsJson(group.id);
+    const channel = (key, current) => {
+      if (!(key in req.body)) return current;
+      const id = req.body[key];
+      if (id == null || id === '') return null;
+      if (!rq.channelOf.get(String(id), group.id)) fail(404, 'That text channel was not found.');
+      return String(id);
+    };
+    const words = (key, current) => (key in req.body ? text(req.body[key], { max: 300, name: 'Message' }) : current);
+    rq.saveSettings.run(group.id, channel('welcomeChannelId', current.welcomeChannelId), words('welcomeText', current.welcomeText),
+      channel('goodbyeChannelId', current.goodbyeChannelId), words('goodbyeText', current.goodbyeText));
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
   }));
 
   // ---------- Voice rooms ----------
@@ -897,7 +1032,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
 
   app.use((error, _req, res, _next) => {
     if (error instanceof ApiError) return res.status(error.status).json({ error: error.message });
-    if (error.type === 'entity.too.large') return res.status(413).json({ error: 'That is too big. GIFs can be up to 2 MB.' });
+    if (error.type === 'entity.too.large') return res.status(413).json({ error: 'That file is too big.' });
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request was not valid JSON.' });
     console.error(error);
     res.status(500).json({ error: 'Something went wrong on the server.' });

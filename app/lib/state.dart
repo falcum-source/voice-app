@@ -510,6 +510,9 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Shows a server as the server just sent it back after a change.
+  void setGroup(Group fresh) => _applyGroup(fresh.id, fresh);
+
   void _applyGroup(String id, Group fresh) {
     _seen[id] = fresh;
     if (group?.id == id) group = fresh;
