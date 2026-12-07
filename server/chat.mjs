@@ -276,14 +276,17 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // ---------- What the group page shows ----------
   // In a server, a new message only lights its channel up; one that @mentions you or replies to you is counted, like
   // a notification. (In DMs and group chats every message is for you, so the unread count is shown.)
-  function mentionCounts(groupId, userId, visible = new Set(visibleChannels(groupId, userId).map(c => c.id))) {
+  // With `tags`, also how many of them @name you (the rest only reply to you), for the app's notification choices.
+  function mentionCounts(groupId, userId, visible = new Set(visibleChannels(groupId, userId).map(c => c.id)), tags = null) {
     const username = q.usernameOf.get(userId)?.username;
     const counts = new Map();
     if (!username) return counts;
     const named = new RegExp(`(?<![\\w@])@${username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_]|\\.[A-Za-z0-9_])`, 'i');
     for (const row of q.mentionsOf.all(groupId, userId, userId, userId, username, userId)) {
       if (!visible.has(row.channel_id)) continue;
-      if (row.reply_user === userId || named.test(row.text)) counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
+      const tagged = named.test(row.text);
+      if (row.reply_user === userId || tagged) counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
+      if (tagged && tags) tags.n++;
     }
     return counts;
   }
@@ -309,8 +312,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const visible = new Set(visibleChannels(groupId, userId).map(c => c.id));
     const unread = q.unread.all(userId, userId, userId, groupId).some(row => row.n > 0 && visible.has(row.id));
     let mentions = 0;
-    if (unread) for (const n of mentionCounts(groupId, userId, visible).values()) mentions += n;
-    return { unread, mentions };
+    const tags = { n: 0 };
+    if (unread) for (const n of mentionCounts(groupId, userId, visible, tags).values()) mentions += n;
+    return { unread, mentions, tags: tags.n };
   }
   const hasUnread = (groupId, userId) => unreadOf(groupId, userId).unread;
   const addFirstChannel = (groupId, name = 'general') => q.insertChannel.run(randomUUID(), groupId, name, now(), groupId);

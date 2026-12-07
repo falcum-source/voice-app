@@ -125,7 +125,7 @@ class ServerSettings {
 }
 
 class GroupSummary {
-  GroupSummary(this.id, this.name, this.isOwner, {this.unread = false, this.mentions = 0, this.icon});
+  GroupSummary(this.id, this.name, this.isOwner, {this.unread = false, this.mentions = 0, this.tags = 0, this.icon});
   final String id;
   final String name;
   final bool isOwner;
@@ -138,12 +138,16 @@ class GroupSummary {
 
   /// Unread messages that @mention you or reply to you: the only ones a server counts.
   final int mentions;
+
+  /// How many of [mentions] @name you (the rest only reply to you).
+  final int tags;
   factory GroupSummary.fromJson(Map<String, dynamic> json) => GroupSummary(
     json['id'] as String,
     json['name'] as String,
     json['isOwner'] == true,
     unread: json['unread'] == true,
     mentions: (json['mentions'] as num?)?.toInt() ?? 0,
+    tags: (json['tags'] as num?)?.toInt() ?? 0,
     icon: json['icon'] as String?,
   );
   Map<String, dynamic> toJson() => {
@@ -152,6 +156,7 @@ class GroupSummary {
     'isOwner': isOwner,
     'unread': unread,
     'mentions': mentions,
+    'tags': tags,
     'icon': icon,
   };
 }

@@ -615,12 +615,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   };
   app.get('/api/me', auth, route(req => ({ user: publicUser(req.user), admin: moderation.isAdmin(req.user),
     settings: settingsOf(req.user.id), profile: profileShape(req.user.id) })));
-  // Saves the app's settings for your account (an object of up to 8 KB, such as the accent colour), replacing them.
+  // Saves the app's settings for your account (an object of up to 32 KB, such as the accent colour), replacing them.
   app.put('/api/me/settings', auth, limiter(120, 600e3, req => req.user.id), route(req => {
     const settings = req.body?.settings;
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) fail(400, 'Bad request.');
     const json = JSON.stringify(settings);
-    if (json.length > 8192) fail(413, 'Those settings are too big.');
+    if (json.length > 32768) fail(413, 'Those settings are too big.');
     q.setSettings.run(json, req.user.id);
     return { settings };
   }));

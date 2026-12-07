@@ -38,11 +38,12 @@ class AppState extends ChangeNotifier {
       }),
     );
     Avatars.instance.api = api;
-    settingsSync = SettingsSync(api);
     alerts = Alerts(_prefs)
       ..quiet = (() => user?.status == 'dnd')
       ..openDm = (() => openDm?.id)
       ..onOpen = _openFromNotification;
+    settingsSync = SettingsSync(api, alerts);
+    alerts.addListener(notifyListeners); // muting a server shows on its icon
   }
 
   /// Sounds, notifications and the unread badge (see alerts.dart).
@@ -162,7 +163,7 @@ class AppState extends ChangeNotifier {
       final (me, isAdmin) = await api.meAndAdmin();
       user = me;
       admin = isAdmin;
-      unawaited(settingsSync.start()); // your look, from your account
+      unawaited(settingsSync.start()); // your look and notification choices, from your account
       if (starting) notifyListeners();
       await unlocking;
       // On the website each page load is a new device (see _deviceId), so it has no call to clear: the app doesn't
@@ -342,7 +343,7 @@ class AppState extends ChangeNotifier {
     api.token = token;
     user = me;
     await _prefs.setString('token', token);
-    unawaited(settingsSync.start()); // your look, from your account
+    unawaited(settingsSync.start()); // your look and notification choices, from your account
     await api.e2ee.start(password: password).catchError((Object _) {});
     admin = await api.isAdmin().catchError((Object _) => false);
     notifyListeners();

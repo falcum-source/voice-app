@@ -48,10 +48,9 @@ class Sounds {
     }
   }
 
-  /// Which sounds play (Settings → Notifications): someone joining or leaving your voice room, and pings and
-  /// messages.
+  /// Whether someone joining or leaving your voice room plays a chime (Settings → Notifications). Which messages play
+  /// a sound is up to alerts.dart.
   bool voiceSounds = true;
-  bool messageSounds = true;
 
   void joined() => _play('sounds/join.wav');
   void left() => _play('sounds/leave.wav');
@@ -64,14 +63,10 @@ class Sounds {
   }
 
   /// Someone mentioned you or replied to you in a server.
-  void pinged() {
-    if (messageSounds) _play('sounds/ping.wav', alert: true);
-  }
+  void pinged() => _play('sounds/ping.wav', alert: true);
 
   /// A new message in a DM or group chat.
-  void message() {
-    if (messageSounds) _play('sounds/message.wav', alert: true);
-  }
+  void message() => _play('sounds/message.wav', alert: true);
 
   AudioPlayer? _alerts;
   DateTime _lastAlert = DateTime(0);

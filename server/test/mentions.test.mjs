@@ -45,7 +45,7 @@ test('a server counts only mentions and replies; other messages just mark the ch
   await say(ben, '@ANA you coming?');
   await say(ben, 'yes', mine.id);
   assert.equal((await channel()).mentions, 2);
-  assert.deepEqual([(await listed()).unread, (await listed()).mentions], [true, 2]);
+  assert.deepEqual([(await listed()).unread, (await listed()).mentions, (await listed()).tags], [true, 2, 1]); // one @, one reply
   assert.equal((await api('GET', `/api/groups/${group.id}`, { token: ann.token })).body.group.channels[0].mentions, 1);
 
   // Opening the channel clears both.

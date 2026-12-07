@@ -1,7 +1,11 @@
-// Telling you something's new: a sound for a ping (an @mention or a reply to you in a server) or a DM, a notification
-// when the app isn't in front, the unread number on the Windows taskbar button and in the website's tab, and a
-// flashing taskbar button. Do not disturb keeps it all quiet but the number.
+// Telling you something's new: a sound and a notification (when the app isn't in front) for a DM, a group chat
+// message, an @mention or a reply to you in a server, each as you chose in Settings → Notifications (by default a
+// sound only for DMs, group chats and @mentions); the unread number on the Windows taskbar button and in the website's
+// tab, and a flashing taskbar button. Servers you muted stay quiet and out of the number. Do not disturb keeps it all
+// quiet but the number. Your choices and muted servers follow your account (see settings_sync.dart); whether this
+// device shows notifications at all is kept on the device.
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -16,15 +20,57 @@ import 'page_title.dart';
 import 'sounds.dart';
 import 'ui/theme.dart' show appName, isTestApp;
 
-class Alerts {
+/// What can tell you something: a message in a DM or a group chat, or in a server an @mention of you or a reply to you.
+enum AlertKind {
+  dm('Direct messages', 'Someone sends you a message in a DM.'),
+  groupChat('Group chats', 'A new message in a group chat you’re in.'),
+  mention('@mentions', 'Someone @mentions you in a server.'),
+  reply('Replies', 'Someone replies to one of your messages in a server.');
+
+  const AlertKind(this.label, this.description);
+  final String label;
+  final String description;
+}
+
+/// For one [AlertKind]: whether it plays a sound, and whether it shows a notification.
+class AlertChoice {
+  const AlertChoice({required this.sound, required this.notify});
+  final bool sound;
+  final bool notify;
+
+  Map<String, dynamic> toJson() => {'sound': sound, 'notify': notify};
+}
+
+const _defaultChoices = {
+  AlertKind.dm: AlertChoice(sound: true, notify: true),
+  AlertKind.groupChat: AlertChoice(sound: true, notify: true),
+  AlertKind.mention: AlertChoice(sound: true, notify: true),
+  AlertKind.reply: AlertChoice(sound: false, notify: true),
+};
+
+class Alerts extends ChangeNotifier {
   Alerts(this._prefs) {
     notificationsOn = _prefs.getBool('alerts.notifications') ?? !kIsWeb; // the website asks first (see setNotifications)
-    Sounds.instance.messageSounds = _prefs.getBool('alerts.messageSounds') ?? true;
     Sounds.instance.voiceSounds = _prefs.getBool('alerts.voiceSounds') ?? true;
+    try {
+      _applyJson(jsonDecode(_prefs.getString('alerts.choices') ?? '{}') as Map<String, dynamic>);
+    } catch (_) {}
+    // Before there were choices, one switch turned all message sounds off.
+    if (_prefs.getBool('alerts.messageSounds') == false && _prefs.getString('alerts.choices') == null) {
+      for (final kind in AlertKind.values) {
+        _choices[kind] = AlertChoice(sound: false, notify: _choices[kind]!.notify);
+      }
+    }
     WidgetsBinding.instance.addObserver(_Lifecycle(this));
   }
 
   final SharedPreferences _prefs;
+
+  final _choices = Map<AlertKind, AlertChoice>.of(_defaultChoices);
+  final _muted = <String>{};
+
+  /// Called when a choice that follows your account changes (to save it there).
+  void Function()? onUserChange;
 
   /// Notifications from the system (Windows, Android or the browser) while the app isn't in front.
   bool notificationsOn = false;
@@ -42,7 +88,8 @@ class Alerts {
   bool _ready = false;
   int _nextId = 1;
 
-  Map<String, int>? _mentions; // server → its @mentions of you
+  Map<String, int>? _mentions; // server → its @mentions of you and replies to you
+  Map<String, int>? _tags; // server → its @mentions of you
   Map<String, int>? _unread; // DM or group chat → unread messages
   int _shownCount = -1;
   bool _inFront = true;
@@ -58,25 +105,84 @@ class Alerts {
     await _prefs.setBool('alerts.notifications', on);
   }
 
-  Future<void> setMessageSounds(bool on) async {
-    Sounds.instance.messageSounds = on;
-    await _prefs.setBool('alerts.messageSounds', on);
+  AlertChoice choice(AlertKind kind) => _choices[kind]!;
+
+  void setChoice(AlertKind kind, {bool? sound, bool? notify}) {
+    final now = _choices[kind]!;
+    _choices[kind] = AlertChoice(sound: sound ?? now.sound, notify: notify ?? now.notify);
+    _changed();
   }
 
   Future<void> setVoiceSounds(bool on) async {
     Sounds.instance.voiceSounds = on;
     await _prefs.setBool('alerts.voiceSounds', on);
+    _changed();
   }
 
-  /// The sound settings, to keep with your account.
-  Map<String, dynamic> get soundSettings => {
-    'messages': Sounds.instance.messageSounds,
+  /// Muted servers: no sounds or notifications from them, and they don't count in the unread number.
+  bool isMuted(String groupId) => _muted.contains(groupId);
+  Set<String> get muted => Set.unmodifiable(_muted);
+
+  void setMuted(String groupId, bool mute) {
+    if (mute ? !_muted.add(groupId) : !_muted.remove(groupId)) return;
+    _changed();
+  }
+
+  void _changed() {
+    unawaited(_prefs.setString('alerts.choices', jsonEncode(toJson())));
+    _updateCount();
+    notifyListeners();
+    onUserChange?.call();
+  }
+
+  /// The choices that follow your account (`notifications` in its settings).
+  Map<String, dynamic> toJson() => {
+    'choices': {for (final kind in AlertKind.values) kind.name: _choices[kind]!.toJson()},
+    'muted': _muted.toList(),
     'voice': Sounds.instance.voiceSounds,
   };
 
-  void applySoundSettings(Map<String, dynamic> json) {
-    if (json['messages'] is bool) unawaited(setMessageSounds(json['messages'] as bool));
-    if (json['voice'] is bool) unawaited(setVoiceSounds(json['voice'] as bool));
+  /// Takes on the choices saved on your account.
+  void applyJson(Map<String, dynamic> json) {
+    _applyJson(json);
+    unawaited(_prefs.setString('alerts.choices', jsonEncode(toJson())));
+    unawaited(_prefs.setBool('alerts.voiceSounds', Sounds.instance.voiceSounds));
+    _updateCount();
+    notifyListeners();
+  }
+
+  void _applyJson(Map<String, dynamic> json) {
+    final choices = json['choices'];
+    if (choices is Map) {
+      for (final kind in AlertKind.values) {
+        final c = choices[kind.name];
+        if (c is! Map) continue;
+        final now = _defaultChoices[kind]!;
+        _choices[kind] = AlertChoice(
+          sound: c['sound'] is bool ? c['sound'] as bool : now.sound,
+          notify: c['notify'] is bool ? c['notify'] as bool : now.notify,
+        );
+      }
+    }
+    final muted = json['muted'];
+    if (muted is List) {
+      _muted
+        ..clear()
+        ..addAll(muted.whereType<String>());
+    }
+    if (json['voice'] is bool) Sounds.instance.voiceSounds = json['voice'] as bool;
+  }
+
+  /// Signed out: the next account starts from the defaults (its own come from its settings).
+  void resetChoices() {
+    _choices
+      ..clear()
+      ..addAll(_defaultChoices);
+    _muted.clear();
+    Sounds.instance.voiceSounds = true;
+    unawaited(_prefs.remove('alerts.choices'));
+    unawaited(_prefs.remove('alerts.voiceSounds'));
+    notifyListeners();
   }
 
   // ---------- Starting ----------
@@ -138,25 +244,37 @@ class Alerts {
 
   // ---------- What's new ----------
 
-  /// Your servers were loaded again: a server with more mentions of you than before pings.
+  /// Your servers were loaded again: a server with more mentions of you (or replies to you) than before pings, as you
+  /// chose, unless you muted it.
   void groupsLoaded(List<GroupSummary> groups) {
-    final now = {for (final g in groups) g.id: g.mentions};
     final before = _mentions;
-    _mentions = now;
+    final tagsBefore = _tags ?? const <String, int>{};
+    _mentions = {for (final g in groups) g.id: g.mentions};
+    _tags = {for (final g in groups) g.id: g.tags};
     _updateCount();
     if (before == null) return; // just started: what was already there isn't new
     for (final g in groups) {
+      if (isMuted(g.id)) continue;
       final added = g.mentions - (before[g.id] ?? 0);
-      if (added > 0) {
-        unawaited(
-          _tell(
-            ping: true,
-            title: g.name,
-            body: added == 1 ? 'You were mentioned in ${g.name}' : '$added new mentions in ${g.name}',
-            target: 'group:${g.id}',
-          ),
-        );
-      }
+      if (added <= 0) continue;
+      final tagged = (g.tags - (tagsBefore[g.id] ?? 0)).clamp(0, added);
+      final replies = added - tagged;
+      final mention = choice(AlertKind.mention);
+      final reply = choice(AlertKind.reply);
+      final sound = (tagged > 0 && mention.sound) || (replies > 0 && reply.sound);
+      final notify = (tagged > 0 && mention.notify) || (replies > 0 && reply.notify);
+      unawaited(
+        _tell(
+          ping: true,
+          sound: sound,
+          notify: notify,
+          title: g.name,
+          body: tagged == 0
+              ? (replies == 1 ? 'Someone replied to you in ${g.name}' : '$replies new replies to you in ${g.name}')
+              : (added == 1 ? 'You were mentioned in ${g.name}' : '$added new mentions in ${g.name}'),
+          target: 'group:${g.id}',
+        ),
+      );
     }
   }
 
@@ -169,7 +287,18 @@ class Alerts {
     if (before == null) return;
     for (final d in dms) {
       if (d.unread > (before[d.id] ?? 0)) {
-        unawaited(_tell(ping: false, title: d.title, body: d.lastText ?? 'New message', target: 'dm:${d.id}', dmId: d.id));
+        final c = choice(d.isGroup ? AlertKind.groupChat : AlertKind.dm);
+        unawaited(
+          _tell(
+            ping: false,
+            sound: c.sound,
+            notify: c.notify,
+            title: d.title,
+            body: d.lastText ?? 'New message',
+            target: 'dm:${d.id}',
+            dmId: d.id,
+          ),
+        );
       }
     }
   }
@@ -177,14 +306,15 @@ class Alerts {
   /// Signed out: nothing's unread any more.
   void clear() {
     _mentions = null;
+    _tags = null;
     _unread = null;
     _updateCount();
   }
 
   int get count {
     var total = 0;
-    for (final n in _mentions?.values ?? const <int>[]) {
-      total += n;
+    for (final MapEntry(key: id, value: n) in _mentions?.entries ?? const <MapEntry<String, int>>[]) {
+      if (!isMuted(id)) total += n;
     }
     for (final n in _unread?.values ?? const <int>[]) {
       total += n;
@@ -213,23 +343,27 @@ class Alerts {
 
   Future<void> _tell({
     required bool ping,
+    required bool sound,
+    required bool notify,
     required String title,
     required String body,
     required String target,
     String? dmId,
   }) async {
-    if (quiet()) return;
+    if (quiet() || (!sound && !notify)) return;
     final inFront = await _appInFront();
     // A new message in the chat you're looking at needs no telling.
     if (dmId != null && inFront && openDm() == dmId) return;
-    if (ping) {
-      Sounds.instance.pinged();
-    } else {
-      Sounds.instance.message();
+    if (sound) {
+      if (ping) {
+        Sounds.instance.pinged();
+      } else {
+        Sounds.instance.message();
+      }
     }
     if (inFront) return;
     unawaited(Desktop.flash());
-    if (!notificationsOn) return;
+    if (!notify || !notificationsOn) return;
     await _start();
     if (!_ready) return;
     try {

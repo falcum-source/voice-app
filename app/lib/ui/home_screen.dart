@@ -287,6 +287,19 @@ class GroupRail extends StatelessWidget {
                         clipBehavior: Clip.none,
                         children: [
                           ServerAvatar(g.id, g.name, icon: g.icon, size: 48),
+                          if (state.alerts.isMuted(g.id))
+                            Positioned(
+                              left: -4,
+                              bottom: -4,
+                              child: Tooltip(
+                                message: 'Muted',
+                                child: CircleAvatar(
+                                  radius: 9,
+                                  backgroundColor: cardColor,
+                                  child: const Icon(Icons.notifications_off, size: 11, color: mutedText),
+                                ),
+                              ),
+                            ),
                           if (g.mentions > 0 && state.group?.id != g.id)
                             Positioned(right: -4, bottom: -4, child: _MentionCount(g.mentions)),
                           if (state.voice.groupId == g.id && (g.mentions == 0 || state.group?.id == g.id))
@@ -1141,6 +1154,12 @@ class GroupMenu extends StatelessWidget {
           switch (choice) {
             case 'invite':
               await showInvite(context, state, group);
+            case 'mute':
+              final mute = !state.alerts.isMuted(group.id);
+              state.alerts.setMuted(group.id, mute);
+              if (context.mounted) {
+                showMessage(context, mute ? '${group.name} muted: no sounds or notifications from it' : '${group.name} unmuted');
+              }
             case 'settings':
               openServerSettings(context);
             case 'channel':
@@ -1179,6 +1198,12 @@ class GroupMenu extends StatelessWidget {
         const PopupMenuItem(
           value: 'invite',
           child: ListTile(leading: Icon(Icons.person_add_alt), title: Text('Invite people')),
+        ),
+        PopupMenuItem(
+          value: 'mute',
+          child: state.alerts.isMuted(group.id)
+              ? const ListTile(leading: Icon(Icons.notifications_active_outlined), title: Text('Unmute server'))
+              : const ListTile(leading: Icon(Icons.notifications_off_outlined), title: Text('Mute server')),
         ),
         if (group.canManage)
           const PopupMenuItem(
