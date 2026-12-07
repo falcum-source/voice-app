@@ -98,7 +98,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
             constraints: const BoxConstraints(maxWidth: 980),
             child: Column(
               children: [
-                Image.asset('assets/icon/icon.png', width: 76, height: 76),
+                Image.asset('assets/icon/icon_rounded.png', width: 76, height: 76),
                 const SizedBox(height: 16),
                 Text(
                   'Get $appName',
