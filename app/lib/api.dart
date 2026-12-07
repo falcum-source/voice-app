@@ -29,6 +29,7 @@ class User {
     this.level,
     this.displayName,
     this.nickname,
+    this.customStatus,
   });
   final String id;
   final String username;
@@ -46,7 +47,8 @@ class User {
   /// [username] without its #tag: what @mentions use.
   String get handle => handleName(username);
 
-  /// 'online', 'dnd' (do not disturb) or 'offline'; null where the server doesn't say. For you, the one you chose.
+  /// 'online', 'idle', 'dnd' (do not disturb) or 'offline'; null where the server doesn't say. For you, the one you
+  /// chose.
   final String? status;
   User withStatus(String status) => User(
     id,
@@ -58,6 +60,22 @@ class User {
     level: level,
     displayName: displayName,
     nickname: nickname,
+    customStatus: customStatus,
+  );
+
+  /// The short line they set to show under their name ("🎮 Playing Valorant"), if they set one.
+  final CustomStatus? customStatus;
+  User withCustomStatus(CustomStatus? customStatus) => User(
+    id,
+    username,
+    email: email,
+    roleIds: roleIds,
+    status: status,
+    mutedUntil: mutedUntil,
+    level: level,
+    displayName: displayName,
+    nickname: nickname,
+    customStatus: customStatus,
   );
 
   /// In a server's member list, when the server has levels on: their level there.
@@ -81,6 +99,7 @@ class User {
         : null,
     level: (json['level'] as num?)?.toInt(),
     nickname: json['nickname'] as String?,
+    customStatus: CustomStatus.fromJson(json['customStatus']),
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -92,6 +111,42 @@ class User {
     if (mutedUntil != null) 'mutedUntil': mutedUntil!.millisecondsSinceEpoch,
     if (level != null) 'level': level,
     if (nickname != null) 'nickname': nickname,
+    if (customStatus != null) 'customStatus': customStatus!.toJson(),
+  };
+}
+
+/// A custom status: an emoji and/or a short line of text people see under your name, and when it clears itself (null:
+/// when you clear it).
+class CustomStatus {
+  const CustomStatus({this.emoji, this.text = '', this.until});
+  final String? emoji;
+  final String text;
+  final DateTime? until;
+
+  /// Over once its time has passed (the server stops sending it then too; this covers lists loaded before).
+  bool get expired => until != null && !until!.isAfter(DateTime.now());
+
+  /// The emoji and the text as one line.
+  String get label => [?emoji, if (text.isNotEmpty) text].join(' ');
+
+  /// From the server's `customStatus` (absent, or from an older server: null).
+  static CustomStatus? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final emoji = json['emoji'];
+    final text = json['text'];
+    final until = json['until'];
+    final status = CustomStatus(
+      emoji: emoji is String && emoji.isNotEmpty ? emoji : null,
+      text: text is String ? text : '',
+      until: until is num ? DateTime.fromMillisecondsSinceEpoch(until.toInt()) : null,
+    );
+    return status.emoji == null && status.text.isEmpty ? null : status;
+  }
+
+  Map<String, dynamic> toJson() => {
+    'emoji': ?emoji,
+    if (text.isNotEmpty) 'text': text,
+    if (until != null) 'until': until!.millisecondsSinceEpoch,
   };
 }
 
@@ -1231,6 +1286,19 @@ class Api {
   /// Someone's banner picture ([version] from their [ProfileLook], so a new one isn't served from the cache).
   Future<Uint8List?> banner(String userId, String version) => _bytes('GET', '/api/banners/$userId?v=$version');
   Future<void> setStatus(String status) => _send('PUT', '/api/me/status', {'status': status});
+
+  /// Tells the server you've stepped away (or are back), so others see you as idle while your status is online.
+  Future<void> setAway(bool away) => _send('PUT', '/api/me/away', {'away': away});
+
+  /// Your custom status (no emoji and no text: none), clearing itself after [clearAfter] if given.
+  Future<CustomStatus?> setCustomStatus({String? emoji, String text = '', Duration? clearAfter}) async {
+    final json = await _send('PUT', '/api/me/custom-status', {
+      'emoji': ?emoji,
+      'text': text,
+      if (clearAfter != null) 'clearAfter': clearAfter.inSeconds / 60,
+    });
+    return CustomStatus.fromJson(json['customStatus']);
+  }
 
   /// Starts a sign-up. Returns the account straight away when the server has no email set up; otherwise null,
   /// and the emailed code goes to [verifySignUp].

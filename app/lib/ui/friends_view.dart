@@ -8,6 +8,7 @@ import '../state.dart';
 import 'app_links.dart';
 import 'chat_view.dart';
 import 'custom_emoji.dart' show ServerAvatar;
+import 'custom_status.dart';
 import 'dialogs.dart';
 import 'theme.dart';
 
@@ -192,6 +193,7 @@ class _FriendsViewState extends State<FriendsView> {
               contentPadding: const EdgeInsets.symmetric(horizontal: 4),
               leading: Avatar(u.username, status: state.statusOf(u), statusRing: surfaceColor),
               title: Text(u.name),
+              subtitle: state.customStatusOf(u) == null ? null : CustomStatusLine(state.customStatusOf(u)),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [

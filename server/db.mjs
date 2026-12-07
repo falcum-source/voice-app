@@ -163,7 +163,7 @@ export function openDatabase(dataDir) {
     db.exec("ALTER TABLE groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'server'");
   }
   db.exec(`CREATE INDEX IF NOT EXISTS groups_by_kind ON groups(kind)`);
-  // The status people choose for themselves: 'online', 'dnd' (do not disturb) or 'offline' (show as offline).
+  // The status people choose for themselves: 'online', 'idle', 'dnd' (do not disturb) or 'offline' (show as offline).
   if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'status')) {
     db.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'online'");
   }
@@ -378,6 +378,11 @@ export function openDatabase(dataDir) {
   // Profile: a short "about me" (bio), a banner colour, and the app's settings that follow you to every device
   // (settings: JSON, such as the accent colour), and the style of their profile card (card_style; NULL: the plain one).
   for (const [column, type] of [['bio', 'TEXT'], ['banner_color', 'INTEGER'], ['settings', 'TEXT'], ['card_style', 'TEXT']]) {
+    if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
+  }
+  // A custom status: a short line people see under your name ("Playing Valorant"), with an emoji before it if you
+  // chose one, and when it clears itself (NULL: it stays until you clear it).
+  for (const [column, type] of [['custom_status', 'TEXT'], ['custom_status_emoji', 'TEXT'], ['custom_status_until', 'INTEGER']]) {
     if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
   }
   // A banner picture across the top of a profile card (like profile pictures, kept apart from users).

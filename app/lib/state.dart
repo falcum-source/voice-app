@@ -470,6 +470,7 @@ class AppState extends ChangeNotifier {
       email: now.email ?? before.email,
       status: before.status,
       displayName: now.displayName,
+      customStatus: before.customStatus,
     );
     _save();
     notifyListeners();
@@ -486,16 +487,18 @@ class AppState extends ChangeNotifier {
       email: now.email ?? before.email,
       status: before.status,
       displayName: now.displayName,
+      customStatus: before.customStatus,
     );
     _save();
     notifyListeners();
   }
 
-  /// Your status: 'online', 'dnd' (do not disturb) or 'offline' (you look offline to everyone else).
+  /// Your status: 'online', 'idle', 'dnd' (do not disturb) or 'offline' (you look offline to everyone else).
   Future<void> setStatus(String status) async {
     final before = user;
     if (before == null) return;
     user = before.withStatus(status);
+    away = false; // the server takes choosing a status as being back
     notifyListeners();
     try {
       await api.setStatus(status);
@@ -504,6 +507,45 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       rethrow;
     }
+  }
+
+  /// Whether the app has told the server you've stepped away (see idle.dart): others then see you as idle while your
+  /// chosen status is online. Your chosen status doesn't change.
+  bool away = false;
+  DateTime? _awaySent;
+
+  /// The status others see you with: idle while you're away with online chosen, else the one you chose.
+  String get myStatus {
+    final chosen = user?.status ?? 'online';
+    return away && chosen == 'online' ? 'idle' : chosen;
+  }
+
+  /// Tells the server you've stepped away or are back. Being away is said again every few minutes, as the server
+  /// forgets it if the app went quiet in between (a PC asleep).
+  Future<void> setAway(bool value) async {
+    if (!signedIn) return;
+    final again = value && away && DateTime.now().difference(_awaySent ?? DateTime(0)) > const Duration(minutes: 5);
+    if (value == away && !again) return;
+    away = value;
+    _awaySent = DateTime.now();
+    notifyListeners();
+    try {
+      await api.setAway(value);
+    } catch (_) {
+      // Not heard: as before, so the next check (or the next touch of a key or the mouse) tries again.
+      if (away == value) away = !value;
+      _awaySent = null;
+      notifyListeners();
+    }
+  }
+
+  /// Your custom status (no emoji and no text clears it), clearing itself after [clearAfter] if given.
+  Future<void> setCustomStatus({String? emoji, String text = '', Duration? clearAfter}) async {
+    if (user == null) return;
+    final now = await api.setCustomStatus(emoji: emoji, text: text, clearAfter: clearAfter);
+    user = user?.withCustomStatus(now);
+    _save();
+    notifyListeners();
   }
 
   Future<void> _forget() async {
@@ -532,6 +574,8 @@ class AppState extends ChangeNotifier {
     blocked = [];
     friends = Friends.empty();
     _statuses.clear();
+    _customStatuses.clear();
+    away = false;
     recentEmojis = defaultEmojis;
     // The next account brings its own favourites (and mustn't be given these).
     favoriteEmojis = [];
@@ -1095,11 +1139,25 @@ class AppState extends ChangeNotifier {
   void _noteStatuses(Iterable<User> users) {
     for (final u in users) {
       if (u.status case final status?) _statuses[u.id] = status;
+      _customStatuses[u.id] = u.customStatus;
     }
   }
 
   /// [user]'s status: the newest one seen anywhere.
-  String? statusOf(User user) => _statuses[user.id] ?? user.status;
+  String? statusOf(User user) => user.id == this.user?.id ? myStatus : _statuses[user.id] ?? user.status;
+
+  // The same for custom statuses (null: they have none).
+  final _customStatuses = <String, CustomStatus?>{};
+
+  /// [user]'s custom status, if they have one now: yours as you set it, anyone else's the newest seen.
+  CustomStatus? customStatusOf(User user) {
+    final custom = user.id == this.user?.id
+        ? this.user?.customStatus
+        : _customStatuses.containsKey(user.id)
+        ? _customStatuses[user.id]
+        : user.customStatus;
+    return custom == null || custom.expired ? null : custom;
+  }
 
   /// Home: Friends and your DMs. Opens the Friends page (closing any open chat).
   void openFriends() {

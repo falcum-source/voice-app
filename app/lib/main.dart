@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'android_update.dart';
 import 'audio_mode.dart';
 import 'crash_reports.dart';
+import 'idle.dart';
 import 'sounds.dart';
 import 'state.dart';
 import 'updater.dart';
@@ -55,6 +56,7 @@ Future<AppState> prepare() async {
 void launch(AppState state) {
   hangUpOnExit(state);
   watchWindowActive();
+  watchIdle(state);
   Appearance.instance.addListener(state.alerts.refreshTitle);
   final app = DestinovaApp(state);
   runApp(app);
