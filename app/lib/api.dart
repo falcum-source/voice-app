@@ -1,4 +1,5 @@
-// Talks to the Destinova server: accounts, groups, friends, voice rooms, text channels and voice passes.
+// Talks to the Destinova server: accounts, servers, DMs and group chats, friends, profile cards, voice rooms, text
+// channels and voice passes. (The server's API calls servers "groups".)
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -62,6 +63,7 @@ class Group {
     required this.rooms,
     required this.members,
     this.channels = const [],
+    this.ownerId = '',
   });
   final String id;
   final String name;
@@ -70,6 +72,9 @@ class Group {
   final List<VoiceRoom> rooms;
   final List<User> members;
   final List<TextChannel> channels;
+
+  /// Who created the server: its owner, the only one who can manage it.
+  final String ownerId;
   factory Group.fromJson(Map<String, dynamic> json) => Group(
     id: json['id'] as String,
     name: json['name'] as String,
@@ -78,6 +83,7 @@ class Group {
     rooms: [for (final r in json['rooms'] as List) VoiceRoom.fromJson(r as Map<String, dynamic>)],
     members: [for (final m in json['members'] as List) User.fromJson(m as Map<String, dynamic>)],
     channels: [for (final c in json['channels'] as List? ?? []) TextChannel.fromJson(c as Map<String, dynamic>)],
+    ownerId: json['ownerId'] as String? ?? '',
   );
 }
 
@@ -173,6 +179,7 @@ class ReadMark {
 class ChannelPage {
   ChannelPage({
     required this.name,
+    this.kind = 'server',
     required this.messages,
     required this.more,
     required this.mark,
@@ -181,6 +188,9 @@ class ChannelPage {
     required this.members,
   });
   final String name;
+
+  /// 'server' for a server's channel, 'dm' for a DM, 'group' for a group chat.
+  final String kind;
   final List<ChatMessage> messages;
   final bool more;
   final String mark;
@@ -189,6 +199,7 @@ class ChannelPage {
   final int members;
   factory ChannelPage.fromJson(Map<String, dynamic> json) => ChannelPage(
     name: (json['channel'] as Map<String, dynamic>)['name'] as String,
+    kind: (json['channel'] as Map<String, dynamic>)['kind'] as String? ?? 'server',
     messages: [for (final m in json['messages'] as List) ChatMessage.fromJson(m as Map<String, dynamic>)],
     more: json['more'] == true,
     mark: json['mark'] as String? ?? '',
@@ -371,4 +382,107 @@ class Api {
   Future<void> deleteMessage(String messageId, {bool forEveryone = true}) =>
       _send('DELETE', '/api/messages/$messageId${forEveryone ? '' : '?for=me'}');
   Future<void> react(String messageId, String emoji) => _send('POST', '/api/messages/$messageId/react', {'emoji': emoji});
+
+  // ---------- Profile cards ----------
+  Future<Profile> profile(String userId) async => Profile.fromJson(await _send('GET', '/api/users/$userId'));
+
+  // ---------- DMs and group chats ----------
+  Future<List<DmChat>> dms() async => [
+    for (final d in (await _send('GET', '/api/dms'))['dms'] as List) DmChat.fromJson(d as Map<String, dynamic>),
+  ];
+
+  /// One person: your DM with them (made if needed). Several: a new group chat.
+  Future<DmChat> startDm(List<String> userIds, {String? name, bool group = false}) async => DmChat.fromJson(
+    (await _send('POST', '/api/dms', {'userIds': userIds, 'name': ?name, if (group) 'group': true}))['dm']
+        as Map<String, dynamic>,
+  );
+  Future<DmChat> renameDm(String id, String name) async =>
+      DmChat.fromJson((await _send('PATCH', '/api/dms/$id', {'name': name}))['dm'] as Map<String, dynamic>);
+  Future<void> addToDm(String id, String userId) => _send('POST', '/api/dms/$id/members', {'userId': userId});
+
+  /// The owner removes someone; your own id leaves the group chat.
+  Future<void> removeFromDm(String id, String userId) => _send('DELETE', '/api/dms/$id/members/$userId');
+}
+
+/// Someone's profile card: who they are, what you share, and how you're connected.
+class Profile {
+  Profile({
+    required this.user,
+    required this.joinedAt,
+    required this.mutualServers,
+    required this.mutualFriends,
+    required this.friend,
+    required this.blocked,
+  });
+  final User user;
+  final DateTime joinedAt;
+  final List<GroupSummary> mutualServers;
+  final List<User> mutualFriends;
+
+  /// 'friends', 'incoming' (they asked you), 'outgoing' (you asked them) or null.
+  final String? friend;
+  final bool blocked;
+  factory Profile.fromJson(Map<String, dynamic> json) {
+    final user = json['user'] as Map<String, dynamic>;
+    return Profile(
+      user: User.fromJson(user),
+      joinedAt: DateTime.fromMillisecondsSinceEpoch((user['joinedAt'] as num).toInt()),
+      mutualServers: [for (final g in json['mutualServers'] as List) GroupSummary(g['id'] as String, g['name'] as String, false)],
+      mutualFriends: [for (final u in json['mutualFriends'] as List) User.fromJson(u as Map<String, dynamic>)],
+      friend: json['friend'] as String?,
+      blocked: json['blocked'] == true,
+    );
+  }
+}
+
+/// A DM with one person, or a group chat with a few friends.
+class DmChat {
+  DmChat({
+    required this.id,
+    required this.isGroup,
+    required this.title,
+    required this.name,
+    required this.ownerId,
+    required this.isOwner,
+    required this.members,
+    required this.channelId,
+    required this.unread,
+    this.lastText,
+    this.lastFrom,
+    this.lastMine = false,
+  });
+  final String id;
+  final bool isGroup;
+
+  /// What the list shows: the other person's name in a DM; the chat's name (or its people) in a group chat.
+  final String title;
+  final String? name;
+  final String ownerId;
+  final bool isOwner;
+  final List<User> members;
+  final String channelId;
+  final int unread;
+  final String? lastText;
+  final String? lastFrom;
+  final bool lastMine;
+
+  User? other(String myId) => members.where((m) => m.id != myId).firstOrNull;
+
+  factory DmChat.fromJson(Map<String, dynamic> json) {
+    final last = json['last'] as Map<String, dynamic>?;
+    return DmChat(
+      id: json['id'] as String,
+      isGroup: json['kind'] == 'group',
+      title: json['title'] as String,
+      name: json['name'] as String?,
+      ownerId: json['ownerId'] as String,
+      isOwner: json['isOwner'] == true,
+      members: [for (final m in json['members'] as List) User.fromJson(m as Map<String, dynamic>)],
+      channelId: json['channelId'] as String,
+      unread: (json['unread'] as num?)?.toInt() ?? 0,
+      lastText: last == null ? null : (last['deleted'] == true ? 'Message deleted' : last['text'] as String?),
+      lastFrom: last?['username'] as String?,
+      lastMine: last?['mine'] == true,
+    );
+  }
 }

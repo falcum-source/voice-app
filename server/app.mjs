@@ -1,5 +1,6 @@
-// The app's API: accounts, groups with invite codes, friends, voice rooms and text channels, voice access tokens,
-// blocking and reporting.
+// The app's API: accounts, servers with invite codes, DMs and group chats, friends, profile cards, voice rooms and
+// text channels, voice access tokens, blocking and reporting. (Servers, DMs and group chats are all rows of the
+// groups table, told apart by their kind.)
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
 import express from 'express';
 import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
@@ -13,6 +14,7 @@ const now = () => Date.now();
 const hashToken = token => createHash('sha256').update(token).digest('hex');
 const SESSION_DAYS = 90;
 const MAX_GROUPS_OWNED = 25;
+const MAX_GROUP_CHAT = 10; // people in a group chat, you included
 const MAX_ROOMS = 20;
 const CODE_MINUTES = 15;
 const CODE_ATTEMPTS = 5;
@@ -87,11 +89,28 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     deleteSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
     deleteOldSessions: db.prepare('DELETE FROM sessions WHERE used_at < ?'),
     groupsOf: db.prepare(`SELECT g.id, g.name, g.owner_id FROM groups g JOIN members m ON m.group_id = g.id
-      WHERE m.user_id = ? ORDER BY m.joined_at`),
+      WHERE m.user_id = ? AND g.kind = 'server' ORDER BY m.joined_at`),
     group: db.prepare('SELECT * FROM groups WHERE id = ?'),
-    groupByCode: db.prepare('SELECT * FROM groups WHERE invite_code = ?'),
-    ownedCount: db.prepare('SELECT COUNT(*) AS n FROM groups WHERE owner_id = ?'),
-    insertGroup: db.prepare('INSERT INTO groups (id, name, owner_id, invite_code, created_at) VALUES (?, ?, ?, ?, ?)'),
+    groupByCode: db.prepare("SELECT * FROM groups WHERE invite_code = ? AND kind = 'server'"),
+    ownedCount: db.prepare("SELECT COUNT(*) AS n FROM groups WHERE owner_id = ? AND kind = 'server'"),
+    insertGroup: db.prepare("INSERT INTO groups (id, name, owner_id, invite_code, created_at, kind) VALUES (?, ?, ?, ?, ?, 'server')"),
+    insertChat: db.prepare('INSERT INTO groups (id, name, owner_id, invite_code, created_at, kind) VALUES (?, ?, ?, ?, ?, ?)'),
+    // A group chat whose owner deletes their account goes to whoever has been in it longest.
+    handOverChats: db.prepare(`UPDATE groups SET owner_id = (SELECT m.user_id FROM members m WHERE m.group_id = groups.id
+      AND m.user_id != groups.owner_id ORDER BY m.joined_at LIMIT 1) WHERE kind = 'group' AND owner_id = ?
+      AND EXISTS (SELECT 1 FROM members m WHERE m.group_id = groups.id AND m.user_id != groups.owner_id)`),
+    directWith: db.prepare(`SELECT g.* FROM groups g WHERE g.kind = 'dm'
+      AND EXISTS (SELECT 1 FROM members a WHERE a.group_id = g.id AND a.user_id = ?)
+      AND EXISTS (SELECT 1 FROM members b WHERE b.group_id = g.id AND b.user_id = ?)`),
+    chatsOf: db.prepare(`SELECT g.* FROM groups g JOIN members m ON m.group_id = g.id WHERE m.user_id = ? AND g.kind != 'server'`),
+    memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
+    setOwner: db.prepare('UPDATE groups SET owner_id = ? WHERE id = ?'),
+    handOverTo: db.prepare('SELECT user_id FROM members WHERE group_id = ? ORDER BY joined_at LIMIT 1'),
+    mutualServers: db.prepare(`SELECT g.id, g.name FROM groups g JOIN members a ON a.group_id = g.id AND a.user_id = ?
+      JOIN members b ON b.group_id = g.id AND b.user_id = ? WHERE g.kind = 'server' ORDER BY g.name COLLATE NOCASE`),
+    mutualFriends: db.prepare(`SELECT u.id, u.username FROM friends a JOIN friends b ON b.friend_id = a.friend_id AND b.user_id = ?
+      JOIN users u ON u.id = a.friend_id WHERE a.user_id = ? ORDER BY u.username COLLATE NOCASE`),
+    sharesAny: db.prepare(`SELECT 1 FROM members a JOIN members b ON b.group_id = a.group_id AND b.user_id = ? WHERE a.user_id = ? LIMIT 1`),
     renameGroup: db.prepare('UPDATE groups SET name = ? WHERE id = ?'),
     setInvite: db.prepare('UPDATE groups SET invite_code = ? WHERE id = ?'),
     deleteGroup: db.prepare('DELETE FROM groups WHERE id = ?'),
@@ -176,16 +195,24 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     next();
   }
 
-  const chat = createChat({ db, fail, text, now, transaction, memberGroup: (...a) => memberGroup(...a), ownedGroup: (...a) => ownedGroup(...a) });
+  // The text channels of servers, DMs and group chats: any of them you're in.
+  const chat = createChat({ db, fail, text, now, transaction, memberGroup: (...a) => memberOfAny(...a), ownedGroup: (...a) => ownedGroup(...a),
+    titleOf: (...a) => chatTitle(...a) });
 
+  function memberOfAny(req, groupId) {
+    const group = q.group.get(groupId);
+    if (!group || !q.member.get(group.id, req.user.id)) fail(404, 'That conversation was not found.');
+    return group;
+  }
+  // A server you're in. The one who created it is its owner, the only one who can manage it.
   function memberGroup(req, groupId = req.params.groupId) {
     const group = q.group.get(groupId);
-    if (!group || !q.member.get(group.id, req.user.id)) fail(404, 'That group was not found.');
+    if (!group || group.kind !== 'server' || !q.member.get(group.id, req.user.id)) fail(404, 'That server was not found.');
     return group;
   }
   function ownedGroup(req, groupId) {
     const group = memberGroup(req, groupId);
-    if (group.owner_id !== req.user.id) fail(403, 'Only the group owner can do that.');
+    if (group.owner_id !== req.user.id) fail(403, 'Only the server’s owner can do that.');
     return group;
   }
 
@@ -311,18 +338,21 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   app.post('/api/logout', auth, route(req => { q.deleteSession.run(req.tokenHash); }));
   app.get('/api/me', auth, route(req => ({ user: publicUser(req.user), admin: adminEmails.includes(req.user.email) })));
 
-  // Deleting an account removes the person, their sign-ins, memberships, blocks and the groups they own.
+  // Deleting an account removes the person, their sign-ins, memberships, blocks and the servers they own.
   app.delete('/api/me', auth, signLimit, route(async req => {
     const stored = q.passwordOf.get(req.user.id).password;
     if (!await checkPassword(String(req.body.password ?? ''), stored)) fail(401, 'That password is not right.');
     const ownedRooms = q.roomsOwnedBy.all(req.user.id);
     const joinedRooms = q.groupsOf.all(req.user.id).flatMap(g => q.rooms.all(g.id));
-    q.deleteUser.run(req.user.id);
+    transaction(() => {
+      q.handOverChats.run(req.user.id);
+      q.deleteUser.run(req.user.id);
+    });
     await Promise.all([...ownedRooms.map(room => liveKit.removeAll(voiceRoom(room.id))),
       ...joinedRooms.map(room => liveKit.removeParticipant(voiceRoom(room.id), req.user.id))]);
   }));
 
-  // ---------- Groups ----------
+  // ---------- Servers ----------
   app.get('/api/groups', auth, route(req => ({
     groups: q.groupsOf.all(req.user.id).map(g => ({ id: g.id, name: g.name, isOwner: g.owner_id === req.user.id,
       unread: chat.hasUnread(g.id, req.user.id) })),
@@ -330,7 +360,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
 
   app.post('/api/groups', auth, route(async req => {
     const name = text(req.body.name, { max: 40, name: 'Group name' });
-    if (q.ownedCount.get(req.user.id).n >= MAX_GROUPS_OWNED) fail(400, `You can own up to ${MAX_GROUPS_OWNED} groups.`);
+    if (q.ownedCount.get(req.user.id).n >= MAX_GROUPS_OWNED) fail(400, `You can own up to ${MAX_GROUPS_OWNED} servers.`);
     const id = randomUUID();
     transaction(() => {
       q.insertGroup.run(id, name, req.user.id, inviteCode(), now());
@@ -344,8 +374,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   app.post('/api/groups/join', auth, signLimit, route(async req => {
     const code = String(req.body.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     const group = code && q.groupByCode.get(code);
-    if (!group) fail(404, 'No group has that invite code.');
-    if (q.banned.get(group.id, req.user.id)) fail(403, 'You were removed from that group.');
+    if (!group) fail(404, 'No server has that invite code.');
+    if (q.banned.get(group.id, req.user.id)) fail(403, 'You were banned from that server.');
     q.insertMember.run(group.id, req.user.id, now());
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -374,7 +404,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
 
   app.post('/api/groups/:groupId/leave', auth, route(req => {
     const group = memberGroup(req);
-    if (group.owner_id === req.user.id) fail(400, 'Owners can delete the group instead of leaving it.');
+    if (group.owner_id === req.user.id) fail(400, 'You own this server: delete it instead of leaving.');
     q.deleteMember.run(group.id, req.user.id);
   }));
 
@@ -390,12 +420,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
   }));
 
-  // Anyone in a group can add one of their friends to it straight away.
+  // Anyone in a server can add one of their friends to it straight away.
   app.post('/api/groups/:groupId/members', auth, route(async req => {
     const group = memberGroup(req);
     const friend = q.userById.get(String(req.body.userId ?? ''));
     if (!friend || !q.isFriend.get(req.user.id, friend.id)) fail(404, 'You can only add your friends.');
-    if (q.banned.get(group.id, friend.id)) fail(403, `${friend.username} was banned from this group.`);
+    if (q.banned.get(group.id, friend.id)) fail(403, `${friend.username} was banned from this server.`);
     if (q.member.get(group.id, friend.id)) fail(400, `${friend.username} is already in ${group.name}.`);
     q.insertMember.run(group.id, friend.id, now());
     return { group: await groupDetail(group, req.user.id) };
@@ -445,10 +475,134 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     return friendList(req.user.id);
   }));
 
+  // ---------- Profile cards ----------
+  // Someone's card: shown to people who share a server or chat with them, are friends, or have a request between them.
+  app.get('/api/users/:userId', auth, route(req => {
+    const other = q.userById.get(req.params.userId);
+    const me = req.user.id;
+    const knows = other && (other.id === me || q.isFriend.get(me, other.id) || q.request.get(me, other.id)
+      || q.request.get(other.id, me) || q.sharesAny.get(other.id, me));
+    if (!knows) fail(404, 'That person was not found.');
+    const friend = q.isFriend.get(me, other.id) ? 'friends' : q.request.get(other.id, me) ? 'incoming' : q.request.get(me, other.id) ? 'outgoing' : null;
+    return {
+      user: { id: other.id, username: other.username, joinedAt: other.created_at },
+      mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id),
+      mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
+      friend, blocked: q.blocks.all(me).some(u => u.id === other.id),
+    };
+  }));
+
+  // ---------- DMs and group chats ----------
+  // A DM is between two people; a group chat is a few friends (up to MAX_GROUP_CHAT) in one conversation. Both have one
+  // text channel, with the same texting as servers. Whoever starts a group chat owns it and can remove people; anyone
+  // in it can rename it and add their friends.
+  const chatTitle = (group, viewerId) => {
+    const others = q.members.all(group.id).filter(m => m.id !== viewerId).map(m => m.username);
+    if (group.kind === 'dm') return others[0] ?? 'Deleted account';
+    return group.name || others.join(', ') || 'Just you';
+  };
+  function dmSummary(group, viewerId) {
+    const channelId = chat.firstChannel(group.id);
+    return {
+      id: group.id, kind: group.kind, name: group.name || null, title: chatTitle(group, viewerId),
+      ownerId: group.owner_id, isOwner: group.owner_id === viewerId, members: q.members.all(group.id),
+      channelId, unread: chat.channelsFor(group.id, viewerId)[0]?.unread ?? 0,
+      last: chat.lastMessage(channelId, viewerId), createdAt: group.created_at,
+    };
+  }
+  const memberChat = req => {
+    const group = memberOfAny(req, req.params.chatId);
+    if (group.kind === 'server') fail(404, 'That conversation was not found.');
+    return group;
+  };
+  const groupChat = req => {
+    const group = memberChat(req);
+    if (group.kind !== 'group') fail(400, 'That’s a DM: start a group chat to add more people.');
+    return group;
+  };
+  const blockedEither = (a, b) => Boolean(q.blockedEither.get(a, b, b, a));
+  const chatName = value => (value == null || String(value).trim() === '' ? '' : text(value, { max: 40, name: 'Group chat name' }));
+
+  // Your DMs and group chats, newest conversation first.
+  app.get('/api/dms', auth, route(req => ({
+    dms: q.chatsOf.all(req.user.id).map(g => dmSummary(g, req.user.id))
+      .filter(d => d.kind !== 'dm' || d.members.length === 2)
+      .sort((a, b) => (b.last?.at ?? b.createdAt) - (a.last?.at ?? a.createdAt)),
+  })));
+
+  // Start a DM ({ userIds: [one person] }), which opens the one you already have, or a group chat with friends
+  // ({ userIds: [two or more], name? }).
+  app.post('/api/dms', auth, limiter(30, 3600e3, req => req.user.id), route(req => {
+    const me = req.user.id;
+    const ids = [...new Set((Array.isArray(req.body.userIds) ? req.body.userIds : []).map(String))].filter(id => id !== me);
+    if (!ids.length) fail(400, 'Choose who to message.');
+    const people = ids.map(id => q.userById.get(id) ?? fail(404, 'That person was not found.'));
+    for (const person of people) if (blockedEither(me, person.id)) fail(403, `You can’t message ${person.username}.`);
+    if (people.length === 1 && !req.body.group) {
+      const [other] = people;
+      if (!q.isFriend.get(me, other.id) && !q.sharesAny.get(other.id, me)) fail(403, `Add ${other.username} as a friend to message them.`);
+      const found = q.directWith.get(me, other.id);
+      if (found) return { dm: dmSummary(found, me) };
+      const id = randomUUID();
+      transaction(() => {
+        q.insertChat.run(id, '', me, 'dm-' + randomUUID(), now(), 'dm');
+        q.insertMember.run(id, me, now());
+        q.insertMember.run(id, other.id, now());
+        chat.addFirstChannel(id, 'dm');
+      });
+      return { dm: dmSummary(q.group.get(id), me) };
+    }
+    if (people.length + 1 > MAX_GROUP_CHAT) fail(400, `A group chat can have up to ${MAX_GROUP_CHAT} people.`);
+    for (const person of people) if (!q.isFriend.get(me, person.id)) fail(403, `You can only add friends to a group chat (${person.username} isn’t one yet).`);
+    const id = randomUUID();
+    transaction(() => {
+      q.insertChat.run(id, chatName(req.body.name), me, 'chat-' + randomUUID(), now(), 'group');
+      q.insertMember.run(id, me, now());
+      for (const person of people) q.insertMember.run(id, person.id, now());
+      chat.addFirstChannel(id, 'chat');
+    });
+    return { dm: dmSummary(q.group.get(id), me) };
+  }));
+
+  app.get('/api/dms/:chatId', auth, route(req => ({ dm: dmSummary(memberChat(req), req.user.id) })));
+
+  app.patch('/api/dms/:chatId', auth, route(req => {
+    const group = groupChat(req);
+    q.renameGroup.run(chatName(req.body.name), group.id);
+    chat.changed(chat.firstChannel(group.id));
+    return { dm: dmSummary(q.group.get(group.id), req.user.id) };
+  }));
+
+  app.post('/api/dms/:chatId/members', auth, route(req => {
+    const group = groupChat(req);
+    const friend = q.userById.get(String(req.body.userId ?? ''));
+    if (!friend || !q.isFriend.get(req.user.id, friend.id)) fail(404, 'You can only add your friends.');
+    if (q.member.get(group.id, friend.id)) fail(400, `${friend.username} is already in this group chat.`);
+    if (q.memberCount.get(group.id).n >= MAX_GROUP_CHAT) fail(400, `A group chat can have up to ${MAX_GROUP_CHAT} people.`);
+    q.insertMember.run(group.id, friend.id, now());
+    chat.changed(chat.firstChannel(group.id));
+    return { dm: dmSummary(group, req.user.id) };
+  }));
+
+  // The owner removes someone; anyone can remove themselves (leave). The last one out deletes the chat, and an owner
+  // who leaves hands it to whoever has been in it longest.
+  app.delete('/api/dms/:chatId/members/:userId', auth, route(req => {
+    const group = groupChat(req);
+    const target = req.params.userId;
+    if (target !== req.user.id && group.owner_id !== req.user.id) fail(403, 'Only the group chat’s owner can remove people.');
+    transaction(() => {
+      q.deleteMember.run(group.id, target);
+      const left = q.members.all(group.id);
+      if (!left.length) q.deleteGroup.run(group.id);
+      else if (target === group.owner_id) q.setOwner.run(q.handOverTo.get(group.id).user_id, group.id);
+    });
+    chat.changed(chat.firstChannel(group.id));
+  }));
+
   // ---------- Voice rooms ----------
   app.post('/api/groups/:groupId/rooms', auth, route(async req => {
     const group = ownedGroup(req);
-    if (q.roomCount.get(group.id).n >= MAX_ROOMS) fail(400, `A group can have up to ${MAX_ROOMS} voice rooms.`);
+    if (q.roomCount.get(group.id).n >= MAX_ROOMS) fail(400, `A server can have up to ${MAX_ROOMS} voice rooms.`);
     q.insertRoom.run(randomUUID(), group.id, text(req.body.name, { max: 32, name: 'Room name' }), now());
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -469,7 +623,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   app.delete('/api/rooms/:roomId', auth, route(async req => {
     const { room, group } = roomFor(req);
     ownedGroup(req, group.id);
-    if (q.roomCount.get(group.id).n <= 1) fail(400, 'A group needs at least one voice room.');
+    if (q.roomCount.get(group.id).n <= 1) fail(400, 'A server needs at least one voice room.');
     q.deleteRoom.run(room.id);
     await liveKit.removeAll(voiceRoom(room.id));
     return { group: await groupDetail(group, req.user.id) };

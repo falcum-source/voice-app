@@ -10,6 +10,7 @@ import '../main.dart';
 import '../state.dart';
 import 'chat_view.dart';
 import 'dialogs.dart';
+import 'dms_view.dart';
 import 'friends_view.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
@@ -51,7 +52,7 @@ class _WideLayout extends StatelessWidget {
                 children: [
                   Expanded(
                     child: state.showFriends
-                        ? FriendsSidebar(state)
+                        ? HomeSidebar(state)
                         : group == null
                         ? const SizedBox()
                         : RoomsPanel(state, group),
@@ -64,7 +65,7 @@ class _WideLayout extends StatelessWidget {
           ),
           Expanded(
             child: state.showFriends
-                ? FriendsView(state)
+                ? (state.chat != null ? ChatView(state, state.chat!, key: ValueKey(state.chat!.channelId)) : FriendsView(state))
                 : group == null
                 ? const NoGroupView()
                 : state.chat != null
@@ -90,6 +91,15 @@ class _PhoneLayout extends StatelessWidget {
       appBar: AppBar(
         title: Text(group?.name ?? appName, style: const TextStyle(fontWeight: FontWeight.w700)),
         actions: [
+          IconButton(
+            tooltip: 'Messages',
+            icon: Badge(
+              isLabelVisible: state.dmUnread > 0,
+              label: Text('${state.dmUnread}'),
+              child: const Icon(Icons.chat_bubble_outline_rounded),
+            ),
+            onPressed: () => openMessagesScreen(context, state),
+          ),
           IconButton(
             tooltip: 'Friends',
             icon: Badge(
@@ -151,13 +161,14 @@ class GroupRail extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.symmetric(vertical: 12),
         children: [
+          // Home: Friends and DMs. Its number: friend requests plus unread messages in DMs and group chats.
           _RailItem(
             selected: state.showFriends,
-            tooltip: 'Friends',
+            tooltip: 'Home: friends and direct messages',
             onTap: state.openFriends,
             child: Badge(
-              isLabelVisible: state.friends.incoming.isNotEmpty,
-              label: Text('${state.friends.incoming.length}'),
+              isLabelVisible: state.friends.incoming.length + state.dmUnread > 0,
+              label: Text('${state.friends.incoming.length + state.dmUnread}'),
               child: CircleAvatar(
                 radius: 24,
                 backgroundColor: state.showFriends ? accent : cardColor,
@@ -217,7 +228,7 @@ class GroupRail extends StatelessWidget {
             ),
           Center(
             child: Tooltip(
-              message: 'Create or join a group',
+              message: 'Create or join a server',
               child: IconButton.filledTonal(
                 iconSize: 26,
                 style: IconButton.styleFrom(fixedSize: const Size(48, 48)),
@@ -274,55 +285,7 @@ void openFriendsScreen(BuildContext context, AppState state) {
   Navigator.push(context, MaterialPageRoute<void>(builder: (_) => FriendsScreen(state)));
 }
 
-/// The middle column while Friends is open (PC/tablet): your friends at a glance.
-class FriendsSidebar extends StatelessWidget {
-  const FriendsSidebar(this.state, {super.key});
-  final AppState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final friends = state.friends.friends;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Container(
-          height: 56,
-          padding: const EdgeInsets.only(left: 16),
-          alignment: Alignment.centerLeft,
-          decoration: const BoxDecoration(
-            border: Border(bottom: BorderSide(color: Colors.black26)),
-          ),
-          child: const Text('Friends', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-        ),
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-            children: [
-              if (friends.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.all(8),
-                  child: Text(
-                    'Add friends by their username, then add them to your groups.',
-                    style: TextStyle(color: mutedText, fontSize: 13),
-                  ),
-                ),
-              for (final u in friends)
-                ListTile(
-                  dense: true,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                  leading: Avatar(u.username, size: 32),
-                  title: Text(u.username, overflow: TextOverflow.ellipsis),
-                  onTap: () => friendMenu(context, state, u),
-                ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// The group list in the phone menu.
+/// The server list in the phone menu.
 class GroupList extends StatelessWidget {
   const GroupList(this.state, {super.key, this.onPicked});
   final AppState state;
@@ -346,10 +309,24 @@ class GroupList extends StatelessWidget {
             openFriendsScreen(context, state);
           },
         ),
+        ListTile(
+          leading: const CircleAvatar(
+            radius: 20,
+            backgroundColor: cardColor,
+            child: Icon(Icons.chat_bubble_rounded, color: accent),
+          ),
+          title: const Text('Messages'),
+          subtitle: const Text('DMs and group chats', style: TextStyle(color: mutedText, fontSize: 12)),
+          trailing: state.dmUnread == 0 ? null : Badge(label: Text('${state.dmUnread}')),
+          onTap: () {
+            onPicked?.call();
+            openMessagesScreen(context, state);
+          },
+        ),
         const Padding(
           padding: EdgeInsets.fromLTRB(20, 12, 20, 8),
           child: Text(
-            'YOUR GROUPS',
+            'YOUR SERVERS',
             style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
           ),
         ),
@@ -377,7 +354,7 @@ class GroupList extends StatelessWidget {
             backgroundColor: cardColor,
             child: Icon(Icons.add, color: speakingGreen),
           ),
-          title: const Text('Create or join a group'),
+          title: const Text('Create or join a server'),
           onTap: () {
             onPicked?.call();
             showAddGroup(context, state);
@@ -705,7 +682,7 @@ class GroupMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return PopupMenuButton<String>(
-      tooltip: 'Group options',
+      tooltip: 'Server options',
       icon: const Icon(Icons.expand_more),
       onSelected: (choice) async {
         try {
@@ -719,8 +696,8 @@ class GroupMenu extends StatelessWidget {
             case 'rename':
               final name = await askText(
                 context,
-                title: 'Rename group',
-                label: 'Group name',
+                title: 'Rename server',
+                label: 'Server name',
                 initial: group.name,
                 action: 'Save',
               );
@@ -734,7 +711,7 @@ class GroupMenu extends StatelessWidget {
                 context,
                 title: group.isOwner ? 'Delete ${group.name}?' : 'Leave ${group.name}?',
                 message: group.isOwner
-                    ? 'The group, its channels and its rooms are deleted for everyone.'
+                    ? 'The server, its channels and its rooms are deleted for everyone.'
                     : 'You can come back with an invite code.',
                 action: group.isOwner ? 'Delete' : 'Leave',
               );
@@ -762,13 +739,13 @@ class GroupMenu extends StatelessWidget {
         if (group.isOwner)
           const PopupMenuItem(
             value: 'rename',
-            child: ListTile(leading: Icon(Icons.edit_outlined), title: Text('Rename group')),
+            child: ListTile(leading: Icon(Icons.edit_outlined), title: Text('Rename server')),
           ),
         PopupMenuItem(
           value: 'leave',
           child: ListTile(
             leading: Icon(group.isOwner ? Icons.delete_outline : Icons.logout, color: danger),
-            title: Text(group.isOwner ? 'Delete group' : 'Leave group', style: const TextStyle(color: danger)),
+            title: Text(group.isOwner ? 'Delete server' : 'Leave server', style: const TextStyle(color: danger)),
           ),
         ),
       ],
@@ -838,7 +815,7 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Send them this code. They tap + and “Join a group”.', style: TextStyle(color: mutedText)),
+            const Text('Send them this code. They tap + and “Join a server”.', style: TextStyle(color: mutedText)),
             const SizedBox(height: 16),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -889,7 +866,7 @@ Future<void> showAddGroup(BuildContext context, AppState state) async {
   final choice = await showDialog<String>(
     context: context,
     builder: (context) => SimpleDialog(
-      title: const Text('Add a group'),
+      title: const Text('Add a server'),
       children: [
         SimpleDialogOption(
           onPressed: () => Navigator.pop(context, 'join'),
@@ -897,7 +874,7 @@ Future<void> showAddGroup(BuildContext context, AppState state) async {
         ),
         SimpleDialogOption(
           onPressed: () => Navigator.pop(context, 'create'),
-          child: const ListTile(leading: Icon(Icons.add_circle_outline), title: Text('Create a new group')),
+          child: const ListTile(leading: Icon(Icons.add_circle_outline), title: Text('Create a new server')),
         ),
       ],
     ),
@@ -905,10 +882,10 @@ Future<void> showAddGroup(BuildContext context, AppState state) async {
   if (!context.mounted || choice == null) return;
   try {
     if (choice == 'join') {
-      final code = await askText(context, title: 'Join a group', label: 'Invite code', action: 'Join', capitalize: true);
+      final code = await askText(context, title: 'Join a server', label: 'Invite code', action: 'Join', capitalize: true);
       if (code != null) await state.joinGroup(code);
     } else {
-      final name = await askText(context, title: 'Create a group', label: 'Group name', action: 'Create');
+      final name = await askText(context, title: 'Create a server', label: 'Server name', action: 'Create');
       if (name != null) await state.createGroup(name);
     }
   } catch (e) {
@@ -953,15 +930,27 @@ class MembersView extends StatelessWidget {
         const SizedBox(height: 8),
         for (final m in group.members)
           GestureDetector(
-            onSecondaryTap: m.id == state.user?.id ? null : () => personMenu(context, state, m),
+            onSecondaryTap: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
             child: ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 4),
               leading: Avatar(m.username),
-              title: Text(m.username + (m.id == state.user?.id ? ' (you)' : '')),
+              title: Row(
+                children: [
+                  Flexible(child: Text(m.username + (m.id == state.user?.id ? ' (you)' : ''), overflow: TextOverflow.ellipsis)),
+                  if (m.id == group.ownerId)
+                    const Padding(
+                      padding: EdgeInsets.only(left: 6),
+                      child: Tooltip(
+                        message: 'Server owner',
+                        child: Icon(Icons.star_rounded, color: accent, size: 18),
+                      ),
+                    ),
+                ],
+              ),
               subtitle: state.isBlocked(m.id) ? const Text('Blocked', style: TextStyle(color: danger)) : null,
               trailing: m.id == state.user?.id ? null : const Icon(Icons.more_vert),
-              onTap: m.id == state.user?.id ? null : () => personMenu(context, state, m),
-              onLongPress: m.id == state.user?.id ? null : () => personMenu(context, state, m),
+              onTap: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
+              onLongPress: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
             ),
           ),
       ],
@@ -983,10 +972,10 @@ class NoGroupView extends StatelessWidget {
           children: [
             const Icon(Icons.groups_2_outlined, size: 64, color: mutedText),
             const SizedBox(height: 16),
-            Text('No groups yet', style: Theme.of(context).textTheme.titleLarge),
+            Text('No servers yet', style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 8),
             const Text(
-              'Create a group for your squad, or join one with an invite code.',
+              'Create a server for your squad, or join one with an invite code.',
               textAlign: TextAlign.center,
               style: TextStyle(color: mutedText),
             ),
@@ -994,7 +983,7 @@ class NoGroupView extends StatelessWidget {
             FilledButton.icon(
               onPressed: () => showAddGroup(context, state),
               icon: const Icon(Icons.add),
-              label: const Text('Create or join a group'),
+              label: const Text('Create or join a server'),
             ),
           ],
         ),

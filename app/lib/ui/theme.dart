@@ -61,9 +61,12 @@ class Avatar extends StatelessWidget {
     Color(0xFF14B8A6),
   ];
 
+  /// The colour someone's picture (and profile card banner) has.
+  static Color colorFor(String name) => _colors[name.codeUnits.fold(0, (a, b) => a + b) % _colors.length];
+
   @override
   Widget build(BuildContext context) {
-    final color = _colors[name.codeUnits.fold(0, (a, b) => a + b) % _colors.length];
+    final color = colorFor(name);
     final letters = name.trim().isEmpty ? '?' : name.trim().characters.take(2).toString().toUpperCase();
     return AnimatedContainer(
       duration: const Duration(milliseconds: 120),

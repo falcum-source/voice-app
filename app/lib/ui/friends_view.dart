@@ -1,9 +1,10 @@
-// Friends: add people by username, answer requests, and add friends straight into your groups.
+// Friends: add people by username, answer requests, and add friends straight into your servers.
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../state.dart';
+import 'chat_view.dart';
 import 'dialogs.dart';
 import 'theme.dart';
 
@@ -176,14 +177,24 @@ class _FriendsViewState extends State<FriendsView> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   IconButton(
-                    tooltip: 'Add to a group',
+                    tooltip: 'Message',
+                    icon: const Icon(Icons.chat_bubble_outline_rounded),
+                    onPressed: () => run(() async {
+                      await state.messageUser(u.id);
+                      if (context.mounted && MediaQuery.sizeOf(context).width < 820 && state.chat != null) {
+                        await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+                      }
+                    }),
+                  ),
+                  IconButton(
+                    tooltip: 'Add to a server',
                     icon: const Icon(Icons.group_add_outlined),
                     onPressed: () => addToGroup(context, state, u),
                   ),
                   IconButton(tooltip: 'More', icon: const Icon(Icons.more_vert), onPressed: () => friendMenu(context, state, u)),
                 ],
               ),
-              onTap: () => friendMenu(context, state, u),
+              onTap: () => personMenu(context, state, u),
             ),
         ],
       ),
@@ -191,10 +202,10 @@ class _FriendsViewState extends State<FriendsView> {
   }
 }
 
-/// Picks one of your groups and adds the friend to it.
+/// Picks one of your servers and adds the friend to it.
 Future<void> addToGroup(BuildContext context, AppState state, User friend) async {
   if (state.groups.isEmpty) {
-    showMessage(context, 'Create a group first (the + button), then add ${friend.username} to it.');
+    showMessage(context, 'Create a server first (the + button), then add ${friend.username} to it.');
     return;
   }
   final groupId = await showDialog<String>(
@@ -234,7 +245,7 @@ Future<void> friendMenu(BuildContext context, AppState state, User friend) async
           const Divider(height: 1),
           ListTile(
             leading: const Icon(Icons.group_add_outlined),
-            title: const Text('Add to a group'),
+            title: const Text('Add to a server'),
             onTap: () => Navigator.pop(context, 'group'),
           ),
           ListTile(

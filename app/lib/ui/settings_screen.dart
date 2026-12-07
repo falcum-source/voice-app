@@ -98,7 +98,7 @@ class SettingsScreen extends StatelessWidget {
             ListTile(
               leading: const Icon(Icons.delete_forever_outlined, color: danger),
               title: const Text('Delete account', style: TextStyle(color: danger)),
-              subtitle: const Text('Removes your account, and deletes the groups you own.'),
+              subtitle: const Text('Removes your account, and deletes the servers you own.'),
               onTap: () => _deleteAccount(context),
             ),
             const SizedBox(height: 24),
@@ -117,7 +117,7 @@ class SettingsScreen extends StatelessWidget {
     if (!await confirm(
       context,
       title: 'Delete your account?',
-      message: 'This can’t be undone. Groups you own are deleted for everyone.',
+      message: 'This can’t be undone. Servers you own are deleted for everyone.',
       action: 'Continue',
     )) {
       return;

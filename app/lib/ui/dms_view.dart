@@ -1,0 +1,417 @@
+// Home: Friends and your DMs and group chats, kept apart from servers (like Discord). A DM is with one person; a group
+// chat is a few friends together. Both are texted exactly like a server's channels.
+import 'package:material_ui/material_ui.dart';
+
+import '../api.dart';
+import '../state.dart';
+import 'chat_view.dart';
+import 'dialogs.dart';
+import 'theme.dart';
+
+const _section = TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8);
+bool _isWide(BuildContext context) => MediaQuery.sizeOf(context).width >= 820;
+
+/// Opens a DM: beside the list on a PC or tablet, as its own page on a phone.
+void openDm(BuildContext context, AppState state, DmChat dm) {
+  state.openDmChat(dm);
+  if (!_isWide(context)) Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+}
+
+/// The middle column in Home (PC/tablet): Friends, then your conversations.
+class HomeSidebar extends StatelessWidget {
+  const HomeSidebar(this.state, {super.key});
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final onFriends = state.chat == null;
+    final requests = state.friends.incoming.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          height: 56,
+          padding: const EdgeInsets.only(left: 16),
+          alignment: Alignment.centerLeft,
+          decoration: const BoxDecoration(
+            border: Border(bottom: BorderSide(color: Colors.black26)),
+          ),
+          child: const Text('Home', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 10, 8, 4),
+          child: Material(
+            color: onFriends ? cardColor : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+            child: ListTile(
+              dense: true,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              leading: Icon(Icons.people_alt_rounded, color: onFriends ? Colors.white : mutedText),
+              title: Text(
+                'Friends',
+                style: TextStyle(fontWeight: FontWeight.w600, color: onFriends ? Colors.white : mutedText),
+              ),
+              trailing: requests == 0 ? null : Badge(label: Text('$requests')),
+              onTap: state.openFriends,
+            ),
+          ),
+        ),
+        Expanded(child: DmList(state)),
+      ],
+    );
+  }
+}
+
+/// "Direct messages" with a + for a new one, then each conversation.
+class DmList extends StatelessWidget {
+  const DmList(this.state, {super.key, this.showHeader = true});
+  final AppState state;
+  final bool showHeader;
+
+  @override
+  Widget build(BuildContext context) {
+    final dms = state.dms;
+    return RefreshIndicator(
+      onRefresh: state.loadDms,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
+        children: [
+          if (showHeader)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 4, 0, 4),
+              child: Row(
+                children: [
+                  const Expanded(child: Text('DIRECT MESSAGES', style: _section)),
+                  IconButton(
+                    tooltip: 'New message or group chat',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.add, size: 18, color: mutedText),
+                    onPressed: () => newMessage(context, state),
+                  ),
+                ],
+              ),
+            ),
+          if (dms.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(8),
+              child: Text(
+                'Message a friend, or start a group chat with a few of them, with the + button.',
+                style: TextStyle(color: mutedText, fontSize: 13),
+              ),
+            ),
+          for (final dm in dms) DmTile(state, dm),
+        ],
+      ),
+    );
+  }
+}
+
+/// A conversation in the list: their picture (or the group's), its name, the newest message and how many are unread.
+class DmTile extends StatelessWidget {
+  const DmTile(this.state, this.dm, {super.key});
+  final AppState state;
+  final DmChat dm;
+
+  @override
+  Widget build(BuildContext context) {
+    final open = state.chat?.channelId == dm.channelId;
+    final unread = open ? 0 : dm.unread;
+    final me = state.user?.id ?? '';
+    final preview = dm.lastText == null
+        ? (dm.isGroup ? '${dm.members.length} people' : 'Say hi!')
+        : '${dm.lastMine
+              ? 'You: '
+              : dm.isGroup
+              ? '${dm.lastFrom}: '
+              : ''}${dm.lastText}';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: Material(
+        color: open ? cardColor : Colors.transparent,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => openDm(context, state, dm),
+          onSecondaryTap: dm.isGroup ? () => groupChatMenu(context, state, dm) : null,
+          onLongPress: dm.isGroup ? () => groupChatMenu(context, state, dm) : null,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+            child: Row(
+              children: [
+                DmAvatar(dm, myId: me),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        dm.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: unread > 0 ? FontWeight.w800 : FontWeight.w600,
+                          color: open || unread > 0 ? Colors.white : Colors.white70,
+                        ),
+                      ),
+                      Text(
+                        preview,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12.5, color: unread > 0 ? Colors.white : mutedText),
+                      ),
+                    ],
+                  ),
+                ),
+                if (unread > 0)
+                  Container(
+                    margin: const EdgeInsets.only(left: 6),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                    decoration: BoxDecoration(color: danger, borderRadius: BorderRadius.circular(10)),
+                    child: Text(
+                      unread > 99 ? '99+' : '$unread',
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The other person's picture in a DM; a group picture in a group chat.
+class DmAvatar extends StatelessWidget {
+  const DmAvatar(this.dm, {super.key, required this.myId, this.size = 36});
+  final DmChat dm;
+  final String myId;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!dm.isGroup) return Avatar(dm.other(myId)?.username ?? dm.title, size: size);
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(color: Avatar.colorFor(dm.title), shape: BoxShape.circle),
+      child: Icon(Icons.group_rounded, color: Colors.white, size: size * .56),
+    );
+  }
+}
+
+/// On a phone: the list of conversations as its own page.
+class MessagesScreen extends StatelessWidget {
+  const MessagesScreen(this.state, {super.key});
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: const Text('Messages'),
+      actions: [
+        IconButton(
+          tooltip: 'New message or group chat',
+          icon: const Icon(Icons.edit_square),
+          onPressed: () => newMessage(context, state),
+        ),
+      ],
+    ),
+    body: ListenableBuilder(listenable: state, builder: (context, _) => DmList(state, showHeader: false)),
+  );
+}
+
+void openMessagesScreen(BuildContext context, AppState state) {
+  state.loadDms().catchError((Object _) {});
+  Navigator.push(context, MaterialPageRoute<void>(builder: (_) => MessagesScreen(state)));
+}
+
+/// Pick friends: one starts (or opens) your DM with them; two or more start a group chat, which can have a name.
+Future<void> newMessage(BuildContext context, AppState state) async {
+  final friends = state.friends.friends;
+  if (friends.isEmpty) {
+    showMessage(context, 'Add some friends first, then message them here.');
+    return;
+  }
+  final picked = <String>{};
+  final name = TextEditingController();
+  final go = await showDialog<bool>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setLocal) => AlertDialog(
+        title: const Text('New message'),
+        content: SizedBox(
+          width: 360,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                picked.length < 2
+                    ? 'Pick a friend to DM, or a few for a group chat.'
+                    : 'A group chat with ${picked.length} friends.',
+                style: const TextStyle(color: mutedText),
+              ),
+              const SizedBox(height: 8),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final f in friends)
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: picked.contains(f.id),
+                        secondary: Avatar(f.username, size: 32),
+                        title: Text(f.username),
+                        onChanged: (on) => setLocal(() {
+                          if (on == true && picked.length < 9) {
+                            picked.add(f.id);
+                          } else {
+                            picked.remove(f.id);
+                          }
+                        }),
+                      ),
+                  ],
+                ),
+              ),
+              if (picked.length > 1) ...[
+                const SizedBox(height: 8),
+                TextField(
+                  controller: name,
+                  decoration: const InputDecoration(labelText: 'Group chat name (optional)'),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: picked.isEmpty ? null : () => Navigator.pop(context, true),
+            child: Text(picked.length > 1 ? 'Create group chat' : 'Message'),
+          ),
+        ],
+      ),
+    ),
+  );
+  if (go != true || !context.mounted) return;
+  try {
+    if (picked.length == 1) {
+      await state.messageUser(picked.single);
+    } else {
+      await state.startGroupChat(picked.toList(), name: name.text.trim().isEmpty ? null : name.text.trim());
+    }
+    if (context.mounted && !_isWide(context) && state.chat != null) {
+      await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+    }
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}
+
+/// A group chat's people and options: tap someone for their card; add friends, rename, or leave.
+Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) async {
+  final me = state.user?.id;
+  final choice = await showModalBottomSheet<Object>(
+    context: context,
+    isScrollControlled: true,
+    builder: (context) => SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .8),
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              leading: DmAvatar(dm, myId: me ?? '', size: 40),
+              title: Text(dm.title, style: const TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: Text('${dm.members.length} people', style: const TextStyle(color: mutedText)),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.person_add_alt_1_outlined),
+              title: const Text('Add friends'),
+              onTap: () => Navigator.pop(context, 'add'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('Rename group chat'),
+              onTap: () => Navigator.pop(context, 'rename'),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Text('PEOPLE', style: _section),
+            ),
+            for (final m in dm.members)
+              ListTile(
+                leading: Avatar(m.username, size: 34),
+                title: Text(m.username + (m.id == me ? ' (you)' : '')),
+                trailing: m.id == dm.ownerId ? const Icon(Icons.star_rounded, color: accent, size: 18) : null,
+                onTap: m.id == me ? null : () => Navigator.pop(context, m),
+              ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.logout, color: danger),
+              title: const Text('Leave group chat', style: TextStyle(color: danger)),
+              onTap: () => Navigator.pop(context, 'leave'),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+  if (!context.mounted || choice == null) return;
+  try {
+    switch (choice) {
+      case User person:
+        await personMenu(context, state, person, groupChat: dm);
+      case 'add':
+        final candidates = state.friends.friends.where((f) => !dm.members.any((m) => m.id == f.id)).toList();
+        if (candidates.isEmpty) {
+          showMessage(context, 'All your friends are in this group chat already.');
+          return;
+        }
+        final pick = await showDialog<User>(
+          context: context,
+          builder: (context) => SimpleDialog(
+            title: Text('Add to ${dm.title}'),
+            children: [
+              for (final f in candidates)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(context, f),
+                  child: ListTile(leading: Avatar(f.username, size: 32), title: Text(f.username)),
+                ),
+            ],
+          ),
+        );
+        if (pick == null) return;
+        await state.api.addToDm(dm.id, pick.id);
+        await state.loadDms();
+        if (context.mounted) showMessage(context, '${pick.username} was added');
+      case 'rename':
+        final name = await askText(
+          context,
+          title: 'Rename group chat',
+          label: 'Name (empty shows everyone’s names)',
+          initial: dm.name ?? '',
+          action: 'Save',
+          allowEmpty: true,
+        );
+        if (name == null) return;
+        await state.api.renameDm(dm.id, name);
+        await state.loadDms();
+      case 'leave':
+        if (context.mounted &&
+            await confirm(
+              context,
+              title: 'Leave ${dm.title}?',
+              message: 'You won’t see its messages anymore unless someone adds you back.',
+              action: 'Leave',
+            )) {
+          await state.removeFromDm(dm, me!);
+          if (context.mounted && !_isWide(context)) Navigator.of(context).popUntil((route) => route.isFirst);
+        }
+    }
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}

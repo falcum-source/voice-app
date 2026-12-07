@@ -142,11 +142,17 @@ export function openDatabase(dataDir) {
     CREATE INDEX IF NOT EXISTS members_by_user ON members(user_id);
     CREATE INDEX IF NOT EXISTS rooms_by_group ON rooms(group_id);
   `);
+  // A "group" row is a server ('server'), a one-to-one DM ('dm') or a group chat in DMs ('group'). DMs and group
+  // chats have one text channel and no voice rooms or invite code use; their members are in the same members table.
+  if (!db.prepare('PRAGMA table_info(groups)').all().some(column => column.name === 'kind')) {
+    db.exec("ALTER TABLE groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'server'");
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS groups_by_kind ON groups(kind)`);
   // Groups made before text channels existed get a "general" channel.
   db.exec(`INSERT INTO channels (id, group_id, name, created_at)
     SELECT lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' ||
       substr('89ab', 1 + abs(random()) % 4, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))), g.id, 'general', g.created_at
-    FROM groups g WHERE NOT EXISTS (SELECT 1 FROM channels c WHERE c.group_id = g.id)`);
+    FROM groups g WHERE g.kind = 'server' AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.group_id = g.id)`);
   return db;
 }
 

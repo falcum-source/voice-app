@@ -14,7 +14,7 @@ const MAX_TEXT = 2000;
 const TYPING_MS = 6000;
 const WAIT_MS = 25000;
 
-export function createChat({ db, fail, text, now, transaction, memberGroup, ownedGroup }) {
+export function createChat({ db, fail, text, now, transaction, memberGroup, ownedGroup, titleOf = null }) {
   const q = {
     channels: db.prepare('SELECT id, name FROM channels WHERE group_id = ? ORDER BY created_at, id'),
     channel: db.prepare('SELECT * FROM channels WHERE id = ?'),
@@ -51,6 +51,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id) LIMIT 100)) AS n
       FROM channels c WHERE c.group_id = ?`),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
+    firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
+    last: db.prepare(`SELECT m.text, m.deleted, m.created_at, m.user_id, u.username FROM messages m JOIN users u ON u.id = m.user_id
+      WHERE m.channel_id = ? AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
+        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
+      ORDER BY m.seq DESC LIMIT 1`),
+    otherMembers: db.prepare('SELECT user_id FROM members WHERE group_id = ? AND user_id != ?'),
+    blockedEither: db.prepare('SELECT 1 FROM blocks WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)'),
   };
 
   // ---------- Live marks: what each open channel waits on ----------
@@ -140,13 +147,21 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
     return q.channels.all(groupId).map(c => ({ ...c, unread: counts.get(c.id) ?? 0 }));
   }
   const hasUnread = (groupId, userId) => q.unread.all(userId, userId, userId, groupId).some(row => row.n > 0);
-  const addFirstChannel = groupId => q.insertChannel.run(randomUUID(), groupId, 'general', now());
+  const addFirstChannel = (groupId, name = 'general') => q.insertChannel.run(randomUUID(), groupId, name, now());
+  const firstChannel = groupId => q.firstChannel.get(groupId)?.id ?? null;
+  // The newest message in a channel, for the DM list.
+  function lastMessage(channelId, viewerId) {
+    const row = channelId && q.last.get(channelId, viewerId, viewerId);
+    if (!row) return null;
+    return { text: row.deleted ? '' : row.text.slice(0, 120), deleted: Boolean(row.deleted), at: row.created_at,
+      username: row.username, mine: row.user_id === viewerId };
+  }
 
   // ---------- Routes ----------
   function routes(app, { auth, route, sendLimit }) {
     app.post('/api/groups/:groupId/channels', auth, route(req => {
       const group = ownedGroup(req);
-      if (q.channelCount.get(group.id).n >= MAX_CHANNELS) fail(400, `A group can have up to ${MAX_CHANNELS} text channels.`);
+      if (q.channelCount.get(group.id).n >= MAX_CHANNELS) fail(400, `A server can have up to ${MAX_CHANNELS} text channels.`);
       const id = randomUUID();
       q.insertChannel.run(id, group.id, channelName(req.body.name), now());
       return { channel: { id, name: q.channel.get(id).name } };
@@ -162,7 +177,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
     app.delete('/api/channels/:channelId', auth, route(req => {
       const { channel, group } = channelFor(req);
       ownedGroup(req, group.id);
-      if (q.channelCount.get(group.id).n <= 1) fail(400, 'A group needs at least one text channel.');
+      if (q.channelCount.get(group.id).n <= 1) fail(400, 'A server needs at least one text channel.');
       q.deleteChannel.run(channel.id);
       bump(channel.id);
       live.delete(channel.id);
@@ -181,7 +196,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
       const typing = [...(live.get(channel.id)?.typing ?? new Map())]
         .filter(([id, t]) => id !== req.user.id && t.until > now()).map(([, t]) => t.name);
       return {
-        channel: { id: channel.id, name: channel.name, groupId: group.id },
+        channel: { id: channel.id, name: group.kind === 'server' || !titleOf ? channel.name : titleOf(group, req.user.id), groupId: group.id, kind: group.kind },
         messages: shape(page, req.user.id), more, mark: markOf(channel.id), typing,
         reads: q.reads.all(group.id, channel.id).filter(r => r.user_id !== req.user.id)
           .map(r => ({ userId: r.user_id, username: r.username, seq: r.seq, at: r.at })),
@@ -190,7 +205,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
     }));
 
     app.post('/api/channels/:channelId/messages', auth, sendLimit, route(req => {
-      const { channel } = channelFor(req);
+      const { channel, group } = channelFor(req);
+      // In a DM, someone who blocked you (or whom you blocked) can't be messaged.
+      if (group.kind === 'dm' && q.otherMembers.all(group.id, req.user.id).some(o => q.blockedEither.get(req.user.id, o.user_id, o.user_id, req.user.id))) {
+        fail(403, 'You can’t message this person.');
+      }
       const words = String(req.body.text ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
       if (!words) fail(400, 'Write a message first.');
       if (words.length > MAX_TEXT) fail(400, `Messages can be up to ${MAX_TEXT} characters.`);
@@ -246,7 +265,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
       const { message, group } = messageFor(req);
       const everyone = req.query.for !== 'me';
       if (everyone) {
-        if (message.user_id !== req.user.id && group.owner_id !== req.user.id) fail(403, 'You can only delete your own messages for everyone.');
+        // A server's owner can delete anyone's message there; in DMs and group chats only your own.
+        const moderator = group.kind === 'server' && group.owner_id === req.user.id;
+        if (message.user_id !== req.user.id && !moderator) fail(403, 'You can only delete your own messages for everyone.');
         transaction(() => { q.eraseMessage.run(message.id); q.dropReactions.run(message.id); });
       } else {
         q.hide.run(req.user.id, message.id);
@@ -269,5 +290,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
     }));
   }
 
-  return { routes, channelsFor, hasUnread, addFirstChannel, reactionEmojis };
+  return { routes, channelsFor, hasUnread, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
 }

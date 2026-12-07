@@ -54,7 +54,14 @@ class VoiceView extends StatelessWidget {
                           speaking: m.speaking,
                           muted: m.muted,
                           blocked: state.isBlocked(m.id),
-                          onTap: m.isYou ? null : () => personMenu(context, state, User(m.id, m.name)),
+                          onTap: m.isYou
+                              ? null
+                              : () => personMenu(
+                                  context,
+                                  state,
+                                  User(m.id, m.name),
+                                  server: state.group?.id == state.voice.groupId ? state.group : null,
+                                ),
                         ),
                     ],
                   ),
