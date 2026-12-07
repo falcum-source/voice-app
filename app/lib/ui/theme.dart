@@ -3,10 +3,12 @@ import 'dart:math';
 import 'dart:ui' show ImageFilter;
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../avatars.dart';
+import 'glass_window.dart';
 
 /// The app's name as people see it.
 const appName = 'Destinova';
@@ -48,7 +50,11 @@ class Appearance extends ChangeNotifier {
   Color accentColor = defaultAccent;
   double textScale = 1;
   bool frosted = false;
+  bool seeThrough = false; // the Windows app's window shows what's behind it (see glass_window.dart)
   SharedPreferences? _prefs;
+
+  /// Whether the panels are see-through: frosted glass, or the see-through window.
+  bool get glassy => frosted || (seeThrough && canSeeThrough);
 
   static const minTextScale = .8;
   static const maxTextScale = 1.4;
@@ -58,7 +64,9 @@ class Appearance extends ChangeNotifier {
     accentColor = Color(prefs.getInt('appearance.accent') ?? defaultAccent.toARGB32());
     textScale = (prefs.getDouble('appearance.textScale') ?? 1).clamp(minTextScale, maxTextScale);
     frosted = prefs.getBool('appearance.frosted') ?? false;
+    seeThrough = canSeeThrough && (prefs.getBool('appearance.seeThrough') ?? false);
     _apply();
+    if (seeThrough) unawaited(setSeeThrough(true));
   }
 
   void setAccent(Color color) {
@@ -79,11 +87,20 @@ class Appearance extends ChangeNotifier {
     _changed();
   }
 
+  void setSeeThroughWindow(bool on) {
+    seeThrough = on && canSeeThrough;
+    unawaited(_prefs?.setBool('appearance.seeThrough', seeThrough));
+    unawaited(setSeeThrough(seeThrough));
+    _changed();
+  }
+
   void reset() {
+    if (seeThrough) unawaited(setSeeThrough(false));
+    seeThrough = false;
     accentColor = defaultAccent;
     textScale = 1;
     frosted = false;
-    for (final key in ['appearance.accent', 'appearance.textScale', 'appearance.frosted']) {
+    for (final key in ['appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough']) {
       unawaited(_prefs?.remove(key));
     }
     _changed();
@@ -96,16 +113,17 @@ class Appearance extends ChangeNotifier {
 
   // Sets the colour variables above from the choices.
   void _apply() {
+    final glass = glassy;
     accent = accentColor;
     // Dark text on light accents, white on dark ones; tinted with the accent so it doesn't look grey.
     accentInk = accent.computeLuminance() > .35 ? Color.lerp(Colors.black, accent, .14)! : Colors.white;
     // In frosted glass, the panels are see-through so the glow behind the app shows through them.
-    railColor = frosted ? const Color(0x8C0B0C0F) : const Color(0xFF111215);
-    panelColor = frosted ? const Color(0x66121317) : const Color(0xFF151619);
-    surfaceColor = frosted ? const Color(0x4D181A1F) : const Color(0xFF191B20);
-    dialogColor = frosted ? const Color(0xA61E2026) : const Color(0xFF1E2026);
+    railColor = glass ? const Color(0x8C0B0C0F) : const Color(0xFF111215);
+    panelColor = glass ? const Color(0x66121317) : const Color(0xFF151619);
+    surfaceColor = glass ? const Color(0x4D181A1F) : const Color(0xFF191B20);
+    dialogColor = glass ? const Color(0xA61E2026) : const Color(0xFF1E2026);
     cardColor = Color.alphaBlend(accent.withValues(alpha: .1), const Color(0xFF1C1E22));
-    if (frosted) cardColor = cardColor.withValues(alpha: .8);
+    if (glass) cardColor = cardColor.withValues(alpha: .8);
   }
 }
 
@@ -117,7 +135,11 @@ class AppBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!Appearance.instance.frosted) return child;
+    final look = Appearance.instance;
+    if (!look.glassy) return child;
+    // See-through window: Windows paints the blurred desktop behind, so only a light tint and faint glows go on top.
+    final clear = look.seeThrough && canSeeThrough;
+    final glow0 = clear ? (look.frosted ? .6 : .35) : 1.0; // how strong the glows are
     final hsl = HSLColor.fromColor(accent);
     Color hue(double shift, double alpha) =>
         hsl.withHue((hsl.hue + shift) % 360).withSaturation(min(1, hsl.saturation * .9)).toColor().withValues(alpha: alpha);
@@ -130,10 +152,19 @@ class AppBackground extends StatelessWidget {
     );
     return Stack(
       children: [
-        const Positioned.fill(child: ColoredBox(color: Color(0xFF07080A))),
-        glow(const Alignment(-1, -1.1), hue(0, .6), 1.2),
-        glow(const Alignment(1.1, -.2), hue(55, .45), 1),
-        glow(const Alignment(-.2, 1.2), hue(-50, .5), 1.1),
+        // Drawn once and kept: nothing in it moves, so it isn't painted again while the app is used.
+        Positioned.fill(
+          child: RepaintBoundary(
+            child: Stack(
+              children: [
+                Positioned.fill(child: ColoredBox(color: clear ? const Color(0x33050608) : const Color(0xFF07080A))),
+                glow(const Alignment(-1, -1.1), hue(0, .6 * glow0), 1.2),
+                glow(const Alignment(1.1, -.2), hue(55, .45 * glow0), 1),
+                glow(const Alignment(-.2, 1.2), hue(-50, .5 * glow0), 1.1),
+              ],
+            ),
+          ),
+        ),
         Positioned.fill(child: RepaintBoundary(child: child)),
       ],
     );
@@ -149,11 +180,19 @@ Future<T?> showAppDialog<T>({
 }) => showDialog<T>(
   context: context,
   barrierDismissible: barrierDismissible,
-  barrierColor: barrierColor ?? (Appearance.instance.frosted ? Colors.black.withValues(alpha: .3) : null),
-  builder: (context) => Appearance.instance.frosted
-      ? BackdropFilter(filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14), child: builder(context))
-      : builder(context),
+  barrierColor: barrierColor ?? (Appearance.instance.glassy ? Colors.black.withValues(alpha: .35) : null),
+  builder: (context) => _blurBehind(context) ? BackdropFilter(filter: _blur, child: builder(context)) : builder(context),
 );
+
+final _blur = ImageFilter.blur(sigmaX: 14, sigmaY: 14);
+
+// The blur behind a popup: only on PCs and big screens. A blur is redone every frame something moves on screen
+// (even a blinking cursor), which phones feel; there the popup just gets a darker backdrop.
+bool _blurBehind(BuildContext context) =>
+    Appearance.instance.glassy &&
+    defaultTargetPlatform != TargetPlatform.android &&
+    defaultTargetPlatform != TargetPlatform.iOS &&
+    MediaQuery.sizeOf(context).shortestSide >= 600;
 
 ThemeData buildTheme() {
   final scheme = ColorScheme.fromSeed(seedColor: accent, brightness: Brightness.dark).copyWith(

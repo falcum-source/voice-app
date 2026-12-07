@@ -34,7 +34,8 @@ class MicProcessing {
   );
 
   // The low-rumble filter (fans, desk bumps, hum) goes with noise suppression.
-  AudioCaptureOptions get captureOptions => AudioCaptureOptions(
+  AudioCaptureOptions captureOptions({String? deviceId}) => AudioCaptureOptions(
+    deviceId: deviceId,
     noiseSuppression: noiseSuppression,
     echoCancellation: echoCancellation,
     autoGainControl: autoGain,
@@ -53,6 +54,70 @@ class MicProcessing {
 
 class VoiceController extends ChangeNotifier {
   MicProcessing processing = const MicProcessing();
+
+  /// The microphone and the speakers/headphones picked in Settings (their device ids); null for the system's default.
+  String? inputId;
+  String? outputId;
+
+  /// The microphones (input) or speakers/headphones (output) this device has. In a browser their names only show once
+  /// the site may use the microphone, so that's asked first.
+  Future<List<MediaDevice>> devices({required bool input}) async {
+    var list = await (input ? Hardware.instance.audioInputs() : Hardware.instance.audioOutputs());
+    if (kIsWeb && list.every((d) => d.label.isEmpty)) {
+      try {
+        // Opening the microphone for a moment asks for permission; then the names are there.
+        final probe = await LocalAudioTrack.create();
+        await probe.stop();
+        await probe.dispose();
+        list = await (input ? Hardware.instance.audioInputs() : Hardware.instance.audioOutputs());
+      } catch (_) {}
+    }
+    // Browsers list "Default" and "Communications" as devices of their own; the app offers its own "System default".
+    return [
+      for (final d in list)
+        if (d.deviceId.isNotEmpty && d.deviceId != 'default' && d.deviceId != 'communications') d,
+    ];
+  }
+
+  /// Switches the microphone ([input]) or the speakers/headphones to [device] (null: the system's default), straight
+  /// away if you're in voice.
+  Future<void> setDevice({required bool input, MediaDevice? device}) async {
+    if (input) {
+      inputId = device?.deviceId;
+    } else {
+      outputId = device?.deviceId;
+    }
+    _discardPrepared(); // a room got ready ahead with the old device
+    notifyListeners();
+    final room = _room;
+    try {
+      if (device == null) {
+        // Back to the default: reopen the microphone without a device, or let the system choose the output again.
+        if (input) {
+          final track = room?.localParticipant?.audioTrackPublications.firstOrNull?.track;
+          await track?.restartTrack(processing.captureOptions());
+        } else {
+          final fallback = (await devices(input: false)).firstOrNull;
+          if (fallback != null) await (room?.setAudioOutputDevice(fallback) ?? Hardware.instance.selectAudioOutput(fallback));
+        }
+      } else if (room != null) {
+        await (input ? room.setAudioInputDevice(device) : room.setAudioOutputDevice(device));
+      } else if (!kIsWeb) {
+        await (input ? Hardware.instance.selectAudioInput(device) : Hardware.instance.selectAudioOutput(device));
+      }
+    } catch (e) {
+      debugPrint('Switching audio device: $e');
+    }
+  }
+
+  /// On PCs and phones the speakers are chosen for the whole app (in a browser, per call, through the room's options).
+  Future<void> _useChosenOutput() async {
+    if (kIsWeb || outputId == null) return;
+    try {
+      final device = (await Hardware.instance.audioOutputs()).where((d) => d.deviceId == outputId).firstOrNull;
+      if (device != null) await Hardware.instance.selectAudioOutput(device);
+    } catch (_) {}
+  }
 
   Room? _room;
   EventsListener<RoomEvent>? _events;
@@ -152,7 +217,8 @@ class VoiceController extends ChangeNotifier {
 
   Room _newRoom() => Room(
     roomOptions: RoomOptions(
-      defaultAudioCaptureOptions: processing.captureOptions,
+      defaultAudioCaptureOptions: processing.captureOptions(deviceId: inputId),
+      defaultAudioOutputOptions: AudioOutputOptions(deviceId: outputId),
       defaultAudioPublishOptions: const AudioPublishOptions(dtx: true),
     ),
   );
@@ -244,6 +310,7 @@ class VoiceController extends ChangeNotifier {
       onJoined?.call(roomId);
       if (kIsWeb) await room.startAudio();
       _applyListening();
+      unawaited(_useChosenOutput());
       _levelTimer = Timer.periodic(const Duration(milliseconds: 150), (_) => unawaited(_measureLevels()));
       if ((micOn && !deafened) != micWanted) await room.localParticipant?.setMicrophoneEnabled(micOn && !deafened);
       await _keepAliveInBackground(true);
@@ -376,7 +443,7 @@ class VoiceController extends ChangeNotifier {
     } catch (_) {
       // Browsers (and any platform that can't change it live) reopen the microphone with the new settings.
       try {
-        await track.restartTrack(next.captureOptions);
+        await track.restartTrack(next.captureOptions(deviceId: inputId));
       } catch (e) {
         debugPrint('Mic settings: $e');
       }

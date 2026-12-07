@@ -2,18 +2,21 @@
 import 'dart:math';
 
 import 'package:image_picker/image_picker.dart';
+import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../audio_mode.dart';
 import '../avatars.dart';
 import '../main.dart';
+import '../state.dart';
 import '../updater.dart';
 import 'dialogs.dart';
+import 'glass_window.dart';
 import 'theme.dart';
 
 Color get _pageColor => railColor;
-Color get _cardColor => Appearance.instance.frosted ? const Color(0x8C1B1C21) : const Color(0xFF1B1C21);
+Color get _cardColor => Appearance.instance.glassy ? const Color(0x8C1B1C21) : const Color(0xFF1B1C21);
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -139,6 +142,9 @@ class VoiceSettings extends StatelessWidget {
               isThreeLine: true,
             ),
           ]),
+        // Phones switch by themselves (headphones, Bluetooth, speaker), so only PCs and browsers choose.
+        if (!isPhone)
+          SettingsSection('Devices', [_DeviceTile(input: true, state: state), _DeviceTile(input: false, state: state)]),
         SettingsSection('Microphone', [
           SwitchListTile(
             value: processing.noiseSuppression,
@@ -224,14 +230,28 @@ class AppearanceSettings extends StatelessWidget {
           ),
         ]),
         SettingsSection('Effects', [
+          if (canSeeThrough)
+            SwitchListTile(
+              value: look.seeThrough,
+              onChanged: look.setSeeThroughWindow,
+              secondary: const Icon(Icons.window_outlined),
+              title: const Text('See-through window'),
+              subtitle: const Text(
+                'The app turns to glass: your desktop and the windows behind it show through, softly blurred. '
+                'Windows draws the blur itself, so the app doesn’t get any slower.',
+              ),
+              isThreeLine: true,
+            ),
           SwitchListTile(
             value: look.frosted,
             onChanged: look.setFrosted,
             secondary: const Icon(Icons.blur_on),
             title: const Text('Frosted glass'),
-            subtitle: const Text(
-              'See-through panels with a soft glow of your accent colour behind them, and a blur behind popups. '
-              'Uses a bit more graphics power.',
+            subtitle: Text(
+              canSeeThrough && look.seeThrough
+                  ? 'Adds a soft glow of your accent colour behind the glass.'
+                  : 'See-through panels with a soft glow of your accent colour behind them. Light on your device: '
+                        'the glow is drawn once, not every frame.',
             ),
             isThreeLine: true,
           ),
@@ -324,6 +344,78 @@ class _Preview extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+/// The microphone or the speakers/headphones in use; tap to pick another.
+class _DeviceTile extends StatelessWidget {
+  const _DeviceTile({required this.input, required this.state});
+  final bool input;
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: state,
+    builder: (context, _) => ListTile(
+      leading: Icon(input ? Icons.mic_none_outlined : Icons.headphones_outlined),
+      title: Text(input ? 'Microphone' : 'Speakers or headphones'),
+      subtitle: Text(state.audioDeviceName(input: input) ?? 'System default', overflow: TextOverflow.ellipsis),
+      trailing: const Icon(Icons.chevron_right, color: mutedText),
+      onTap: () => _pick(context),
+    ),
+  );
+
+  Future<void> _pick(BuildContext context) async {
+    final devices = state.voice.devices(input: input);
+    final chosen = input ? state.voice.inputId : state.voice.outputId;
+    final picked = await showDialog<(MediaDevice?,)>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(input ? 'Microphone' : 'Speakers or headphones'),
+        children: [
+          FutureBuilder(
+            future: devices,
+            builder: (context, list) {
+              if (!list.hasData && !list.hasError) {
+                return const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Center(child: CircularProgressIndicator()),
+                );
+              }
+              final found = list.data ?? [];
+              Widget option(MediaDevice? device, String name) => ListTile(
+                leading: Icon(
+                  (device?.deviceId) == chosen ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                  color: (device?.deviceId) == chosen ? accent : mutedText,
+                ),
+                title: Text(name),
+                onTap: () => Navigator.pop(context, (device,)),
+              );
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  option(null, 'System default'),
+                  for (final d in found) option(d, d.label.isEmpty ? 'Unnamed device' : d.label),
+                  if (found.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
+                      child: Text(
+                        input
+                            ? 'No microphones found. Plug one in, or allow this site to use your microphone.'
+                            : 'This browser can’t choose where sound plays. Change it in your computer’s sound settings, '
+                                  'or use Chrome or Edge.',
+                        style: const TextStyle(color: mutedText),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+    if (picked == null) return;
+    await state.setAudioDevice(input: input, device: picked.$1);
   }
 }
 
