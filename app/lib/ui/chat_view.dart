@@ -567,6 +567,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           a != null && b != null && a.userId == b.userId && b.at.difference(a.at) < _runGap && _sameDay(a.at, b.at);
       final startsRun = !joined(prev, m);
       final endsRun = !joined(m, next);
+      if (m.kind != null) {
+        // Someone joined or left the server: a line of its own, not a message bubble.
+        rows.add(_Notice(m, key: ValueKey(m.id)));
+        if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
+        continue;
+      }
       rows.add(
         _MessageRow(
           key: ValueKey(m.id),
@@ -869,6 +875,39 @@ class _TimeLine extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// A server's notice that someone joined (green arrow in) or left (grey arrow out).
+class _Notice extends StatelessWidget {
+  const _Notice(this.message, {super.key});
+  final ChatMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final joined = message.kind == 'join';
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(joined ? Icons.login_rounded : Icons.logout_rounded, size: 18, color: joined ? speakingGreen : mutedText),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              message.text,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: joined ? Colors.white : mutedText, fontWeight: FontWeight.w600),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            TimeOfDay.fromDateTime(message.at).format(context),
+            style: const TextStyle(fontSize: 11, color: mutedText),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// At the very top: what this conversation is.

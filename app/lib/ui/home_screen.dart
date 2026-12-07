@@ -12,6 +12,7 @@ import 'chat_view.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'friends_view.dart';
+import 'server_settings.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
 import 'voice_view.dart';
@@ -705,6 +706,8 @@ class GroupMenu extends StatelessWidget {
           switch (choice) {
             case 'invite':
               await showInvite(context, state, group);
+            case 'settings':
+              openServerSettings(context);
             case 'channel':
               await addChannel(context, state, group);
             case 'room':
@@ -742,6 +745,11 @@ class GroupMenu extends StatelessWidget {
           value: 'invite',
           child: ListTile(leading: Icon(Icons.person_add_alt), title: Text('Invite people')),
         ),
+        if (group.isOwner)
+          const PopupMenuItem(
+            value: 'settings',
+            child: ListTile(leading: Icon(Icons.settings_outlined), title: Text('Server settings')),
+          ),
         if (group.isOwner)
           const PopupMenuItem(
             value: 'channel',
@@ -929,13 +937,22 @@ class MembersView extends StatelessWidget {
             style: TextStyle(color: mutedText),
           ),
           const SizedBox(height: 16),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton.tonalIcon(
-              onPressed: () => showInvite(context, state, group),
-              icon: const Icon(Icons.person_add_alt),
-              label: const Text('Invite people'),
-            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: () => showInvite(context, state, group),
+                icon: const Icon(Icons.person_add_alt),
+                label: const Text('Invite people'),
+              ),
+              if (group.isOwner)
+                FilledButton.tonalIcon(
+                  onPressed: () => openServerSettings(context),
+                  icon: const Icon(Icons.settings_outlined),
+                  label: const Text('Server settings'),
+                ),
+            ],
           ),
           const SizedBox(height: 24),
         ],
@@ -952,7 +969,14 @@ class MembersView extends StatelessWidget {
               leading: Avatar(m.username),
               title: Row(
                 children: [
-                  Flexible(child: Text(m.username + (m.id == state.user?.id ? ' (you)' : ''), overflow: TextOverflow.ellipsis)),
+                  Flexible(
+                    child: Text(
+                      m.username + (m.id == state.user?.id ? ' (you)' : ''),
+                      overflow: TextOverflow.ellipsis,
+                      // In their highest role's colour.
+                      style: TextStyle(color: switch (group.colorOf(m.id)) { final c? => roleColor(c), _ => null }),
+                    ),
+                  ),
                   if (m.id == group.ownerId)
                     const Padding(
                       padding: EdgeInsets.only(left: 6),
@@ -963,7 +987,14 @@ class MembersView extends StatelessWidget {
                     ),
                 ],
               ),
-              subtitle: state.isBlocked(m.id) ? const Text('Blocked', style: TextStyle(color: danger)) : null,
+              subtitle: state.isBlocked(m.id)
+                  ? const Text('Blocked', style: TextStyle(color: danger))
+                  : group.rolesOf(m).isEmpty
+                  ? null
+                  : Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Wrap(spacing: 6, runSpacing: 4, children: [for (final r in group.rolesOf(m)) RoleChip(r)]),
+                    ),
               trailing: m.id == state.user?.id ? null : const Icon(Icons.more_vert),
               onTap: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
               onLongPress: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
