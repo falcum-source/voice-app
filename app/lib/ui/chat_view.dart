@@ -450,7 +450,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (mounted) showError(context, e);
       }
     }
-    if (mounted) setState(() => preparing = false);
+    if (!mounted) return;
+    setState(() => preparing = false);
     focus.requestFocus();
   }
 
@@ -533,6 +534,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (match == null) {
       suggestions = [];
       _mentionAt = null;
+      _dismissedAt = null; // nothing being typed any more: a new @ or : at the same place gets its suggestions
       return;
     }
     final typed = match[1]!.toLowerCase();
@@ -789,6 +791,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     );
     if (choice == null) return;
     await chat.delete(message, forEveryone: choice == 'everyone');
+    if (!mounted) return;
     if (replyTo?.id == message.id) setState(() => replyTo = null);
     if (editing?.id == message.id) _cancelCompose();
   }

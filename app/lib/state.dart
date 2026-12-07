@@ -157,8 +157,8 @@ class AppState extends ChangeNotifier {
       } else {
         await clearLeftoverVoice();
       }
-      unawaited(loadBlocked());
-      unawaited(loadFriends());
+      unawaited(loadBlocked().catchError((Object _) {}));
+      unawaited(loadFriends().catchError((Object _) {}));
       unawaited(loadRecentEmojis().catchError((Object _) {}));
       unawaited(loadDms().catchError((Object _) {}));
       _watchCalls();
@@ -636,12 +636,21 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  int _dmsAsked = 0;
+  int _dmsShown = 0;
+
   /// Loads your DMs and group chats, and keeps them (and their unread counts) fresh every 8 seconds.
   Future<void> loadDms() async {
     _dmPoll ??= Timer.periodic(const Duration(seconds: 8), (_) {
       if (signedIn) unawaited(loadDms().catchError((Object _) {}));
     });
-    dms = await api.dms();
+    // Loads overlap (the poll, a call or message waking the app, opening Home): an older answer that comes back last
+    // is dropped, so it can't put back older unread counts (and play a new message's sound a second time).
+    final ticket = ++_dmsAsked;
+    final loaded = await api.dms();
+    if (ticket < _dmsShown) return;
+    _dmsShown = ticket;
+    dms = loaded;
     alerts.dmsLoaded(dms);
     _noteStatuses([for (final d in dms) ...d.members]);
     final open = chat;
@@ -809,6 +818,7 @@ class AppState extends ChangeNotifier {
     } on ApiException catch (e) {
       if (e.status == 404) {
         _seen.remove(id);
+        if (group?.id != id) return; // another server was opened meanwhile: it stays open
         _unwatchGroup();
         group = null;
         await refreshGroups(openFirst: true);

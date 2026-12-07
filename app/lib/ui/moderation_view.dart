@@ -61,7 +61,9 @@ class _ModerationScreenState extends State<ModerationScreen> {
               ListTile(leading: Icon(Icons.check_circle_outline), title: Text('No open reports.')),
             ]);
           }
-          return Column(children: [for (final r in list) _ReportCard(r, onDone: _reload)]);
+          // Keyed by report: a card's pictures (and whether one was unblurred) must not pass to another report's card
+          // when the list changes.
+          return Column(children: [for (final r in list) _ReportCard(r, key: ValueKey(r['id']), onDone: _reload)]);
         },
       ),
     ],
@@ -75,7 +77,7 @@ String _when(num ms) {
 }
 
 class _ReportCard extends StatelessWidget {
-  const _ReportCard(this.report, {required this.onDone, this.inLog = false});
+  const _ReportCard(this.report, {super.key, required this.onDone, this.inLog = false});
   final Map<String, dynamic> report;
   final VoidCallback onDone;
 
@@ -242,8 +244,12 @@ class _ReportCard extends StatelessWidget {
                   if (suspendedUntil != null)
                     TextButton(
                       onPressed: () async {
-                        await AppScope.of(context).api.unsuspend(target['id'] as String);
-                        onDone();
+                        try {
+                          await AppScope.of(context).api.unsuspend(target['id'] as String);
+                          onDone();
+                        } catch (e) {
+                          if (context.mounted) showError(context, e);
+                        }
                       },
                       child: const Text('Lift suspension'),
                     ),
@@ -339,7 +345,7 @@ class _PersonLogScreenState extends State<PersonLogScreen> {
                 style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
               ),
               const SizedBox(height: 8),
-              for (final r in reports) _ReportCard(r, onDone: _reload, inLog: true),
+              for (final r in reports) _ReportCard(r, key: ValueKey(r['id']), onDone: _reload, inLog: true),
               if (servers.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 SettingsSection('Servers they’re in (${servers.length})', [

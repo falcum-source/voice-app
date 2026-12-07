@@ -357,18 +357,24 @@ class _FriendLink extends StatefulWidget {
 
 class _FriendLinkState extends State<_FriendLink> {
   static String? _code; // kept while the app runs
+  static String? _codeOf; // whose link [_code] is (signing in as someone else needs theirs)
   String? error;
 
   @override
   void initState() {
     super.initState();
+    if (_codeOf != widget.state.user?.id) _code = null;
     if (_code == null) unawaited(_load());
   }
 
   Future<void> _load({bool fresh = false}) async {
     try {
+      final owner = widget.state.user?.id;
       final code = await widget.state.api.friendLinkCode(fresh: fresh);
-      if (mounted) setState(() => _code = code);
+      if (owner != widget.state.user?.id) return;
+      _code = code;
+      _codeOf = owner;
+      if (mounted) setState(() {});
       if (fresh && mounted) showMessage(context, 'New friend link made. The old one doesn’t work anymore.');
     } catch (e) {
       if (mounted) setState(() => error = '$e');

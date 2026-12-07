@@ -23,7 +23,8 @@ class _StatsScreenState extends State<StatsScreen> {
   @override
   void initState() {
     super.initState();
-    _load();
+    // After the first frame: _load looks up AppScope, which can't be done during initState.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
     timer = Timer.periodic(const Duration(seconds: 15), (_) => _load());
   }
 

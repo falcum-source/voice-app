@@ -9,6 +9,8 @@
 // redirect), short timeouts, and a size limit on everything read.
 import { createHmac, randomBytes } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
 import { isIP } from 'node:net';
 
 const PAGE_BYTES = 768 * 1024; // enough for the <head> of nearly any page
@@ -67,10 +69,23 @@ function privateAddress(ip) {
     return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
       (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0) || (a === 198 && (b === 18 || b === 19)) || a >= 224;
   }
-  const v6 = ip.toLowerCase();
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(v6);
-  if (mapped) return privateAddress(mapped[1]);
-  return v6 === '::' || v6 === '::1' || /^f[cd]/.test(v6) || /^fe[89ab]/.test(v6) || v6.startsWith('ff') || v6.startsWith('64:ff9b:');
+  if (isIP(ip) !== 6) return true;
+  // Written out in full (8 groups of 16 bits), as an address can be spelled several ways: web addresses write an IPv4
+  // one inside IPv6 in hex ([::ffff:127.0.0.1] becomes [::ffff:7f00:1]).
+  let v6 = ip.toLowerCase().replace(/%.*$/, '');
+  const dotted = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(v6);
+  if (dotted) v6 = v6.slice(0, dotted.index) + ((dotted[1] << 8) | dotted[2]).toString(16) + ':' + ((dotted[3] << 8) | dotted[4]).toString(16);
+  const [head, tail] = v6.split('::');
+  const part = s => (s ? s.split(':').map(g => parseInt(g, 16)) : []);
+  const g = tail === undefined ? part(head) : [...part(head), ...Array(8 - part(head).length - part(tail).length).fill(0), ...part(tail)];
+  const v4 = (hi, lo) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  // ::ffff:a.b.c.d (mapped) and ::ffff:0:a.b.c.d (translated) reach IPv4 addresses.
+  if (g.slice(0, 5).every(x => x === 0) && g[5] === 0xffff) return privateAddress(v4(g[6], g[7]));
+  if (g.slice(0, 4).every(x => x === 0) && g[4] === 0xffff && g[5] === 0) return privateAddress(v4(g[6], g[7]));
+  // ::, ::1 and the old IPv4-compatible ::a.b.c.d; fc00::/7 (private), fe80::/10 and fec0::/10 (local), ff00::/8
+  // (multicast), 64:ff9b::/96 and 64:ff9b:1::/48 (NAT64).
+  return g.slice(0, 6).every(x => x === 0) || (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 ||
+    (g[0] & 0xffc0) === 0xfec0 || (g[0] & 0xff00) === 0xff00 || (g[0] === 0x64 && g[1] === 0xff9b);
 }
 
 export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
@@ -94,16 +109,46 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
     return u;
   }
 
+  // The addresses a name stands for, checked like checkUrl does, for the connection itself: a name that pointed at a
+  // public address for checkUrl can't point at a private one by the time the request connects (DNS rebinding).
+  function pinnedLookup(hostname, options, callback) {
+    resolve(hostname, { all: true }).then(found => {
+      const family = options?.family === 4 || options?.family === 6 ? options.family : 0;
+      const list = found.map(a => ({ address: a.address, family: a.family ?? isIP(a.address) })).filter(a => !family || a.family === family);
+      if (!list.length) throw Object.assign(new Error(`no address for ${hostname}`), { code: 'ENOTFOUND' });
+      if (!allowPrivate && list.some(a => privateAddress(a.address))) throw new Error('private');
+      if (options?.all) callback(null, list);
+      else callback(null, list[0].address, list[0].family);
+    }).catch(error => callback(error));
+  }
+
+  // One GET (no redirects followed), connecting only to checked addresses. Gives what's used of a fetch() Response.
+  function get(u, accept) {
+    return new Promise((done, failed) => {
+      const req = (u.protocol === 'https:' ? https : http).request(u, {
+        lookup: pinnedLookup,
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+        headers: { 'user-agent': AGENT, accept, 'accept-language': 'en-US,en;q=0.8' },
+      }, res => {
+        res.on('error', () => {}); // a body nobody reads any more (timed out or cut off) mustn't crash the server
+        done({
+          status: res.statusCode,
+          ok: res.statusCode >= 200 && res.statusCode < 300,
+          headers: { get: name => { const v = res.headers[name.toLowerCase()]; return v == null ? null : [v].flat().join(', '); } },
+          body: { [Symbol.asyncIterator]: () => res[Symbol.asyncIterator](), cancel: async () => { res.destroy(); } },
+        });
+      });
+      req.on('error', failed);
+      req.end();
+    });
+  }
+
   // GET with redirects followed by hand, each one checked. Returns the final response.
   async function safeFetch(raw, accept) {
     let url = raw;
     for (let hop = 0; hop < 5; hop++) {
       const u = await checkUrl(url);
-      const res = await fetch(u, {
-        redirect: 'manual',
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-        headers: { 'user-agent': AGENT, accept, 'accept-language': 'en-US,en;q=0.8' },
-      });
+      const res = await get(u, accept);
       if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
         await res.body?.cancel();
         url = new URL(res.headers.get('location'), u).href;
@@ -138,8 +183,10 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
 
   // ---------- Reading a page's card ----------
   const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+  // A number past the last character there is (&#99999999;) would throw and lose the whole card: it's left as it is.
+  const character = (n, all) => (n <= 0x10ffff ? String.fromCodePoint(n) : all);
   const decode = s => s.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (all, e) =>
-    e[0] === '#' ? String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1))) : entities[e.toLowerCase()] ?? all);
+    e[0] === '#' ? character(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1)), all) : entities[e.toLowerCase()] ?? all);
   const tidy = (s, max) => {
     if (!s) return null;
     const t = decode(String(s)).replace(/\s+/g, ' ').trim();
@@ -207,7 +254,10 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
     // A well-known site that wouldn't describe the page: still its own card, named after the address.
     if (!page && !embed && !ytId) {
       if (!brand) return null;
-      const path = decodeURIComponent(new URL(url).pathname).replace(/\/+$/, '').replace(/^\//, '');
+      const pathname = new URL(url).pathname;
+      let path;
+      try { path = decodeURIComponent(pathname); } catch { path = pathname; } // e.g. a cut-off %E2%82
+      path = path.replace(/\/+$/, '').replace(/^\//, '');
       return { url, site: brand.name, brand: brand.id, color: brand.color, title: path ? tidy(path, 120) : brand.name, author: null,
         description: null, image: null, large: false, video: false, imageOnly: false, icon: null };
     }

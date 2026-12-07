@@ -288,8 +288,15 @@ class VoiceScreen extends StatelessWidget {
       listenable: Listenable.merge([state, state.voice]),
       builder: (context, _) {
         if (!state.voice.connected && !state.voice.connecting) {
+          // This page, not whatever is on top of it (a profile, a full-screen share), and only once.
+          final route = ModalRoute.of(context);
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (context.mounted && Navigator.canPop(context)) Navigator.pop(context);
+            if (!context.mounted || route == null || !route.isActive || route.isFirst) return;
+            if (route.isCurrent) {
+              Navigator.pop(context);
+            } else {
+              Navigator.removeRoute(context, route);
+            }
           });
         }
         return Scaffold(

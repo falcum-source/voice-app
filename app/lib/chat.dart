@@ -331,6 +331,13 @@ class ChannelChat extends ChangeNotifier {
     return 'Seen by ${seen.join(', ')}';
   }
 
+  // Sending, reacting and loading older messages finish after an await: the chat may have been closed (another one
+  // opened) by then.
+  @override
+  void notifyListeners() {
+    if (!_closed) super.notifyListeners();
+  }
+
   @override
   void dispose() {
     _closed = true;
@@ -385,6 +392,11 @@ class ChatCache {
 
   /// Forgets every kept chat (signing out).
   static void clear() {
+    // A write still waiting would put a chat back after it was cleared (after signing out, the last account's).
+    for (final timer in _timers.values) {
+      timer.cancel();
+    }
+    _timers.clear();
     final p = prefs;
     if (p == null) return;
     for (final id in p.getStringList('chatCache.order') ?? const <String>[]) {
