@@ -21,6 +21,7 @@ import 'loading.dart';
 import 'role_name.dart';
 import 'server_settings.dart';
 import 'settings_screen.dart';
+import 'screen_share.dart' show LiveBadge;
 import 'theme.dart';
 import 'voice_view.dart';
 
@@ -755,7 +756,7 @@ class _ChannelTile extends StatelessWidget {
           child: Row(
             children: [
               // A lock on channels only some roles can see (shown to those who manage channels).
-              Icon(channel.viewRoles != null ? Icons.lock_outline : Icons.tag, size: 20, color: bright ? Colors.white : mutedText),
+              Icon(channelIcon(channel), size: 20, color: bright ? Colors.white : mutedText),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -881,11 +882,81 @@ void openChannel(BuildContext context, AppState state, TextChannel channel) {
   }
 }
 
+/// The kinds of text channel a server can have, as (id, name, what it's for, icon).
+const channelKinds = [
+  ('text', 'Text channel', 'Everyone can chat.', Icons.tag),
+  ('announcement', 'Announcements', 'Everyone reads; only people who can manage messages post.', Icons.campaign_outlined),
+  ('rules', 'Rules', 'Everyone reads; only people who can manage channels write.', Icons.gavel_rounded),
+  ('audit', 'Audit log', 'Lists what moderators do (kicks, bans, mutes, deleted messages, roles, channels). Only '
+      'moderators see it, and nobody can write in it.', Icons.shield_outlined),
+];
+
+/// A channel's icon in the list: its kind's, or a lock on a normal channel only some roles can see.
+IconData channelIcon(TextChannel channel) => channel.kind == 'text'
+    ? (channel.viewRoles != null ? Icons.lock_outline : Icons.tag)
+    : channelKinds.firstWhere((k) => k.$1 == channel.kind, orElse: () => channelKinds.first).$4;
+
 Future<void> addChannel(BuildContext context, AppState state, Group group) async {
-  final name = await askText(context, title: 'New text channel', label: 'Channel name', action: 'Create');
-  if (name == null) return;
+  final field = TextEditingController();
+  var kind = 'text';
+  final made = await showAppDialog<(String, String)>(
+    context: context,
+    builder: (context) => DisposeWith(
+      [field],
+      child: StatefulBuilder(
+        builder: (context, setState) {
+          void done() {
+            final name = field.text.trim();
+            if (name.isNotEmpty) Navigator.pop(context, (name, kind));
+          }
+
+          return AlertDialog(
+            title: const Text('New channel'),
+            content: SizedBox(
+              width: 420,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: field,
+                      autofocus: true,
+                      decoration: const InputDecoration(labelText: 'Channel name'),
+                      onSubmitted: (_) => done(),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text('Channel type', style: TextStyle(fontSize: 13, color: mutedText, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 6),
+                    for (final (id, name, about, icon) in channelKinds)
+                      ListTile(
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        selected: kind == id,
+                        selectedTileColor: accent.withValues(alpha: .12),
+                        leading: Icon(icon),
+                        title: Text(name),
+                        subtitle: Text(about, style: const TextStyle(fontSize: 12)),
+                        trailing: kind == id ? Icon(Icons.check_circle, color: accent) : null,
+                        onTap: () => setState(() => kind = id),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+              FilledButton(onPressed: done, child: const Text('Create')),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+  if (made == null) return;
+  final (name, chosen) = made;
   try {
-    await state.api.addChannel(group.id, name);
+    await state.api.addChannel(group.id, name, kind: chosen);
     await state.reloadGroup();
   } catch (e) {
     if (context.mounted) showError(context, e);
@@ -1043,11 +1114,23 @@ class _RoomTile extends StatelessWidget {
     final voice = state.voice;
     // Your own room shows live (who's talking right now); others come from the server every few seconds.
     final people = current && voice.connected
-        ? [for (final m in voice.members) (id: m.id, name: m.name, speaking: m.speaking, muted: m.muted)]
+        ? [
+            for (final m in voice.members)
+              (id: m.id, name: m.name, speaking: m.speaking, muted: m.muted, deafened: m.deafened, sharing: m.sharing),
+          ]
         : [
             for (final u in room.inVoice)
               // You just left this room: drop your name now instead of when the server next updates.
-              if (!(u.id == state.user?.id && voice.justLeft(room.id))) (id: u.id, name: u.username, speaking: false, muted: false),
+              if (!(u.id == state.user?.id && voice.justLeft(room.id)))
+                (
+                  id: u.id,
+                  name: u.username,
+                  speaking: false,
+                  // Muted, deafened and sharing as the server last saw (every few seconds).
+                  muted: room.states[u.id]?.muted ?? false,
+                  deafened: room.states[u.id]?.deafened ?? false,
+                  sharing: room.states[u.id]?.sharing ?? false,
+                ),
           ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1129,7 +1212,11 @@ class _RoomTile extends StatelessWidget {
                           ),
                         ),
                 ),
-                if (p.muted) const Icon(Icons.mic_off, size: 15, color: mutedText),
+                if (p.sharing) ...[const LiveBadge(small: true), const SizedBox(width: 4)],
+                if (p.deafened)
+                  const Icon(Icons.headset_off, size: 15, color: mutedText)
+                else if (p.muted)
+                  const Icon(Icons.mic_off, size: 15, color: mutedText),
               ],
             ),
           ),
@@ -1215,7 +1302,7 @@ class GroupMenu extends StatelessWidget {
         if (group.can(ServerPermission.manageChannels))
           const PopupMenuItem(
             value: 'channel',
-            child: ListTile(leading: Icon(Icons.tag), title: Text('Add a text channel')),
+            child: ListTile(leading: Icon(Icons.tag), title: Text('Add a channel')),
           ),
         if (group.can(ServerPermission.manageChannels))
           const PopupMenuItem(

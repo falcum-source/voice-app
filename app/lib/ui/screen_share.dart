@@ -30,8 +30,67 @@ Future<void> toggleScreenShare(BuildContext context, VoiceController voice) asyn
   await voice.setScreenShare(true, sourceId: sourceId);
 }
 
-/// The screens shared in the call, side by side (one fills the space). Yours shows as a note with a Stop button
-/// rather than a picture of your own screen.
+/// Whether the call shows screens in place of its people: you're sharing, or watching someone's.
+bool showsScreens(VoiceController voice) => voice.screens.any((s) => s.isYou || voice.isWatching(s.id));
+
+/// Someone sharing whose screen you aren't watching: their name, with Watch. Nothing when there's no one.
+class ScreenOffers extends StatelessWidget {
+  const ScreenOffers(this.voice, {super.key});
+  final VoiceController voice;
+
+  @override
+  Widget build(BuildContext context) {
+    final offers = voice.screens.where((s) => !s.isYou && !voice.isWatching(s.id)).toList();
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final s in offers)
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
+            decoration: BoxDecoration(color: cardColor, borderRadius: BorderRadius.circular(10)),
+            child: Row(
+              children: [
+                const LiveBadge(),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    '${s.name} is sharing their screen',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                FilledButton.icon(
+                  icon: const Icon(Icons.visibility_rounded, size: 18),
+                  label: const Text('Watch'),
+                  onPressed: () => voice.watch(s.id),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// The small red LIVE label for someone sharing their screen.
+class LiveBadge extends StatelessWidget {
+  const LiveBadge({super.key, this.small = false});
+  final bool small;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: EdgeInsets.symmetric(horizontal: small ? 4 : 6, vertical: small ? 1 : 2),
+    decoration: BoxDecoration(color: danger, borderRadius: BorderRadius.circular(4)),
+    child: Text(
+      'LIVE',
+      style: TextStyle(fontSize: small ? 9 : 10, fontWeight: FontWeight.w800, color: Colors.white, letterSpacing: .5),
+    ),
+  );
+}
+
+/// The screens you watch, side by side (one fills the space), under who else is sharing (to watch too). Yours shows
+/// as a note with a Stop button rather than a picture of your own screen.
 class SharedScreens extends StatelessWidget {
   const SharedScreens(this.voice, {super.key});
   final VoiceController voice;
@@ -39,10 +98,11 @@ class SharedScreens extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final screens = voice.screens;
-    final others = screens.where((s) => !s.isYou).toList();
+    final others = screens.where((s) => !s.isYou && voice.isWatching(s.id)).toList();
     final mine = screens.any((s) => s.isYou);
     return Column(
       children: [
+        ScreenOffers(voice),
         if (mine)
           Container(
             margin: const EdgeInsets.only(bottom: 10),
@@ -100,6 +160,17 @@ class _ScreenTile extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(6)),
               child: Text('${screen.name}’s screen', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+            ),
+          ),
+          // Stop watching: the screen goes back to a Watch bar.
+          Positioned(
+            right: 6,
+            top: 6,
+            child: IconButton(
+              tooltip: 'Stop watching',
+              style: IconButton.styleFrom(backgroundColor: Colors.black54),
+              icon: const Icon(Icons.close_rounded, color: Colors.white),
+              onPressed: () => voice.stopWatching(screen.id),
             ),
           ),
           Positioned(

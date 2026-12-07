@@ -145,7 +145,7 @@ class ChannelChat extends ChangeNotifier {
       for (final m in messages)
         if (m.seq == 0) m,
     ];
-    messages = [...kept, ...page.messages, ...pending];
+    messages = [...kept, ...page.messages.where((m) => !m.deleted), ...pending];
     if (!loaded) more = page.more;
     loaded = true;
     notifyListeners();
@@ -176,7 +176,7 @@ class ChannelChat extends ChangeNotifier {
     try {
       final page = await api.messages(channelId, before: first.seq);
       final have = messages.map((m) => m.id).toSet();
-      messages = [...page.messages.where((m) => !have.contains(m.id)), ...messages];
+      messages = [...page.messages.where((m) => !have.contains(m.id) && !m.deleted), ...messages];
       more = page.more;
       _olderFailed = null;
     } catch (_) {
@@ -312,14 +312,8 @@ class ChannelChat extends ChangeNotifier {
 
   Future<void> delete(ChatMessage message, {required bool forEveryone}) async {
     await api.deleteMessage(message.id, forEveryone: forEveryone);
-    if (forEveryone) {
-      message
-        ..deleted = true
-        ..text = ''
-        ..reactions = [];
-    } else {
-      messages = [...messages]..remove(message);
-    }
+    // Gone from the chat, for you and (for everyone) everyone else.
+    messages = [...messages]..remove(message);
     notifyListeners();
   }
 

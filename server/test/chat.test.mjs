@@ -96,13 +96,13 @@ test('channels, messages, replies, reactions, seen, typing, edit and delete', as
   assert.deepEqual((await api('GET', `/api/channels/${general}/messages`, { token: ben.token })).body.messages.map(m => m.text), ['yo']);
   assert.equal((await api('GET', `/api/channels/${general}/messages`, { token: ana.token })).body.messages.length, 2);
   await api('DELETE', `/api/messages/${first.id}`, { token: ana.token });
+  // A message deleted for everyone is gone from the chat; a reply to it says it was deleted.
   page = (await api('GET', `/api/channels/${general}/messages`, { token: ana.token })).body;
-  assert.equal(page.messages[0].deleted, true);
-  assert.equal(page.messages[0].text, '');
-  assert.deepEqual(page.messages[0].reactions, []);
-  assert.equal(page.messages[1].replyTo.deleted, true);
+  assert.equal(page.messages.length, 1);
+  assert.ok(!page.messages.some(m => m.id === first.id));
+  assert.equal(page.messages[0].replyTo.deleted, true);
   await api('DELETE', `/api/messages/${reply.id}`, { token: ana.token });
-  assert.equal((await api('GET', `/api/channels/${general}/messages`, { token: ben.token })).body.messages[0].deleted, true);
+  assert.equal((await api('GET', `/api/channels/${general}/messages`, { token: ben.token })).body.messages.length, 0);
 
   // Blocking hides their messages.
   await api('POST', `/api/channels/${general}/messages`, { token: ben.token, body: { text: 'spam' } });
@@ -157,4 +157,45 @@ test('react with any emoji; your 5 most recently used come back for the reaction
   await api('POST', `/api/messages/${message.id}/react`, { token: dee.token, body: { emoji: '😂' } });
   assert.deepEqual(await recent(), ['😂', '💀', '👀', '🎉', '🔥']);
   assert.deepEqual((await api('GET', '/api/me/emojis', { token: eve.token })).body.emojis, ['🇳🇱', '👍🏽', '💩']);
+});
+
+test('channel types: announcements and rules take messages from moderators only; the audit log lists what they do', async () => {
+  const [ana, ben, cy] = [await person('ann2'), await person('ben2'), await person('cy2')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Typed' } })).body.group;
+  for (const who of [ben, cy]) await api('POST', '/api/groups/join', { token: who.token, body: { code: group.inviteCode } });
+  const make = (name, kind) => api('POST', `/api/groups/${group.id}/channels`, { token: ana.token, body: { name, kind } });
+  assert.equal((await make('x', 'nonsense')).status, 400);
+  const log = (await make('mod-log', 'audit')).body.channel.id;
+  const news = (await make('news', 'announcement')).body.channel.id;
+  const rules = (await make('rules', 'rules')).body.channel.id;
+  const send = (who, channel, text) => api('POST', `/api/channels/${channel}/messages`, { token: who.token, body: { text } });
+  const channels = async who => (await api('GET', `/api/groups/${group.id}`, { token: who.token })).body.group.channels;
+
+  // Ben (no permissions) reads announcements and rules but can't write in them, and doesn't see the audit log.
+  const seen = await channels(ben);
+  assert.deepEqual(seen.map(c => [c.name, c.kind, c.canSend]), [['general', 'text', true], ['news', 'announcement', false], ['rules', 'rules', false]]);
+  assert.equal((await send(ben, news, 'hi')).status, 403);
+  assert.equal((await send(ben, rules, 'hi')).status, 403);
+  assert.equal((await api('GET', `/api/channels/${log}/messages`, { token: ben.token })).status, 404);
+  assert.equal((await send(ana, news, 'big news')).status, 200);
+
+  // With Manage messages, Ben can announce (not write rules) and sees the audit log, where nobody can write.
+  const role = (await api('POST', `/api/groups/${group.id}/roles`, { token: ana.token, body: { name: 'Mod', color: 1, permissions: ['manage_messages'] } })).body.group.roles.at(-1);
+  await api('PUT', `/api/groups/${group.id}/members/${ben.id}/roles`, { token: ana.token, body: { roleIds: [role.id] } });
+  assert.equal((await send(ben, news, 'more news')).status, 200);
+  assert.equal((await send(ben, rules, 'my rules')).status, 403);
+  assert.equal((await send(ana, log, 'fake')).status, 403);
+
+  // What moderators do shows up there, and can't be deleted.
+  const said = (await send(cy, group.channels[0].id, 'rude')).body.message;
+  await api('DELETE', `/api/messages/${said.id}`, { token: ben.token });
+  await api('DELETE', `/api/groups/${group.id}/members/${cy.id}?ban=1`, { token: ana.token });
+  const lines = (await api('GET', `/api/channels/${log}/messages`, { token: ben.token })).body.messages;
+  assert.ok(lines.every(m => m.kind === 'audit'));
+  assert.deepEqual(lines.map(m => `${m.username} ${m.text}`), [
+    'ann2 made the audit log #mod-log', 'ann2 made the announcement channel #news', 'ann2 made the rules channel #rules',
+    'ann2 made the role Mod', 'ann2 gave the role Mod to ben2', 'ben2 deleted a message by cy2 in #general', 'ann2 banned cy2',
+  ]);
+  assert.equal((await api('DELETE', `/api/messages/${lines[0].id}`, { token: ana.token })).status, 403);
+  assert.equal((await api('POST', `/api/channels/${log}/clear`, { token: ana.token, body: { count: 5 } })).status, 403);
 });

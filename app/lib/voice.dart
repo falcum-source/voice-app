@@ -1,6 +1,7 @@
 // The voice connection: joining and leaving a room, mute, deafen, who's talking, and keeping the call alive
 // in the background on Android.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -19,9 +20,23 @@ import 'sounds.dart';
 import 'track_volume.dart';
 
 class VoiceMember {
-  VoiceMember({required this.id, required this.name, required this.speaking, required this.muted, required this.isYou});
+  VoiceMember({
+    required this.id,
+    required this.name,
+    required this.speaking,
+    required this.muted,
+    required this.isYou,
+    this.deafened = false,
+    this.sharing = false,
+  });
   final String id;
   final String name;
+
+  /// Hears no one (and is muted too).
+  final bool deafened;
+
+  /// Sharing their screen.
+  final bool sharing;
   final bool speaking;
   final bool muted;
   final bool isYou;
@@ -230,6 +245,7 @@ class VoiceController extends ChangeNotifier {
     final room = _room;
     final local = room?.localParticipant;
     if (room == null || local == null) return;
+    _announce(local);
     final want = sending;
     try {
       if (serverMuted) {
@@ -412,6 +428,64 @@ class VoiceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Tells the others in the room (a message in the call, which LiveKit marks with who sent it, so no one can speak for
+  /// someone else) and the server (for people not in the room, see [onAnnounce]) whether your microphone is off or
+  /// you're deafened: push to talk only silences the microphone between presses, which isn't muted.
+  void _announce(LocalParticipant local, {bool again = false}) {
+    final micOff = !micOn || serverMuted;
+    final key = '$micOff $deafened';
+    if (!again && _announced[local] == key) return;
+    _announced[local] = key;
+    unawaited(
+      local
+          .publishData(utf8.encode(jsonEncode({'micOff': micOff, 'deafened': deafened})), reliable: true, topic: _stateTopic)
+          .catchError((Object e) => debugPrint('Voice state: $e')),
+    );
+    final id = roomId;
+    if (id != null && !again) onAnnounce?.call(id, micOff: micOff, deafened: deafened);
+  }
+
+  static const _stateTopic = 'voice-state';
+  final _announced = Expando<String>();
+
+  /// What the others in the room said about themselves (see [_announce]), by id. Older apps say nothing.
+  final _peerStates = <String, ({bool micOff, bool deafened})>{};
+
+  void _heard(DataReceivedEvent e) {
+    final id = e.participant?.identity;
+    if (e.topic != _stateTopic || id == null) return;
+    try {
+      final json = jsonDecode(utf8.decode(e.data)) as Map<String, dynamic>;
+      _peerStates[id] = (micOff: json['micOff'] == true, deafened: json['deafened'] == true);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  /// Your microphone or deafen changed in a room (not a DM call): the app tells the server.
+  void Function(String roomId, {required bool micOff, required bool deafened})? onAnnounce;
+
+  // ---------- Watching shared screens ----------
+
+  /// Whose shared screens you're watching (by id). Someone's screen only shows once you choose to watch it, and the
+  /// voice service sends nothing for one that isn't shown (adaptiveStream).
+  final _watching = <String>{};
+
+  bool isWatching(String id) => _watching.contains(id);
+
+  void watch(String id) {
+    if (_watching.add(id)) notifyListeners();
+  }
+
+  void stopWatching(String id) {
+    if (_watching.remove(id)) notifyListeners();
+  }
+
+  /// Forgets watching people who stopped sharing, so sharing again asks again.
+  void _forgetStoppedScreens() {
+    final sharing = {for (final s in screens) s.id};
+    _watching.removeWhere((id) => !sharing.contains(id));
+  }
+
   List<VoiceMember> get members {
     final room = _room;
     if (room == null) return [];
@@ -424,14 +498,22 @@ class VoiceController extends ChangeNotifier {
           speaking: sending && (local.isSpeaking || _talking.contains(local.identity)),
           muted: !sending,
           isYou: true,
+          deafened: deafened,
+          sharing: sharingScreen,
         ),
       for (final p in room.remoteParticipants.values)
         VoiceMember(
           id: p.identity,
           name: p.name.isEmpty ? 'Someone' : p.name,
           speaking: !p.isMuted && (p.isSpeaking || _talking.contains(p.identity)),
-          muted: p.isMuted,
+          // Newer apps say whether their microphone is off (push to talk is silenced between presses, not muted).
+          muted: switch (_peerStates[p.identity]) {
+            final said? => said.micOff || said.deafened,
+            null => p.isMuted,
+          },
           isYou: false,
+          deafened: _peerStates[p.identity]?.deafened ?? false,
+          sharing: p.videoTrackPublications.any((t) => t.source == TrackSource.screenShareVideo),
         ),
     ];
   }
@@ -605,9 +687,13 @@ class VoiceController extends ChangeNotifier {
         // Someone else coming or going plays the same chimes as you joining or leaving.
         ..on<ParticipantConnectedEvent>((e) {
           if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherJoined();
+          // Someone new: tell them whether you're muted or deafened.
+          final local = room.localParticipant;
+          if (_room == room && local != null) _announce(local, again: true);
           notifyListeners();
         })
         ..on<ParticipantDisconnectedEvent>((e) {
+          _peerStates.remove(e.participant.identity);
           if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherLeft();
           notifyListeners();
         })
@@ -617,8 +703,16 @@ class VoiceController extends ChangeNotifier {
         ..on<ActiveSpeakersChangedEvent>((_) => notifyListeners())
         ..on<TrackMutedEvent>((_) => notifyListeners())
         // Screens shared, or no longer.
-        ..on<TrackUnsubscribedEvent>((_) => notifyListeners())
-        ..on<TrackUnpublishedEvent>((_) => notifyListeners())
+        ..on<TrackUnsubscribedEvent>((_) {
+          _forgetStoppedScreens();
+          notifyListeners();
+        })
+        ..on<TrackUnpublishedEvent>((_) {
+          _forgetStoppedScreens();
+          notifyListeners();
+        })
+        // Someone muted, unmuted, deafened or undeafened (see _announce).
+        ..on<DataReceivedEvent>(_heard)
         ..on<LocalTrackPublishedEvent>((_) => notifyListeners())
         ..on<LocalTrackUnpublishedEvent>((_) => notifyListeners())
         ..on<TrackUnmutedEvent>((_) => notifyListeners())
@@ -706,6 +800,8 @@ class VoiceController extends ChangeNotifier {
     _talking = {};
     _micStopped = false;
     serverMuted = false;
+    _watching.clear();
+    _peerStates.clear();
     _lastLoud.clear();
     _energy.clear();
     _events?.dispose();

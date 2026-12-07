@@ -197,10 +197,15 @@ class TextChannel {
     this.canSend = true,
     this.viewRoles,
     this.sendRoles,
+    this.kind = 'text',
   });
   final String id;
   final String name;
   final int unread;
+
+  /// What kind of channel it is: 'text' (a normal one), 'announcement' and 'rules' (only moderators write in them) or
+  /// 'audit' (the audit log: what moderators did, written by the server; only moderators see it).
+  final String kind;
 
   /// How many of the unread messages @mention you or reply to you.
   final int mentions;
@@ -220,17 +225,26 @@ class TextChannel {
     canSend: json['canSend'] as bool? ?? true,
     viewRoles: (json['viewRoles'] as List?)?.cast<String>(),
     sendRoles: (json['sendRoles'] as List?)?.cast<String>(),
+    kind: json['kind'] as String? ?? 'text',
   );
 }
 
 class VoiceRoom {
-  VoiceRoom(this.id, this.name, this.inVoice);
+  VoiceRoom(this.id, this.name, this.inVoice, [this.states = const {}]);
   final String id;
   final String name;
   final List<User> inVoice;
-  factory VoiceRoom.fromJson(Map<String, dynamic> json) => VoiceRoom(json['id'] as String, json['name'] as String, [
-    for (final u in (json['inVoice'] as List? ?? [])) User.fromJson(u as Map<String, dynamic>),
-  ]);
+
+  /// How each person in it is doing, by id (for those not in the room; servers from before this don't say).
+  final Map<String, ({bool muted, bool deafened, bool sharing})> states;
+
+  factory VoiceRoom.fromJson(Map<String, dynamic> json) {
+    final people = [for (final u in (json['inVoice'] as List? ?? [])) u as Map<String, dynamic>];
+    return VoiceRoom(json['id'] as String, json['name'] as String, [for (final u in people) User.fromJson(u)], {
+      for (final u in people)
+        u['id'] as String: (muted: u['muted'] == true, deafened: u['deafened'] == true, sharing: u['sharing'] == true),
+    });
+  }
 }
 
 class Group {
@@ -919,6 +933,10 @@ class Api {
   /// Tells the server you're now in a room's voice, so the others see you at once.
   Future<void> joinedVoice(String roomId) => _send('POST', '/api/rooms/$roomId/joined');
 
+  /// Whether your microphone is off or you're deafened in a room's voice, for the people who aren't in it.
+  Future<void> voiceState(String roomId, {required bool micOff, required bool deafened}) =>
+      _send('POST', '/api/rooms/$roomId/state', {'micOff': micOff, 'deafened': deafened});
+
   Future<void> addToGroup(String groupId, String userId) => _send('POST', '/api/groups/$groupId/members', {'userId': userId});
 
   Future<Friends> friends() async => Friends.fromJson(await _send('GET', '/api/friends'));
@@ -1005,7 +1023,8 @@ class Api {
   Future<void> unsuspend(String userId) => _send('POST', '/api/admin/users/$userId/unsuspend');
 
   // ---------- Text channels ----------
-  Future<void> addChannel(String groupId, String name) => _send('POST', '/api/groups/$groupId/channels', {'name': name});
+  Future<void> addChannel(String groupId, String name, {String kind = 'text'}) =>
+      _send('POST', '/api/groups/$groupId/channels', {'name': name, if (kind != 'text') 'kind': kind});
   Future<void> renameChannel(String channelId, String name) => _send('PATCH', '/api/channels/$channelId', {'name': name});
   Future<void> deleteChannel(String channelId) => _send('DELETE', '/api/channels/$channelId');
 
