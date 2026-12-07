@@ -150,8 +150,20 @@ class RoleIcon extends StatelessWidget {
 /// Someone's name in a server: in their highest role's colours, with the icon of their highest role that has one.
 /// Outside a server ([group] null) it's plain, in [fallback]'s colour.
 class MemberName extends StatelessWidget {
-  const MemberName(this.name, {super.key, required this.group, required this.userId, this.style, this.overflow, this.fallback});
+  const MemberName(
+    this.name, {
+    super.key,
+    required this.group,
+    required this.userId,
+    this.style,
+    this.overflow,
+    this.fallback,
+    this.suffix = '',
+  });
   final String name;
+
+  /// After the name, as " (you)".
+  final String suffix;
   final Group? group;
   final String userId;
   final TextStyle? style;
@@ -165,8 +177,8 @@ class MemberName extends StatelessWidget {
     final role = group?.topRoleOf(userId);
     final iconRole = group?.iconRoleOf(userId);
     final text = role == null
-        ? Text(shownName(name), overflow: overflow, style: fallback == null ? style : (style ?? const TextStyle()).copyWith(color: fallback))
-        : RoleName.of(shownName(name), role, style: style, overflow: overflow);
+        ? Text(shownName(name) + suffix, overflow: overflow, style: fallback == null ? style : (style ?? const TextStyle()).copyWith(color: fallback))
+        : RoleName.of(shownName(name) + suffix, role, style: style, overflow: overflow);
     if (iconRole == null) return text;
     final size = (style?.fontSize ?? 14) * 1.2;
     return Row(

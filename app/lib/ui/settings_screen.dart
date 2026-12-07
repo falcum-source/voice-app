@@ -4,7 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:image_picker/image_picker.dart';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
-import 'package:flutter/services.dart' show MaxLengthEnforcement;
+import 'package:flutter/services.dart' show FilteringTextInputFormatter, MaxLengthEnforcement;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -1335,30 +1335,65 @@ class _NameEditor extends StatefulWidget {
 }
 
 class _NameEditorState extends State<_NameEditor> {
-  late final name = TextEditingController(text: AppScope.of(context).user?.name ?? '');
-  bool saving = false;
+  late final AppState state = AppScope.of(context);
+  late final shown = TextEditingController(text: state.user?.displayName ?? '');
+  late final name = TextEditingController(text: state.user?.handle ?? '');
+  late final tag = TextEditingController(text: _tagOf(state.user?.username ?? ''));
+  bool savingShown = false, savingName = false;
+
+  static String _tagOf(String username) => RegExp(r'#(\d{4})$').firstMatch(username)?[1] ?? '';
 
   @override
   void dispose() {
+    shown.dispose();
     name.dispose();
+    tag.dispose();
     super.dispose();
   }
 
-  Future<void> _save() async {
-    final state = AppScope.of(context);
-    if (saving || name.text.trim() == state.user?.name) return;
-    setState(() => saving = true);
+  bool get _shownChanged => shown.text.trim() != (state.user?.displayName ?? '');
+  bool get _nameChanged =>
+      name.text.trim().isNotEmpty &&
+      (name.text.trim() != state.user?.handle || tag.text.trim() != _tagOf(state.user?.username ?? ''));
+
+  Future<void> _saveShown() async {
+    if (savingShown || !_shownChanged) return;
+    setState(() => savingShown = true);
     try {
-      await state.setName(name.text);
+      await state.setDisplayName(shown.text);
       if (!mounted) return;
-      name.text = state.user?.name ?? name.text;
-      showMessage(context, 'Name saved.');
+      shown.text = state.user?.displayName ?? '';
+      showMessage(context, shown.text.isEmpty ? 'Display name removed.' : 'Display name saved.');
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
-      if (mounted) setState(() => saving = false);
+      if (mounted) setState(() => savingShown = false);
     }
   }
+
+  Future<void> _saveName() async {
+    if (savingName || !_nameChanged) return;
+    setState(() => savingName = true);
+    try {
+      final number = tag.text.trim();
+      await state.setName(name.text, tag: number.isEmpty || number == _tagOf(state.user?.username ?? '') ? null : number);
+      if (!mounted) return;
+      name.text = state.user?.handle ?? name.text;
+      tag.text = _tagOf(state.user?.username ?? '');
+      showMessage(context, 'Username saved: ${state.user?.username}');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => savingName = false);
+    }
+  }
+
+  Widget _saveButton(bool saving, bool changed, VoidCallback save) => FilledButton(
+    onPressed: saving || !changed ? null : save,
+    child: saving
+        ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+        : const Text('Save'),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -1366,26 +1401,72 @@ class _NameEditorState extends State<_NameEditor> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        // The name people see: anything, emoji and spaces too.
         Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: shown,
+                maxLength: 32,
+                decoration: InputDecoration(
+                  labelText: 'Display name',
+                  hintText: user?.handle,
+                  counterText: '',
+                ),
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => _saveShown(),
+              ),
+            ),
+            const SizedBox(width: 10),
+            _saveButton(savingShown, _shownChanged, _saveShown),
+          ],
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'What everyone sees in chats and lists. Spaces, capitals and emoji are fine. Leave it empty to show your '
+          'username instead.',
+          style: TextStyle(color: mutedText, fontSize: 12),
+        ),
+        const SizedBox(height: 18),
+        // Your username (your ID): name#1234, what friends add you with and @mentions use.
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
               child: TextField(
                 controller: name,
                 autocorrect: false,
                 maxLength: 24,
-                decoration: const InputDecoration(labelText: 'Your name', counterText: ''),
+                decoration: const InputDecoration(labelText: 'Username', counterText: ''),
                 onChanged: (_) => setState(() {}),
-                onSubmitted: (_) => _save(),
+                onSubmitted: (_) => _saveName(),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(8, 16, 8, 0),
+              child: Text('#', style: TextStyle(fontSize: 18, color: mutedText)),
+            ),
+            SizedBox(
+              width: 96,
+              child: TextField(
+                controller: tag,
+                keyboardType: TextInputType.number,
+                maxLength: 4,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: const InputDecoration(labelText: 'Number', counterText: ''),
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => _saveName(),
               ),
             ),
             const SizedBox(width: 10),
-            FilledButton(
-              onPressed: saving || name.text.trim().isEmpty || name.text.trim() == user?.name ? null : _save,
-              child: saving
-                  ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Text('Save'),
-            ),
+            Padding(padding: const EdgeInsets.only(top: 6), child: _saveButton(savingName, _nameChanged, _saveName)),
           ],
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'Your ID: what friends add you with and what @mentions use. Letters, numbers, dots and underscores; pick any '
+          'free 4 numbers after the #.',
+          style: TextStyle(color: mutedText, fontSize: 12),
         ),
       ],
     );

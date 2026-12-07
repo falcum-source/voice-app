@@ -72,5 +72,11 @@ test('a Discord template becomes a server: roles, channel types, limited channel
   const mod = group.roles.find(r => r.name === 'Mod').id;
   assert.deepEqual(group.channels.find(c => c.name === 'staff').viewRoles, [mod]);
   assert.deepEqual(group.rooms.map(r => r.name), ['Gaming']);
-  assert.deepEqual(made.body.imported, { roles: 3, channels: 5, rooms: 1, skipped: { channels: 0, rooms: 0, roles: 0 } });
+  assert.deepEqual(made.body.imported, { roles: 3, channels: 5, rooms: 1, categories: 2,
+    skipped: { channels: 0, rooms: 0, roles: 0, categories: 0 } });
+  // Discord's categories come along, with their channels and rooms in them; #welcome has none.
+  assert.deepEqual(group.categories.map(c => c.name), ['Info', 'Chat']);
+  const [info, chat] = group.categories.map(c => c.id);
+  assert.deepEqual(group.channels.map(c => c.categoryId ?? null), [null, info, info, chat, chat]);
+  assert.equal(group.rooms[0].categoryId, chat);
 });

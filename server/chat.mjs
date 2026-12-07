@@ -54,13 +54,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null,
   rolePings = () => [], updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {} }) {
   const q = {
-    channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles FROM channels WHERE group_id = ?
+    channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles, category_id, position FROM channels WHERE group_id = ?
       ORDER BY position IS NULL, position, created_at, id`),
     channel: db.prepare('SELECT * FROM channels WHERE id = ?'),
     channelCount: db.prepare('SELECT COUNT(*) AS n FROM channels WHERE group_id = ?'),
-    // A new channel goes at the end.
+    // A new channel goes at the end (after the voice rooms too: channels and rooms share one order in a category).
     insertChannel: db.prepare(`INSERT INTO channels (id, group_id, name, created_at, position, kind)
-      VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM channels WHERE group_id = ?), ?)`),
+      VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(p), -1) + 1 FROM (SELECT position AS p FROM channels WHERE group_id = ?5
+        UNION ALL SELECT position FROM rooms WHERE group_id = ?5)), ?6)`),
+    setCategory: db.prepare('UPDATE channels SET category_id = ? WHERE id = ?'),
+    categoryIn: db.prepare('SELECT id FROM categories WHERE id = ? AND group_id = ?'),
     auditChannels: db.prepare("SELECT id FROM channels WHERE group_id = ? AND kind = 'audit'"),
     setPosition: db.prepare('UPDATE channels SET position = ? WHERE id = ? AND group_id = ?'),
     setAccess: db.prepare('UPDATE channels SET view_roles = ?, send_roles = ? WHERE id = ?'),
@@ -410,6 +413,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return channels.map(c => ({
       // An updates channel: whether you get a notification for each update (null: not asked yet).
       id: c.id, name: c.name, kind: kindOf(c), unread: counts.get(c.id) ?? 0, mentions: mentions.get(c.id) ?? 0,
+      position: c.position ?? 0, ...(c.category_id && { categoryId: c.category_id }),
       canSend: !group || access(c, group, userId).send,
       ...(c.kind === 'updates' && { follow: follows.get(c.id) ?? null }),
       ...(managing && { viewRoles: existing(roleList(c.view_roles)), sendRoles: existing(roleList(c.send_roles)) }),
@@ -428,15 +432,26 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   }
   const hasUnread = (groupId, userId) => unreadOf(groupId, userId).unread;
   /// A channel made by importing a server: [name] tidied like any channel name; viewRoles / sendRoles are role ids or null.
-  function importChannel(groupId, { name, kind = 'text', viewRoles = null, sendRoles = null }) {
+  function importChannel(groupId, { name, kind = 'text', viewRoles = null, sendRoles = null, categoryId = null }) {
     let tidy;
     try { tidy = channelName(name); } catch { tidy = 'channel'; }
     const id = randomUUID();
     q.insertChannel.run(id, groupId, tidy, now(), groupId, CHANNEL_KINDS.includes(kind) && kind !== 'text' ? kind : null);
+    if (categoryId) q.setCategory.run(categoryId, id);
     if (viewRoles || sendRoles) q.setAccess.run(viewRoles?.join(',') ?? null, sendRoles?.join(',') ?? null, id);
     return id;
   }
-  const addFirstChannel = (groupId, name = 'general') => q.insertChannel.run(randomUUID(), groupId, name, now(), groupId, null);
+  const addFirstChannel = (groupId, name = 'general', categoryId = null) => {
+    const id = randomUUID();
+    q.insertChannel.run(id, groupId, name, now(), groupId, null);
+    if (categoryId) q.setCategory.run(categoryId, id);
+  };
+  /// The category [value] names in [groupId] (null for none); fails when it isn't one of the server's.
+  const categoryOf = (groupId, value) => {
+    if (value == null || value === '') return null;
+    if (!q.categoryIn.get(String(value), groupId)) fail(404, 'That category is gone.');
+    return String(value);
+  };
   const firstChannel = groupId => q.firstChannel.get(groupId)?.id ?? null;
   // The newest message in a channel, for the DM list.
   function lastMessage(channelId, viewerId, encrypted = false) {
@@ -465,7 +480,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       // Destinova's own update notes: only its admins choose which servers get them.
       if (kind === 'updates' && !isAdmin(req.user)) fail(403, 'Only Destinova’s admins can make an updates channel.');
       const id = randomUUID();
+      const categoryId = categoryOf(group.id, req.body.categoryId);
       q.insertChannel.run(id, group.id, channelName(req.body.name), now(), group.id, kind === 'text' ? null : kind);
+      if (categoryId) q.setCategory.run(categoryId, id);
       const label = { text: 'channel', announcement: 'announcement channel', rules: 'rules channel', audit: 'audit log', tickets: 'tickets channel', updates: 'updates channel' }[kind];
       audit(group.id, req.user.id, `made the ${label} #${q.channel.get(id).name}`);
       if (kind === 'updates') shareUpdate();
@@ -493,6 +510,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         q.renameChannel.run(name, channel.id);
         if (name !== channel.name) audit(group.id, req.user.id, `renamed #${channel.name} to #${name}`);
       }
+      // Into a category (null: into none).
+      if ('categoryId' in req.body) q.setCategory.run(categoryOf(group.id, req.body.categoryId), channel.id);
       if ('viewRoles' in req.body || 'sendRoles' in req.body) {
         if (group.kind !== 'server') fail(400, 'Only a server’s channels can be limited to some roles.');
         const roles = new Set(q.roleIds.all(group.id).map(r => r.id));
@@ -978,5 +997,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return { mark: markOf(id), entry: liveOf(id) };
   }
 
-  return { routes, liveChannel, erase, postNotice, audit, importChannel, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
+  return { routes, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
 }

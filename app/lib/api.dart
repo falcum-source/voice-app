@@ -19,18 +19,41 @@ class ApiException implements Exception {
 }
 
 class User {
-  User(this.id, this.username, {this.email, this.roleIds = const [], this.status, this.mutedUntil, this.level});
+  User(
+    this.id,
+    this.username, {
+    this.email,
+    this.roleIds = const [],
+    this.status,
+    this.mutedUntil,
+    this.level,
+    this.displayName,
+  });
   final String id;
   final String username;
   final String? email;
 
-  /// What people see ([username] without its #tag).
-  String get name => shownName(username);
+  /// The name they chose to show (any letters, emoji and spaces), if they chose one.
+  final String? displayName;
+
+  /// What people see: their display name, else [username] without its #tag.
+  String get name => displayName ?? shownName(username);
+
+  /// [username] without its #tag: what @mentions use.
+  String get handle => handleName(username);
 
   /// 'online', 'dnd' (do not disturb) or 'offline'; null where the server doesn't say. For you, the one you chose.
   final String? status;
-  User withStatus(String status) =>
-      User(id, username, email: email, roleIds: roleIds, status: status, mutedUntil: mutedUntil, level: level);
+  User withStatus(String status) => User(
+    id,
+    username,
+    email: email,
+    roleIds: roleIds,
+    status: status,
+    mutedUntil: mutedUntil,
+    level: level,
+    displayName: displayName,
+  );
 
   /// In a server's member list, when the server has levels on: their level there.
   final int? level;
@@ -44,6 +67,7 @@ class User {
   factory User.fromJson(Map<String, dynamic> json) => User(
     json['id'] as String,
     json['username'] as String,
+    displayName: _learnName(json),
     email: json['email'] as String?,
     roleIds: [for (final r in json['roleIds'] as List? ?? []) r as String],
     status: json['status'] as String?,
@@ -55,6 +79,7 @@ class User {
   Map<String, dynamic> toJson() => {
     'id': id,
     'username': username,
+    if (displayName != null) 'displayName': displayName,
     'email': email,
     'roleIds': roleIds,
     'status': status,
@@ -63,8 +88,39 @@ class User {
   };
 }
 
-/// The name people see: a username without the # and 4 numbers people add you by ("ana" for "ana#4821").
-String shownName(String username) => username.replaceAll(_tag, '');
+/// The name people see: the display name they chose (the server sends it with everyone it names), else their username
+/// without the # and 4 numbers people add them by ("ana" for "ana#4821").
+String shownName(String username) => _displayNames[username] ?? handleName(username);
+
+/// A username without its # and 4 numbers ("ana" for "ana#4821"): what @mentions use.
+String handleName(String username) => username.replaceAll(_tag, '');
+
+/// Display names by username, as the server last sent them.
+final _displayNames = <String, String>{};
+
+/// Remembers the display name (or that there's none) of a person the server named; gives it.
+String? _learnName(Map json) {
+  final username = json['username'];
+  if (username is! String) return null;
+  final shown = json['displayName'];
+  if (shown is String && shown.isNotEmpty) return _displayNames[username] = shown;
+  _displayNames.remove(username);
+  return null;
+}
+
+/// Goes through an answer from the server for everyone it names (see _learnName).
+void learnNames(Object? json) {
+  if (json is Map) {
+    _learnName(json);
+    for (final value in json.values) {
+      if (value is Map || value is List) learnNames(value);
+    }
+  } else if (json is List) {
+    for (final value in json) {
+      if (value is Map || value is List) learnNames(value);
+    }
+  }
+}
 final _tag = RegExp(r'#\d{4}\b');
 
 /// A server role: a name and a colour, given to members by the owner, or to everyone who joins when [auto].
@@ -474,10 +530,16 @@ class TextChannel {
     this.sendRoles,
     this.kind = 'text',
     this.follow,
+    this.categoryId,
+    this.position = 0,
   });
   final String id;
   final String name;
   final int unread;
+
+  /// The category it's in (null: none, above them all), and its place there (shared with the voice rooms).
+  final String? categoryId;
+  final int position;
 
   /// What kind of channel it is: 'text' (a normal one), 'announcement' and 'rules' (only moderators write in them),
   /// 'audit' (the audit log: what moderators did, written by the server; only moderators see it) or 'tickets' (bug
@@ -499,7 +561,17 @@ class TextChannel {
 
   /// The same channel with nothing unread (you've just read it). Everything else stays as it was.
   TextChannel read() =>
-      TextChannel(id, name, canSend: canSend, viewRoles: viewRoles, sendRoles: sendRoles, kind: kind, follow: follow);
+      TextChannel(
+        id,
+        name,
+        canSend: canSend,
+        viewRoles: viewRoles,
+        sendRoles: sendRoles,
+        kind: kind,
+        follow: follow,
+        categoryId: categoryId,
+        position: position,
+      );
 
   factory TextChannel.fromJson(Map<String, dynamic> json) => TextChannel(
     json['id'] as String,
@@ -511,14 +583,28 @@ class TextChannel {
     sendRoles: (json['sendRoles'] as List?)?.cast<String>(),
     kind: json['kind'] as String? ?? 'text',
     follow: json['follow'] as bool?,
+    categoryId: json['categoryId'] as String?,
+    position: (json['position'] as num?)?.toInt() ?? 0,
   );
 }
 
+/// A named group of a server's channels and voice rooms.
+class ChannelCategory {
+  ChannelCategory(this.id, this.name);
+  final String id;
+  final String name;
+  factory ChannelCategory.fromJson(Map<String, dynamic> json) => ChannelCategory(json['id'] as String, json['name'] as String);
+}
+
 class VoiceRoom {
-  VoiceRoom(this.id, this.name, this.inVoice, [this.states = const {}]);
+  VoiceRoom(this.id, this.name, this.inVoice, [this.states = const {}, this.categoryId, this.position = 0]);
   final String id;
   final String name;
   final List<User> inVoice;
+
+  /// The category it's in (null: none, above them all), and its place there (shared with the text channels).
+  final String? categoryId;
+  final int position;
 
   /// How each person in it is doing, by id (for those not in the room; servers from before this don't say).
   final Map<String, ({bool muted, bool deafened, bool sharing})> states;
@@ -537,6 +623,8 @@ class VoiceRoom {
             sharing: u['sharing'] == true,
           ),
       },
+      json['categoryId'] as String?,
+      (json['position'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -557,7 +645,11 @@ class Group {
     this.emojis = const [],
     this.icon,
     this.levels = false,
+    this.categories = const [],
   });
+
+  /// Its categories, in order (each holds some of [channels] and [rooms]).
+  final List<ChannelCategory> categories;
 
   /// Whether the server has levels on (members earn XP by writing; see the leaderboard).
   final bool levels;
@@ -647,6 +739,7 @@ class Group {
     emojis: [for (final e in json['emojis'] as List? ?? []) CustomEmoji.fromJson(e as Map<String, dynamic>)],
     icon: json['icon'] as String?,
     levels: json['levels'] == true,
+    categories: [for (final c in json['categories'] as List? ?? []) ChannelCategory.fromJson(c as Map<String, dynamic>)],
   );
 }
 
@@ -949,6 +1042,7 @@ class Api {
         json['error'] as String? ?? 'Something went wrong (${response.statusCode}).',
       );
     }
+    learnNames(json);
     return json;
   }
 
@@ -1014,10 +1108,17 @@ class Api {
 
   Future<void> saveSettings(Map<String, dynamic> settings) => _send('PUT', '/api/me/settings', {'settings': settings});
 
-  /// A new name (what people see). Gives you as you are now: the #tag stays unless someone else has the new name
-  /// with it.
-  Future<User> setName(String name) async =>
-      User.fromJson((await _send('PUT', '/api/me/name', {'name': name.trim()}))['user'] as Map<String, dynamic>);
+  /// A new username: [name] and, if given, the 4 numbers after the # ([tag]). Gives you as you are now: without a
+  /// [tag] the #tag stays unless someone else has the new name with it.
+  Future<User> setName(String name, {String? tag}) async => User.fromJson(
+    (await _send('PUT', '/api/me/name', {'name': name.trim(), if (tag != null) 'tag': tag.trim()}))['user']
+        as Map<String, dynamic>,
+  );
+
+  /// The name people see; empty for none (the name part of your username shows).
+  Future<User> setDisplayName(String displayName) async => User.fromJson(
+    (await _send('PUT', '/api/me/display-name', {'displayName': displayName.trim()}))['user'] as Map<String, dynamic>,
+  );
 
   Future<ProfileLook> setProfile({required String bio, int? bannerColor}) async => ProfileLook.fromJson(
     (await _send('PUT', '/api/me/profile', {'bio': bio, 'bannerColor': bannerColor}))['profile']
@@ -1288,7 +1389,8 @@ class Api {
   Future<void> moveMember(String groupId, String userId, String roomId) =>
       _send('POST', '/api/groups/$groupId/members/$userId/move', {'roomId': roomId});
 
-  Future<void> addRoom(String groupId, String name) => _send('POST', '/api/groups/$groupId/rooms', {'name': name});
+  Future<void> addRoom(String groupId, String name, {String? categoryId}) =>
+      _send('POST', '/api/groups/$groupId/rooms', {'name': name, 'categoryId': ?categoryId});
   Future<void> renameRoom(String roomId, String name) => _send('PATCH', '/api/rooms/$roomId', {'name': name});
   Future<void> deleteRoom(String roomId) => _send('DELETE', '/api/rooms/$roomId');
   Future<VoicePass> voicePass(String roomId) async {
@@ -1369,7 +1471,9 @@ class Api {
       type: 'application/octet-stream',
       timeout: const Duration(minutes: 3),
     );
-    return RoomMusic.fromJson(jsonDecode(utf8.decode(body ?? Uint8List(0))) as Map<String, dynamic>, baseUrl);
+    final json = jsonDecode(utf8.decode(body ?? Uint8List(0))) as Map<String, dynamic>;
+    learnNames(json);
+    return RoomMusic.fromJson(json, baseUrl);
   }
 
   /// 'pause', 'resume', 'skip' (the song [songId], if it's still the one playing), 'seek' (to [position]) or 'remove'
@@ -1495,8 +1599,11 @@ class Api {
   Future<void> unsuspend(String userId) => _send('POST', '/api/admin/users/$userId/unsuspend');
 
   // ---------- Text channels ----------
-  Future<void> addChannel(String groupId, String name, {String kind = 'text'}) =>
-      _send('POST', '/api/groups/$groupId/channels', {'name': name, if (kind != 'text') 'kind': kind});
+  Future<void> addChannel(String groupId, String name, {String kind = 'text', String? categoryId}) => _send(
+    'POST',
+    '/api/groups/$groupId/channels',
+    {'name': name, if (kind != 'text') 'kind': kind, 'categoryId': ?categoryId},
+  );
   Future<void> renameChannel(String channelId, String name) =>
       _send('PATCH', '/api/channels/$channelId', {'name': name});
   Future<void> deleteChannel(String channelId) => _send('DELETE', '/api/channels/$channelId');
@@ -1553,6 +1660,28 @@ class Api {
       _send('PUT', '/api/groups/$groupId/channels/order', {'ids': ids});
   Future<void> reorderRooms(String groupId, List<String> ids) =>
       _send('PUT', '/api/groups/$groupId/rooms/order', {'ids': ids});
+
+  // ---------- Categories ----------
+  Future<Group> addCategory(String groupId, String name) =>
+      _groupFrom(_send('POST', '/api/groups/$groupId/categories', {'name': name}));
+  Future<Group> renameCategory(String categoryId, String name) =>
+      _groupFrom(_send('PATCH', '/api/categories/$categoryId', {'name': name}));
+  Future<Group> deleteCategory(String categoryId) => _groupFrom(_send('DELETE', '/api/categories/$categoryId'));
+
+  /// The whole channel list as arranged: the categories in order, and every channel and room in the order listed,
+  /// each with its category (null: none).
+  Future<Group> saveLayout(
+    String groupId, {
+    required List<String> categories,
+    required List<({bool room, String id, String? categoryId})> items,
+  }) => _groupFrom(
+    _send('PUT', '/api/groups/$groupId/layout', {
+      'categories': categories,
+      'items': [
+        for (final item in items) {'type': item.room ? 'room' : 'channel', 'id': item.id, 'categoryId': item.categoryId},
+      ],
+    }),
+  );
 
   /// Waits on the server until one of [marks] (by key: 'calls', `group:ID`, `channel:ID`) is out of date, or about
   /// 25 seconds pass, and gives the current marks (null for something that can't be followed). Closing [client]

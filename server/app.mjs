@@ -90,6 +90,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Express 5 leaves req.body undefined when a request has no JSON body; the routes read fields from it, so a request
   // without one gets their usual 400 instead of crashing into a 500. (Picture uploads still get their raw bytes.)
   app.use((req, _res, next) => { req.body ??= {}; next(); });
+  // Everyone named in an answer (any object with a username) comes with the display name they chose, if they chose one,
+  // so the apps show it wherever they show that person. Apps from before display names ignore it.
+  app.use((_req, res, next) => {
+    const json = res.json.bind(res);
+    res.json = body => json(displayNames.size ? withDisplayNames(body) : body);
+    next();
+  });
 
   // The browser version is served from the same address, so it needs no CORS. Desktop and phone apps
   // aren't browsers, so they aren't affected by CORS either.
@@ -147,13 +154,26 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     deleteMember: db.prepare('DELETE FROM members WHERE group_id = ? AND user_id = ?'),
     banned: db.prepare('SELECT 1 FROM bans WHERE group_id = ? AND user_id = ?'),
     insertBan: db.prepare('INSERT OR IGNORE INTO bans (group_id, user_id) VALUES (?, ?)'),
-    rooms: db.prepare('SELECT id, name FROM rooms WHERE group_id = ? ORDER BY position IS NULL, position, created_at, id'),
+    rooms: db.prepare('SELECT id, name, category_id, position FROM rooms WHERE group_id = ? ORDER BY position IS NULL, position, created_at, id'),
+    categories: db.prepare('SELECT id, name FROM categories WHERE group_id = ? ORDER BY position, created_at, id'),
+    category: db.prepare('SELECT * FROM categories WHERE id = ?'),
+    categoryCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), -1) AS top FROM categories WHERE group_id = ?'),
+    insertCategory: db.prepare('INSERT INTO categories (id, group_id, name, position, created_at) VALUES (?, ?, ?, ?, ?)'),
+    renameCategory: db.prepare('UPDATE categories SET name = ? WHERE id = ?'),
+    setCategoryPosition: db.prepare('UPDATE categories SET position = ? WHERE id = ? AND group_id = ?'),
+    deleteCategory: db.prepare('DELETE FROM categories WHERE id = ?'),
+    unfileChannels: db.prepare('UPDATE channels SET category_id = NULL WHERE category_id = ?'),
+    unfileRooms: db.prepare('UPDATE rooms SET category_id = NULL WHERE category_id = ?'),
+    placeChannel: db.prepare('UPDATE channels SET category_id = ?, position = ? WHERE id = ? AND group_id = ?'),
+    placeRoom: db.prepare('UPDATE rooms SET category_id = ?, position = ? WHERE id = ? AND group_id = ?'),
+    roomCategory: db.prepare('UPDATE rooms SET category_id = ? WHERE id = ?'),
     setRoomPosition: db.prepare('UPDATE rooms SET position = ? WHERE id = ? AND group_id = ?'),
     room: db.prepare('SELECT * FROM rooms WHERE id = ?'),
     roomCount: db.prepare('SELECT COUNT(*) AS n FROM rooms WHERE group_id = ?'),
-    // A new room goes at the end.
+    // A new room goes at the end (after the channels too: channels and rooms share one order in a category).
     insertRoom: db.prepare(`INSERT INTO rooms (id, group_id, name, created_at, position)
-      VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM rooms WHERE group_id = ?))`),
+      VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(p), -1) + 1 FROM (SELECT position AS p FROM rooms WHERE group_id = ?5
+        UNION ALL SELECT position FROM channels WHERE group_id = ?5)))`),
     renameRoom: db.prepare('UPDATE rooms SET name = ? WHERE id = ?'),
     deleteRoom: db.prepare('DELETE FROM rooms WHERE id = ?'),
     roomsOwnedBy: db.prepare('SELECT r.id FROM rooms r JOIN groups g ON g.id = r.group_id WHERE g.owner_id = ?'),
@@ -163,9 +183,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     deleteBlock: db.prepare('DELETE FROM blocks WHERE user_id = ? AND blocked_id = ?'),
     userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
     userByName: db.prepare('SELECT 1 FROM users WHERE username = ?'),
+    usernameTaken: db.prepare('SELECT 1 FROM users WHERE username = ? AND id != ?'),
     // Everyone with this name, whatever their #tag (for signing in with only the name).
     usersNamed: db.prepare("SELECT * FROM users WHERE username LIKE ? ESCAPE '\\' LIMIT 2"),
     rename: db.prepare('UPDATE users SET username = ? WHERE id = ?'),
+    setDisplayName: db.prepare('UPDATE users SET display_name = ? WHERE id = ?'),
     putPending: db.prepare(`INSERT INTO pending_signups (email, username, password, code_hash, expires_at, attempts, terms_at) VALUES (?, ?, ?, ?, ?, 0, ?)
       ON CONFLICT(email) DO UPDATE SET username = excluded.username, password = excluded.password, code_hash = excluded.code_hash,
       expires_at = excluded.expires_at, attempts = 0, terms_at = excluded.terms_at`),
@@ -215,6 +237,33 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const transaction = work => { db.exec('BEGIN'); try { const out = work(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; } };
   const voiceRoom = roomId => 'room_' + roomId;
   const callRoom = chatId => 'call_' + chatId; // a DM's or group chat's call
+  // Display names by username (only people who chose one), read again whenever a name changes or an account goes.
+  const displayNames = new Map();
+  const loadDisplayNames = () => {
+    displayNames.clear();
+    for (const u of db.prepare('SELECT username, display_name FROM users WHERE display_name IS NOT NULL').all()) {
+      displayNames.set(u.username, u.display_name);
+    }
+  };
+  loadDisplayNames();
+  const withDisplayNames = value => {
+    if (Array.isArray(value)) return value.map(withDisplayNames);
+    if (!value || typeof value !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return value;
+    const out = {};
+    for (const [key, item] of Object.entries(value)) if (key !== 'displayName') out[key] = withDisplayNames(item);
+    const shown = typeof value.username === 'string' && displayNames.get(value.username);
+    if (shown) out.displayName = shown;
+    return out;
+  };
+  // A display name: any letters, emoji and spaces (not invisible or control characters), up to 32 characters. Empty:
+  // none (the name part of the username shows).
+  const validDisplayName = value => {
+    const shown = String(value ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c => (c === '\u200d' ? c : ' '))
+      .replace(/\s+/gu, ' ').trim();
+    if (!shown) return null;
+    if ([...shown].length > 32) fail(400, 'Display names can be up to 32 characters.');
+    return shown;
+  };
   const publicUser = user => ({ id: user.id, username: user.username, ...(user.email && { email: user.email }),
     ...(user.status && { status: user.status }) });
 
@@ -458,7 +507,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const roomRows = q.rooms.all(group.id);
     const inRooms = await liveKit.occupants(roomRows.map(room => voiceRoom(room.id)));
     const rooms = roomRows.map(room => ({
-      ...room,
+      id: room.id, name: room.name, position: room.position ?? 0, ...(room.category_id && { categoryId: room.category_id }),
       // With how each is doing (microphone off, deafened, sharing their screen), for those who aren't in the room.
       inVoice: inRooms.get(voiceRoom(room.id)).filter(id => names.has(id)).map(id => ({
         id, username: names.get(id),
@@ -481,6 +530,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ...(levelsOn && { levels: true }),
       roles: rq.roles.all(group.id).map(roleJson),
       channels: chat.channelsFor(group.id, viewerId),
+      categories: q.categories.all(group.id),
       ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id) }),
       emojis: eq.list.all(group.id).map(e => ({ id: e.id, name: e.name })),
       ...(eq.iconAt.get(group.id) && { icon: eq.iconAt.get(group.id).updated_at.toString(36) }) };
@@ -835,6 +885,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       q.keepMessages.run(req.user.id);
       q.keepPictures.run(req.user.id);
       q.deleteUser.run(req.user.id);
+      loadDisplayNames();
     });
     // Everyone following their servers (deleted with them, or one member fewer) and chats hears at once, as when a
     // server is deleted, instead of waiting out their 25-second wait into a "not found".
@@ -882,12 +933,27 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const me = q.userById.get(req.user.id);
     if (me.email.endsWith('invalid')) fail(403, 'This account’s name can’t be changed.');
     const name = validName(req.body?.name);
-    const tag = /#(\d{4})$/.exec(me.username)?.[1] ?? null;
+    // The 4 numbers after the #: the ones you chose, if nobody else has them with this name; else they stay when free.
+    const chosen = req.body?.tag == null || req.body.tag === '' ? null : String(req.body.tag).trim();
+    if (chosen != null && (!/^\d{4}$/.test(chosen) || chosen === '0000')) fail(400, 'The number after the # is 4 digits, 0001 to 9999.');
+    if (chosen != null && q.usernameTaken.get(`${name}#${chosen}`, me.id)) fail(409, `${name}#${chosen} is taken. Try other numbers.`);
+    const tag = chosen ?? /#(\d{4})$/.exec(me.username)?.[1] ?? null;
     const username = newHandle(name, tag, me.id);
     if (username !== me.username) {
       q.rename.run(username, me.id);
+      loadDisplayNames();
       presenceChanged(me.id);
     }
+    return { user: publicUser(q.userById.get(me.id)) };
+  }));
+
+  // The name people see (or none: the name part of your username shows).
+  app.put('/api/me/display-name', auth, limiter(20, 3600e3, req => req.user.id), route(req => {
+    const me = q.userById.get(req.user.id);
+    if (me.email.endsWith('invalid')) fail(403, 'This account’s name can’t be changed.');
+    q.setDisplayName.run(validDisplayName(req.body?.displayName), me.id);
+    loadDisplayNames();
+    presenceChanged(me.id);
     return { user: publicUser(q.userById.get(me.id)) };
   }));
 
@@ -967,8 +1033,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     transaction(() => {
       q.insertGroup.run(id, name, req.user.id, inviteCode(), now());
       q.insertMember.run(id, req.user.id, now());
-      q.insertRoom.run(randomUUID(), id, 'Lobby', now(), id);
-      chat.addFirstChannel(id);
+      // Like Discord: a category for the text channels and one for the voice rooms, which can be renamed or deleted.
+      const [text, voice] = [randomUUID(), randomUUID()];
+      q.insertCategory.run(text, id, 'Text channels', 0, now());
+      q.insertCategory.run(voice, id, 'Voice rooms', 1, now());
+      chat.addFirstChannel(id, 'general', text);
+      const room = randomUUID();
+      q.insertRoom.run(room, id, 'Lobby', now(), id);
+      q.roomCategory.run(voice, room);
     });
     return { group: await groupDetail(q.group.get(id), req.user.id) };
   }));
@@ -981,7 +1053,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!code) fail(400, 'Paste a Discord server template link (it looks like discord.new/AbCdEf).');
     let template;
     try { template = await discordTemplate(code); } catch (e) { fail(400, e.message); }
-    const plan = planImport(template, { channels: chat.MAX_CHANNELS, rooms: MAX_ROOMS, roles: MAX_ROLES });
+    const plan = planImport(template, { channels: chat.MAX_CHANNELS, rooms: MAX_ROOMS, roles: MAX_ROLES, categories: MAX_CATEGORIES });
     const id = randomUUID();
     transaction(() => {
       q.insertGroup.run(id, plan.name, req.user.id, inviteCode(), now());
@@ -992,15 +1064,29 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         return roleId;
       });
       const ids = list => list && list.map(i => roleIds[i]);
-      for (const channel of plan.channels) {
-        chat.importChannel(id, { ...channel, viewRoles: ids(channel.viewRoles), sendRoles: ids(channel.sendRoles) });
+      const categoryIds = plan.categories.map((name, i) => {
+        const categoryId = randomUUID();
+        q.insertCategory.run(categoryId, id, name, i, now());
+        return categoryId;
+      });
+      // In Discord's order: each channel and room in its category (or in none), sharing one order.
+      for (const item of plan.items) {
+        const categoryId = item.category == null ? null : categoryIds[item.category];
+        if (item.room) {
+          const roomId = randomUUID();
+          q.insertRoom.run(roomId, id, item.name, now(), id);
+          if (categoryId) q.roomCategory.run(categoryId, roomId);
+        } else {
+          chat.importChannel(id, { ...item, categoryId, viewRoles: ids(item.viewRoles), sendRoles: ids(item.sendRoles) });
+        }
       }
       if (!plan.channels.some(c => c.kind === 'text' && !c.viewRoles)) chat.importChannel(id, { name: 'general' });
-      for (const room of plan.rooms.length ? plan.rooms : ['Lobby']) q.insertRoom.run(randomUUID(), id, room, now(), id);
+      if (!plan.rooms.length) q.insertRoom.run(randomUUID(), id, 'Lobby', now(), id);
     });
     return {
       group: await groupDetail(q.group.get(id), req.user.id),
-      imported: { roles: plan.roles.length, channels: plan.channels.length, rooms: plan.rooms.length, skipped: plan.skipped },
+      imported: { roles: plan.roles.length, channels: plan.channels.length, rooms: plan.rooms.length,
+        categories: plan.categories.length, skipped: plan.skipped },
     };
   }));
 
@@ -1870,7 +1956,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.post('/api/groups/:groupId/rooms', auth, route(async req => {
     const group = allowedGroup(req, 'manage_channels');
     if (q.roomCount.get(group.id).n >= MAX_ROOMS) fail(400, `A server can have up to ${MAX_ROOMS} voice rooms.`);
-    q.insertRoom.run(randomUUID(), group.id, text(req.body.name, { max: 32, name: 'Room name' }), now(), group.id);
+    const categoryId = chat.categoryOf(group.id, req.body.categoryId);
+    const roomId = randomUUID();
+    q.insertRoom.run(roomId, group.id, text(req.body.name, { max: 32, name: 'Room name' }), now(), group.id);
+    if (categoryId) q.roomCategory.run(categoryId, roomId);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -1886,6 +1975,64 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { group: await groupDetail(group, req.user.id) };
   }));
 
+  // ---------- Categories ----------
+  // A server's channels and rooms can be grouped in categories (a name), in their own order. Deleting one leaves its
+  // channels and rooms, outside any category.
+  const MAX_CATEGORIES = 50;
+  app.post('/api/groups/:groupId/categories', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_channels');
+    if (group.kind !== 'server') fail(400, 'Only servers have categories.');
+    const { n, top } = q.categoryCount.get(group.id);
+    if (n >= MAX_CATEGORIES) fail(400, `A server can have up to ${MAX_CATEGORIES} categories.`);
+    const name = text(req.body.name, { max: 40, name: 'Category name' });
+    q.insertCategory.run(randomUUID(), group.id, name, top + 1, now());
+    audit(group, req, `made the category ${name}`);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  function categoryFor(req) {
+    const category = q.category.get(req.params.categoryId);
+    if (!category) fail(404, 'That category is gone.');
+    return { category, group: allowedGroup(req, 'manage_channels', category.group_id) };
+  }
+  app.patch('/api/categories/:categoryId', auth, route(async req => {
+    const { category, group } = categoryFor(req);
+    const name = text(req.body.name, { max: 40, name: 'Category name' });
+    q.renameCategory.run(name, category.id);
+    if (name !== category.name) audit(group, req, `renamed the category ${category.name} to ${name}`);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  app.delete('/api/categories/:categoryId', auth, route(async req => {
+    const { category, group } = categoryFor(req);
+    transaction(() => {
+      q.unfileChannels.run(category.id);
+      q.unfileRooms.run(category.id);
+      q.deleteCategory.run(category.id);
+    });
+    audit(group, req, `deleted the category ${category.name}`);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  // The whole list at once, as dragged in the app: { categories: ids in order, items: [{ type: 'channel' | 'room', id,
+  // categoryId }] in the order they're listed (channels and rooms share it) }. Ones left out stay as they were.
+  app.put('/api/groups/:groupId/layout', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_channels');
+    const categories = new Set(q.categories.all(group.id).map(c => c.id));
+    const order = Array.isArray(req.body?.categories) ? req.body.categories.map(String).filter(id => categories.has(id)) : [];
+    const items = Array.isArray(req.body?.items) ? req.body.items : fail(400, 'Give the channels and rooms in order.');
+    transaction(() => {
+      [...new Set(order)].forEach((id, position) => q.setCategoryPosition.run(position, id, group.id));
+      items.forEach((item, position) => {
+        const categoryId = item?.categoryId == null ? null : String(item.categoryId);
+        if (categoryId != null && !categories.has(categoryId)) return;
+        (item?.type === 'room' ? q.placeRoom : q.placeChannel).run(categoryId, position, String(item?.id), group.id);
+      });
+    });
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
   function roomFor(req) {
     const room = q.room.get(req.params.roomId);
     if (!room) fail(404, 'That room was not found.');
@@ -1895,7 +2042,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.patch('/api/rooms/:roomId', auth, route(async req => {
     const { room, group } = roomFor(req);
     allowedGroup(req, 'manage_channels', group.id);
-    q.renameRoom.run(text(req.body.name, { max: 32, name: 'Room name' }), room.id);
+    // { name } renames it, { categoryId } moves it into a category (null: into none). Either can be left out.
+    if (req.body.name != null) q.renameRoom.run(text(req.body.name, { max: 32, name: 'Room name' }), room.id);
+    if ('categoryId' in req.body) q.roomCategory.run(chat.categoryOf(group.id, req.body.categoryId), room.id);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -2391,14 +2540,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   });
   function exportOf(userId) {
     const all = (sql, ...args) => db.prepare(sql).all(...args);
-    const user = db.prepare('SELECT id, email, username, status, created_at, terms_at FROM users WHERE id = ?').get(userId) ?? fail(404, 'Not found.');
+    const user = db.prepare('SELECT id, email, username, display_name, status, created_at, terms_at FROM users WHERE id = ?').get(userId) ?? fail(404, 'Not found.');
     const at = ms => (ms == null ? null : new Date(ms).toISOString());
     const key = db.prepare('SELECT public_key, created_at FROM user_keys WHERE user_id = ?').get(userId);
     return {
       about: 'Everything Destinova’s server stores about you. End-to-end encrypted messages and pictures (enc is set) are '
         + 'only stored scrambled: the server can’t read them, so they are included as they are stored.',
       exportedAt: at(now()),
-      account: { id: user.id, email: user.email, username: user.username, status: user.status, createdAt: at(user.created_at),
+      account: { id: user.id, email: user.email, username: user.username, displayName: user.display_name, status: user.status, createdAt: at(user.created_at),
         termsAcceptedAt: at(user.terms_at), hasProfilePicture: Boolean(db.prepare('SELECT 1 FROM avatars WHERE user_id = ?').get(userId)),
         encryptionPublicKey: key?.public_key ?? null, ...profileShape(userId), settings: settingsOf(userId) },
       memberships: all(`SELECT g.id, g.kind, g.name, g.owner_id = ? AS owner, m.joined_at FROM members m JOIN groups g ON g.id = m.group_id

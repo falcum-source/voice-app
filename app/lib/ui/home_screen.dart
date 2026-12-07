@@ -608,7 +608,6 @@ class RoomsPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final voice = state.voice;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -651,75 +650,8 @@ class RoomsPanel extends StatelessWidget {
             child: ListView(
               padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(8, 0, 0, 6),
-                  child: Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'TEXT CHANNELS',
-                          style: TextStyle(
-                            color: mutedText,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 12,
-                            letterSpacing: .8,
-                          ),
-                        ),
-                      ),
-                      if (group.can(ServerPermission.manageChannels))
-                        IconButton(
-                          tooltip: 'Add a text channel',
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.add, size: 18, color: mutedText),
-                          onPressed: () => addChannel(context, state, group),
-                        ),
-                    ],
-                  ),
-                ),
-                // Those who can manage channels put them in order by dragging them.
-                _Rearrangeable<TextChannel>(
-                  items: group.channels,
-                  idOf: (c) => c.id,
-                  enabled: group.can(ServerPermission.manageChannels),
-                  save: (ids) => state.api.reorderChannels(group.id, ids),
-                  reload: state.reloadGroup,
-                  builder: (channel, grip) => grip(_ChannelTile(state, group, channel)),
-                ),
-                const SizedBox(height: 16),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(8, 0, 0, 6),
-                  child: Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'VOICE ROOMS',
-                          style: TextStyle(
-                            color: mutedText,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 12,
-                            letterSpacing: .8,
-                          ),
-                        ),
-                      ),
-                      if (group.can(ServerPermission.manageChannels))
-                        IconButton(
-                          tooltip: 'Add a room',
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.add, size: 18, color: mutedText),
-                          onPressed: () => addRoom(context, state, group),
-                        ),
-                    ],
-                  ),
-                ),
-                _Rearrangeable<VoiceRoom>(
-                  items: group.rooms,
-                  idOf: (r) => r.id,
-                  enabled: group.can(ServerPermission.manageChannels),
-                  save: (ids) => state.api.reorderRooms(group.id, ids),
-                  reload: state.reloadGroup,
-                  // Only a room's own row picks it up: the people under it can be dragged to another room instead.
-                  builder: (room, grip) => _RoomTile(state, group, room, current: voice.roomId == room.id, grip: grip),
-                ),
+                // Channels and rooms in no category first, then each category with its own (see _ChannelTree).
+                _ChannelTree(state, group),
                 const SizedBox(height: 16),
               ],
             ),
@@ -727,6 +659,380 @@ class RoomsPanel extends StatelessWidget {
         ),
       ],
     );
+  }
+}
+
+/// One row of the channel list: a category's header, a text channel or a voice room.
+sealed class _Entry {
+  String get key;
+}
+
+class _Header extends _Entry {
+  _Header(this.category);
+  final ChannelCategory category;
+  @override
+  String get key => 'category:${category.id}';
+}
+
+class _Channel extends _Entry {
+  _Channel(this.channel);
+  final TextChannel channel;
+  @override
+  String get key => 'channel:${channel.id}';
+}
+
+class _Room extends _Entry {
+  _Room(this.room);
+  final VoiceRoom room;
+  @override
+  String get key => 'room:${room.id}';
+}
+
+/// The server's channels and voice rooms: those in no category at the top, then each category (its header, then its
+/// channels and rooms, mixed, in their order). A category's header folds it away. Those who can manage channels drag
+/// anything anywhere (a channel into another category, a room above a channel, a whole category up or down), with the
+/// mouse straight away or on a phone by holding it first; the new order shows at once and is then saved.
+class _ChannelTree extends StatefulWidget {
+  const _ChannelTree(this.state, this.group);
+  final AppState state;
+  final Group group;
+
+  @override
+  State<_ChannelTree> createState() => _ChannelTreeState();
+}
+
+class _ChannelTreeState extends State<_ChannelTree> {
+  /// Folded categories (for as long as the app is open).
+  static final _folded = <String>{};
+
+  /// The order just chosen by dragging, until the server has it.
+  List<_Entry>? moved;
+
+  Group get group => widget.group;
+  bool get _managing => group.can(ServerPermission.manageChannels);
+
+  /// Everything in order, from the server.
+  List<_Entry> _fromGroup() {
+    final known = {for (final c in group.categories) c.id};
+    List<_Entry> inCategory(String? id) {
+      final items = <(_Entry, int, int)>[
+        for (final c in group.channels)
+          if ((known.contains(c.categoryId) ? c.categoryId : null) == id) (_Channel(c), c.position, 0),
+        for (final r in group.rooms)
+          if ((known.contains(r.categoryId) ? r.categoryId : null) == id) (_Room(r), r.position, 1),
+      ];
+      // In their shared order; the channels first where two share a place (servers from before categories).
+      items.sort((a, b) => a.$2 != b.$2 ? a.$2.compareTo(b.$2) : a.$3.compareTo(b.$3));
+      return [for (final (entry, _, _) in items) entry];
+    }
+
+    return [
+      ...inCategory(null),
+      for (final c in group.categories) ...[_Header(c), ...inCategory(c.id)],
+    ];
+  }
+
+  /// [all] as shown: without what's in folded categories, and without empty categories for those who can't add to
+  /// them.
+  List<_Entry> _shown(List<_Entry> all) {
+    final shown = <_Entry>[];
+    String? folded;
+    for (var i = 0; i < all.length; i++) {
+      final entry = all[i];
+      if (entry is _Header) {
+        final empty = i + 1 >= all.length || all[i + 1] is _Header;
+        if (empty && !_managing) {
+          folded = entry.category.id;
+          continue;
+        }
+        folded = _folded.contains(entry.category.id) ? entry.category.id : null;
+        shown.add(entry);
+      } else if (folded == null) {
+        shown.add(entry);
+      }
+    }
+    return shown;
+  }
+
+  Future<void> _move(int from, int to) async {
+    final all = moved ?? _fromGroup();
+    final shown = _shown(all);
+    if (from == to || from >= shown.length) return;
+    final dragged = shown[from];
+    // What each header holds, folded or not, so a folded category's channels go where it goes.
+    final held = <String, List<_Entry>>{};
+    final loose = <_Entry>[];
+    String? current;
+    for (final entry in all) {
+      if (entry is _Header) {
+        current = entry.category.id;
+        held[current] = [];
+      } else if (current == null) {
+        loose.add(entry);
+      } else {
+        held[current]!.add(entry);
+      }
+    }
+    final List<_Entry> next;
+    if (dragged is _Header) {
+      // A whole category moves: it goes after as many other headers as are above where it was dropped.
+      final rest = shown.toList()..removeAt(from);
+      final above = rest.take(to).whereType<_Header>().length;
+      final headers = all.whereType<_Header>().where((h) => h != dragged).toList()..insert(above, dragged);
+      next = [
+        ...loose,
+        for (final h in headers) ...[h, ...held[h.category.id]!],
+      ];
+    } else {
+      // A channel or room goes where it was dropped, into the category whose header is above it (or none). What's
+      // in folded categories (not shown) stays right after its header.
+      final order = shown.toList();
+      order.insert(to, order.removeAt(from));
+      final shownNow = shown.toSet();
+      next = [
+        for (final entry in order) ...[
+          entry,
+          if (entry is _Header) ...held[entry.category.id]!.where((e) => !shownNow.contains(e)),
+        ],
+      ];
+    }
+    setState(() => moved = next);
+    try {
+      String? under;
+      final items = <({bool room, String id, String? categoryId})>[];
+      for (final entry in next) {
+        switch (entry) {
+          case _Header(:final category):
+            under = category.id;
+          case _Channel(:final channel):
+            items.add((room: false, id: channel.id, categoryId: under));
+          case _Room(:final room):
+            items.add((room: true, id: room.id, categoryId: under));
+        }
+      }
+      final saved = await widget.state.api.saveLayout(
+        group.id,
+        categories: [for (final h in next.whereType<_Header>()) h.category.id],
+        items: items,
+      );
+      widget.state.setGroup(saved);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => moved = null);
+    }
+  }
+
+  Widget _row(_Entry entry, Widget Function(Widget) grip) => switch (entry) {
+    _Header(:final category) => grip(
+      _CategoryHeader(
+        widget.state,
+        group,
+        category,
+        folded: _folded.contains(category.id),
+        onFold: () => setState(() {
+          if (!_folded.remove(category.id)) _folded.add(category.id);
+        }),
+      ),
+    ),
+    _Channel(:final channel) => grip(_ChannelTile(widget.state, group, channel)),
+    // Only a room's own row picks it up: the people under it can be dragged to another room instead.
+    _Room(:final room) => _RoomTile(
+      widget.state,
+      group,
+      room,
+      current: widget.state.voice.roomId == room.id,
+      grip: grip,
+    ),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = _shown(moved ?? _fromGroup());
+    if (!_managing) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [for (final entry in shown) _row(entry, (child) => child)],
+      );
+    }
+    return ReorderableListView(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      buildDefaultDragHandles: false,
+      onReorderItem: _move,
+      proxyDecorator: (child, _, _) =>
+          Material(color: cardColor, elevation: 6, borderRadius: BorderRadius.circular(8), child: child),
+      children: [
+        for (final (index, entry) in shown.indexed)
+          KeyedSubtree(
+            key: ValueKey(entry.key),
+            child: _row(
+              entry,
+              (child) => _touchFirst
+                  ? ReorderableDelayedDragStartListener(index: index, child: child)
+                  : ReorderableDragStartListener(index: index, child: child),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// A category's name above its channels and rooms. Tapping it folds them away; those who can manage channels add a
+/// channel or room to it with +, and rename or delete it from its menu (deleting keeps what's in it).
+class _CategoryHeader extends StatelessWidget {
+  const _CategoryHeader(this.state, this.group, this.category, {required this.folded, required this.onFold});
+  final AppState state;
+  final Group group;
+  final ChannelCategory category;
+  final bool folded;
+  final VoidCallback onFold;
+
+  Future<void> _menu(BuildContext context) async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.tag),
+              title: const Text('Add a text channel here'),
+              onTap: () => Navigator.pop(context, 'channel'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.volume_up_outlined),
+              title: const Text('Add a voice room here'),
+              onTap: () => Navigator.pop(context, 'room'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('Rename category'),
+              onTap: () => Navigator.pop(context, 'rename'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: danger),
+              title: const Text('Delete category', style: TextStyle(color: danger)),
+              subtitle: const Text('Its channels and rooms stay, outside any category.'),
+              onTap: () => Navigator.pop(context, 'delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !context.mounted) return;
+    try {
+      switch (choice) {
+        case 'channel':
+          await addChannel(context, state, group, categoryId: category.id);
+        case 'room':
+          await addRoom(context, state, group, categoryId: category.id);
+        case 'rename':
+          final name = await askText(
+            context,
+            title: 'Rename category',
+            label: 'Category name',
+            initial: category.name,
+            action: 'Save',
+          );
+          if (name != null) state.setGroup(await state.api.renameCategory(category.id, name));
+        case 'delete':
+          if (await confirm(
+            context,
+            title: 'Delete ${category.name}?',
+            message: 'Its channels and rooms aren’t deleted: they move above the categories.',
+            action: 'Delete',
+          )) {
+            state.setGroup(await state.api.deleteCategory(category.id));
+          }
+      }
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final managing = group.can(ServerPermission.manageChannels);
+    return Padding(
+      padding: const EdgeInsets.only(top: 12, bottom: 2),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(6),
+        onTap: onFold,
+        onSecondaryTap: managing ? () => _menu(context) : null,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(2, 2, 0, 2),
+          child: Row(
+            children: [
+              Icon(folded ? Icons.chevron_right : Icons.expand_more, size: 16, color: mutedText),
+              const SizedBox(width: 2),
+              Expanded(
+                child: Text(
+                  category.name.toUpperCase(),
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
+                ),
+              ),
+              if (managing) ...[
+                IconButton(
+                  tooltip: 'Add to ${category.name}',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.add, size: 18, color: mutedText),
+                  onPressed: () => _add(context),
+                ),
+                IconButton(
+                  tooltip: 'Category options',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.more_horiz, size: 18, color: mutedText),
+                  onPressed: () => _menu(context),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// + on the header: a text channel or a voice room, in this category.
+  Future<void> _add(BuildContext context) async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.tag),
+              title: const Text('Text channel'),
+              onTap: () => Navigator.pop(context, 'channel'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.volume_up_outlined),
+              title: const Text('Voice room'),
+              onTap: () => Navigator.pop(context, 'room'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!context.mounted) return;
+    if (choice == 'channel') {
+      await addChannel(context, state, group, categoryId: category.id);
+    } else if (choice == 'room') {
+      await addRoom(context, state, group, categoryId: category.id);
+    }
+  }
+}
+
+/// Makes a category (at the bottom of the list).
+Future<void> addCategory(BuildContext context, AppState state, Group group) async {
+  final name = await askText(context, title: 'New category', label: 'Category name', action: 'Create');
+  if (name == null) return;
+  try {
+    state.setGroup(await state.api.addCategory(group.id, name));
+  } catch (e) {
+    if (context.mounted) showError(context, e);
   }
 }
 
@@ -775,7 +1081,7 @@ class _ChannelTile extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: () => openChannel(context, state, channel),
-        // On a phone, holding a channel picks it up to move it (see _Rearrangeable); its menu is on the … button.
+        // On a phone, holding a channel picks it up to move it (see _ChannelTree); its menu is on the … button.
         onLongPress: group.can(ServerPermission.manageChannels) && !_touchFirst
             ? () => channelMenu(context, state, group, channel)
             : null,
@@ -827,86 +1133,6 @@ class _ChannelTile extends StatelessWidget {
 /// Phones and tablets (also in a browser there): moving things starts with holding them, so the list still scrolls.
 bool get _touchFirst => defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
 
-/// A list whose items can be dragged into another order (when [enabled]): with the mouse straight away, on a phone
-/// by holding one first. The new order shows at once and is then saved; if saving fails, the old order comes back.
-class _Rearrangeable<T> extends StatefulWidget {
-  const _Rearrangeable({
-    required this.items,
-    required this.idOf,
-    required this.enabled,
-    required this.save,
-    required this.reload,
-    required this.builder,
-  });
-  final List<T> items;
-  final String Function(T) idOf;
-  final bool enabled;
-  final Future<void> Function(List<String> ids) save;
-  final Future<void> Function() reload;
-  /// Builds an item; the part wrapped in `grip` is what picks it up.
-  final Widget Function(T item, Widget Function(Widget) grip) builder;
-
-  @override
-  State<_Rearrangeable<T>> createState() => _RearrangeableState<T>();
-}
-
-class _RearrangeableState<T> extends State<_Rearrangeable<T>> {
-  List<String>? moved; // the order just chosen, until the server has it
-
-  List<T> get _items {
-    final order = moved;
-    if (order == null) return widget.items;
-    final byId = {for (final item in widget.items) widget.idOf(item): item};
-    return [for (final id in order) ?byId[id], ...widget.items.where((item) => !order.contains(widget.idOf(item)))];
-  }
-
-  Future<void> _move(int from, int to) async {
-    final ids = _items.map(widget.idOf).toList();
-    if (from == to) return;
-    ids.insert(to, ids.removeAt(from));
-    setState(() => moved = ids);
-    try {
-      await widget.save(ids);
-      await widget.reload();
-    } catch (e) {
-      if (mounted) showError(context, e);
-    } finally {
-      if (mounted) setState(() => moved = null);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final items = _items;
-    if (!widget.enabled) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [for (final i in items) widget.builder(i, (child) => child)],
-      );
-    }
-    return ReorderableListView(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      buildDefaultDragHandles: false,
-      onReorderItem: _move,
-      proxyDecorator: (child, _, _) =>
-          Material(color: cardColor, elevation: 6, borderRadius: BorderRadius.circular(8), child: child),
-      children: [
-        for (final (index, item) in items.indexed)
-          KeyedSubtree(
-            key: ValueKey(widget.idOf(item)),
-            child: widget.builder(
-              item,
-              (child) => _touchFirst
-                  ? ReorderableDelayedDragStartListener(index: index, child: child)
-                  : ReorderableDragStartListener(index: index, child: child),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
 /// Opens a channel: beside the list on a PC or tablet, as its own page on a phone.
 void openChannel(BuildContext context, AppState state, TextChannel channel) {
   state.openChannel(channel);
@@ -953,7 +1179,7 @@ IconData channelIcon(TextChannel channel) => channel.kind == 'text'
     ? (channel.viewRoles != null ? Icons.lock_outline : Icons.tag)
     : channelKinds.firstWhere((k) => k.$1 == channel.kind, orElse: () => channelKinds.first).$4;
 
-Future<void> addChannel(BuildContext context, AppState state, Group group) async {
+Future<void> addChannel(BuildContext context, AppState state, Group group, {String? categoryId}) async {
   final field = TextEditingController();
   var kind = 'text';
   final made = await showAppDialog<(String, String)>(
@@ -1017,7 +1243,7 @@ Future<void> addChannel(BuildContext context, AppState state, Group group) async
   if (made == null) return;
   final (name, chosen) = made;
   try {
-    await state.api.addChannel(group.id, name, kind: chosen);
+    await state.api.addChannel(group.id, name, kind: chosen, categoryId: categoryId);
     await state.reloadGroup();
   } catch (e) {
     if (context.mounted) showError(context, e);
@@ -1417,6 +1643,8 @@ class GroupMenu extends StatelessWidget {
               await addChannel(context, state, group);
             case 'room':
               await addRoom(context, state, group);
+            case 'category':
+              await addCategory(context, state, group);
             case 'rename':
               final name = await askText(
                 context,
@@ -1485,6 +1713,11 @@ class GroupMenu extends StatelessWidget {
             value: 'room',
             child: ListTile(leading: Icon(Icons.add), title: Text('Add a voice room')),
           ),
+        if (group.can(ServerPermission.manageChannels))
+          const PopupMenuItem(
+            value: 'category',
+            child: ListTile(leading: Icon(Icons.create_new_folder_outlined), title: Text('Add a category')),
+          ),
         if (group.can(ServerPermission.manageServer))
           const PopupMenuItem(
             value: 'rename',
@@ -1502,11 +1735,11 @@ class GroupMenu extends StatelessWidget {
   }
 }
 
-Future<void> addRoom(BuildContext context, AppState state, Group group) async {
+Future<void> addRoom(BuildContext context, AppState state, Group group, {String? categoryId}) async {
   final name = await askText(context, title: 'New voice room', label: 'Room name', action: 'Create');
   if (name == null) return;
   try {
-    await state.api.addRoom(group.id, name);
+    await state.api.addRoom(group.id, name, categoryId: categoryId);
     await state.reloadGroup();
   } catch (e) {
     if (context.mounted) showError(context, e);
@@ -1945,7 +2178,8 @@ class MembersView extends StatelessWidget {
                     Flexible(
                       // In their highest role's colours.
                       child: MemberName(
-                        m.username + (m.id == state.user?.id ? ' (you)' : ''),
+                        m.username,
+                        suffix: m.id == state.user?.id ? ' (you)' : '',
                         group: group,
                         userId: m.id,
                         overflow: TextOverflow.ellipsis,

@@ -1,6 +1,7 @@
 // The app's own data: accounts, profile pictures, sign-in sessions, groups, voice rooms, text channels and messages, friends, blocks and reports.
 // Kept in one SQLite file (DATA_DIR/destinova.db) so the server needs no separate database.
 import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -165,6 +166,10 @@ export function openDatabase(dataDir) {
   // The status people choose for themselves: 'online', 'dnd' (do not disturb) or 'offline' (show as offline).
   if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'status')) {
     db.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'online'");
+  }
+  // The name people see, chosen freely (spaces, capitals, emoji); null shows the name part of the username instead.
+  if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'display_name')) {
+    db.exec('ALTER TABLE users ADD COLUMN display_name TEXT');
   }
   // Your personal "add me as a friend" link (…/add/<code>), made the first time you ask for it.
   if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'friend_code')) {
@@ -335,6 +340,28 @@ export function openDatabase(dataDir) {
   }
   // A channel's type: NULL a normal one, 'announcement', 'rules' or 'audit' (see access in chat.mjs).
   if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === 'kind')) db.exec('ALTER TABLE channels ADD COLUMN kind TEXT');
+  // Categories: named groups of a server's channels and voice rooms, in their own order (position). A channel or room
+  // is in one (category_id) or in none, above them all. Channels and rooms share one order (position) inside each.
+  db.exec(`CREATE TABLE IF NOT EXISTS categories (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`);
+  if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === 'category_id')) {
+    db.exec('ALTER TABLE channels ADD COLUMN category_id TEXT');
+    db.exec('ALTER TABLE rooms ADD COLUMN category_id TEXT');
+    // Servers from before look as they did: their channels under "Text channels", their rooms under "Voice rooms".
+    const add = db.prepare('INSERT INTO categories (id, group_id, name, position, created_at) VALUES (?, ?, ?, ?, ?)');
+    for (const { id } of db.prepare("SELECT id FROM groups WHERE kind = 'server'").all()) {
+      const text = randomUUID(), voice = randomUUID();
+      add.run(text, id, 'Text channels', 0, Date.now());
+      add.run(voice, id, 'Voice rooms', 1, Date.now());
+      db.prepare('UPDATE channels SET category_id = ? WHERE group_id = ?').run(text, id);
+      db.prepare('UPDATE rooms SET category_id = ? WHERE group_id = ?').run(voice, id);
+    }
+  }
   // A message sent on with "Forward": shown as forwarded, so it isn't taken for the sender's own words.
   if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'forwarded')) {
     db.exec('ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0');
