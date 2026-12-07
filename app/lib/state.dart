@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'alerts.dart';
 import 'api.dart';
 import 'live.dart';
 import 'avatars.dart';
@@ -35,12 +36,30 @@ class AppState extends ChangeNotifier {
       }),
     );
     Avatars.instance.api = api;
+    alerts = Alerts(_prefs)
+      ..quiet = (() => user?.status == 'dnd')
+      ..openDm = (() => openDm?.id)
+      ..onOpen = _openFromNotification;
+  }
+
+  /// Sounds, notifications and the unread badge (see alerts.dart).
+  late final Alerts alerts;
+
+  // A notification was clicked: opens the DM or server it was about.
+  void _openFromNotification(String target) {
+    if (target.startsWith('dm:')) {
+      final dm = dms.where((d) => d.id == target.substring(3)).firstOrNull;
+      if (dm != null) openDmChat(dm);
+    } else if (target.startsWith('group:')) {
+      unawaited(openGroup(target.substring(6)).catchError((Object _) {}));
+    }
   }
 
   static Future<AppState> load() async {
     final prefs = await SharedPreferences.getInstance();
     final server = kIsWeb ? Uri.base.origin : (prefs.getString('server') ?? builtInServer);
     final state = AppState(prefs, Api(server, token: prefs.getString('token'), device: _deviceId(prefs), prefs: prefs));
+    unawaited(state.alerts.start());
     ChatCache.prefs = prefs;
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
     state.voice.processing = MicProcessing(
@@ -323,6 +342,7 @@ class AppState extends ChangeNotifier {
     _statuses.clear();
     recentEmojis = defaultEmojis;
     showFriends = false;
+    alerts.clear();
     Avatars.instance.clear();
     await _prefs.remove('token');
     await _prefs.remove('lastView');
@@ -372,6 +392,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> refreshGroups({bool openFirst = false}) async {
     groups = await api.groups();
+    alerts.groupsLoaded(groups);
     _seen.removeWhere((id, _) => !groups.any((g) => g.id == id));
     unawaited(_prefetchGroups());
     final last = _prefs.getString('lastGroup');
@@ -524,6 +545,7 @@ class AppState extends ChangeNotifier {
       if (signedIn) unawaited(loadDms().catchError((Object _) {}));
     });
     dms = await api.dms();
+    alerts.dmsLoaded(dms);
     _noteStatuses([for (final d in dms) ...d.members]);
     final open = chat;
     if (open != null && !open.isServer) {
@@ -548,8 +570,11 @@ class AppState extends ChangeNotifier {
     _callsMark = '';
     live.follow('calls', () async {
       if (!signedIn) return null;
+      final pingsBefore = api.lastPings;
       final (calls, next) = await api.incomingCalls('');
       final changed = _callsMark.isNotEmpty && next != _callsMark;
+      // Someone pinged you in a server: the mentions are fetched now (with their sound), not at the next check.
+      if (pingsBefore != null && api.lastPings != pingsBefore) unawaited(refreshGroups().catchError((Object _) {}));
       // While you're in a call, a call to that same conversation isn't shown as ringing.
       incomingCalls = calls.where((c) => !(voice.dmCall && voice.roomId == c.chatId)).toList();
       _callsMark = next;
