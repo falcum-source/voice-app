@@ -14,6 +14,7 @@ import '../main.dart';
 import '../state.dart';
 import '../updater.dart';
 import 'moderation_view.dart';
+import 'picture_framer.dart';
 import 'stats_view.dart';
 import 'dialogs.dart';
 import 'glass_window.dart';
@@ -746,9 +747,22 @@ class _ProfileState extends State<_Profile> {
       return;
     }
     if (file == null) return;
+    final chosen = await file.readAsBytes();
+    // Framing it first (a GIF goes up as it is, so it keeps moving).
+    Rect? area;
+    if (!isGif(chosen) && mounted) {
+      try {
+        area = await framePicture(context, chosen);
+      } catch (_) {
+        if (mounted) showError(context, 'That file isn’t a picture the app can read. Try a JPEG, PNG or GIF.');
+        return;
+      }
+      if (area == null) return;
+    }
+    if (!mounted) return;
     setState(() => busy = true);
     try {
-      final (bytes, type) = await preparePicture(await file.readAsBytes());
+      final (bytes, type) = await preparePicture(chosen, area: area);
       await state.setPicture(bytes, type: type);
       if (mounted) showMessage(context, 'Profile picture updated.');
     } catch (e) {

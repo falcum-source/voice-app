@@ -91,27 +91,29 @@ const maxGifBytes = 5 * 1024 * 1024;
 bool isGif(Uint8List bytes) => bytes.length > 6 && const {'GIF87a', 'GIF89a'}.contains(String.fromCharCodes(bytes.sublist(0, 6)));
 
 /// Gets a chosen picture ready to upload: (bytes, type). GIFs stay as they are, so they keep moving (they're shown
-/// cropped to a circle like any picture); anything else becomes a small square PNG.
-Future<(Uint8List, String)> preparePicture(Uint8List bytes) async {
+/// cropped to a circle like any picture); anything else becomes a small square PNG of [area] (see [squarePicture]).
+Future<(Uint8List, String)> preparePicture(Uint8List bytes, {Rect? area}) async {
   if (isGif(bytes)) {
     if (bytes.length > maxGifBytes) throw ApiException(413, 'That GIF is too big. Profile pictures can be up to 5 MB.');
     return (bytes, 'image/gif');
   }
   try {
-    return (await squarePicture(bytes), 'image/png');
+    return (await squarePicture(bytes, area: area), 'image/png');
   } catch (_) {
     throw ApiException(0, 'That file isn’t a picture the app can read. Try a JPEG, PNG or GIF.');
   }
 }
 
-/// Crops a picture to a square from its middle and makes it [size] pixels across, as a PNG.
-Future<Uint8List> squarePicture(Uint8List bytes, {int size = 256}) async {
+/// Makes a picture a [size] pixels square PNG. [area]: the square to keep, as fractions of the picture's width and
+/// height (as the framing dialog gives it); without, the middle.
+Future<Uint8List> squarePicture(Uint8List bytes, {int size = 256, Rect? area}) async {
   final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-  // Decoded at about twice the final size, so big phone photos don't use lots of memory.
+  // Decoded at about twice the final size of the part kept, so big phone photos don't use lots of memory.
   final codec = await ui.instantiateImageCodecWithSize(
     buffer,
     getTargetSize: (width, height) {
-      final scale = size * 2 / min(width, height);
+      final kept = area == null ? min(width, height) : area.width * width;
+      final scale = size * 2 / kept;
       if (scale >= 1) return ui.TargetImageSize(width: width, height: height);
       return ui.TargetImageSize(width: max(1, (width * scale).round()), height: max(1, (height * scale).round()));
     },
@@ -119,7 +121,9 @@ Future<Uint8List> squarePicture(Uint8List bytes, {int size = 256}) async {
   final image = (await codec.getNextFrame()).image;
   codec.dispose();
   final side = min(image.width, image.height).toDouble();
-  final from = Rect.fromLTWH((image.width - side) / 2, (image.height - side) / 2, side, side);
+  final from = area == null
+      ? Rect.fromLTWH((image.width - side) / 2, (image.height - side) / 2, side, side)
+      : Rect.fromLTWH(area.left * image.width, area.top * image.height, area.width * image.width, area.height * image.height);
   final recorder = ui.PictureRecorder();
   ui.Canvas(recorder).drawImageRect(
     image,
