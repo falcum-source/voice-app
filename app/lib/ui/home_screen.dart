@@ -17,6 +17,7 @@ import 'custom_emoji.dart' show ServerAvatar;
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'friends_view.dart';
+import 'loading.dart';
 import 'role_name.dart';
 import 'server_settings.dart';
 import 'settings_screen.dart';
@@ -90,7 +91,7 @@ class _WideLayout extends StatelessWidget {
                           child: state.showFriends
                               ? HomeSidebar(state)
                               : group == null
-                              ? const SizedBox()
+                              ? (state.starting ? const LoadingChannels() : const SizedBox())
                               : RoomsPanel(state, group),
                         ),
                         if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
@@ -106,9 +107,13 @@ class _WideLayout extends StatelessWidget {
       ),
     );
     final main = state.showFriends
-        ? (state.chat != null ? ChatView(state, state.chat!, key: ValueKey(state.chat!.channelId)) : FriendsView(state))
+        ? (state.chat != null
+              ? ChatView(state, state.chat!, key: ValueKey(state.chat!.channelId))
+              : state.starting
+              ? const LoadingMessages()
+              : FriendsView(state))
         : group == null
-        ? const NoGroupView()
+        ? (state.starting ? const LoadingMessages() : const NoGroupView())
         : state.chat != null
         ? ChatView(state, state.chat!, key: ValueKey(state.chat!.channelId))
         : inThisGroup
@@ -164,7 +169,7 @@ class _PhoneLayout extends StatelessWidget {
                       child: state.showFriends
                           ? HomeSidebar(state)
                           : group == null
-                          ? const NoGroupView()
+                          ? (state.starting ? const LoadingChannels() : const NoGroupView())
                           : RoomsPanel(state, group, onMembers: () => openMembersPage(context, state)),
                     ),
                     if (state.voice.connected || state.voice.connecting)
@@ -249,6 +254,7 @@ class GroupRail extends StatelessWidget {
           // once it's open (so read) it leaves this list.
           _UnreadDms(state),
           const Padding(padding: EdgeInsets.fromLTRB(20, 0, 20, 8), child: Divider(height: 1)),
+          if (state.starting && state.groups.isEmpty) const LoadingServers(),
           for (final g in state.groups)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),

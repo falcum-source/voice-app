@@ -9,8 +9,10 @@ import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'alerts.dart';
 import 'api.dart';
 import 'live.dart';
+import 'settings_sync.dart';
 import 'avatars.dart';
 import 'chat.dart';
 import 'voice.dart';
@@ -35,12 +37,31 @@ class AppState extends ChangeNotifier {
       }),
     );
     Avatars.instance.api = api;
+    settingsSync = SettingsSync(api);
+    alerts = Alerts(_prefs)
+      ..quiet = (() => user?.status == 'dnd')
+      ..openDm = (() => openDm?.id)
+      ..onOpen = _openFromNotification;
+  }
+
+  /// Sounds, notifications and the unread badge (see alerts.dart).
+  late final Alerts alerts;
+
+  // A notification was clicked: opens the DM or server it was about.
+  void _openFromNotification(String target) {
+    if (target.startsWith('dm:')) {
+      final dm = dms.where((d) => d.id == target.substring(3)).firstOrNull;
+      if (dm != null) openDmChat(dm);
+    } else if (target.startsWith('group:')) {
+      unawaited(openGroup(target.substring(6)).catchError((Object _) {}));
+    }
   }
 
   static Future<AppState> load() async {
     final prefs = await SharedPreferences.getInstance();
     final server = kIsWeb ? Uri.base.origin : (prefs.getString('server') ?? builtInServer);
     final state = AppState(prefs, Api(server, token: prefs.getString('token'), device: _deviceId(prefs), prefs: prefs));
+    unawaited(state.alerts.start());
     ChatCache.prefs = prefs;
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
     state.voice.processing = MicProcessing(
@@ -68,33 +89,87 @@ class AppState extends ChangeNotifier {
     final window = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
     if (window != null) state.wideLayout = window.physicalSize.width / window.devicePixelRatio >= 820;
     if (state.api.token != null) {
-      try {
-        // At the same time, so the app opens sooner: who you are, and this device's encryption key (kept from signing
-        // in), unlocked before the DMs are opened.
-        final unlocking = state.api.e2ee.start().catchError((Object _) {});
-        final (user, admin) = await state.api.meAndAdmin();
-        state.user = user;
-        state.admin = admin;
-        await unlocking;
-        // On the website each page load is a new device (see _deviceId), so it has no call to clear: the app doesn't
-        // wait for this (it asks the voice server about every room you're in, which can take a few seconds).
-        if (kIsWeb) {
-          unawaited(state.clearLeftoverVoice());
-        } else {
-          await state.clearLeftoverVoice();
-        }
-        unawaited(state._restoreView());
-        unawaited(state.loadBlocked());
-        unawaited(state.loadFriends());
-        unawaited(state.loadRecentEmojis().catchError((Object _) {}));
-        unawaited(state.loadDms().catchError((Object _) {}));
-        state._watchCalls();
-      } on ApiException catch (e) {
-        if (e.status == 401) await state._forget();
-        // Offline: keep the saved sign-in and try again later.
+      // Opened before: the app shows straight away with who you are and your servers as they were last time, while
+      // it checks with the server and loads the rest (a loading animation where things are still coming).
+      if (state._savedSignIn()) {
+        state.starting = true;
+        unawaited(state._resume());
+      } else {
+        await state._resume();
       }
     }
     return state;
+  }
+
+  /// What was saved last time (see [_save]): enough to show the app before the server answers. False if nothing was.
+  bool _savedSignIn() {
+    try {
+      final me = _prefs.getString('saved.me');
+      if (me == null) return false;
+      user = User.fromJson(jsonDecode(me) as Map<String, dynamic>);
+      admin = _prefs.getBool('saved.admin') ?? false;
+      groups = [
+        for (final g in jsonDecode(_prefs.getString('saved.groups') ?? '[]') as List)
+          GroupSummary.fromJson(g as Map<String, dynamic>),
+      ];
+      final last = _prefs.getString('lastView');
+      showFriends = last != null && last != 'server';
+      return true;
+    } catch (_) {
+      user = null;
+      groups = [];
+      return false;
+    }
+  }
+
+  /// Keeps who you are and your servers for the next time the app opens.
+  void _save() {
+    final me = user;
+    if (me == null) return;
+    unawaited(_prefs.setString('saved.me', jsonEncode(me.toJson())));
+    unawaited(_prefs.setBool('saved.admin', admin));
+    unawaited(_prefs.setString('saved.groups', jsonEncode([for (final g in groups) g.toJson()])));
+  }
+
+  /// True while the app, opened signed in, is still loading your servers, chats and friends.
+  bool starting = false;
+
+  /// Opening the app signed in: checks the sign-in and loads everything.
+  Future<void> _resume() async {
+    try {
+      // At the same time, so the app opens sooner: who you are, and this device's encryption key (kept from signing
+      // in), unlocked before the DMs are opened.
+      final unlocking = api.e2ee.start().catchError((Object _) {});
+      final (me, isAdmin) = await api.meAndAdmin();
+      user = me;
+      admin = isAdmin;
+      unawaited(settingsSync.start()); // your look, from your account
+      if (starting) notifyListeners();
+      await unlocking;
+      // On the website each page load is a new device (see _deviceId), so it has no call to clear: the app doesn't
+      // wait for this (it asks the voice server about every room you're in, which can take a few seconds).
+      if (kIsWeb) {
+        unawaited(clearLeftoverVoice());
+      } else {
+        await clearLeftoverVoice();
+      }
+      unawaited(loadBlocked());
+      unawaited(loadFriends());
+      unawaited(loadRecentEmojis().catchError((Object _) {}));
+      unawaited(loadDms().catchError((Object _) {}));
+      _watchCalls();
+      await _restoreView().catchError((Object _) {});
+    } on ApiException catch (e) {
+      if (e.status == 401) await _forget();
+      // Offline: keep the saved sign-in and try again later.
+    } catch (_) {
+      // Offline (no answer at all): the same.
+    } finally {
+      if (starting) {
+        starting = false;
+        notifyListeners();
+      }
+    }
   }
 
   /// A random id for this install, kept between launches. On the website each page load gets its own, so two tabs
@@ -132,6 +207,7 @@ class AppState extends ChangeNotifier {
 
   final SharedPreferences _prefs;
   final Api api;
+  late final SettingsSync settingsSync;
   final voice = VoiceController();
   User? user;
 
@@ -247,6 +323,7 @@ class AppState extends ChangeNotifier {
     api.token = token;
     user = me;
     await _prefs.setString('token', token);
+    unawaited(settingsSync.start()); // your look, from your account
     await api.e2ee.start(password: password).catchError((Object _) {});
     admin = await api.isAdmin().catchError((Object _) => false);
     notifyListeners();
@@ -298,6 +375,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _forget() async {
+    settingsSync.stop();
     ChatCache.clear();
     api.e2ee.forget();
     admin = false;
@@ -323,9 +401,13 @@ class AppState extends ChangeNotifier {
     _statuses.clear();
     recentEmojis = defaultEmojis;
     showFriends = false;
+    alerts.clear();
     Avatars.instance.clear();
     await _prefs.remove('token');
     await _prefs.remove('lastView');
+    for (final key in ['saved.me', 'saved.admin', 'saved.groups']) {
+      await _prefs.remove(key);
+    }
     notifyListeners();
   }
 
@@ -372,6 +454,8 @@ class AppState extends ChangeNotifier {
 
   Future<void> refreshGroups({bool openFirst = false}) async {
     groups = await api.groups();
+    _save();
+    alerts.groupsLoaded(groups);
     _seen.removeWhere((id, _) => !groups.any((g) => g.id == id));
     unawaited(_prefetchGroups());
     final last = _prefs.getString('lastGroup');
@@ -524,6 +608,7 @@ class AppState extends ChangeNotifier {
       if (signedIn) unawaited(loadDms().catchError((Object _) {}));
     });
     dms = await api.dms();
+    alerts.dmsLoaded(dms);
     _noteStatuses([for (final d in dms) ...d.members]);
     final open = chat;
     if (open != null && !open.isServer) {
@@ -548,8 +633,11 @@ class AppState extends ChangeNotifier {
     _callsMark = '';
     live.follow('calls', () async {
       if (!signedIn) return null;
+      final pingsBefore = api.lastPings;
       final (calls, next) = await api.incomingCalls('');
       final changed = _callsMark.isNotEmpty && next != _callsMark;
+      // Someone pinged you in a server: the mentions are fetched now (with their sound), not at the next check.
+      if (pingsBefore != null && api.lastPings != pingsBefore) unawaited(refreshGroups().catchError((Object _) {}));
       // While you're in a call, a call to that same conversation isn't shown as ringing.
       incomingCalls = calls.where((c) => !(voice.dmCall && voice.roomId == c.chatId)).toList();
       _callsMark = next;

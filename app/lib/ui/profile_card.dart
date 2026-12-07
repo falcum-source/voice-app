@@ -1,7 +1,7 @@
 // Someone's profile card, opened by clicking their name or picture anywhere (a server's members, a chat, a voice room):
 // their picture on their banner (a picture or colour they chose), their name and bio, when they joined, the servers
-// and friends you share, and what you can do: message them, add them as a friend, block or report them. A server's owner can also remove or ban them from
-// that server, and a group chat's owner can remove them from it.
+// and friends you share, and what you can do: message them, add them as a friend, block or report them. A server's
+// owner can also remove or ban them from that server, and a group chat's owner can remove them from it.
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
@@ -9,6 +9,7 @@ import '../state.dart';
 import 'chat_view.dart';
 import 'dialogs.dart';
 import 'profile_banner.dart';
+import 'report_dialog.dart';
 import 'server_settings.dart' show RoleChip;
 import 'theme.dart';
 
@@ -102,12 +103,19 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
       await state.setBlocked(person.id, false);
       if (context.mounted) showMessage(context, '$name unblocked');
     case 'report':
-      final reason = await askText(context, title: 'Report $name', label: 'What happened?', action: 'Send report');
-      if (reason == null) return;
-      await state.api.report(person.id, reason, groupId: server?.id);
+      final draft = await askReport(context, title: 'Report $name');
+      if (draft == null) return;
+      final reportId = await state.api.report(person.id, category: draft.category, details: draft.details, groupId: server?.id);
+      final failed = await draft.sendScreenshots(state.api, reportId);
       if (context.mounted &&
           !state.isBlocked(person.id) &&
-          await confirm(context, title: 'Report sent', message: 'Thanks. Block $name too?', action: 'Block')) {
+          await confirm(
+            context,
+            title: 'Report sent',
+            message: '${failed > 0 ? 'Thanks. $failed of your pictures couldn’t be sent, but the report was. ' : 'Thanks. '}'
+                'Block $name too?',
+            action: 'Block',
+          )) {
         await state.setBlocked(person.id, true);
       }
     case 'remove' || 'ban':

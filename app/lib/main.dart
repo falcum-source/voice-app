@@ -39,6 +39,7 @@ Future<void> start() async {
   await Sounds.instance.init(); // before the audio engine, whose settings must win
   await startAudioEngine(gameAudio: state.gameAudio);
   hangUpOnExit(state);
+  Appearance.instance.addListener(state.alerts.refreshTitle);
   final app = DestinovaApp(state);
   runApp(app);
   // destinovacall.com/download opens straight on the download page, signed in or not.

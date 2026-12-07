@@ -77,45 +77,55 @@ class Appearance extends ChangeNotifier {
     if (seeThrough) unawaited(setSeeThrough(true, wallpaper: wallpaperGlass));
   }
 
+  /// Called after each change the user makes here (not after [applyJson] or [resetLocal]), so it can be saved to
+  /// their account.
+  VoidCallback? onUserChange;
+
   void setAccent(Color color) {
     accentColor = color;
     unawaited(_prefs?.setInt('appearance.accent', color.toARGB32()));
-    _changed();
+    _changed(byUser: true);
   }
 
   void setTextScale(double scale) {
     textScale = scale.clamp(minTextScale, maxTextScale);
     unawaited(_prefs?.setDouble('appearance.textScale', textScale));
-    _changed();
+    _changed(byUser: true);
   }
 
   void setFrosted(bool on) {
     frosted = on;
     unawaited(_prefs?.setBool('appearance.frosted', on));
-    _changed();
+    _changed(byUser: true);
   }
 
   void setSeeThroughWindow(bool on) {
     seeThrough = on && canSeeThrough;
     unawaited(_prefs?.setBool('appearance.seeThrough', seeThrough));
     unawaited(setSeeThrough(seeThrough, wallpaper: wallpaperGlass));
-    _changed();
+    _changed(byUser: true);
   }
 
   void setWallpaperGlass(bool on) {
     wallpaperGlass = on;
     unawaited(_prefs?.setBool('appearance.wallpaperGlass', on));
     unawaited(setSeeThrough(seeThrough, wallpaper: on));
-    _changed();
+    _changed(byUser: true);
   }
 
   void setGlassLevel(double level) {
     glassLevel = level.clamp(0, 1);
     unawaited(_prefs?.setDouble('appearance.glassLevel', glassLevel));
-    _changed();
+    _changed(byUser: true);
   }
 
-  void reset() {
+  /// The user's "reset" button: back to the defaults, saved to their account too.
+  void reset() => _reset(byUser: true);
+
+  /// Back to the defaults on this device only (on signing out, so the next account starts clean).
+  void resetLocal() => _reset(byUser: false);
+
+  void _reset({required bool byUser}) {
     glassLevel = .5;
     if (seeThrough) unawaited(setSeeThrough(false));
     seeThrough = false;
@@ -126,12 +136,52 @@ class Appearance extends ChangeNotifier {
     for (final key in ['appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.wallpaperGlass']) {
       unawaited(_prefs?.remove(key));
     }
-    _changed();
+    _changed(byUser: byUser);
   }
 
-  void _changed() {
+  /// The look as saved on the account. The see-through window is only included where it can be used (the Windows
+  /// app), so the website and phones don't overwrite it.
+  Map<String, dynamic> toJson() => {
+    'accent': accentColor.toARGB32(),
+    'textScale': textScale,
+    'frosted': frosted,
+    'glassLevel': glassLevel,
+    if (canSeeThrough) 'seeThrough': seeThrough,
+    if (canSeeThrough) 'wallpaperGlass': wallpaperGlass,
+  };
+
+  /// Takes on a look saved on the account (see [toJson]). Missing or odd values leave that choice as it is.
+  void applyJson(Map<String, dynamic> json) {
+    final accent = json['accent'], scale = json['textScale'], level = json['glassLevel'];
+    if (accent is int) accentColor = Color(accent);
+    if (scale is num) textScale = scale.toDouble().clamp(minTextScale, maxTextScale);
+    if (json['frosted'] is bool) frosted = json['frosted'] as bool;
+    if (level is num) glassLevel = level.toDouble().clamp(0, 1);
+    if (canSeeThrough) {
+      final wasSeeThrough = seeThrough, wasWallpaper = wallpaperGlass;
+      if (json['seeThrough'] is bool) seeThrough = json['seeThrough'] as bool;
+      if (json['wallpaperGlass'] is bool) wallpaperGlass = json['wallpaperGlass'] as bool;
+      if (seeThrough != wasSeeThrough || wallpaperGlass != wasWallpaper) {
+        unawaited(setSeeThrough(seeThrough, wallpaper: wallpaperGlass));
+      }
+    }
+    // Kept on the device too, so the app opens with this look next time.
+    final prefs = _prefs;
+    if (prefs != null) {
+      unawaited(prefs.setInt('appearance.accent', accentColor.toARGB32()));
+      unawaited(prefs.setDouble('appearance.textScale', textScale));
+      unawaited(prefs.setBool('appearance.frosted', frosted));
+      unawaited(prefs.setDouble('appearance.glassLevel', glassLevel));
+      unawaited(prefs.setBool('appearance.seeThrough', seeThrough));
+      unawaited(prefs.setBool('appearance.wallpaperGlass', wallpaperGlass));
+    }
+    _changed(byUser: false);
+  }
+
+  void _changed({required bool byUser}) {
     _apply();
     notifyListeners();
+    if (byUser) onUserChange?.call();
   }
 
   // Sets the colour variables above from the choices.
@@ -488,7 +538,7 @@ class _ToastState extends State<_Toast> with SingleTickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final curve = CurvedAnimation(parent: controller, curve: Curves.easeOutCubic);
-    final bottom = MediaQuery.viewInsetsOf(context).bottom + MediaQuery.paddingOf(context).bottom + 28;
+    final bottom = MediaQuery.viewInsetsOf(context).bottom + MediaQuery.paddingOf(context).bottom + 84;
     return Positioned(
       left: 16,
       right: 16,
