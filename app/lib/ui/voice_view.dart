@@ -6,7 +6,8 @@ import '../api.dart';
 import '../audio_mode.dart';
 import '../state.dart';
 import '../track_volume.dart' show maxPersonVolume;
-import '../voice.dart' show VoiceController;
+import '../voice.dart' show VoiceController, VoiceMember;
+import 'camera.dart';
 import 'chat_view.dart' show ChatScreen;
 import 'dialogs.dart';
 import 'music_bar.dart';
@@ -71,7 +72,10 @@ class VoiceView extends StatelessWidget {
                               Padding(
                                 padding: const EdgeInsets.only(right: 14),
                                 child: GestureDetector(
-                                  onTap: () => personMenu(
+                                  // Someone's camera opens bigger; otherwise their profile.
+                                  onTap: () => m.camera != null
+                                      ? openCamera(context, voice, m)
+                                      : personMenu(
                                           context,
                                           state,
                                           User(m.id, m.name),
@@ -90,7 +94,10 @@ class VoiceView extends StatelessWidget {
                                     width: 72,
                                     child: Column(
                                       children: [
-                                        Avatar(m.name, size: 52, speaking: m.speaking),
+                                        if (m.camera != null)
+                                          CameraBubble(m, size: 52)
+                                        else
+                                          Avatar(m.name, size: 52, speaking: m.speaking),
                                         const SizedBox(height: 6),
                                         if (m.sharing) ...[const LiveBadge(small: true), const SizedBox(height: 2)],
                                         Text(
@@ -139,10 +146,20 @@ class VoiceView extends StatelessWidget {
                                 deafened: m.deafened,
                                 sharing: m.sharing,
                                 blocked: state.isBlocked(m.id),
+                                camera: m.camera == null
+                                    ? null
+                                    : CameraPicture(
+                                        m.camera!,
+                                        mirror: m.isYou && m.mirrorCamera,
+                                        onSwitch: m.isYou && onPhone ? voice.switchCamera : null,
+                                      ),
                                 onMenu: m.isYou
                                     ? null
                                     : (at) => showVoicePersonMenu(context, state, at, id: m.id, name: m.name),
-                                onTap: () => personMenu(
+                                // Someone's camera opens bigger; otherwise their profile.
+                                onTap: () => m.camera != null
+                                    ? openCamera(context, voice, m)
+                                    : personMenu(
                                         context,
                                         state,
                                         User(m.id, m.name),
@@ -180,6 +197,10 @@ class VoiceView extends StatelessWidget {
                 active: voice.deafened,
                 onTap: voice.toggleDeafen,
               ),
+              if (voice.connected) ...[
+                const SizedBox(width: 16),
+                _CameraButton(voice),
+              ],
               if (VoiceController.canShareScreen && voice.connected) ...[
                 const SizedBox(width: 16),
                 _RoundButton(
@@ -215,9 +236,13 @@ class _MemberTile extends StatelessWidget {
     this.deafened = false,
     this.sharing = false,
     required this.blocked,
+    this.camera,
     this.onTap,
     this.onMenu,
   });
+
+  /// Their camera's picture, shown filling the tile in place of their round picture.
+  final Widget? camera;
   final bool deafened;
   final bool sharing;
   final String name;
@@ -235,6 +260,8 @@ class _MemberTile extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       color: cardColor,
+      // The camera picture is cut to the tile's rounded corners.
+      clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
         side: BorderSide(color: speaking ? speakingGreen : Colors.transparent, width: 2),
@@ -265,6 +292,16 @@ class _MemberTile extends StatelessWidget {
                 ],
               ),
             ),
+            // Their camera covers their picture and name, with the name over it instead.
+            if (camera != null) ...[
+              Positioned.fill(child: camera!),
+              Positioned(
+                left: 8,
+                right: 34,
+                bottom: 8,
+                child: Align(alignment: Alignment.centerLeft, child: CameraName(name)),
+              ),
+            ],
             if (sharing) const Positioned(left: 10, top: 10, child: LiveBadge()),
             if (deafened)
               const Positioned(right: 10, bottom: 10, child: Icon(Icons.headset_off, size: 18, color: danger))
@@ -275,6 +312,26 @@ class _MemberTile extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Turns your camera on or off (a moderator's mute keeps it off; tapping then says why).
+class _CameraButton extends StatelessWidget {
+  const _CameraButton(this.voice, {this.small = false});
+  final VoiceController voice;
+  final bool small;
+
+  @override
+  Widget build(BuildContext context) => _RoundButton(
+    small: small,
+    icon: voice.cameraOn ? Icons.videocam_rounded : Icons.videocam_off_rounded,
+    label: voice.serverMuted
+        ? 'Muted by a moderator: no camera'
+        : voice.cameraOn
+        ? 'Turn camera off'
+        : 'Turn camera on',
+    active: voice.cameraOn,
+    onTap: () => toggleCamera(context, voice),
+  );
 }
 
 class _RoundButton extends StatelessWidget {
@@ -680,6 +737,12 @@ class DmCallPanel extends StatelessWidget {
                 if (u.id != state.user?.id) (id: u.id, name: u.username, speaking: no, muted: no, deafened: no, sharing: no),
             ];
       final show = dm != null && (inIt || people.isNotEmpty);
+      // Who in the call has their camera on: their picture shows in place of their round one.
+      final cameras = {
+        if (inIt)
+          for (final m in voice.members)
+            if (m.camera != null) m.id: m,
+      };
       return AnimatedSize(
         duration: const Duration(milliseconds: 200),
         curve: Curves.easeOut,
@@ -714,6 +777,7 @@ class DmCallPanel extends StatelessWidget {
                       children: [
                         for (final p in people)
                           GestureDetector(
+                            onTap: cameras[p.id] == null ? null : () => openCamera(context, voice, cameras[p.id]!),
                             // Right-click or hold someone in your call for their volume.
                             onSecondaryTapDown: !voice.connected || !inIt || p.id == state.user?.id
                                 ? null
@@ -722,7 +786,7 @@ class DmCallPanel extends StatelessWidget {
                                 ? null
                                 : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
                             child: SizedBox(
-                              width: 72,
+                              width: cameras.containsKey(p.id) ? 160 : 72,
                               child: Column(
                                 children: [
                                   Stack(
@@ -730,7 +794,9 @@ class DmCallPanel extends StatelessWidget {
                                     children: [
                                       Opacity(
                                         opacity: state.isBlocked(p.id) ? .35 : 1,
-                                        child: Avatar(p.name, size: 56, speaking: p.speaking),
+                                        child: cameras[p.id] == null
+                                            ? Avatar(p.name, size: 56, speaking: p.speaking)
+                                            : _CallCamera(voice, cameras[p.id]!),
                                       ),
                                       if (p.muted || p.deafened)
                                         Positioned(
@@ -818,6 +884,10 @@ class DmCallPanel extends StatelessWidget {
                             active: voice.deafened,
                             onTap: voice.toggleDeafen,
                           ),
+                          if (voice.connected) ...[
+                            const SizedBox(width: 12),
+                            _CameraButton(voice, small: true),
+                          ],
                           if (VoiceController.canShareScreen && voice.connected) ...[
                             const SizedBox(width: 12),
                             _RoundButton(
@@ -852,6 +922,31 @@ class DmCallPanel extends StatelessWidget {
               ),
       );
     },
+  );
+}
+
+/// Someone's camera in a DM or group call, in place of their round picture: wider, ringed green while they talk.
+class _CallCamera extends StatelessWidget {
+  const _CallCamera(this.voice, this.member);
+  final VoiceController voice;
+  final VoiceMember member;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 160,
+    height: 120,
+    decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(12),
+      border: Border.all(color: member.speaking ? speakingGreen : Colors.transparent, width: 2),
+    ),
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: CameraPicture(
+        member.camera!,
+        mirror: member.isYou && member.mirrorCamera,
+        onSwitch: member.isYou && onPhone ? voice.switchCamera : null,
+      ),
+    ),
   );
 }
 

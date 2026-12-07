@@ -90,6 +90,7 @@ class AppState extends ChangeNotifier {
     state.downloadBarClosed = prefs.getBool('downloadBarClosed') ?? false;
     state.showMembers = prefs.getBool('showMembers') ?? true;
     state.voice.inputId = prefs.getString('micDevice');
+    state.voice.cameraId = prefs.getString('cameraDevice');
     // How loud each person plays for you, by user id.
     try {
       state.voice.volumes = {
@@ -577,6 +578,22 @@ class AppState extends ChangeNotifier {
     } else {
       await _prefs.setString(id, device.deviceId);
       await _prefs.setString(name, device.label.isEmpty ? 'Unnamed device' : device.label);
+    }
+    notifyListeners();
+  }
+
+  /// The name of the picked camera, or null for the system's default.
+  String? get cameraDeviceName => _prefs.getString('cameraDeviceName');
+
+  /// Picks the camera for calls; null goes back to the system's default.
+  Future<void> setCameraDevice(MediaDevice? device) async {
+    await voice.setCameraDevice(device);
+    if (device == null) {
+      await _prefs.remove('cameraDevice');
+      await _prefs.remove('cameraDeviceName');
+    } else {
+      await _prefs.setString('cameraDevice', device.deviceId);
+      await _prefs.setString('cameraDeviceName', device.label.isEmpty ? 'Unnamed camera' : device.label);
     }
     notifyListeners();
   }

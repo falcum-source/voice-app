@@ -188,7 +188,12 @@ class VoiceSettings extends StatelessWidget {
           ]),
         // Phones switch by themselves (headphones, Bluetooth, speaker), so only PCs and PC browsers choose.
         if (!onPhone)
-          SettingsSection('Devices', [_DeviceTile(input: true, state: state), _DeviceTile(input: false, state: state)]),
+          SettingsSection('Devices', [
+            _DeviceTile(input: true, state: state),
+            _DeviceTile(input: false, state: state),
+            // Phones use the front camera, with a switch button on your picture in the call.
+            _DeviceTile(input: false, camera: true, state: state),
+          ]),
         // A browser can't play voices louder than they come, so only the apps have this.
         if (!kIsWeb)
           SettingsSection('Voices', [
@@ -566,31 +571,51 @@ class _Preview extends StatelessWidget {
   }
 }
 
-/// The microphone or the speakers/headphones in use; tap to pick another.
+/// The microphone, the speakers/headphones or the camera ([camera]) in use; tap to pick another.
 class _DeviceTile extends StatelessWidget {
-  const _DeviceTile({required this.input, required this.state});
+  const _DeviceTile({required this.input, required this.state, this.camera = false});
   final bool input;
+  final bool camera;
   final AppState state;
+
+  String get _title => camera
+      ? 'Camera'
+      : input
+      ? 'Microphone'
+      : 'Speakers or headphones';
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: state,
     builder: (context, _) => ListTile(
-      leading: Icon(input ? Icons.mic_none_outlined : Icons.headphones_outlined),
-      title: Text(input ? 'Microphone' : 'Speakers or headphones'),
-      subtitle: Text(state.audioDeviceName(input: input) ?? 'System default', overflow: TextOverflow.ellipsis),
+      leading: Icon(
+        camera
+            ? Icons.videocam_outlined
+            : input
+            ? Icons.mic_none_outlined
+            : Icons.headphones_outlined,
+      ),
+      title: Text(_title),
+      subtitle: Text(
+        (camera ? state.cameraDeviceName : state.audioDeviceName(input: input)) ?? 'System default',
+        overflow: TextOverflow.ellipsis,
+      ),
       trailing: const Icon(Icons.chevron_right, color: mutedText),
       onTap: () => _pick(context),
     ),
   );
 
   Future<void> _pick(BuildContext context) async {
-    final devices = state.voice.devices(input: input);
-    final chosen = input ? state.voice.inputId : state.voice.outputId;
+    final devices = camera ? state.voice.cameras() : state.voice.devices(input: input);
+    final chosen = camera
+        ? state.voice.cameraId
+        : input
+        ? state.voice.inputId
+        : state.voice.outputId;
     final picked = await showDialog<(MediaDevice?,)>(
       context: context,
       builder: (context) => SimpleDialog(
-        title: Text(input ? 'Microphone' : 'Speakers or headphones'),
+        title: Text(_title),
         children: [
           FutureBuilder(
             future: devices,
@@ -619,7 +644,9 @@ class _DeviceTile extends StatelessWidget {
                     Padding(
                       padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
                       child: Text(
-                        input
+                        camera
+                            ? 'No cameras found. Plug one in, or allow this site to use your camera.'
+                            : input
                             ? 'No microphones found. Plug one in, or allow this site to use your microphone.'
                             : 'This browser can’t choose where sound plays. Change it in your computer’s sound settings, '
                                   'or use Chrome or Edge.',
@@ -634,6 +661,7 @@ class _DeviceTile extends StatelessWidget {
       ),
     );
     if (picked == null) return;
+    if (camera) return state.setCameraDevice(picked.$1);
     await state.setAudioDevice(input: input, device: picked.$1);
   }
 }

@@ -57,3 +57,21 @@ test('sharing a screen, a moderator’s mute, and LiveKit not answering', () => 
   assert.equal(voiceState({ tracks: [mic()], permission: { canPublish: false } }, { micOff: false }).muted, true);
   assert.deepEqual(voiceState(undefined), {});
 });
+
+test('a camera is not a shared screen', () => {
+  const camera = (source = 'CAMERA') => ({ type: 'VIDEO', source });
+  assert.equal(voiceState({ tracks: [mic(), camera()] }).sharing, false);
+  assert.equal(voiceState({ tracks: [mic(false, 2), camera(1)] }).sharing, false);
+  assert.equal(voiceState({ tracks: [mic(), camera(), screen()] }).sharing, true);
+});
+
+test('join tokens let people publish their camera, and a moderator’s mute takes it away with the rest', () => {
+  const lk = liveKit({ url: 'wss://lk.example.com', apiKey: 'key', apiSecret: 'secret' });
+  const grants = token => JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).video;
+  const open = grants(lk.joinToken('room-1', 'u1', 'ana', 'dev-1'));
+  assert.equal(open.canPublish, true);
+  assert.equal(open.canPublishSources, undefined); // no list: microphone, camera and screen share all allowed
+  const muted = grants(lk.joinToken('room-1', 'u1', 'ana', 'dev-1', { canPublish: false }));
+  assert.equal(muted.canPublish, false);
+  assert.equal(muted.canSubscribe, true);
+});
