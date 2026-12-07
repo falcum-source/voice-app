@@ -49,6 +49,7 @@ dependencies:
   image_picker: ^1.2.0
   audioplayers: ^6.8.1
   flutter_acrylic: ^1.1.4
+  cryptography: ^2.9.0
 
 dev_dependencies:
   flutter_test:

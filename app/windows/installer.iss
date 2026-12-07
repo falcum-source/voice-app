@@ -26,18 +26,24 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
+; Tells Windows icons changed, so a new logo shows instead of the one Windows kept from before.
+ChangesAssociations=yes
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
 
 [Files]
 Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; The logo on its own, for the shortcuts: a file Windows hasn't seen yet, so it reads the current logo.
+Source: "runner\resources\app_icon.ico"; DestDir: "{app}"; DestName: "destinova.ico"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Destinova"; Filename: "{app}\destinova.exe"
-Name: "{userdesktop}\Destinova"; Filename: "{app}\destinova.exe"; Tasks: desktopicon
+Name: "{group}\Destinova"; Filename: "{app}\destinova.exe"; IconFilename: "{app}\destinova.ico"
+Name: "{userdesktop}\Destinova"; Filename: "{app}\destinova.exe"; IconFilename: "{app}\destinova.ico"; Tasks: desktopicon
 
 [Run]
+; Refreshes Windows' saved icons (the taskbar and Start keep showing an old logo otherwise).
+Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden skipifdoesntexist
 Filename: "{app}\destinova.exe"; Description: "Open Destinova"; Flags: nowait postinstall skipifsilent
 ; Auto-updates run this installer silently: reopen the app straight away.
 Filename: "{app}\destinova.exe"; Flags: nowait; Check: WizardSilent

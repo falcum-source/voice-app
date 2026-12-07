@@ -1,5 +1,7 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../main.dart';
@@ -27,13 +29,26 @@ class _AuthScreenState extends State<AuthScreen> {
   final password = TextEditingController();
   final code = TextEditingController();
 
+  final _linkTaps = <String, TapGestureRecognizer>{};
+
   @override
   void dispose() {
     for (final c in [login, email, username, password, code]) {
       c.dispose();
     }
+    for (final tap in _linkTaps.values) {
+      tap.dispose();
+    }
     super.dispose();
   }
+
+  /// Words that open one of the website's pages (the privacy policy or terms of use) in the browser.
+  TextSpan _link(String words, String path) => TextSpan(
+    text: words,
+    style: TextStyle(color: accent, decoration: TextDecoration.underline, decorationColor: accent),
+    recognizer: _linkTaps[path] ??= TapGestureRecognizer()
+      ..onTap = () => launchUrl(AppScope.of(context).api.page(path), mode: LaunchMode.externalApplication),
+  );
 
   void go(_Step next, {String? message}) => setState(() {
     step = next;
@@ -50,7 +65,7 @@ class _AuthScreenState extends State<AuthScreen> {
       return;
     }
     if (step == _Step.signUp && !agreed) {
-      setState(() => error = 'Please agree to the community rules to create an account.');
+      setState(() => error = 'Please agree to the terms of use to create an account.');
       return;
     }
     setState(() {
@@ -67,7 +82,7 @@ class _AuthScreenState extends State<AuthScreen> {
             go(_Step.verify, message: 'We emailed a 6-digit code to ${email.text.trim()}. Check your spam folder too.');
           }
         case _Step.verify:
-          await state.verifySignUp(email.text, code.text);
+          await state.verifySignUp(email.text, code.text, password.text);
         case _Step.forgot:
           await state.api.forgotPassword(email.text);
           go(_Step.reset, message: 'If there’s an account for ${email.text.trim()}, we emailed it a 6-digit code.');
@@ -208,10 +223,25 @@ class _AuthScreenState extends State<AuthScreen> {
                             onChanged: (v) => setState(() => agreed = v ?? false),
                             contentPadding: EdgeInsets.zero,
                             controlAffinity: ListTileControlAffinity.leading,
-                            title: const Text(
-                              'I’m 13 or older and agree to the community rules: no harassment, hate, threats '
-                              'or sexual content. Rule-breakers can be reported and removed.',
-                              style: TextStyle(fontSize: 13, color: mutedText),
+                            title: Text.rich(
+                              TextSpan(
+                                style: const TextStyle(fontSize: 13, color: mutedText),
+                                children: [
+                                  const TextSpan(
+                                    text:
+                                        'I’m 13 or older (with a parent’s permission if my country requires it) and '
+                                        'agree to the ',
+                                  ),
+                                  _link('terms of use', '/terms'),
+                                  const TextSpan(
+                                    text:
+                                        ', including the community rules: no harassment, hate, threats or sexual '
+                                        'content. I’ve read the ',
+                                  ),
+                                  _link('privacy policy', '/privacy'),
+                                  const TextSpan(text: '.'),
+                                ],
+                              ),
                             ),
                           ),
                         ],
@@ -251,6 +281,13 @@ class _AuthScreenState extends State<AuthScreen> {
                         ],
                         _Step.forgot => [TextButton(onPressed: () => go(_Step.signIn), child: const Text('Back to sign in'))],
                       },
+                      Text.rich(
+                        TextSpan(
+                          style: const TextStyle(fontSize: 12, color: mutedText),
+                          children: [_link('Privacy policy', '/privacy'), const TextSpan(text: '  ·  '), _link('Terms of use', '/terms')],
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
                       if (state.canChangeServer && (step == _Step.signIn || step == _Step.signUp))
                         TextButton.icon(
                           onPressed: editServer,

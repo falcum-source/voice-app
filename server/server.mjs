@@ -22,6 +22,8 @@ const app = createApp({
   mail: mailer(env),
   webDir: env.WEB_DIR || [new URL('./web', import.meta.url), new URL('../app/build/web', import.meta.url)]
     .map(url => fileURLToPath(url)).find(dir => existsSync(dir)),
+  // Who runs the service, for the privacy policy and terms of use (/privacy, /terms).
+  legal: { name: env.LEGAL_NAME?.trim(), address: env.LEGAL_ADDRESS?.trim(), email: env.LEGAL_EMAIL?.trim() },
   adminEmails: (env.ADMIN_EMAILS ?? '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean),
   trustProxy: env.TRUST_PROXY === '1',
 });

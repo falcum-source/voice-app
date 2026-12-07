@@ -372,3 +372,21 @@ test('invite links and friend links', async () => {
   assert.notEqual(fresh, code);
   assert.equal((await api('GET', `/api/friend-links/${code}`, { token: guest.token })).status, 404);
 });
+
+test('roles can have gradient names, kept when an older app edits the role', async () => {
+  const owner = await signup('gradowner');
+  const { group } = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Gradients' } })).body;
+  let g = (await api('POST', `/api/groups/${group.id}/roles`, { token: owner.token,
+    body: { name: 'Sunset', color: 0xff5f6d, color2: 0xffc371, animated: true } })).body.group;
+  const [role] = g.roles;
+  assert.deepEqual([role.color, role.color2, role.animated], [0xff5f6d, 0xffc371, true]);
+
+  // An app that doesn't know gradients renames it: the gradient stays.
+  g = (await api('PATCH', `/api/roles/${role.id}`, { token: owner.token, body: { name: 'Dusk', color: 0x112233 } })).body.group;
+  assert.deepEqual([g.roles[0].name, g.roles[0].color2, g.roles[0].animated], ['Dusk', 0xffc371, true]);
+
+  // Back to one colour.
+  g = (await api('PATCH', `/api/roles/${role.id}`, { token: owner.token, body: { color2: null } })).body.group;
+  assert.equal(g.roles[0].color2, undefined);
+  assert.equal(g.roles[0].animated, undefined);
+});

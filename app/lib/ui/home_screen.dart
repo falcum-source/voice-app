@@ -16,6 +16,7 @@ import 'chat_view.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'friends_view.dart';
+import 'role_name.dart';
 import 'server_settings.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
@@ -1282,11 +1283,11 @@ class MembersView extends StatelessWidget {
               title: Row(
                 children: [
                   Flexible(
-                    child: Text(
+                    // In their highest role's colours.
+                    child: RoleName.of(
                       m.username + (m.id == state.user?.id ? ' (you)' : ''),
+                      group.topRoleOf(m.id),
                       overflow: TextOverflow.ellipsis,
-                      // In their highest role's colour.
-                      style: TextStyle(color: switch (group.colorOf(m.id)) { final c? => roleColor(c), _ => null }),
                     ),
                   ),
                   if (m.id == group.ownerId)
@@ -1372,44 +1373,65 @@ class UserBar extends StatelessWidget {
         children: [
           // Press your picture or name to choose your status.
           Expanded(
-            child: PopupMenuButton<String>(
-              tooltip: 'Set your status',
-              position: PopupMenuPosition.over,
-              offset: const Offset(0, -8),
-              initialValue: status,
-              onSelected: (chosen) async {
-                try {
-                  await state.setStatus(chosen);
-                } catch (e) {
-                  if (context.mounted) showError(context, e);
-                }
-              },
-              itemBuilder: (context) => [
+            // Opens above the bar (not over it), so your picture and name stay in view.
+            child: MenuAnchor(
+              alignmentOffset: const Offset(0, 6),
+              style: MenuStyle(
+                // The same look as the app's other menus, outline included.
+                backgroundColor: WidgetStatePropertyAll(Theme.of(context).popupMenuTheme.color ?? cardColor),
+                surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+                padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 6)),
+                shape: WidgetStatePropertyAll(
+                  RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: const BorderSide(color: lineColor)),
+                ),
+              ),
+              menuChildren: [
                 for (final (value, hint) in const [
                   ('online', null),
                   ('dnd', 'People see you’re busy'),
                   ('offline', 'You look offline to everyone else'),
                 ])
-                  PopupMenuItem(
-                    value: value,
-                    child: Row(
-                      children: [
-                        StatusDot(value, size: 12),
-                        const SizedBox(width: 12),
-                        Flexible(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(statusLook(value).$2, style: const TextStyle(fontWeight: FontWeight.w600)),
-                              if (hint != null) Text(hint, style: const TextStyle(fontSize: 12, color: mutedText)),
-                            ],
+                  MenuItemButton(
+                    style: ButtonStyle(
+                      padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 16, vertical: 10)),
+                      backgroundColor: WidgetStatePropertyAll(value == status ? Colors.white10 : null),
+                    ),
+                    onPressed: () async {
+                      try {
+                        await state.setStatus(value);
+                      } catch (e) {
+                        if (context.mounted) showError(context, e);
+                      }
+                    },
+                    child: SizedBox(
+                      width: 220,
+                      child: Row(
+                        children: [
+                          StatusDot(value, size: 12),
+                          const SizedBox(width: 12),
+                          Flexible(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(statusLook(value).$2, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                if (hint != null) Text(hint, style: const TextStyle(fontSize: 12, color: mutedText)),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
               ],
+              builder: (context, menu, child) => Tooltip(
+                message: 'Set your status',
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => menu.isOpen ? menu.close() : menu.open(),
+                  child: child,
+                ),
+              ),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),
                 child: Row(

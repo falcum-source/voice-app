@@ -39,7 +39,7 @@ class AppState extends ChangeNotifier {
   static Future<AppState> load() async {
     final prefs = await SharedPreferences.getInstance();
     final server = kIsWeb ? Uri.base.origin : (prefs.getString('server') ?? builtInServer);
-    final state = AppState(prefs, Api(server, token: prefs.getString('token'), device: _deviceId(prefs)));
+    final state = AppState(prefs, Api(server, token: prefs.getString('token'), device: _deviceId(prefs), prefs: prefs));
     ChatCache.prefs = prefs;
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
     state.voice.processing = MicProcessing(
@@ -67,6 +67,8 @@ class AppState extends ChangeNotifier {
     if (state.api.token != null) {
       try {
         state.user = await state.api.me();
+        // Unlocks this device's encryption key (kept from signing in), before the DMs are opened.
+        await state.api.e2ee.start().catchError((Object _) {});
         await state.clearLeftoverVoice();
         unawaited(state._restoreView());
         unawaited(state.loadBlocked());
@@ -190,24 +192,46 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> signIn(String login, String password) => _signedIn(api.signIn(login, password));
+  // The password is also what unlocks your end-to-end encryption key (it never leaves this device for that; see
+  // e2ee.dart), so each way of signing in hands it on.
+  Future<void> signIn(String login, String password) => _signedIn(api.signIn(login, password), password);
 
   /// True when an emailed code is needed to finish ([verifySignUp]).
   Future<bool> signUp(String email, String username, String password) async {
     final session = await api.signUp(email, username, password);
     if (session == null) return true;
-    await _signedIn(Future.value(session));
+    await _signedIn(Future.value(session), password);
     return false;
   }
 
-  Future<void> verifySignUp(String email, String code) => _signedIn(api.verifySignUp(email, code));
-  Future<void> resetPassword(String email, String code, String password) => _signedIn(api.resetPassword(email, code, password));
+  Future<void> verifySignUp(String email, String code, String password) =>
+      _signedIn(api.verifySignUp(email, code), password);
+  Future<void> resetPassword(String email, String code, String password) =>
+      _signedIn(api.resetPassword(email, code, password), password);
 
-  Future<void> _signedIn(Future<(String, User)> request) async {
+  /// Unlocks encrypted messages on this device with your password (when signed in from before encryption, or the key
+  /// was made on another device). False when the password isn't right.
+  Future<bool> unlockEncryption(String password) async {
+    final ok = await api.e2ee.unlockWith(password);
+    if (ok) {
+      // Messages that couldn't be opened before can be now.
+      ChatCache.clear();
+      await loadDms().catchError((Object _) {});
+      final dm = openDm;
+      if (dm != null) {
+        closeChannel(notify: false);
+        openDmChat(dm);
+      }
+    }
+    return ok;
+  }
+
+  Future<void> _signedIn(Future<(String, User)> request, String password) async {
     final (token, me) = await request;
     api.token = token;
     user = me;
     await _prefs.setString('token', token);
+    await api.e2ee.start(password: password).catchError((Object _) {});
     notifyListeners();
     await clearLeftoverVoice();
     await refreshGroups(openFirst: true);
@@ -258,6 +282,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> _forget() async {
     ChatCache.clear();
+    api.e2ee.forget();
     await voice.leave();
     _poll?.cancel();
     _friendsPoll?.cancel();

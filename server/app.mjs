@@ -7,8 +7,9 @@ import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, tim
 import { existsSync, readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
-import { createChat } from './chat.mjs';
+import { createChat, readsEncrypted } from './chat.mjs';
 import { createLinks } from './links.mjs';
+import { legalRoutes } from './legal.mjs';
 
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
@@ -71,7 +72,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], trustProxy = false, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, trustProxy = false, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3 }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -89,7 +90,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     userById: db.prepare('SELECT id, email, username, created_at, status FROM users WHERE id = ?'),
     setStatus: db.prepare('UPDATE users SET status = ? WHERE id = ?'),
     userByLogin: db.prepare('SELECT * FROM users WHERE email = ? OR username = ?'),
-    insertUser: db.prepare('INSERT INTO users (id, email, username, password, created_at) VALUES (?, ?, ?, ?, ?)'),
+    insertUser: db.prepare('INSERT INTO users (id, email, username, password, created_at, terms_at) VALUES (?, ?, ?, ?, ?, ?)'),
     deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
     passwordOf: db.prepare('SELECT password FROM users WHERE id = ?'),
     insertSession: db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, used_at) VALUES (?, ?, ?, ?)'),
@@ -149,9 +150,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
     userByName: db.prepare('SELECT 1 FROM users WHERE username = ?'),
     pendingByName: db.prepare('SELECT 1 FROM pending_signups WHERE username = ? COLLATE NOCASE AND email != ? AND expires_at > ?'),
-    putPending: db.prepare(`INSERT INTO pending_signups (email, username, password, code_hash, expires_at, attempts) VALUES (?, ?, ?, ?, ?, 0)
+    putPending: db.prepare(`INSERT INTO pending_signups (email, username, password, code_hash, expires_at, attempts, terms_at) VALUES (?, ?, ?, ?, ?, 0, ?)
       ON CONFLICT(email) DO UPDATE SET username = excluded.username, password = excluded.password, code_hash = excluded.code_hash,
-      expires_at = excluded.expires_at, attempts = 0`),
+      expires_at = excluded.expires_at, attempts = 0, terms_at = excluded.terms_at`),
     pending: db.prepare('SELECT * FROM pending_signups WHERE email = ?'),
     pendingTry: db.prepare('UPDATE pending_signups SET attempts = attempts + 1 WHERE email = ?'),
     dropPending: db.prepare('DELETE FROM pending_signups WHERE email = ? OR expires_at < ?'),
@@ -235,7 +236,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // The text channels of servers, DMs and group chats: any of them you're in.
   const chat = createChat({ db, fail, text, now, transaction, memberGroup: (...a) => memberOfAny(...a),
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
-    titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a) });
+    titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a),
+    keyVersion: (groupId, version) => Boolean(kq.version.get(groupId, version)) });
 
   function memberOfAny(req, groupId) {
     const group = q.group.get(groupId);
@@ -360,9 +362,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     roles: db.prepare('SELECT * FROM roles WHERE group_id = ? ORDER BY position, created_at'),
     role: db.prepare('SELECT * FROM roles WHERE id = ?'),
     roleCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS top FROM roles WHERE group_id = ?'),
-    insertRole: db.prepare(`INSERT INTO roles (id, group_id, name, color, position, auto, created_at, permissions)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
-    updateRole: db.prepare('UPDATE roles SET name = ?, color = ?, auto = ?, permissions = ? WHERE id = ?'),
+    insertRole: db.prepare(`INSERT INTO roles (id, group_id, name, color, position, auto, created_at, permissions, color2, animated)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    updateRole: db.prepare('UPDATE roles SET name = ?, color = ?, auto = ?, permissions = ?, color2 = ?, animated = ? WHERE id = ?'),
     take: db.prepare('DELETE FROM member_roles WHERE role_id = ? AND user_id = ?'),
     bans: db.prepare('SELECT u.id, u.username FROM bans b JOIN users u ON u.id = b.user_id WHERE b.group_id = ? ORDER BY u.username COLLATE NOCASE'),
     unban: db.prepare('DELETE FROM bans WHERE group_id = ? AND user_id = ?'),
@@ -378,7 +380,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       welcome_text = excluded.welcome_text, goodbye_channel_id = excluded.goodbye_channel_id, goodbye_text = excluded.goodbye_text`),
     channelOf: db.prepare('SELECT id FROM channels WHERE id = ? AND group_id = ?'),
   };
-  const roleJson = r => ({ id: r.id, name: r.name, color: r.color, auto: r.auto === 1, permissions: permsOf(r) });
+  const roleJson = r => ({ id: r.id, name: r.name, color: r.color, auto: r.auto === 1, permissions: permsOf(r),
+    ...(r.color2 != null && { color2: r.color2, animated: r.animated === 1 }) });
+  // A gradient's second colour: null (or leaving it out) for one colour.
+  const secondColor = value => value == null ? null : roleColor(value);
   const defaultWelcome = 'Welcome {user} to {server}!';
   const defaultGoodbye = '{user} left the server.';
   function settingsJson(groupId) {
@@ -437,15 +442,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const username = text(req.body.username, { min: 2, max: 24, name: 'Username' });
     if (!/^[A-Za-z0-9_.]+$/.test(username)) fail(400, 'Usernames can use letters, numbers, dots and underscores.');
     const password = validPassword(req.body.password);
+    // Apps since the terms of use say so when they were accepted; older apps showed only the community rules.
+    const termsAt = req.body.acceptedTerms === true ? now() : null;
     if (q.userByEmail.get(email)) fail(409, 'There is already an account with that email. Sign in, or reset your password.');
     if (q.userByName.get(username) || q.pendingByName.get(username, email, now())) fail(409, 'That username is taken.');
     if (!mail.ready) {
       const id = randomUUID();
-      q.insertUser.run(id, email, username, await hashPassword(password), now());
+      q.insertUser.run(id, email, username, await hashPassword(password), now(), termsAt);
       return { token: startSession(id), user: publicUser(q.userById.get(id)) };
     }
     const code = newCode();
-    q.putPending.run(email, username, await hashPassword(password), hashToken(code), now() + CODE_MINUTES * 60e3);
+    q.putPending.run(email, username, await hashPassword(password), hashToken(code), now() + CODE_MINUTES * 60e3, termsAt);
     try {
       await mail.send(codeEmail({
         to: email, subject: `${code} is your Destinova code`, heading: `Welcome to Destinova, ${username}! Enter this code to finish making your account.`,
@@ -471,7 +478,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (q.userByEmail.get(email) || q.userByName.get(pending.username)) fail(409, 'That email or username was just taken.');
     const id = randomUUID();
     transaction(() => {
-      q.insertUser.run(id, email, pending.username, pending.password, now());
+      q.insertUser.run(id, email, pending.username, pending.password, now(), pending.terms_at);
       q.dropPending.run(email, now());
     });
     return { token: startSession(id), user: publicUser(q.userById.get(id)) };
@@ -508,6 +515,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     transaction(() => {
       q.setPassword.run(hashed, user.id);
       q.dropReset.run(user.id);
+      // The encryption key was locked with the old password, so it can't be opened anymore: the app makes a new one,
+      // and messages encrypted before can't be read on this account from now on.
+      kq.dropUserKey.run(user.id);
       q.deleteSessionsOf.run(user.id); // signs out everywhere else
     });
     return { token: startSession(user.id), user: publicUser(user) };
@@ -810,13 +820,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (group.kind === 'dm') return others[0] ?? 'Deleted account';
     return group.name || others.join(', ') || 'Just you';
   };
-  function dmSummary(group, viewerId) {
+  function dmSummary(group, viewerId, encrypted = false) {
     const channelId = chat.firstChannel(group.id);
     return {
       id: group.id, kind: group.kind, name: group.name || null, title: chatTitle(group, viewerId),
       ownerId: group.owner_id, isOwner: group.owner_id === viewerId, members: q.members.all(group.id).map(withStatus),
       channelId, unread: chat.channelsFor(group.id, viewerId)[0]?.unread ?? 0,
-      last: chat.lastMessage(channelId, viewerId), createdAt: group.created_at,
+      last: chat.lastMessage(channelId, viewerId, encrypted), createdAt: group.created_at,
     };
   }
   const memberChat = req => {
@@ -837,7 +847,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const chats = q.chatsOf.all(req.user.id);
     const inCalls = await liveKit.occupants(chats.map(g => callRoom(g.id)));
     return {
-      dms: chats.map(g => withCall(dmSummary(g, req.user.id), inCalls.get(callRoom(g.id))))
+      dms: chats.map(g => withCall(dmSummary(g, req.user.id, readsEncrypted(req)), inCalls.get(callRoom(g.id))))
         .filter(d => d.kind !== 'dm' || d.members.length === 2)
         .sort((a, b) => (b.last?.at ?? b.createdAt) - (a.last?.at ?? a.createdAt)),
     };
@@ -855,7 +865,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       const [other] = people;
       if (!q.isFriend.get(me, other.id) && !q.sharesAny.get(other.id, me)) fail(403, `Add ${other.username} as a friend to message them.`);
       const found = q.directWith.get(me, other.id);
-      if (found) return { dm: dmSummary(found, me) };
+      if (found) return { dm: dmSummary(found, me, readsEncrypted(req)) };
       const id = randomUUID();
       transaction(() => {
         q.insertChat.run(id, '', me, 'dm-' + randomUUID(), now(), 'dm');
@@ -863,7 +873,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         q.insertMember.run(id, other.id, now());
         chat.addFirstChannel(id, 'dm');
       });
-      return { dm: dmSummary(q.group.get(id), me) };
+      return { dm: dmSummary(q.group.get(id), me, readsEncrypted(req)) };
     }
     if (people.length + 1 > MAX_GROUP_CHAT) fail(400, `A group chat can have up to ${MAX_GROUP_CHAT} people.`);
     for (const person of people) if (!q.isFriend.get(me, person.id)) fail(403, `You can only add friends to a group chat (${person.username} isn’t one yet).`);
@@ -874,16 +884,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       for (const person of people) q.insertMember.run(id, person.id, now());
       chat.addFirstChannel(id, 'chat');
     });
-    return { dm: dmSummary(q.group.get(id), me) };
+    return { dm: dmSummary(q.group.get(id), me, readsEncrypted(req)) };
   }));
 
-  app.get('/api/dms/:chatId', auth, route(req => ({ dm: dmSummary(memberChat(req), req.user.id) })));
+  app.get('/api/dms/:chatId', auth, route(req => ({ dm: dmSummary(memberChat(req), req.user.id, readsEncrypted(req)) })));
 
   app.patch('/api/dms/:chatId', auth, route(req => {
     const group = groupChat(req);
     q.renameGroup.run(chatName(req.body.name), group.id);
     chat.changed(chat.firstChannel(group.id));
-    return { dm: dmSummary(q.group.get(group.id), req.user.id) };
+    return { dm: dmSummary(q.group.get(group.id), req.user.id, readsEncrypted(req)) };
   }));
 
   app.post('/api/dms/:chatId/members', auth, route(req => {
@@ -894,7 +904,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (q.memberCount.get(group.id).n >= MAX_GROUP_CHAT) fail(400, `A group chat can have up to ${MAX_GROUP_CHAT} people.`);
     q.insertMember.run(group.id, friend.id, now());
     chat.changed(chat.firstChannel(group.id));
-    return { dm: dmSummary(group, req.user.id) };
+    return { dm: dmSummary(group, req.user.id, readsEncrypted(req)) };
   }));
 
   // The owner removes someone; anyone can remove themselves (leave). The last one out deletes the chat, and an owner
@@ -912,6 +922,81 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     chat.changed(chat.firstChannel(group.id));
   }));
 
+  // ---------- End-to-end encryption (DMs and group chats) ----------
+  // The app makes everything here; the server only keeps it. A person's key pair: the public half, and the private half
+  // locked (AES-GCM) with a key the app makes from their password (PBKDF2, `salt`, `iterations`). A conversation's key:
+  // random, one copy per member locked to their public key, with a new version when its people (or their keys) change.
+  const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
+  const b64 = (value, bytes, name) => {
+    const ok = typeof value === 'string' && B64.test(value) && Buffer.from(value, 'base64').length === bytes;
+    return ok ? value : fail(400, `That ${name} isn’t valid.`);
+  };
+  const PUBLIC_BYTES = 32;
+  const LOCKED_PRIVATE_BYTES = 12 + 32 + 16; // nonce, key, tag
+  const LOCKED_CHAT_KEY_BYTES = 32 + 12 + 32 + 16; // one-time public key, nonce, key, tag
+  const kq = {
+    userKey: db.prepare('SELECT public_key, private_key, salt, iterations FROM user_keys WHERE user_id = ?'),
+    putUserKey: db.prepare('INSERT INTO user_keys (user_id, public_key, private_key, salt, iterations, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    dropUserKey: db.prepare('DELETE FROM user_keys WHERE user_id = ?'),
+    publicKeys: db.prepare(`SELECT m.user_id AS id, k.public_key FROM members m LEFT JOIN user_keys k ON k.user_id = m.user_id
+      WHERE m.group_id = ?`),
+    current: db.prepare('SELECT MAX(version) AS version FROM chat_keys WHERE group_id = ?'),
+    version: db.prepare('SELECT 1 FROM chat_keys WHERE group_id = ? AND version = ? LIMIT 1'),
+    lockedFor: db.prepare('SELECT user_id, public_key FROM chat_keys WHERE group_id = ? AND version = ?'),
+    mine: db.prepare('SELECT version, key FROM chat_keys WHERE group_id = ? AND user_id = ? ORDER BY version'),
+    allMine: db.prepare(`SELECT k.group_id, k.version, k.key FROM chat_keys k JOIN members m ON m.group_id = k.group_id AND m.user_id = k.user_id
+      WHERE k.user_id = ? ORDER BY k.group_id, k.version`),
+    putChatKey: db.prepare('INSERT INTO chat_keys (group_id, version, user_id, public_key, key, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+  };
+  app.get('/api/me/keys', auth, route(req => {
+    const key = kq.userKey.get(req.user.id);
+    return { key: key ? { publicKey: key.public_key, privateKey: key.private_key, salt: key.salt, iterations: key.iterations } : null };
+  }));
+  // Only once: a key pair is never replaced, as that would lock you out of your conversations (a password reset
+  // clears it, and the app then makes a new one).
+  app.put('/api/me/keys', auth, limiter(20, 3600e3, req => req.user.id), route(req => {
+    const iterations = Number(req.body.iterations);
+    if (!Number.isInteger(iterations) || iterations < 100000 || iterations > 5000000) fail(400, 'That key isn’t valid.');
+    const row = [b64(req.body.publicKey, PUBLIC_BYTES, 'key'), b64(req.body.privateKey, LOCKED_PRIVATE_BYTES, 'key'), b64(req.body.salt, 16, 'key')];
+    if (kq.userKey.get(req.user.id)) fail(409, 'You already have an encryption key. Sign in again to unlock it.');
+    kq.putUserKey.run(req.user.id, ...row, iterations, now());
+  }));
+  // Your locked copies of the keys of every conversation you're in, so the app can open them all at once.
+  app.get('/api/me/chat-keys', auth, route(req => ({
+    keys: kq.allMine.all(req.user.id).map(k => ({ chatId: k.group_id, version: k.version, key: k.key })),
+  })));
+  // Where a conversation's encryption stands: everyone's public key (null for someone whose app doesn't have
+  // encryption yet), the current key version, whether it needs a new one (`stale`: its people or their keys have
+  // changed since), and your locked copies of each version.
+  function keyState(groupId, userId) {
+    const members = kq.publicKeys.all(groupId).map(m => ({ id: m.id, publicKey: m.public_key ?? null }));
+    const version = kq.current.get(groupId).version ?? 0;
+    const lockedFor = new Map(version ? kq.lockedFor.all(groupId, version).map(r => [r.user_id, r.public_key]) : []);
+    const stale = !version || lockedFor.size !== members.length || members.some(m => lockedFor.get(m.id) !== m.publicKey);
+    return { members, version, stale, keys: kq.mine.all(groupId, userId) };
+  }
+  app.get('/api/dms/:chatId/keys', auth, route(req => keyState(memberChat(req).id, req.user.id)));
+  // A new version of a conversation's key, locked for each person in it (all of them, each with their current
+  // public key). Two apps making one at the same moment: the second is told to use the first's.
+  app.post('/api/dms/:chatId/keys', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
+    const group = memberChat(req);
+    const version = Number(req.body.version);
+    const given = Array.isArray(req.body.keys) ? req.body.keys : [];
+    transaction(() => {
+      const state = keyState(group.id, req.user.id);
+      if (version !== state.version + 1) fail(409, 'Someone just changed this conversation’s key. Try again.');
+      if (state.members.some(m => !m.publicKey)) fail(400, 'Not everyone here can use encryption yet.');
+      const byUser = new Map(given.map(k => [String(k?.userId), k]));
+      if (byUser.size !== given.length || byUser.size !== state.members.length) fail(409, 'The people here have changed. Try again.');
+      for (const m of state.members) {
+        const k = byUser.get(m.id);
+        if (!k || k.publicKey !== m.publicKey) fail(409, 'The people here have changed. Try again.');
+        kq.putChatKey.run(group.id, version, m.id, m.publicKey, b64(k.key, LOCKED_CHAT_KEY_BYTES, 'key'), now());
+      }
+    });
+    return keyState(group.id, req.user.id);
+  }));
+
   // A new role goes at the bottom.
   app.post('/api/groups/:groupId/roles', auth, route(async req => {
     const group = allowedGroup(req, 'manage_roles');
@@ -920,7 +1005,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const perms = cleanPerms(req.body.permissions);
     mustHavePerms(group, req, perms);
     rq.insertRole.run(randomUUID(), group.id, text(req.body.name, { max: 32, name: 'Role name' }), roleColor(req.body.color), top + 1,
-      req.body.auto ? 1 : 0, now(), perms.join(','));
+      req.body.auto ? 1 : 0, now(), perms.join(','), secondColor(req.body.color2), req.body.animated ? 1 : 0);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -939,6 +1024,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       req.body.color == null ? role.color : roleColor(req.body.color),
       req.body.auto == null ? role.auto : req.body.auto ? 1 : 0,
       perms.join(','),
+      // Left out (as older apps do): kept. null: back to one colour.
+      req.body.color2 === undefined ? role.color2 : secondColor(req.body.color2),
+      req.body.animated == null ? role.animated : req.body.animated ? 1 : 0,
       role.id,
     );
     groupChanged(group.id);
@@ -1262,8 +1350,64 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.get('/api/admin/reports', auth, admin, route(() => ({ reports: q.openReports.all() })));
   app.post('/api/admin/reports/:reportId/resolve', auth, admin, route(req => { q.resolveReport.run(now(), req.params.reportId); }));
 
+  // ---------- Your data (GDPR right of access and portability) ----------
+  // Everything the server has about you, as one JSON file. The app asks for a one-time link (valid a few minutes) and
+  // opens it in the browser, which downloads the file; that works the same on the website, phones and PCs.
+  const exportTickets = new Map(); // ticket → { userId, until }
+  app.post('/api/me/export', auth, limiter(10, 3600e3, req => req.user.id), route(req => {
+    for (const [ticket, t] of exportTickets) if (t.until < now()) exportTickets.delete(ticket);
+    const ticket = randomBytes(24).toString('base64url');
+    exportTickets.set(ticket, { userId: req.user.id, until: now() + 5 * 60e3 });
+    return { url: `/api/export/${ticket}` };
+  }));
+  app.get('/api/export/:ticket', (req, res, next) => {
+    try {
+      const t = exportTickets.get(req.params.ticket);
+      exportTickets.delete(req.params.ticket);
+      if (!t || t.until < now()) fail(404, 'That download link has expired. Ask for a new one in the app.');
+      const data = exportOf(t.userId);
+      res.set({ 'content-type': 'application/json; charset=utf-8',
+        'content-disposition': `attachment; filename="destinova-data-${data.account.username}.json"` })
+        .send(JSON.stringify(data, null, 2));
+    } catch (error) {
+      next(error);
+    }
+  });
+  function exportOf(userId) {
+    const all = (sql, ...args) => db.prepare(sql).all(...args);
+    const user = db.prepare('SELECT id, email, username, status, created_at, terms_at FROM users WHERE id = ?').get(userId) ?? fail(404, 'Not found.');
+    const at = ms => (ms == null ? null : new Date(ms).toISOString());
+    const key = db.prepare('SELECT public_key, created_at FROM user_keys WHERE user_id = ?').get(userId);
+    return {
+      about: 'Everything Destinova’s server stores about you. End-to-end encrypted messages and pictures (enc is set) are '
+        + 'only stored scrambled: the server can’t read them, so they are included as they are stored.',
+      exportedAt: at(now()),
+      account: { id: user.id, email: user.email, username: user.username, status: user.status, createdAt: at(user.created_at),
+        termsAcceptedAt: at(user.terms_at), hasProfilePicture: Boolean(db.prepare('SELECT 1 FROM avatars WHERE user_id = ?').get(userId)),
+        encryptionPublicKey: key?.public_key ?? null },
+      memberships: all(`SELECT g.id, g.kind, g.name, g.owner_id = ? AS owner, m.joined_at FROM members m JOIN groups g ON g.id = m.group_id
+        WHERE m.user_id = ? ORDER BY m.joined_at`, userId, userId).map(g => ({ id: g.id, kind: g.kind, name: g.name || null,
+        owner: Boolean(g.owner), joinedAt: at(g.joined_at) })),
+      friends: all(`SELECT u.username, f.created_at FROM friends f JOIN users u ON u.id = f.friend_id WHERE f.user_id = ?`, userId)
+        .map(f => ({ username: f.username, since: at(f.created_at) })),
+      friendRequestsSent: all(`SELECT u.username FROM friend_requests r JOIN users u ON u.id = r.to_id WHERE r.from_id = ?`, userId).map(r => r.username),
+      blocked: all(`SELECT u.username FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ?`, userId).map(b => b.username),
+      messages: all(`SELECT m.id, m.channel_id, c.group_id, m.text, m.enc, m.picture_id, m.reply_to, m.created_at, m.edited_at, m.deleted
+        FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.user_id = ? AND m.kind IS NULL ORDER BY m.seq`, userId)
+        .map(m => ({ id: m.id, conversation: m.group_id, channel: m.channel_id, ...(m.enc ? { encrypted: m.text, enc: m.enc } : { text: m.text }),
+          picture: m.picture_id, replyTo: m.reply_to, sentAt: at(m.created_at), editedAt: at(m.edited_at), deleted: Boolean(m.deleted) })),
+      reactions: all('SELECT message_id, emoji, created_at FROM reactions WHERE user_id = ?', userId)
+        .map(r => ({ message: r.message_id, emoji: r.emoji, at: at(r.created_at) })),
+      reportsMade: all('SELECT target_name, reason, created_at, resolved_at FROM reports WHERE reporter_id = ?', userId)
+        .map(r => ({ about: r.target_name, reason: r.reason, at: at(r.created_at), resolvedAt: at(r.resolved_at) })),
+    };
+  }
+
   app.get('/api/health', async (_req, res) => res.json({ ok: true, voice: await liveKit.status(), email: mail.ready }));
   app.use('/api', (_req, _res, next) => next(new ApiError(404, 'Not found.')));
+
+  // ---------- Privacy policy and terms of use (see legal.mjs) ----------
+  legalRoutes(app, legal);
 
   // ---------- The browser version ----------
   if (webDir && existsSync(webDir)) {
