@@ -1,4 +1,4 @@
-// Talks to the Destinova server: accounts, groups, rooms and voice passes.
+// Talks to the Destinova server: accounts, groups, friends, rooms and voice passes.
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -65,6 +65,21 @@ class Group {
   );
 }
 
+/// Your friends, the requests people sent you, and the ones you sent that are still waiting.
+class Friends {
+  Friends(this.friends, this.incoming, this.outgoing);
+  Friends.empty() : this([], [], []);
+  final List<User> friends;
+  final List<User> incoming;
+  final List<User> outgoing;
+  factory Friends.fromJson(Map<String, dynamic> json) {
+    List<User> users(String key) => [for (final u in json[key] as List? ?? []) User.fromJson(u as Map<String, dynamic>)];
+    return Friends(users('friends'), users('incoming'), users('outgoing'));
+  }
+  bool has(String id) => friends.any((u) => u.id == id);
+  bool asked(String id) => outgoing.any((u) => u.id == id);
+}
+
 class VoicePass {
   VoicePass(this.url, this.token, this.roomName);
   final String url;
@@ -121,7 +136,8 @@ class Api {
   Future<(String, User)> resetPassword(String email, String code, String password) async =>
       _session(await _send('POST', '/api/password/reset', {'email': email, 'code': code, 'password': password}));
 
-  (String, User) _session(Map<String, dynamic> json) => (json['token'] as String, User.fromJson(json['user'] as Map<String, dynamic>));
+  (String, User) _session(Map<String, dynamic> json) =>
+      (json['token'] as String, User.fromJson(json['user'] as Map<String, dynamic>));
 
   Future<(String, User)> signIn(String login, String password) async {
     final json = await _send('POST', '/api/login', {'login': login, 'password': password});
@@ -135,7 +151,8 @@ class Api {
   Future<List<GroupSummary>> groups() async => [
     for (final g in (await _send('GET', '/api/groups'))['groups'] as List) GroupSummary.fromJson(g as Map<String, dynamic>),
   ];
-  Future<Group> group(String id) async => Group.fromJson((await _send('GET', '/api/groups/$id'))['group'] as Map<String, dynamic>);
+  Future<Group> group(String id) async =>
+      Group.fromJson((await _send('GET', '/api/groups/$id'))['group'] as Map<String, dynamic>);
   Future<Group> createGroup(String name) async =>
       Group.fromJson((await _send('POST', '/api/groups', {'name': name}))['group'] as Map<String, dynamic>);
   Future<Group> joinGroup(String code) async =>
@@ -154,6 +171,21 @@ class Api {
     final json = await _send('POST', '/api/rooms/$roomId/token');
     return VoicePass(json['url'] as String, json['token'] as String, json['room'] as String);
   }
+
+  Future<void> addToGroup(String groupId, String userId) => _send('POST', '/api/groups/$groupId/members', {'userId': userId});
+
+  Future<Friends> friends() async => Friends.fromJson(await _send('GET', '/api/friends'));
+
+  /// Sends a friend request; returns the updated lists and what happened, to show the user.
+  Future<(Friends, String)> addFriend(String username) async {
+    final json = await _send('POST', '/api/friends', {'username': username});
+    return (Friends.fromJson(json), json['message'] as String? ?? 'Friend request sent.');
+  }
+
+  Future<Friends> acceptFriend(String userId) async => Friends.fromJson(await _send('POST', '/api/friends/$userId/accept'));
+
+  /// Unfriends, declines their request, or cancels yours.
+  Future<Friends> removeFriend(String userId) async => Friends.fromJson(await _send('DELETE', '/api/friends/$userId'));
 
   Future<List<User>> blocked() async => [
     for (final u in (await _send('GET', '/api/blocks'))['blocked'] as List) User.fromJson(u as Map<String, dynamic>),

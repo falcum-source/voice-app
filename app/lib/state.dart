@@ -1,4 +1,4 @@
-// What the app knows: who's signed in, their groups, the open group, settings, and who they've blocked.
+// What the app knows: who's signed in, their groups, the open group, friends, settings, and who they've blocked.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -26,6 +26,7 @@ class AppState extends ChangeNotifier {
         state.user = await state.api.me();
         unawaited(state.refreshGroups(openFirst: true));
         unawaited(state.loadBlocked());
+        unawaited(state.loadFriends());
       } on ApiException catch (e) {
         if (e.status == 401) await state._forget();
         // Offline: keep the saved sign-in and try again later.
@@ -41,8 +42,13 @@ class AppState extends ChangeNotifier {
   List<GroupSummary> groups = [];
   Group? group;
   List<User> blocked = [];
+  Friends friends = Friends.empty();
+
+  /// True while the Friends page is open instead of a group (PC/tablet layout).
+  bool showFriends = false;
   bool gameAudio = true;
   Timer? _poll;
+  Timer? _friendsPoll;
 
   bool get signedIn => user != null && api.token != null;
   String get server => api.baseUrl;
@@ -77,6 +83,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     await refreshGroups(openFirst: true);
     await loadBlocked();
+    await loadFriends();
   }
 
   Future<void> signOut() async {
@@ -94,11 +101,15 @@ class AppState extends ChangeNotifier {
   Future<void> _forget() async {
     await voice.leave();
     _poll?.cancel();
+    _friendsPoll?.cancel();
+    _friendsPoll = null;
     api.token = null;
     user = null;
     groups = [];
     group = null;
     blocked = [];
+    friends = Friends.empty();
+    showFriends = false;
     await _prefs.remove('token');
     notifyListeners();
   }
@@ -122,6 +133,7 @@ class AppState extends ChangeNotifier {
   /// Opens a group and keeps who's-in-voice fresh every few seconds while it's open.
   Future<void> openGroup(String id) async {
     group = await api.group(id);
+    showFriends = false;
     await _prefs.setString('lastGroup', id);
     notifyListeners();
     _poll?.cancel();
@@ -196,5 +208,44 @@ class AppState extends ChangeNotifier {
       await api.unblock(id);
     }
     await loadBlocked();
+    await loadFriends();
+  }
+
+  /// Loads friends and requests, and checks again every 15 seconds so new requests show up.
+  Future<void> loadFriends() async {
+    _friendsPoll ??= Timer.periodic(const Duration(seconds: 15), (_) {
+      if (signedIn) unawaited(loadFriends().catchError((Object _) {}));
+    });
+    friends = await api.friends();
+    notifyListeners();
+  }
+
+  void openFriends() {
+    showFriends = true;
+    notifyListeners();
+    unawaited(loadFriends().catchError((Object _) {}));
+  }
+
+  /// Sends a friend request and returns what to tell the user.
+  Future<String> addFriend(String username) async {
+    final (fresh, message) = await api.addFriend(username);
+    friends = fresh;
+    notifyListeners();
+    return message;
+  }
+
+  Future<void> acceptFriend(String id) async {
+    friends = await api.acceptFriend(id);
+    notifyListeners();
+  }
+
+  Future<void> removeFriend(String id) async {
+    friends = await api.removeFriend(id);
+    notifyListeners();
+  }
+
+  Future<void> addFriendToGroup(String groupId, String userId) async {
+    await api.addToGroup(groupId, userId);
+    if (group?.id == groupId) await reloadGroup(quiet: true);
   }
 }

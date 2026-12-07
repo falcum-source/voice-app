@@ -1,0 +1,294 @@
+// Friends: add people by username, answer requests, and add friends straight into your groups.
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../api.dart';
+import '../state.dart';
+import 'dialogs.dart';
+import 'theme.dart';
+
+const _sectionStyle = TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8);
+
+class FriendsView extends StatefulWidget {
+  const FriendsView(this.state, {super.key, this.showHeader = true});
+  final AppState state;
+  final bool showHeader;
+
+  @override
+  State<FriendsView> createState() => _FriendsViewState();
+}
+
+class _FriendsViewState extends State<FriendsView> {
+  final username = TextEditingController();
+  bool sending = false;
+
+  @override
+  void dispose() {
+    username.dispose();
+    super.dispose();
+  }
+
+  Future<void> send() async {
+    if (username.text.trim().isEmpty || sending) return;
+    setState(() => sending = true);
+    try {
+      final message = await widget.state.addFriend(username.text);
+      username.clear();
+      if (mounted) showMessage(context, message);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  Future<void> run(Future<void> Function() action) async {
+    try {
+      await action();
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    final f = state.friends;
+    final me = state.user?.username ?? '';
+    return RefreshIndicator(
+      onRefresh: state.loadFriends,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (widget.showHeader) ...[
+            Text('Friends', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 16),
+          ],
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(color: cardColor, borderRadius: BorderRadius.circular(14)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text('ADD A FRIEND', style: _sectionStyle),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: username,
+                        autocorrect: false,
+                        textInputAction: TextInputAction.send,
+                        decoration: const InputDecoration(labelText: 'Their username', prefixIcon: Icon(Icons.alternate_email)),
+                        onSubmitted: (_) => send(),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    FilledButton(
+                      onPressed: sending ? null : send,
+                      child: sending
+                          ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Text('Send request'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        'Your username: $me — share it so friends can add you.',
+                        style: const TextStyle(color: mutedText, fontSize: 13),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Copy your username',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.copy, size: 16, color: mutedText),
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: me));
+                        showMessage(context, 'Username copied');
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if (f.incoming.isNotEmpty) ...[
+            const SizedBox(height: 24),
+            Text('FRIEND REQUESTS — ${f.incoming.length}', style: _sectionStyle),
+            const SizedBox(height: 4),
+            for (final u in f.incoming)
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                leading: Avatar(u.username),
+                title: Text(u.username),
+                subtitle: const Text('Wants to be friends', style: TextStyle(color: mutedText)),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton.filledTonal(
+                      tooltip: 'Accept',
+                      icon: const Icon(Icons.check, color: accent),
+                      onPressed: () => run(() async {
+                        await state.acceptFriend(u.id);
+                        if (context.mounted) showMessage(context, 'You and ${u.username} are now friends');
+                      }),
+                    ),
+                    const SizedBox(width: 6),
+                    IconButton.filledTonal(
+                      tooltip: 'Decline',
+                      icon: const Icon(Icons.close, color: danger),
+                      onPressed: () => run(() => state.removeFriend(u.id)),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+          if (f.outgoing.isNotEmpty) ...[
+            const SizedBox(height: 24),
+            Text('SENT — ${f.outgoing.length}', style: _sectionStyle),
+            const SizedBox(height: 4),
+            for (final u in f.outgoing)
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                leading: Avatar(u.username),
+                title: Text(u.username),
+                subtitle: const Text('Waiting for them to accept', style: TextStyle(color: mutedText)),
+                trailing: TextButton(onPressed: () => run(() => state.removeFriend(u.id)), child: const Text('Cancel')),
+              ),
+          ],
+          const SizedBox(height: 24),
+          Text('ALL FRIENDS — ${f.friends.length}', style: _sectionStyle),
+          const SizedBox(height: 4),
+          if (f.friends.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+              child: Text('No friends yet. Add someone by their username above.', style: TextStyle(color: mutedText)),
+            ),
+          for (final u in f.friends)
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+              leading: Avatar(u.username),
+              title: Text(u.username),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: 'Add to a group',
+                    icon: const Icon(Icons.group_add_outlined),
+                    onPressed: () => addToGroup(context, state, u),
+                  ),
+                  IconButton(tooltip: 'More', icon: const Icon(Icons.more_vert), onPressed: () => friendMenu(context, state, u)),
+                ],
+              ),
+              onTap: () => friendMenu(context, state, u),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Picks one of your groups and adds the friend to it.
+Future<void> addToGroup(BuildContext context, AppState state, User friend) async {
+  if (state.groups.isEmpty) {
+    showMessage(context, 'Create a group first (the + button), then add ${friend.username} to it.');
+    return;
+  }
+  final groupId = await showDialog<String>(
+    context: context,
+    builder: (context) => SimpleDialog(
+      title: Text('Add ${friend.username} to…'),
+      children: [
+        for (final g in state.groups)
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, g.id),
+            child: ListTile(leading: Avatar(g.name, size: 36), title: Text(g.name)),
+          ),
+      ],
+    ),
+  );
+  if (groupId == null) return;
+  try {
+    await state.addFriendToGroup(groupId, friend.id);
+    final name = state.groups.firstWhere((g) => g.id == groupId).name;
+    if (context.mounted) showMessage(context, '${friend.username} was added to $name');
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}
+
+Future<void> friendMenu(BuildContext context, AppState state, User friend) async {
+  final choice = await showModalBottomSheet<String>(
+    context: context,
+    builder: (context) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: Avatar(friend.username),
+            title: Text(friend.username, style: const TextStyle(fontWeight: FontWeight.w700)),
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.group_add_outlined),
+            title: const Text('Add to a group'),
+            onTap: () => Navigator.pop(context, 'group'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.person_remove_outlined, color: danger),
+            title: const Text('Remove friend', style: TextStyle(color: danger)),
+            onTap: () => Navigator.pop(context, 'remove'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.block, color: danger),
+            title: const Text('Block', style: TextStyle(color: danger)),
+            subtitle: const Text('Also removes them as a friend'),
+            onTap: () => Navigator.pop(context, 'block'),
+          ),
+        ],
+      ),
+    ),
+  );
+  if (!context.mounted || choice == null) return;
+  try {
+    switch (choice) {
+      case 'group':
+        await addToGroup(context, state, friend);
+      case 'remove':
+        if (await confirm(
+          context,
+          title: 'Remove ${friend.username}?',
+          message: 'You can send a new request later.',
+          action: 'Remove',
+        )) {
+          await state.removeFriend(friend.id);
+        }
+      case 'block':
+        if (await confirm(
+          context,
+          title: 'Block ${friend.username}?',
+          message: 'You won’t hear them in voice and they can’t send you requests.',
+          action: 'Block',
+        )) {
+          await state.setBlocked(friend.id, true);
+        }
+    }
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}
+
+/// The Friends page on phones.
+class FriendsScreen extends StatelessWidget {
+  const FriendsScreen(this.state, {super.key});
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Friends')),
+    body: ListenableBuilder(listenable: state, builder: (context, _) => FriendsView(state, showHeader: false)),
+  );
+}

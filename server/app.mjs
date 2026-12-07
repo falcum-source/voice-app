@@ -1,4 +1,4 @@
-// The app's API: accounts, groups with invite codes, voice rooms, voice access tokens, blocking and reporting.
+// The app's API: accounts, groups with invite codes, friends, voice rooms, voice access tokens, blocking and reporting.
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
 import express from 'express';
 import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
@@ -132,6 +132,21 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     dropReset: db.prepare('DELETE FROM password_resets WHERE user_id = ?'),
     setPassword: db.prepare('UPDATE users SET password = ? WHERE id = ?'),
     deleteSessionsOf: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
+    userByUsername: db.prepare('SELECT id, username FROM users WHERE username = ?'),
+    friendsOf: db.prepare(`SELECT u.id, u.username FROM friends f JOIN users u ON u.id = f.friend_id WHERE f.user_id = ?
+      ORDER BY u.username COLLATE NOCASE`),
+    incoming: db.prepare(`SELECT u.id, u.username FROM friend_requests r JOIN users u ON u.id = r.from_id WHERE r.to_id = ?
+      ORDER BY r.created_at DESC`),
+    outgoing: db.prepare(`SELECT u.id, u.username FROM friend_requests r JOIN users u ON u.id = r.to_id WHERE r.from_id = ?
+      ORDER BY r.created_at DESC`),
+    outgoingCount: db.prepare('SELECT COUNT(*) AS n FROM friend_requests WHERE from_id = ?'),
+    isFriend: db.prepare('SELECT 1 FROM friends WHERE user_id = ? AND friend_id = ?'),
+    request: db.prepare('SELECT 1 FROM friend_requests WHERE from_id = ? AND to_id = ?'),
+    insertRequest: db.prepare('INSERT OR IGNORE INTO friend_requests (from_id, to_id, created_at) VALUES (?, ?, ?)'),
+    dropRequests: db.prepare('DELETE FROM friend_requests WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)'),
+    insertFriend: db.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)'),
+    dropFriends: db.prepare('DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)'),
+    blockedEither: db.prepare('SELECT 1 FROM blocks WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)'),
   };
   const transaction = work => { db.exec('BEGIN'); try { const out = work(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; } };
   const voiceRoom = roomId => 'room_' + roomId;
@@ -368,6 +383,61 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
   }));
 
+  // Anyone in a group can add one of their friends to it straight away.
+  app.post('/api/groups/:groupId/members', auth, route(async req => {
+    const group = memberGroup(req);
+    const friend = q.userById.get(String(req.body.userId ?? ''));
+    if (!friend || !q.isFriend.get(req.user.id, friend.id)) fail(404, 'You can only add your friends.');
+    if (q.banned.get(group.id, friend.id)) fail(403, `${friend.username} was banned from this group.`);
+    if (q.member.get(group.id, friend.id)) fail(400, `${friend.username} is already in ${group.name}.`);
+    q.insertMember.run(group.id, friend.id, now());
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // ---------- Friends ----------
+  const MAX_PENDING = 100;
+  const unfriend = (a, b) => { q.dropFriends.run(a, b, b, a); q.dropRequests.run(a, b, b, a); };
+  const friendList = userId => ({ friends: q.friendsOf.all(userId), incoming: q.incoming.all(userId), outgoing: q.outgoing.all(userId) });
+  function befriend(a, b) {
+    transaction(() => {
+      q.dropRequests.run(a, b, b, a);
+      q.insertFriend.run(a, b, now());
+      q.insertFriend.run(b, a, now());
+    });
+  }
+
+  app.get('/api/friends', auth, route(req => friendList(req.user.id)));
+
+  // Send a friend request by username. If they already asked you, you become friends straight away.
+  app.post('/api/friends', auth, limiter(60, 3600e3), route(req => {
+    const name = String(req.body.username ?? '').trim().replace(/^@/, '');
+    const other = name && q.userByUsername.get(name);
+    if (!other) fail(404, `No one is called “${name}”. Check the spelling.`);
+    if (other.id === req.user.id) fail(400, 'That’s you!');
+    if (q.isFriend.get(req.user.id, other.id)) fail(400, `You’re already friends with ${other.username}.`);
+    if (q.blocks.all(req.user.id).some(u => u.id === other.id)) fail(400, `Unblock ${other.username} first (Settings).`);
+    if (q.request.get(other.id, req.user.id)) {
+      befriend(req.user.id, other.id);
+      return { ...friendList(req.user.id), message: `You and ${other.username} are now friends.` };
+    }
+    if (q.outgoingCount.get(req.user.id).n >= MAX_PENDING) fail(400, 'You have too many requests waiting. Cancel some first.');
+    // Someone who blocked you never sees your request, but you aren't told that.
+    if (!q.blockedEither.get(other.id, req.user.id, other.id, req.user.id)) q.insertRequest.run(req.user.id, other.id, now());
+    return { ...friendList(req.user.id), message: `Friend request sent to ${other.username}.` };
+  }));
+
+  app.post('/api/friends/:userId/accept', auth, route(req => {
+    if (!q.request.get(req.params.userId, req.user.id)) fail(404, 'That friend request is gone.');
+    befriend(req.user.id, req.params.userId);
+    return friendList(req.user.id);
+  }));
+
+  // Unfriend, decline a request, or cancel one you sent.
+  app.delete('/api/friends/:userId', auth, route(req => {
+    unfriend(req.user.id, req.params.userId);
+    return friendList(req.user.id);
+  }));
+
   // ---------- Voice rooms ----------
   app.post('/api/groups/:groupId/rooms', auth, route(async req => {
     const group = ownedGroup(req);
@@ -410,7 +480,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   app.post('/api/blocks/:userId', auth, route(req => {
     if (req.params.userId === req.user.id) fail(400, 'You can’t block yourself.');
     if (!q.userById.get(req.params.userId)) fail(404, 'That person was not found.');
-    q.insertBlock.run(req.user.id, req.params.userId);
+    transaction(() => {
+      q.insertBlock.run(req.user.id, req.params.userId);
+      unfriend(req.user.id, req.params.userId);
+    });
   }));
   app.delete('/api/blocks/:userId', auth, route(req => { q.deleteBlock.run(req.user.id, req.params.userId); }));
 

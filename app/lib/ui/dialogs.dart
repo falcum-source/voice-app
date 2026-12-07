@@ -78,13 +78,24 @@ Future<void> personMenu(BuildContext context, AppState state, User person) async
             title: Text(person.username, style: const TextStyle(fontWeight: FontWeight.w700)),
           ),
           const Divider(height: 1),
+          if (!state.friends.has(person.id) && !blocked)
+            ListTile(
+              leading: const Icon(Icons.person_add_alt_1_outlined),
+              title: Text(state.friends.asked(person.id) ? 'Friend request sent' : 'Add friend'),
+              enabled: !state.friends.asked(person.id),
+              onTap: () => Navigator.pop(context, 'friend'),
+            ),
           ListTile(
             leading: Icon(blocked ? Icons.volume_up_outlined : Icons.block),
             title: Text(blocked ? 'Unblock' : 'Block'),
             subtitle: Text(blocked ? 'Hear them again' : 'You won’t hear them in voice'),
             onTap: () => Navigator.pop(context, 'block'),
           ),
-          ListTile(leading: const Icon(Icons.flag_outlined), title: const Text('Report'), onTap: () => Navigator.pop(context, 'report')),
+          ListTile(
+            leading: const Icon(Icons.flag_outlined),
+            title: const Text('Report'),
+            onTap: () => Navigator.pop(context, 'report'),
+          ),
           if (group != null && group.isOwner) ...[
             ListTile(
               leading: const Icon(Icons.person_remove_outlined, color: danger),
@@ -105,6 +116,9 @@ Future<void> personMenu(BuildContext context, AppState state, User person) async
   if (!context.mounted || choice == null) return;
   try {
     switch (choice) {
+      case 'friend':
+        final message = await state.addFriend(person.username);
+        if (context.mounted) showMessage(context, message);
       case 'block':
         await state.setBlocked(person.id, !blocked);
         if (context.mounted) showMessage(context, blocked ? '${person.username} unblocked' : '${person.username} blocked');
@@ -114,7 +128,8 @@ Future<void> personMenu(BuildContext context, AppState state, User person) async
         await state.api.report(person.id, reason, groupId: group?.id);
         if (context.mounted) {
           final alsoBlock =
-              !blocked && await confirm(context, title: 'Report sent', message: 'Thanks. Block ${person.username} too?', action: 'Block');
+              !blocked &&
+              await confirm(context, title: 'Report sent', message: 'Thanks. Block ${person.username} too?', action: 'Block');
           if (alsoBlock) await state.setBlocked(person.id, true);
         }
       case 'remove' || 'ban':

@@ -1,4 +1,4 @@
-// The app's own data: accounts, sign-in sessions, groups, voice rooms, blocks and reports.
+// The app's own data: accounts, sign-in sessions, groups, voice rooms, friends, blocks and reports.
 // Kept in one SQLite file (DATA_DIR/destinova.db) so the server needs no separate database.
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
@@ -81,6 +81,20 @@ export function openDatabase(dataDir) {
       expires_at INTEGER NOT NULL,
       attempts INTEGER NOT NULL DEFAULT 0
     );
+    -- Friends: a request waits in friend_requests until it's accepted, then both people get a friends row.
+    CREATE TABLE IF NOT EXISTS friend_requests (
+      from_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      to_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (from_id, to_id)
+    );
+    CREATE TABLE IF NOT EXISTS friends (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      friend_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, friend_id)
+    );
+    CREATE INDEX IF NOT EXISTS friend_requests_to ON friend_requests(to_id);
     CREATE INDEX IF NOT EXISTS members_by_user ON members(user_id);
     CREATE INDEX IF NOT EXISTS rooms_by_group ON rooms(group_id);
   `);

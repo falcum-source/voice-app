@@ -8,6 +8,7 @@ import '../audio_mode.dart';
 import '../main.dart';
 import '../state.dart';
 import 'dialogs.dart';
+import 'friends_view.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
 import 'voice_view.dart';
@@ -46,7 +47,13 @@ class _WideLayout extends StatelessWidget {
               color: panelColor,
               child: Column(
                 children: [
-                  Expanded(child: group == null ? const SizedBox() : RoomsPanel(state, group)),
+                  Expanded(
+                    child: state.showFriends
+                        ? FriendsSidebar(state)
+                        : group == null
+                        ? const SizedBox()
+                        : RoomsPanel(state, group),
+                  ),
                   if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
                   UserBar(state),
                 ],
@@ -54,7 +61,9 @@ class _WideLayout extends StatelessWidget {
             ),
           ),
           Expanded(
-            child: group == null
+            child: state.showFriends
+                ? FriendsView(state)
+                : group == null
                 ? const NoGroupView()
                 : inThisGroup
                 ? VoiceView(state)
@@ -77,6 +86,15 @@ class _PhoneLayout extends StatelessWidget {
       appBar: AppBar(
         title: Text(group?.name ?? appName, style: const TextStyle(fontWeight: FontWeight.w700)),
         actions: [
+          IconButton(
+            tooltip: 'Friends',
+            icon: Badge(
+              isLabelVisible: state.friends.incoming.isNotEmpty,
+              label: Text('${state.friends.incoming.length}'),
+              child: const Icon(Icons.person_add_alt_1_outlined),
+            ),
+            onPressed: () => openFriendsScreen(context, state),
+          ),
           if (group != null)
             IconButton(
               tooltip: 'Members',
@@ -104,7 +122,10 @@ class _PhoneLayout extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (state.voice.connected || state.voice.connecting)
-              VoiceStatusCard(state, onOpen: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => VoiceScreen(state)))),
+              VoiceStatusCard(
+                state,
+                onOpen: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => VoiceScreen(state))),
+              ),
             ColoredBox(color: panelColor, child: UserBar(state)),
           ],
         ),
@@ -126,6 +147,21 @@ class GroupRail extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.symmetric(vertical: 12),
         children: [
+          _RailItem(
+            selected: state.showFriends,
+            tooltip: 'Friends',
+            onTap: state.openFriends,
+            child: Badge(
+              isLabelVisible: state.friends.incoming.isNotEmpty,
+              label: Text('${state.friends.incoming.length}'),
+              child: CircleAvatar(
+                radius: 24,
+                backgroundColor: state.showFriends ? accent : cardColor,
+                child: Icon(Icons.people_alt_rounded, color: state.showFriends ? accentInk : accent),
+              ),
+            ),
+          ),
+          const Padding(padding: EdgeInsets.fromLTRB(20, 0, 20, 8), child: Divider(height: 1)),
           for (final g in state.groups)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
@@ -142,7 +178,7 @@ class GroupRail extends StatelessWidget {
                       AnimatedContainer(
                         duration: const Duration(milliseconds: 150),
                         width: 4,
-                        height: state.group?.id == g.id ? 36 : 0,
+                        height: state.group?.id == g.id && !state.showFriends ? 36 : 0,
                         decoration: const BoxDecoration(
                           color: Colors.white,
                           borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
@@ -187,6 +223,96 @@ class GroupRail extends StatelessWidget {
   }
 }
 
+/// A round button in the left bar with the white marker when it's the open page.
+class _RailItem extends StatelessWidget {
+  const _RailItem({required this.selected, required this.tooltip, required this.onTap, required this.child});
+  final bool selected;
+  final String tooltip;
+  final VoidCallback onTap;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Tooltip(
+      message: tooltip,
+      preferBelow: false,
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        child: Row(
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              width: 4,
+              height: selected ? 36 : 0,
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
+              ),
+            ),
+            const SizedBox(width: 8),
+            child,
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+void openFriendsScreen(BuildContext context, AppState state) {
+  state.loadFriends().catchError((Object _) {});
+  Navigator.push(context, MaterialPageRoute<void>(builder: (_) => FriendsScreen(state)));
+}
+
+/// The middle column while Friends is open (PC/tablet): your friends at a glance.
+class FriendsSidebar extends StatelessWidget {
+  const FriendsSidebar(this.state, {super.key});
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final friends = state.friends.friends;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          height: 56,
+          padding: const EdgeInsets.only(left: 16),
+          alignment: Alignment.centerLeft,
+          decoration: const BoxDecoration(
+            border: Border(bottom: BorderSide(color: Colors.black26)),
+          ),
+          child: const Text('Friends', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+        ),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+            children: [
+              if (friends.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(8),
+                  child: Text(
+                    'Add friends by their username, then add them to your groups.',
+                    style: TextStyle(color: mutedText, fontSize: 13),
+                  ),
+                ),
+              for (final u in friends)
+                ListTile(
+                  dense: true,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  leading: Avatar(u.username, size: 32),
+                  title: Text(u.username, overflow: TextOverflow.ellipsis),
+                  onTap: () => friendMenu(context, state, u),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// The group list in the phone menu.
 class GroupList extends StatelessWidget {
   const GroupList(this.state, {super.key, this.onPicked});
@@ -197,8 +323,22 @@ class GroupList extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListView(
       children: [
+        const SizedBox(height: 8),
+        ListTile(
+          leading: const CircleAvatar(
+            radius: 20,
+            backgroundColor: cardColor,
+            child: Icon(Icons.people_alt_rounded, color: accent),
+          ),
+          title: const Text('Friends'),
+          trailing: state.friends.incoming.isEmpty ? null : Badge(label: Text('${state.friends.incoming.length} new')),
+          onTap: () {
+            onPicked?.call();
+            openFriendsScreen(context, state);
+          },
+        ),
         const Padding(
-          padding: EdgeInsets.fromLTRB(20, 20, 20, 8),
+          padding: EdgeInsets.fromLTRB(20, 12, 20, 8),
           child: Text(
             'YOUR GROUPS',
             style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
@@ -352,7 +492,8 @@ class _RoomTile extends StatelessWidget {
                       style: TextStyle(fontWeight: FontWeight.w600, color: current ? Colors.white : mutedText),
                     ),
                   ),
-                  if (current && voice.connecting) const SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                  if (current && voice.connecting)
+                    const SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 2)),
                   if (group.isOwner)
                     InkWell(
                       onTap: () => roomMenu(context, state, group, room),
@@ -413,7 +554,13 @@ class GroupMenu extends StatelessWidget {
             case 'room':
               await addRoom(context, state, group);
             case 'rename':
-              final name = await askText(context, title: 'Rename group', label: 'Group name', initial: group.name, action: 'Save');
+              final name = await askText(
+                context,
+                title: 'Rename group',
+                label: 'Group name',
+                initial: group.name,
+                action: 'Save',
+              );
               if (name != null) {
                 await state.api.renameGroup(group.id, name);
                 await state.refreshGroups();
@@ -423,7 +570,9 @@ class GroupMenu extends StatelessWidget {
               final sure = await confirm(
                 context,
                 title: group.isOwner ? 'Delete ${group.name}?' : 'Leave ${group.name}?',
-                message: group.isOwner ? 'The group and its rooms are deleted for everyone.' : 'You can come back with an invite code.',
+                message: group.isOwner
+                    ? 'The group and its rooms are deleted for everyone.'
+                    : 'You can come back with an invite code.',
                 action: group.isOwner ? 'Delete' : 'Leave',
               );
               if (sure) await state.leaveOrDeleteGroup(group);
@@ -496,7 +645,12 @@ Future<void> roomMenu(BuildContext context, AppState state, Group group, VoiceRo
     if (choice == 'rename') {
       final name = await askText(context, title: 'Rename room', label: 'Room name', initial: room.name, action: 'Save');
       if (name != null) await state.api.renameRoom(room.id, name);
-    } else if (await confirm(context, title: 'Delete ${room.name}?', message: 'Anyone in it is disconnected.', action: 'Delete')) {
+    } else if (await confirm(
+      context,
+      title: 'Delete ${room.name}?',
+      message: 'Anyone in it is disconnected.',
+      action: 'Delete',
+    )) {
       await state.api.deleteRoom(room.id);
     }
     await state.reloadGroup();
@@ -524,7 +678,10 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
               child: Row(
                 children: [
                   Expanded(
-                    child: SelectableText(code, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800, letterSpacing: 3)),
+                    child: SelectableText(
+                      code,
+                      style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800, letterSpacing: 3),
+                    ),
                   ),
                   IconButton(
                     tooltip: 'Copy',
@@ -712,7 +869,10 @@ class UserBar extends StatelessWidget {
           IconButton(
             tooltip: voice.micOn && !voice.deafened ? 'Mute' : 'Unmute',
             onPressed: voice.toggleMic,
-            icon: Icon(voice.micOn && !voice.deafened ? Icons.mic : Icons.mic_off, color: voice.micOn && !voice.deafened ? null : danger),
+            icon: Icon(
+              voice.micOn && !voice.deafened ? Icons.mic : Icons.mic_off,
+              color: voice.micOn && !voice.deafened ? null : danger,
+            ),
           ),
           IconButton(
             tooltip: voice.deafened ? 'Undeafen' : 'Deafen',
