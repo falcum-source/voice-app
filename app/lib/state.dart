@@ -21,6 +21,11 @@ class AppState extends ChangeNotifier {
     final server = kIsWeb ? Uri.base.origin : (prefs.getString('server') ?? builtInServer);
     final state = AppState(prefs, Api(server, token: prefs.getString('token')));
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
+    state.voice.processing = MicProcessing(
+      noiseSuppression: prefs.getBool('noiseSuppression') ?? true,
+      echoCancellation: prefs.getBool('echoCancellation') ?? true,
+      autoGain: prefs.getBool('autoGain') ?? true,
+    );
     state.downloadBarClosed = prefs.getBool('downloadBarClosed') ?? false;
     if (state.api.token != null) {
       try {
@@ -122,6 +127,14 @@ class AppState extends ChangeNotifier {
     downloadBarClosed = true;
     notifyListeners();
     await _prefs.setBool('downloadBarClosed', true);
+  }
+
+  Future<void> setMicProcessing(MicProcessing next) async {
+    await voice.setProcessing(next);
+    await _prefs.setBool('noiseSuppression', next.noiseSuppression);
+    await _prefs.setBool('echoCancellation', next.echoCancellation);
+    await _prefs.setBool('autoGain', next.autoGain);
+    notifyListeners();
   }
 
   Future<void> setGameAudio(bool on) async {

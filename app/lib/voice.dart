@@ -1,6 +1,7 @@
 // The voice connection: joining and leaving a room, mute, deafen, who's talking, and keeping the call alive
 // in the background on Android.
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
@@ -19,7 +20,40 @@ class VoiceMember {
   final bool isYou;
 }
 
+/// How the microphone is cleaned up before friends hear it. All on by default, like Discord.
+class MicProcessing {
+  const MicProcessing({this.noiseSuppression = true, this.echoCancellation = true, this.autoGain = true});
+  final bool noiseSuppression;
+  final bool echoCancellation;
+  final bool autoGain;
+
+  MicProcessing copyWith({bool? noiseSuppression, bool? echoCancellation, bool? autoGain}) => MicProcessing(
+    noiseSuppression: noiseSuppression ?? this.noiseSuppression,
+    echoCancellation: echoCancellation ?? this.echoCancellation,
+    autoGain: autoGain ?? this.autoGain,
+  );
+
+  // The low-rumble filter (fans, desk bumps, hum) goes with noise suppression.
+  AudioCaptureOptions get captureOptions => AudioCaptureOptions(
+    noiseSuppression: noiseSuppression,
+    echoCancellation: echoCancellation,
+    autoGainControl: autoGain,
+    highPassFilter: noiseSuppression,
+    typingNoiseDetection: noiseSuppression,
+  );
+
+  // ignore: experimental_member_use
+  AudioProcessingOptions get processingOptions => AudioProcessingOptions(
+    noiseSuppression: noiseSuppression,
+    echoCancellation: echoCancellation,
+    autoGainControl: autoGain,
+    highPassFilter: noiseSuppression,
+  );
+}
+
 class VoiceController extends ChangeNotifier {
+  MicProcessing processing = const MicProcessing();
+
   Room? _room;
   EventsListener<RoomEvent>? _events;
   String? roomId;
@@ -31,6 +65,16 @@ class VoiceController extends ChangeNotifier {
   bool deafened = false;
   String? error;
   Set<String> _blocked = {};
+
+  // Who's talking, measured on this device from each voice's loudness several times a second. The server's own
+  // "active speaker" updates come less often and miss quieter voices, so the green ring used to flicker.
+  Timer? _levelTimer;
+  Set<String> _talking = {};
+  final _lastLoud = <String, DateTime>{};
+  final _energy = <String, (num, num)>{};
+  bool _measuring = false;
+  static const _loudEnough = 0.012; // average loudness (0–1) that counts as talking; background hiss is far below
+  static const _hold = Duration(milliseconds: 450); // stays lit between words
 
   bool get connected => _room != null;
 
@@ -45,9 +89,22 @@ class VoiceController extends ChangeNotifier {
     if (room == null) return [];
     final local = room.localParticipant;
     return [
-      if (local != null) VoiceMember(id: local.identity, name: local.name, speaking: local.isSpeaking && micOn, muted: !micOn, isYou: true),
+      if (local != null)
+        VoiceMember(
+          id: local.identity,
+          name: local.name,
+          speaking: micOn && !deafened && (local.isSpeaking || _talking.contains(local.identity)),
+          muted: !micOn,
+          isYou: true,
+        ),
       for (final p in room.remoteParticipants.values)
-        VoiceMember(id: p.identity, name: p.name.isEmpty ? 'Someone' : p.name, speaking: p.isSpeaking, muted: p.isMuted, isYou: false),
+        VoiceMember(
+          id: p.identity,
+          name: p.name.isEmpty ? 'Someone' : p.name,
+          speaking: !p.isMuted && (p.isSpeaking || _talking.contains(p.identity)),
+          muted: p.isMuted,
+          isYou: false,
+        ),
     ];
   }
 
@@ -67,9 +124,9 @@ class VoiceController extends ChangeNotifier {
       await applyAudioMode(gameAudio: gameAudio);
       final pass = await api.voicePass(roomId);
       final room = Room(
-        roomOptions: const RoomOptions(
-          defaultAudioCaptureOptions: AudioCaptureOptions(echoCancellation: true, noiseSuppression: true, autoGainControl: true),
-          defaultAudioPublishOptions: AudioPublishOptions(dtx: true),
+        roomOptions: RoomOptions(
+          defaultAudioCaptureOptions: processing.captureOptions,
+          defaultAudioPublishOptions: const AudioPublishOptions(dtx: true),
         ),
       );
       _events = room.createListener()
@@ -93,6 +150,7 @@ class VoiceController extends ChangeNotifier {
       await room.localParticipant?.setMicrophoneEnabled(micOn && !deafened);
       if (kIsWeb) await room.startAudio();
       _applyListening();
+      _levelTimer = Timer.periodic(const Duration(milliseconds: 150), (_) => unawaited(_measureLevels()));
       await _keepAliveInBackground(true);
     } catch (e) {
       error = e is ApiException ? e.message : 'Couldn’t join voice: $e';
@@ -112,6 +170,11 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp() {
+    _levelTimer?.cancel();
+    _levelTimer = null;
+    _talking = {};
+    _lastLoud.clear();
+    _energy.clear();
     _events?.dispose();
     _events = null;
     _room?.dispose();
@@ -140,6 +203,73 @@ class VoiceController extends ChangeNotifier {
     notifyListeners();
     _applyListening();
     await _room?.localParticipant?.setMicrophoneEnabled(micOn && !deafened);
+  }
+
+  /// Loudness since the last check, from WebRTC's running total of audio energy: sqrt(energy / seconds).
+  bool _loud(String id, num? energy, num? seconds) {
+    if (energy == null || seconds == null) return false;
+    final before = _energy[id];
+    _energy[id] = (energy, seconds);
+    if (before == null) return false;
+    final dt = seconds - before.$2;
+    if (dt <= 0) return false;
+    return sqrt((energy - before.$1) / dt) >= _loudEnough;
+  }
+
+  Future<void> _measureLevels() async {
+    final room = _room;
+    if (room == null || _measuring) return;
+    _measuring = true;
+    try {
+      final now = DateTime.now();
+      final local = room.localParticipant;
+      final mine = local?.audioTrackPublications.firstOrNull?.track;
+      if (local != null && mine != null && micOn && !deafened) {
+        final source = (await mine.getSenderStats())?.audioSourceStats;
+        final loud = source?.totalAudioEnergy != null
+            ? _loud(local.identity, source!.totalAudioEnergy, source.totalSamplesDuration)
+            : (source?.audioLevel ?? 0) >= _loudEnough * 2;
+        if (loud) _lastLoud[local.identity] = now;
+      }
+      for (final person in room.remoteParticipants.values) {
+        final track = person.audioTrackPublications.firstOrNull?.track;
+        if (track == null) continue;
+        final stats = await track.getReceiverStats();
+        if (_loud(person.identity, stats?.totalAudioEnergy, stats?.totalSamplesDuration)) _lastLoud[person.identity] = now;
+      }
+      final talking = {
+        for (final entry in _lastLoud.entries)
+          if (now.difference(entry.value) < _hold) entry.key,
+      };
+      if (_room == room && !setEquals(talking, _talking)) {
+        _talking = talking;
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('Voice levels: $e');
+    } finally {
+      _measuring = false;
+    }
+  }
+
+  /// Changes the microphone clean-up; applied straight away if you're in voice.
+  Future<void> setProcessing(MicProcessing next) async {
+    processing = next;
+    notifyListeners();
+    final track = _room?.localParticipant?.audioTrackPublications.firstOrNull?.track;
+    if (track == null) return;
+    try {
+      if (kIsWeb) throw UnsupportedError('browser');
+      // ignore: experimental_member_use
+      await track.setAudioProcessingOptions(next.processingOptions);
+    } catch (_) {
+      // Browsers (and any platform that can't change it live) reopen the microphone with the new settings.
+      try {
+        await track.restartTrack(next.captureOptions);
+      } catch (e) {
+        debugPrint('Mic settings: $e');
+      }
+    }
   }
 
   /// Turns each person's audio on or off: off for everyone while deafened, and always off for people you blocked.

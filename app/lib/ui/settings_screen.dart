@@ -40,6 +40,27 @@ class SettingsScreen extends StatelessWidget {
               ),
               isThreeLine: true,
             ),
+            SwitchListTile(
+              value: state.voice.processing.noiseSuppression,
+              onChanged: (on) => state.setMicProcessing(state.voice.processing.copyWith(noiseSuppression: on)),
+              secondary: const Icon(Icons.graphic_eq),
+              title: const Text('Noise suppression'),
+              subtitle: const Text('Filters out background noise like fans, keyboards, hiss and hum.'),
+            ),
+            SwitchListTile(
+              value: state.voice.processing.echoCancellation,
+              onChanged: (on) => state.setMicProcessing(state.voice.processing.copyWith(echoCancellation: on)),
+              secondary: const Icon(Icons.surround_sound_outlined),
+              title: const Text('Echo cancellation'),
+              subtitle: const Text('Stops friends hearing themselves through your speakers. Leave on unless you use headphones.'),
+            ),
+            SwitchListTile(
+              value: state.voice.processing.autoGain,
+              onChanged: (on) => state.setMicProcessing(state.voice.processing.copyWith(autoGain: on)),
+              secondary: const Icon(Icons.tune),
+              title: const Text('Automatic mic volume'),
+              subtitle: const Text('Evens out how loud you sound. Turn off if friends hear hiss when you’re quiet.'),
+            ),
             const _Heading('Safety'),
             ListTile(
               leading: const Icon(Icons.block),
