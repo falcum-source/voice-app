@@ -1,5 +1,6 @@
 // For Destinova's admins (ADMIN_EMAILS on the server): the reports people sent and the ones the picture check made,
 // with what was reported, and what to do about each: remove the message, suspend or ban the account, or dismiss it.
+// Each reported person's log (every report about them, their servers and recent messages there) is a tap away.
 import 'dart:typed_data';
 import 'dart:ui' show ImageFilter;
 
@@ -67,16 +68,19 @@ class _ModerationScreenState extends State<ModerationScreen> {
   );
 }
 
+String _when(num ms) {
+  final t = DateTime.fromMillisecondsSinceEpoch(ms.toInt());
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
+}
+
 class _ReportCard extends StatelessWidget {
-  const _ReportCard(this.report, {required this.onDone});
+  const _ReportCard(this.report, {required this.onDone, this.inLog = false});
   final Map<String, dynamic> report;
   final VoidCallback onDone;
 
-  String _when(int ms) {
-    final t = DateTime.fromMillisecondsSinceEpoch(ms);
-    String two(int n) => n.toString().padLeft(2, '0');
-    return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
-  }
+  /// Shown in the person's own log: no button to open it again.
+  final bool inLog;
 
   Future<void> _decide(BuildContext context) async {
     final api = AppScope.of(context).api;
@@ -169,7 +173,7 @@ class _ReportCard extends StatelessWidget {
                     style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
                   ),
                 ),
-                Text(_when((report['at'] as num).toInt()), style: const TextStyle(color: mutedText, fontSize: 12)),
+                Text(_when(report['at'] as num), style: const TextStyle(color: mutedText, fontSize: 12)),
               ],
             ),
             const SizedBox(height: 4),
@@ -190,23 +194,52 @@ class _ReportCard extends StatelessWidget {
                 child: Text(report['content'] as String),
               ),
             ],
-            if (report['hasPicture'] == true) ...[const SizedBox(height: 10), _Evidence(report['id'] as String)],
+            if (report['hasPicture'] == true) ...[
+              const SizedBox(height: 10),
+              _Evidence(() => AppScope.of(context).api.reportedPicture(report['id'] as String)),
+            ],
+            if (((report['screenshots'] as num?) ?? 0) > 0) ...[
+              const SizedBox(height: 10),
+              const Text('Screenshots from the reporter (tap one to look):', style: TextStyle(color: mutedText, fontSize: 12)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (var n = 0; n < (report['screenshots'] as num).toInt(); n++)
+                    SizedBox(
+                      width: 200,
+                      child: _Evidence(() => AppScope.of(context).api.reportScreenshotFor(report['id'] as String, n)),
+                    ),
+                ],
+              ),
+            ],
             const SizedBox(height: 10),
             if (report['resolvedAt'] != null)
-              Text(
-                'Handled: ${report['action']}${report['note'] != null ? ' (${report['note']})' : ''}',
-                style: const TextStyle(color: mutedText),
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: [
+                  Text(
+                    'Handled: ${report['action']}${report['note'] != null ? ' (${report['note']})' : ''}',
+                    style: const TextStyle(color: mutedText),
+                  ),
+                  if (!inLog && target['id'] != null) _LogButton(target),
+                ],
               )
             else
-              Row(
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   FilledButton.icon(
                     onPressed: () => _decide(context),
                     icon: const Icon(Icons.gavel_rounded, size: 18),
                     label: const Text('Decide'),
                   ),
-                  if (suspendedUntil != null) ...[
-                    const SizedBox(width: 8),
+                  if (!inLog && target['id'] != null) _LogButton(target),
+                  if (suspendedUntil != null)
                     TextButton(
                       onPressed: () async {
                         await AppScope.of(context).api.unsuspend(target['id'] as String);
@@ -214,7 +247,6 @@ class _ReportCard extends StatelessWidget {
                       },
                       child: const Text('Lift suspension'),
                     ),
-                  ],
                 ],
               ),
           ],
@@ -224,16 +256,160 @@ class _ReportCard extends StatelessWidget {
   }
 }
 
-/// The reported picture, blurred until tapped: it may be something nobody should have to see by surprise.
+/// Opens a reported person's log.
+class _LogButton extends StatelessWidget {
+  const _LogButton(this.target);
+  final Map<String, dynamic> target;
+
+  @override
+  Widget build(BuildContext context) => OutlinedButton.icon(
+    onPressed: () => Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => PersonLogScreen(target['id'] as String, target['username'] as String)),
+    ),
+    icon: const Icon(Icons.history_rounded, size: 18),
+    label: Text('${target['username']}’s log'),
+  );
+}
+
+/// A reported person's log, for the admins: their account, every report about them and what came of it, the servers
+/// they're in, and their recent messages there. DMs and group chats are end-to-end encrypted, so those can't be shown.
+class PersonLogScreen extends StatefulWidget {
+  const PersonLogScreen(this.userId, this.username, {super.key});
+  final String userId;
+  final String username;
+
+  @override
+  State<PersonLogScreen> createState() => _PersonLogScreenState();
+}
+
+class _PersonLogScreenState extends State<PersonLogScreen> {
+  late Future<Map<String, dynamic>> log = _load();
+
+  Future<Map<String, dynamic>> _load() => AppScope.of(context).api.personLog(widget.userId);
+  void _reload() => setState(() => log = _load());
+
+  @override
+  Widget build(BuildContext context) => SettingsPage(
+    title: '${widget.username}’s log',
+    actions: [IconButton(onPressed: _reload, icon: const Icon(Icons.refresh), tooltip: 'Refresh')],
+    children: [
+      FutureBuilder(
+        future: log,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) return Text('${snapshot.error}', style: const TextStyle(color: danger));
+          final data = snapshot.data;
+          if (data == null) return const Center(child: CircularProgressIndicator());
+          final user = data['user'] as Map<String, dynamic>;
+          final reports = (data['reports'] as List).cast<Map<String, dynamic>>();
+          final servers = (data['servers'] as List).cast<Map<String, dynamic>>();
+          final messages = (data['messages'] as List).cast<Map<String, dynamic>>();
+          final encrypted = (data['encryptedMessages'] as num?)?.toInt() ?? 0;
+          final suspendedUntil = user['suspendedUntil'] as num?;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SettingsSection('Account', [
+                ListTile(
+                  leading: const Icon(Icons.person_outline),
+                  title: Text(user['username'] as String),
+                  subtitle: Text('Joined ${_when(user['joinedAt'] as num)} · made ${user['reportsMade']} report'
+                      '${user['reportsMade'] == 1 ? '' : 's'} themselves'),
+                ),
+                if (suspendedUntil != null)
+                  ListTile(
+                    leading: const Icon(Icons.block, color: danger),
+                    title: Text(suspendedUntil >= 8.64e15 ? 'Banned' : 'Suspended until ${_when(suspendedUntil)}'),
+                    subtitle: user['suspendedReason'] != null ? Text(user['suspendedReason'] as String) : null,
+                    trailing: TextButton(
+                      onPressed: () async {
+                        try {
+                          await AppScope.of(context).api.unsuspend(user['id'] as String);
+                          _reload();
+                        } catch (e) {
+                          if (context.mounted) showError(context, e);
+                        }
+                      },
+                      child: const Text('Lift'),
+                    ),
+                  ),
+              ]),
+              const SizedBox(height: 8),
+              Text(
+                'Reports about them (${reports.length})',
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+              ),
+              const SizedBox(height: 8),
+              for (final r in reports) _ReportCard(r, onDone: _reload, inLog: true),
+              if (servers.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                SettingsSection('Servers they’re in (${servers.length})', [
+                  for (final g in servers)
+                    ListTile(
+                      dense: true,
+                      leading: Icon(g['owner'] == true ? Icons.star_rounded : Icons.tag, size: 20),
+                      title: Text(g['name'] as String),
+                      subtitle: Text('${g['owner'] == true ? 'Owner · ' : ''}joined ${_when(g['joinedAt'] as num)}'),
+                    ),
+                ]),
+              ],
+              const SizedBox(height: 8),
+              SettingsSection('Recent messages in servers (${messages.length})', [
+                if (messages.isEmpty)
+                  const ListTile(title: Text('No messages in servers.', style: TextStyle(color: mutedText))),
+                for (final m in messages) _LogMessage(m),
+              ]),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 8, 4, 16),
+                child: Text(
+                  'DMs and group chats are end-to-end encrypted, so they can’t be shown here'
+                  '${encrypted > 0 ? ' ($encrypted sent in the last 30 days)' : ''}. Reporters can add screenshots of them.',
+                  style: const TextStyle(color: mutedText, fontSize: 12),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    ],
+  );
+}
+
+class _LogMessage extends StatelessWidget {
+  const _LogMessage(this.message);
+  final Map<String, dynamic> message;
+
+  @override
+  Widget build(BuildContext context) {
+    final where = message['where'] as Map<String, dynamic>;
+    final deleted = message['deleted'] == true;
+    final text = message['text'] as String;
+    return ListTile(
+      dense: true,
+      title: Text(
+        '${where['name']} · #${where['channel']} · ${_when(message['at'] as num)}'
+        '${message['editedAt'] != null ? ' · edited' : ''}',
+        style: const TextStyle(color: mutedText, fontSize: 12),
+      ),
+      subtitle: Text(
+        deleted
+            ? 'Deleted'
+            : [if (text.isNotEmpty) text, if (message['picture'] == true) '[picture]'].join(' '),
+        style: TextStyle(fontStyle: deleted ? FontStyle.italic : null, color: deleted ? mutedText : null),
+      ),
+    );
+  }
+}
+
+/// A reported picture, blurred until tapped: it may be something nobody should have to see by surprise.
 class _Evidence extends StatefulWidget {
-  const _Evidence(this.reportId);
-  final String reportId;
+  const _Evidence(this.load);
+  final Future<Uint8List?> Function() load;
   @override
   State<_Evidence> createState() => _EvidenceState();
 }
 
 class _EvidenceState extends State<_Evidence> {
-  late final Future<Uint8List?> bytes = AppScope.of(context).api.reportedPicture(widget.reportId);
+  late final Future<Uint8List?> bytes = widget.load();
   bool shown = false;
 
   @override

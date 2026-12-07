@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../audio_mode.dart';
+import '../desktop.dart';
 import '../voice.dart' show VoiceController;
 import '../avatars.dart';
 import '../main.dart';
@@ -16,10 +17,12 @@ import '../state.dart';
 import '../updater.dart';
 import 'moderation_view.dart';
 import 'picture_framer.dart';
+import 'notification_settings.dart';
 import 'stats_view.dart';
 import 'dialogs.dart';
 import 'glass_window.dart';
 import 'theme.dart';
+import 'voice_input_settings.dart';
 
 Color get _pageColor => railColor;
 Color get _cardColor => Appearance.instance.glassy ? panelColor : const Color(0xFF1B1C21);
@@ -46,6 +49,11 @@ class SettingsScreen extends StatelessWidget {
           ]),
         SettingsSection('App settings', [
           SettingsNavRow(icon: Icons.palette_outlined, title: 'Appearance', onTap: () => open(const AppearanceSettings())),
+          SettingsNavRow(
+            icon: Icons.notifications_none_rounded,
+            title: 'Notifications',
+            onTap: () => open(const NotificationSettings()),
+          ),
         ]),
         const SizedBox(height: 8),
         Center(
@@ -189,7 +197,10 @@ class VoiceSettings extends StatelessWidget {
               ),
             ),
           ]),
+        pushToTalkSection(context, state.voice),
         SettingsSection('Microphone', [
+          // The Windows app sets the microphone's own level in Windows (the browser has its own input volume below).
+          if (Desktop.available) WindowsMicLevelTile(deviceName: state.audioDeviceName(input: true)),
           // The browser version has its own clean-up with strengths; the apps' built-in one is only on or off.
           if (kIsWeb)
             ListTile(
@@ -229,7 +240,10 @@ class VoiceSettings extends StatelessWidget {
               onChanged: (on) => state.setMicProcessing(processing.copyWith(noiseStrength: on ? 2 : 0)),
               secondary: const Icon(Icons.graphic_eq),
               title: const Text('Noise suppression'),
-              subtitle: const Text('Filters out background noise like fans, keyboards, hiss and hum.'),
+              subtitle: const Text(
+                'Filters out background noise like fans, keyboards, hiss and hum. The app’s voice engine only offers it '
+                'on or off; the website also has strengths.',
+              ),
             ),
           if (kIsWeb)
             ListTile(

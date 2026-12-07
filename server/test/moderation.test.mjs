@@ -134,6 +134,56 @@ test('pictures: clearly sexual ones refused, borderline ones reported; encrypted
   assert.equal(dmReport.where.kind, 'dm');
 });
 
+test('reports say why from a list, carry the reporter’s screenshots, and admins see the person’s log', async () => {
+  const mod = (await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body.token;
+  const [dee, eve] = [await person('dee'), await person('eve')];
+  const group = (await api('POST', '/api/groups', { token: dee.token, body: { name: 'Hangout' } })).body.group;
+  await api('POST', '/api/groups/join', { token: eve.token, body: { code: group.inviteCode } });
+  const channel = (await api('GET', `/api/groups/${group.id}`, { token: dee.token })).body.group.channels[0].id;
+  for (const text of ['hi all', 'you are all idiots']) {
+    await api('POST', `/api/channels/${channel}/messages`, { token: eve.token, body: { text } });
+  }
+
+  // A reason from the list, with or without more words; "other" needs them; an unknown one is refused.
+  const bad = (await api('POST', '/api/reports', { token: dee.token, body: { userId: eve.id, category: 'nonsense' } }));
+  assert.equal(bad.status, 400);
+  assert.equal((await api('POST', '/api/reports', { token: dee.token, body: { userId: eve.id, category: 'other' } })).status, 400);
+  const made = (await api('POST', '/api/reports', { token: dee.token,
+    body: { userId: eve.id, groupId: group.id, category: 'harassment', details: 'Insults everyone' } })).body.report;
+  assert.equal(made.screenshots, 5);
+  const plain = (await api('POST', '/api/reports', { token: dee.token, body: { userId: eve.id, category: 'spam' } })).body.report;
+  await api('POST', '/api/reports', { token: dee.token, body: { userId: eve.id, category: 'other', details: 'Weird stuff' } });
+
+  // Screenshots: only the reporter adds them, pictures only, five at most.
+  assert.equal((await upload(`/api/reports/${made.id}/screenshots`, eve.token, picture(5))).status, 404);
+  assert.equal((await upload(`/api/reports/${made.id}/screenshots`, dee.token, Buffer.from('not a picture'))).status, 400);
+  for (let i = 0; i < 5; i++) assert.equal((await upload(`/api/reports/${made.id}/screenshots`, dee.token, picture(10 + i))).body.n, i);
+  assert.equal((await upload(`/api/reports/${made.id}/screenshots`, dee.token, picture(20))).status, 400);
+
+  const queue = (await api('GET', '/api/admin/reports', { token: mod })).body.reports;
+  const shown = queue.find(r => r.id === made.id);
+  assert.equal(shown.category, 'harassment');
+  assert.equal(shown.reason, 'Harassment or bullying: Insults everyone');
+  assert.equal(shown.screenshots, 5);
+  assert.equal(queue.find(r => r.id === plain.id).reason, 'Spam or scams');
+  const shot = await fetch(`${base}/api/admin/reports/${made.id}/screenshots/3`, { headers: { authorization: 'Bearer ' + mod } });
+  assert.ok(Buffer.from(await shot.arrayBuffer()).equals(picture(13)));
+  assert.equal((await fetch(`${base}/api/admin/reports/${made.id}/screenshots/3`, { headers: { authorization: 'Bearer ' + dee.token } })).status, 403);
+
+  // The person's log: their account, the reports about them, their servers and recent messages there.
+  assert.equal((await api('GET', `/api/admin/users/${eve.id}/log`, { token: dee.token })).status, 403);
+  const log = (await api('GET', `/api/admin/users/${eve.id}/log`, { token: mod })).body;
+  assert.equal(log.user.username, 'eve');
+  assert.equal(log.reports.length, 3);
+  assert.deepEqual(log.servers.map(s => s.name), ['Hangout']);
+  assert.deepEqual(log.messages.map(m => m.text), ['you are all idiots', 'hi all']);
+  assert.equal(log.messages[0].where.name, 'Hangout');
+  assert.equal(log.encryptedMessages, 0);
+
+  // Older apps still send just a reason.
+  assert.equal((await api('POST', '/api/reports', { token: dee.token, body: { userId: eve.id, reason: 'Being rude' } })).status, 200);
+});
+
 test('admins see how many people signed up and are online', async () => {
   const admin = (await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body.token;
   const someone = await person('newcomer');

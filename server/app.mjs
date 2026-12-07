@@ -563,9 +563,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { token: startSession(user.id), user: publicUser(user) };
   }));
 
-  // The test site (accountsFrom = the live site's address): someone without an account here can sign in with their
-  // live one. The live site checks the name and password; if they're right, the same account (name, email and
-  // password) is made here. Nothing else comes over: servers, friends and messages stay separate.
+  // The test site (accountsFrom = the live site's address): the admins (ADMIN_EMAILS) can sign in with their live
+  // account without making one here. The live site checks the name and password; if they're right, the same account
+  // (name, email and password) is made here. Nobody else's account comes over, and nothing else does: servers,
+  // friends and messages stay separate.
   async function accountFromLive(login, password) {
     let answer;
     try {
@@ -583,6 +584,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       .catch(() => {});
     const { username, email } = answer.user ?? {};
     if (typeof username !== 'string' || typeof email !== 'string') return null;
+    if (!adminEmails.includes(email.toLowerCase())) {
+      fail(403, 'Only the admin’s live account works on this test site. Make a new account here instead.');
+    }
     if (q.userByEmail.get(email.toLowerCase()) || q.userByName.get(username)) {
       fail(409, 'This test site already has an account with that name or email. Sign in with that one.');
     }
