@@ -386,28 +386,35 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   }));
 
   // ---------- Profile pictures ----------
-  // The app makes the picture small and square before sending it, as the raw image bytes (PNG, JPEG or WebP).
+  // The app makes a still picture small and square before sending it, as the raw image bytes (PNG, JPEG or WebP).
+  // GIFs are sent as they are, so they stay animated, and may be bigger.
   const MAX_AVATAR_BYTES = 512 * 1024;
+  const MAX_GIF_BYTES = 2 * 1024 * 1024;
   const imageType = bytes => {
+    if (/^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('latin1'))) return 'image/gif';
     if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
     if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
     if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
   };
   app.put('/api/me/avatar', auth, limiter(30, 3600e3, req => req.user.id),
-    express.raw({ type: () => true, limit: MAX_AVATAR_BYTES }), route(req => {
+    express.raw({ type: () => true, limit: MAX_GIF_BYTES }), route(req => {
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const type = bytes.length && imageType(bytes);
-      if (!type) fail(400, 'Choose a PNG, JPEG or WebP picture.');
+      if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+      if (type !== 'image/gif' && bytes.length > MAX_AVATAR_BYTES) fail(413, 'That picture is too big.');
       q.putAvatar.run(req.user.id, bytes, type, now());
     }));
   app.delete('/api/me/avatar', auth, route(req => { q.dropAvatar.run(req.user.id); }));
 
-  // Anyone signed in can see anyone's picture, by username (the app shows people by name everywhere).
+  // Anyone signed in can see anyone's picture, by username (the app shows people by name everywhere). The answer has
+  // an ETag, so the app's regular re-checks get a short "not modified" instead of the whole picture again.
   app.get('/api/avatars/:username', auth, (req, res, next) => {
     const avatar = q.avatar.get(req.params.username);
     if (!avatar) return next(new ApiError(404, 'No picture.'));
-    res.set({ 'content-type': avatar.type, 'last-modified': new Date(avatar.updated_at).toUTCString() });
-    res.send(Buffer.from(avatar.image));
+    const etag = `"${avatar.updated_at.toString(36)}"`;
+    res.set({ etag, 'last-modified': new Date(avatar.updated_at).toUTCString() });
+    if (req.get('if-none-match') === etag) return res.status(304).end();
+    res.set('content-type', avatar.type).end(Buffer.from(avatar.image));
   });
 
   // ---------- Servers ----------
@@ -779,7 +786,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
 
   app.use((error, _req, res, _next) => {
     if (error instanceof ApiError) return res.status(error.status).json({ error: error.message });
-    if (error.type === 'entity.too.large') return res.status(413).json({ error: 'That is too big.' });
+    if (error.type === 'entity.too.large') return res.status(413).json({ error: 'That is too big. GIFs can be up to 2 MB.' });
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request was not valid JSON.' });
     console.error(error);
     res.status(500).json({ error: 'Something went wrong on the server.' });

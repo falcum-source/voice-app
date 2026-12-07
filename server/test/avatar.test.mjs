@@ -24,6 +24,7 @@ const send = (method, path, token, body, type = 'image/png') =>
   fetch(base + path, { method, headers: { authorization: 'Bearer ' + token, 'content-type': type }, body });
 
 const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest of a png')]);
+const gif = Buffer.concat([Buffer.from('GIF89a', 'latin1'), Buffer.from('rest of a gif')]);
 const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('rest of a jpeg')]);
 
 test('set, view, replace and remove a profile picture', async () => {
@@ -43,6 +44,19 @@ test('set, view, replace and remove a profile picture', async () => {
   assert.equal(replaced.headers.get('content-type'), 'image/jpeg');
   assert.deepEqual(Buffer.from(await replaced.arrayBuffer()), jpeg);
 
+  // GIFs are kept as they are, so they stay animated, and may be bigger than still pictures.
+  const bigGif = Buffer.concat([gif, Buffer.alloc(1024 * 1024)]);
+  assert.equal((await send('PUT', '/api/me/avatar', ana.token, bigGif, 'image/gif')).status, 200);
+  const animated = await send('GET', '/api/avatars/ana', ben.token);
+  assert.equal(animated.headers.get('content-type'), 'image/gif');
+  assert.deepEqual(Buffer.from(await animated.arrayBuffer()), bigGif);
+
+  // Checking again with the ETag gets "not modified".
+  const etag = animated.headers.get('etag');
+  assert.ok(etag);
+  const again = await fetch(base + '/api/avatars/ana', { headers: { authorization: 'Bearer ' + ben.token, 'if-none-match': etag } });
+  assert.equal(again.status, 304);
+
   assert.equal((await send('DELETE', '/api/me/avatar', ana.token)).status, 200);
   assert.equal((await send('GET', '/api/avatars/ana', ben.token)).status, 404);
 });
@@ -51,9 +65,11 @@ test('only pictures, and not huge ones', async () => {
   const cy = await person('cy');
   const notImage = await send('PUT', '/api/me/avatar', cy.token, Buffer.from('<script>alert(1)</script>'), 'text/html');
   assert.equal(notImage.status, 400);
-  assert.match((await notImage.json()).error, /PNG, JPEG or WebP/);
+  assert.match((await notImage.json()).error, /PNG, JPEG, WebP or GIF/);
   assert.equal((await send('PUT', '/api/me/avatar', cy.token, Buffer.alloc(0))).status, 400);
   const huge = Buffer.concat([png, Buffer.alloc(600 * 1024)]);
   assert.equal((await send('PUT', '/api/me/avatar', cy.token, huge)).status, 413);
+  const hugeGif = Buffer.concat([gif, Buffer.alloc(3 * 1024 * 1024)]);
+  assert.equal((await send('PUT', '/api/me/avatar', cy.token, hugeGif, 'image/gif')).status, 413);
   assert.equal((await send('GET', '/api/avatars/cy', cy.token)).status, 404);
 });

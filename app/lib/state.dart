@@ -164,14 +164,14 @@ class AppState extends ChangeNotifier {
     await _forget();
   }
 
-  /// Sets your profile picture to [png], or removes it when null.
-  Future<void> setPicture(Uint8List? png) async {
-    if (png == null) {
+  /// Sets your profile picture to [bytes] (a PNG or GIF, see preparePicture), or removes it when null.
+  Future<void> setPicture(Uint8List? bytes, {String type = 'image/png'}) async {
+    if (bytes == null) {
       await api.removeAvatar();
     } else {
-      await api.setAvatar(png);
+      await api.setAvatar(bytes, type);
     }
-    Avatars.instance.put(user!.username, png);
+    Avatars.instance.put(user!.username, bytes);
     notifyListeners();
   }
 

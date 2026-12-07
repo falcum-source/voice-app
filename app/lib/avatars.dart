@@ -1,5 +1,5 @@
 // Profile pictures: fetched from the server by username, kept for a few minutes and shared by every Avatar on screen,
-// and made small and square on this device before they're uploaded.
+// and made small and square on this device before they're uploaded (GIFs go as they are, to stay animated).
 import 'dart:async';
 import 'dart:math';
 import 'dart:ui' as ui;
@@ -20,6 +20,7 @@ class Avatars {
   final _pictures = <String, ValueNotifier<Uint8List?>>{};
   final _fetchedAt = <String, DateTime>{};
   final _loading = <String>{};
+  final _versions = <String, String?>{};
 
   /// Someone's picture (null while loading or when they have none). Fetched the first time it's asked for, and
   /// again once it's a few minutes old, so other people's changes show up.
@@ -37,8 +38,11 @@ class Avatars {
     _loading.add(key);
     final asked = api;
     try {
-      final bytes = await asked!.avatar(key);
-      if (api == asked) picture.value = bytes;
+      final answer = await asked!.avatar(key, version: picture.value == null ? null : _versions[key]);
+      if (answer != null && api == asked) {
+        picture.value = answer.$1;
+        _versions[key] = answer.$2;
+      }
     } catch (_) {
       // Offline or a server error: keep what's shown and try again later.
     } finally {
@@ -50,6 +54,7 @@ class Avatars {
   /// Shows a new picture (or none) at once, after you changed your own.
   void put(String username, Uint8List? bytes) {
     final key = username.toLowerCase();
+    _versions.remove(key);
     _pictures.putIfAbsent(key, () => ValueNotifier(null)).value = bytes;
     _fetchedAt[key] = DateTime.now();
   }
@@ -60,6 +65,26 @@ class Avatars {
       picture.value = null;
     }
     _fetchedAt.clear();
+    _versions.clear();
+  }
+}
+
+/// GIFs up to this size are uploaded as they are, so they stay animated.
+const maxGifBytes = 2 * 1024 * 1024;
+
+bool isGif(Uint8List bytes) => bytes.length > 6 && const {'GIF87a', 'GIF89a'}.contains(String.fromCharCodes(bytes.sublist(0, 6)));
+
+/// Gets a chosen picture ready to upload: (bytes, type). GIFs stay as they are, so they keep moving (they're shown
+/// cropped to a circle like any picture); anything else becomes a small square PNG.
+Future<(Uint8List, String)> preparePicture(Uint8List bytes) async {
+  if (isGif(bytes)) {
+    if (bytes.length > maxGifBytes) throw ApiException(413, 'That GIF is too big. GIFs can be up to 2 MB.');
+    return (bytes, 'image/gif');
+  }
+  try {
+    return (await squarePicture(bytes), 'image/png');
+  } catch (_) {
+    throw ApiException(0, 'That file isn’t a picture the app can read. Try a JPEG, PNG or GIF.');
   }
 }
 
