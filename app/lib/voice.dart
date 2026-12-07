@@ -28,9 +28,17 @@ class VoiceMember {
     required this.isYou,
     this.deafened = false,
     this.sharing = false,
+    this.camera,
+    this.mirrorCamera = false,
   });
   final String id;
   final String name;
+
+  /// Their camera's picture while it's on (null when it's off, or they're blocked).
+  final VideoTrack? camera;
+
+  /// Shown mirrored, as in a mirror: your own front camera (others see you the right way round).
+  final bool mirrorCamera;
 
   /// Hears no one (and is muted too).
   final bool deafened;
@@ -500,6 +508,8 @@ class VoiceController extends ChangeNotifier {
           isYou: true,
           deafened: deafened,
           sharing: sharingScreen,
+          camera: _cameraOf(local),
+          mirrorCamera: frontCamera,
         ),
       for (final p in room.remoteParticipants.values)
         VoiceMember(
@@ -514,8 +524,167 @@ class VoiceController extends ChangeNotifier {
           isYou: false,
           deafened: _peerStates[p.identity]?.deafened ?? false,
           sharing: p.videoTrackPublications.any((t) => t.source == TrackSource.screenShareVideo),
+          camera: _blocked.contains(p.identity) ? null : _cameraOf(p),
         ),
     ];
+  }
+
+  /// Someone's camera picture, if it's on and has arrived. Only the camera: a shared screen is a video too, shown on
+  /// its own (see [screens]).
+  VideoTrack? _cameraOf(Participant person) {
+    for (final p in person.videoTrackPublications) {
+      final track = p.track;
+      if (p.source == TrackSource.camera && !p.muted && track is VideoTrack) return track;
+    }
+    return null;
+  }
+
+  // ---------- Your camera ----------
+
+  /// The camera picked in Settings (its device id); null for the system's default. Phones (and phone browsers, whose
+  /// ids change) use [frontCamera] instead.
+  String? _cameraId;
+  String? get cameraId => onPhone ? null : _cameraId;
+  set cameraId(String? id) => _cameraId = id;
+
+  /// The selfie camera (the default) or, on phones, the one on the back.
+  bool frontCamera = true;
+
+  /// Whether your camera is on in the call. It always starts off, and goes off when you leave.
+  bool get cameraOn => _room?.localParticipant?.isCameraEnabled() ?? false;
+
+  bool _cameraBusy = false;
+  AppLifecycleListener? _cameraLifecycle;
+
+  // 720p is plenty for a tile; LiveKit also sends smaller copies (simulcast), so people showing you small get those.
+  CameraCaptureOptions _cameraOptions({bool chosen = true}) => CameraCaptureOptions(
+    deviceId: chosen ? cameraId : null,
+    cameraPosition: frontCamera ? CameraPosition.front : CameraPosition.back,
+    params: VideoParametersPresets.h720_169,
+  );
+
+  /// The cameras this device has. In a browser their names only show once the site may use the camera, so that's
+  /// asked first (the camera turns on for a moment).
+  Future<List<MediaDevice>> cameras() async {
+    var list = await Hardware.instance.videoInputs();
+    if (kIsWeb && list.every((d) => d.label.isEmpty)) {
+      try {
+        final probe = await LocalVideoTrack.createCameraTrack();
+        await probe.stop();
+        await probe.dispose();
+        list = await Hardware.instance.videoInputs();
+      } catch (_) {}
+    }
+    return [
+      for (final d in list)
+        if (d.deviceId.isNotEmpty && d.deviceId != 'default') d,
+    ];
+  }
+
+  /// Picks the camera (null: the system's default), switching to it straight away if yours is on.
+  Future<void> setCameraDevice(MediaDevice? device) async {
+    cameraId = device?.deviceId;
+    notifyListeners();
+    final track = _room?.localParticipant?.getTrackPublicationBySource(TrackSource.camera)?.track;
+    if (track is! LocalVideoTrack || !cameraOn) return;
+    try {
+      await track.restartTrack(_cameraOptions());
+    } catch (e) {
+      debugPrint('Switching camera: $e');
+    }
+  }
+
+  /// Turns your camera on or off. Gives the reason when it couldn't be turned on (not allowed, no camera, muted by
+  /// a moderator), to show to you.
+  Future<String?> setCamera(bool on) async {
+    final local = _room?.localParticipant;
+    if (local == null || _cameraBusy) return null;
+    // A moderator's mute takes away publishing altogether (LiveKit's canPublish), so the camera is blocked too:
+    // otherwise someone muted could still hold up signs or show things to the room.
+    if (on && serverMuted) return 'A moderator muted you here, so your camera can’t be on until that ends.';
+    _cameraBusy = true;
+    notifyListeners();
+    try {
+      if (!on) {
+        await _stopCamera(local);
+        return null;
+      }
+      if (isAndroid && !(await Permission.camera.request()).isGranted) {
+        return 'Allow camera access for Destinova in your phone’s settings to turn your camera on.';
+      }
+      try {
+        await local.setCameraEnabled(true, cameraCaptureOptions: _cameraOptions());
+      } catch (e) {
+        // The camera picked in Settings may be unplugged: the default one instead.
+        if (cameraId == null) rethrow;
+        debugPrint('Chosen camera: $e');
+        await local.setCameraEnabled(true, cameraCaptureOptions: _cameraOptions(chosen: false));
+      }
+      // Left (or the call ended) while the camera was starting: it mustn't stay on.
+      if (_room?.localParticipant != local) await _stopCamera(local);
+      // A phone can't film from the background (and it would be a surprise): the camera goes off when you leave the
+      // app, and you turn it on again when you're back.
+      if (onPhone) {
+        _cameraLifecycle ??= AppLifecycleListener(
+          onStateChange: (state) {
+            if (state == AppLifecycleState.paused && cameraOn) unawaited(setCamera(false));
+          },
+        );
+      }
+      return null;
+    } catch (e) {
+      debugPrint('Camera: $e');
+      return _cameraProblem(e);
+    } finally {
+      _cameraBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Turns the camera off by unpublishing it (rather than muting it), so the camera light goes off, the next start
+  /// uses whatever camera is picked by then, and nothing of it is left in the call.
+  Future<void> _stopCamera(LocalParticipant local) async {
+    final publication = local.getTrackPublicationBySource(TrackSource.camera);
+    if (publication == null) return;
+    try {
+      await local.removePublishedTrack(publication.sid);
+    } catch (e) {
+      debugPrint('Camera off: $e');
+    }
+  }
+
+  /// Front to back camera or back (phones).
+  Future<void> switchCamera() async {
+    frontCamera = !frontCamera;
+    notifyListeners();
+    final track = _room?.localParticipant?.getTrackPublicationBySource(TrackSource.camera)?.track;
+    if (track is! LocalVideoTrack) return;
+    try {
+      await track.setCameraPosition(frontCamera ? CameraPosition.front : CameraPosition.back);
+    } catch (e) {
+      debugPrint('Switching camera: $e');
+    } finally {
+      notifyListeners();
+    }
+  }
+
+  /// What went wrong turning the camera on, in words. Browsers name their errors (NotAllowedError and so on); the
+  /// apps pass on the system's message, so both are looked for.
+  static String _cameraProblem(Object e) {
+    final text = e.toString().toLowerCase();
+    if (text.contains('notallowed') || text.contains('permission') || text.contains('denied')) {
+      return kIsWeb
+          ? 'Your browser didn’t let this site use the camera. Allow it (the icon by the address) and try again.'
+          : 'Destinova isn’t allowed to use your camera. Allow it in your system’s privacy settings and try again.';
+    }
+    if (text.contains('notfound') || text.contains('not found') || text.contains('no device') ||
+        text.contains('overconstrained')) {
+      return 'No camera found. Plug one in and try again.';
+    }
+    if (text.contains('notreadable') || text.contains('in use') || text.contains('could not start')) {
+      return 'Your camera couldn’t start. Another app may be using it.';
+    }
+    return 'Couldn’t turn your camera on.';
   }
 
   // ---------- Sharing your screen ----------
@@ -722,6 +891,8 @@ class VoiceController extends ChangeNotifier {
           serverMuted = !e.permissions.canPublish;
           notifyListeners();
           unawaited(_applyMic());
+          // LiveKit has taken the camera off for the others; stop filming too (see setCamera).
+          if (serverMuted) unawaited(_stopCamera(e.participant as LocalParticipant).then((_) => notifyListeners()));
         });
       // The microphone is switched on while connecting, rather than after.
       final micWanted = sending;
@@ -786,6 +957,9 @@ class VoiceController extends ChangeNotifier {
     _cleanUp();
     if (room != null) {
       Sounds.instance.left();
+      // Disconnecting unpublishes and stops your tracks too; the camera goes first, so its light goes off at once.
+      final local = room.localParticipant;
+      if (local != null) await _stopCamera(local);
       try {
         await room.disconnect();
       } catch (_) {}

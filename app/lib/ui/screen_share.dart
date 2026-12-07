@@ -5,7 +5,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' show DesktopCapturerSource;
-import 'package:livekit_client/livekit_client.dart' show ScreenSelectDialog, VideoTrackRenderer, VideoViewFit;
+import 'package:livekit_client/livekit_client.dart'
+    show ScreenSelectDialog, VideoTrack, VideoTrackRenderer, VideoViewFit, VideoViewMirrorMode;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart' show shownName;
@@ -191,23 +192,46 @@ class _ScreenTile extends StatelessWidget {
 }
 
 /// Someone's screen filling the window; closes with the button, Escape, or when they stop sharing.
-void openScreen(BuildContext context, VoiceController voice, SharedScreen screen) => unawaited(
+void openScreen(BuildContext context, VoiceController voice, SharedScreen screen) => openVideo(
+  context,
+  voice,
+  screen.track,
+  '${shownName(screen.name)}’s screen',
+  stillShown: () => voice.screens.any((s) => identical(s.track, screen.track)),
+);
+
+/// A video from the call (a shared screen, or someone's camera) filling the window; closes with the button, Escape,
+/// or once [stillShown] says it has ended. [mirror] for your own camera, shown as in a mirror.
+void openVideo(
+  BuildContext context,
+  VoiceController voice,
+  VideoTrack track,
+  String title, {
+  required bool Function() stillShown,
+  bool mirror = false,
+}) => unawaited(
   Navigator.push(
     context,
-    MaterialPageRoute<void>(fullscreenDialog: true, builder: (_) => _FullScreen(voice, screen)),
+    MaterialPageRoute<void>(
+      fullscreenDialog: true,
+      builder: (_) => _FullScreen(voice, track, title, stillShown: stillShown, mirror: mirror),
+    ),
   ),
 );
 
 class _FullScreen extends StatelessWidget {
-  const _FullScreen(this.voice, this.screen);
+  const _FullScreen(this.voice, this.track, this.title, {required this.stillShown, this.mirror = false});
   final VoiceController voice;
-  final SharedScreen screen;
+  final VideoTrack track;
+  final String title;
+  final bool Function() stillShown;
+  final bool mirror;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: voice,
     builder: (context, child) {
-      if (!voice.screens.any((s) => identical(s.track, screen.track))) {
+      if (!stillShown()) {
         // Only while this page is still on top: the voice notifies several times a frame, and a second pop would
         // close the page under it (the voice page on phones).
         final route = ModalRoute.of(context);
@@ -231,7 +255,11 @@ class _FullScreen extends StatelessWidget {
             Positioned.fill(
               child: InteractiveViewer(
                 maxScale: 5,
-                child: VideoTrackRenderer(screen.track, fit: VideoViewFit.contain),
+                child: VideoTrackRenderer(
+                  track,
+                  fit: VideoViewFit.contain,
+                  mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
+                ),
               ),
             ),
             Positioned(
@@ -247,7 +275,7 @@ class _FullScreen extends StatelessWidget {
                       onPressed: () => Navigator.pop(context),
                     ),
                     const SizedBox(width: 10),
-                    Text('${shownName(screen.name)}’s screen', style: const TextStyle(fontWeight: FontWeight.w600)),
+                    Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
                   ],
                 ),
               ),

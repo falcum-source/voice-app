@@ -4,6 +4,8 @@
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Destinova uses the microphone so your friends can hear you in voice rooms.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Destinova uses the camera when you turn it on in a call, so your friends can see you.</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleExecutable</key>
