@@ -147,7 +147,7 @@ class _TitleBarState extends State<_TitleBar> with WindowListener {
                       const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                        decoration: BoxDecoration(color: purpleAccent, borderRadius: BorderRadius.circular(4)),
+                        decoration: BoxDecoration(color: const Color(0xFFA78BFA), borderRadius: BorderRadius.circular(4)),
                         child: const Text(
                           'TEST BUILD',
                           style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: Color(0xFF1E1236), letterSpacing: .6),

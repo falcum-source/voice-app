@@ -69,11 +69,20 @@ class AppState extends ChangeNotifier {
     if (window != null) state.wideLayout = window.physicalSize.width / window.devicePixelRatio >= 820;
     if (state.api.token != null) {
       try {
-        state.user = await state.api.me();
-        // Unlocks this device's encryption key (kept from signing in), before the DMs are opened.
-        await state.api.e2ee.start().catchError((Object _) {});
-        state.admin = await state.api.isAdmin().catchError((Object _) => false);
-        await state.clearLeftoverVoice();
+        // At the same time, so the app opens sooner: who you are, and this device's encryption key (kept from signing
+        // in), unlocked before the DMs are opened.
+        final unlocking = state.api.e2ee.start().catchError((Object _) {});
+        final (user, admin) = await state.api.meAndAdmin();
+        state.user = user;
+        state.admin = admin;
+        await unlocking;
+        // On the website each page load is a new device (see _deviceId), so it has no call to clear: the app doesn't
+        // wait for this (it asks the voice server about every room you're in, which can take a few seconds).
+        if (kIsWeb) {
+          unawaited(state.clearLeftoverVoice());
+        } else {
+          await state.clearLeftoverVoice();
+        }
         unawaited(state._restoreView());
         unawaited(state.loadBlocked());
         unawaited(state.loadFriends());
