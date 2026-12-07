@@ -477,8 +477,17 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  int _groupsAsked = 0;
+  int _groupsShown = 0;
+
   Future<void> refreshGroups({bool openFirst = false}) async {
-    groups = await api.groups();
+    // Two checks can overlap (the regular one and one woken by a ping): an older answer that comes back last is
+    // dropped, so it can't undo a newer one's mentions and throw the ping sounds off.
+    final ticket = ++_groupsAsked;
+    final loaded = await api.groups();
+    if (ticket < _groupsShown) return;
+    _groupsShown = ticket;
+    groups = loaded;
     _save();
     alerts.groupsLoaded(groups);
     _seen.removeWhere((id, _) => !groups.any((g) => g.id == id));

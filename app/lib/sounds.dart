@@ -41,7 +41,7 @@ class Sounds {
           ),
         );
       }
-      await alerts.setVolume(.6);
+      await alerts.setVolume(_alertLoudness * alertVolume);
       _alerts = alerts;
     } catch (e) {
       debugPrint('Sounds unavailable: $e');
@@ -68,16 +68,26 @@ class Sounds {
   /// A new message in a DM or group chat.
   void message() => _play('sounds/message.wav', alert: true);
 
+  /// How loud pings and messages are (Settings → Notifications), from 0.1 (soft) to 1 (as loud as they go).
+  double alertVolume = 1;
+  static const _alertLoudness = .6; // the player's volume at full
+
+  void setAlertVolume(double volume) {
+    alertVolume = volume.clamp(.1, 1);
+    unawaited(_alerts?.setVolume(_alertLoudness * alertVolume).catchError((Object _) {}));
+  }
+
   AudioPlayer? _alerts;
-  DateTime _lastAlert = DateTime(0);
+  final _lastAlert = <String, DateTime>{};
 
   void _play(String asset, {bool alert = false}) {
-    // Pings and messages have their own player, so they don't cut off a voice chime (and vice versa); a burst of
-    // them plays one sound, not a stutter.
+    // Pings and messages have their own player, so they don't cut off a voice chime (and vice versa). A burst of
+    // the same sound plays it once, not a stutter; a ping still plays right after a message sound (it matters more).
     if (alert) {
       final now = DateTime.now();
-      if (now.difference(_lastAlert) < const Duration(milliseconds: 1500)) return;
-      _lastAlert = now;
+      final last = _lastAlert[asset];
+      if (last != null && now.difference(last) < const Duration(milliseconds: 1500)) return;
+      _lastAlert[asset] = now;
     }
     final player = alert ? (_alerts ?? _player) : _player;
     if (player == null) return;
