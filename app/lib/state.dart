@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'alerts.dart';
 import 'api.dart';
 import 'live.dart';
+import 'settings_sync.dart';
 import 'avatars.dart';
 import 'chat.dart';
 import 'voice.dart';
@@ -36,6 +37,7 @@ class AppState extends ChangeNotifier {
       }),
     );
     Avatars.instance.api = api;
+    settingsSync = SettingsSync(api);
     alerts = Alerts(_prefs)
       ..quiet = (() => user?.status == 'dnd')
       ..openDm = (() => openDm?.id)
@@ -141,6 +143,7 @@ class AppState extends ChangeNotifier {
       final (me, isAdmin) = await api.meAndAdmin();
       user = me;
       admin = isAdmin;
+      unawaited(settingsSync.start()); // your look, from your account
       if (starting) notifyListeners();
       await unlocking;
       // On the website each page load is a new device (see _deviceId), so it has no call to clear: the app doesn't
@@ -204,6 +207,7 @@ class AppState extends ChangeNotifier {
 
   final SharedPreferences _prefs;
   final Api api;
+  late final SettingsSync settingsSync;
   final voice = VoiceController();
   User? user;
 
@@ -319,6 +323,7 @@ class AppState extends ChangeNotifier {
     api.token = token;
     user = me;
     await _prefs.setString('token', token);
+    unawaited(settingsSync.start()); // your look, from your account
     await api.e2ee.start(password: password).catchError((Object _) {});
     admin = await api.isAdmin().catchError((Object _) => false);
     notifyListeners();
@@ -370,6 +375,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _forget() async {
+    settingsSync.stop();
     ChatCache.clear();
     api.e2ee.forget();
     admin = false;
