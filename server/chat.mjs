@@ -44,7 +44,7 @@ export function pictureType(bytes) {
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {},
   keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null,
-  rolePings = () => [] }) {
+  rolePings = () => [], updateNotes = null, appTitle = 'Destinova', isAdmin = () => false }) {
   const q = {
     channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles FROM channels WHERE group_id = ?
       ORDER BY position IS NULL, position, created_at, id`),
@@ -113,6 +113,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
       ORDER BY m.seq DESC LIMIT 500`),
     usernameOf: db.prepare('SELECT username FROM users WHERE id = ?'),
+    follows: db.prepare('SELECT channel_id, follow FROM channel_follows WHERE user_id = ?'),
+    setFollow: db.prepare(`INSERT INTO channel_follows (channel_id, user_id, follow) VALUES (?, ?, ?)
+      ON CONFLICT (channel_id, user_id) DO UPDATE SET follow = excluded.follow`),
+    // The updates channels you follow that have an update you haven't read.
+    newUpdates: db.prepare(`SELECT c.id FROM channels c JOIN channel_follows f ON f.channel_id = c.id AND f.user_id = ? AND f.follow = 1
+      WHERE c.group_id = ? AND c.kind = 'updates' AND EXISTS (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND m.kind = 'update'
+        AND m.deleted = 0 AND m.user_id != ? AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0))`),
     notePing: db.prepare('INSERT OR IGNORE INTO message_pings (message_id, user_id) VALUES (?, ?)'),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
     firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
@@ -280,11 +287,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       view = !viewRoles || has(viewRoles);
       send = view && (!sendRoles || has(sendRoles));
     }
-    if (channel.kind === 'announcement') send &&= manager || can(group, userId, 'manage_messages');
+    if (channel.kind === 'announcement' || channel.kind === 'updates') send &&= manager || can(group, userId, 'manage_messages');
     if (channel.kind === 'rules') send &&= manager;
     return { view, send };
   }
-  const CHANNEL_KINDS = ['text', 'announcement', 'rules', 'audit', 'tickets'];
+  const CHANNEL_KINDS = ['text', 'announcement', 'rules', 'audit', 'tickets', 'updates'];
   const kindOf = channel => (CHANNEL_KINDS.includes(channel.kind) ? channel.kind : 'text');
 
   /// Writes [words] (what a moderator did, e.g. "banned ann") into each of the server's audit log channels, as
@@ -374,9 +381,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const managing = group?.kind === 'server' && can(group, userId, 'manage_channels');
     const roles = managing ? new Set(q.roleIds.all(groupId).map(r => r.id)) : null;
     const existing = list => list && list.filter(id => roles.has(id));
+    const follows = new Map(q.follows.all(userId).map(f => [f.channel_id, Boolean(f.follow)]));
     return channels.map(c => ({
+      // An updates channel: whether you get a notification for each update (null: not asked yet).
       id: c.id, name: c.name, kind: kindOf(c), unread: counts.get(c.id) ?? 0, mentions: mentions.get(c.id) ?? 0,
       canSend: !group || access(c, group, userId).send,
+      ...(c.kind === 'updates' && { follow: follows.get(c.id) ?? null }),
       ...(managing && { viewRoles: existing(roleList(c.view_roles)), sendRoles: existing(roleList(c.send_roles)) }),
     }));
   }
@@ -387,7 +397,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     let mentions = 0;
     const tags = { n: 0 };
     if (unread) for (const n of mentionCounts(groupId, userId, visible, tags).values()) mentions += n;
-    return { unread, mentions, tags: tags.n };
+    // Updates you follow: one per channel however many are unread, so the next notifies only once you've read it.
+    const updates = unread ? q.newUpdates.all(userId, groupId, userId, userId).filter(c => visible.has(c.id)).length : 0;
+    return { unread, mentions, tags: tags.n, ...(updates && { updates }) };
   }
   const hasUnread = (groupId, userId) => unreadOf(groupId, userId).unread;
   const addFirstChannel = (groupId, name = 'general') => q.insertChannel.run(randomUUID(), groupId, name, now(), groupId, null);
@@ -402,16 +414,27 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
   // ---------- Routes ----------
   function routes(app, { auth, route, sendLimit, pictureLimit = (req, res, next) => next(), raw }) {
+    // Whether you get a notification for each update posted in an updates channel.
+    app.put('/api/channels/:channelId/follow', auth, route(req => {
+      const { channel, group } = channelFor(req);
+      if (channel.kind !== 'updates') fail(400, `#${channel.name} isn’t an updates channel.`);
+      q.setFollow.run(channel.id, req.user.id, req.body?.follow ? 1 : 0);
+      groupChanged(group.id);
+    }));
+
     app.post('/api/groups/:groupId/channels', auth, route(req => {
       const group = allowedGroup(req, 'manage_channels');
       if (q.channelCount.get(group.id).n >= MAX_CHANNELS) fail(400, `A server can have up to ${MAX_CHANNELS} text channels.`);
       const kind = req.body.kind == null ? 'text' : String(req.body.kind);
       if (!CHANNEL_KINDS.includes(kind)) fail(400, 'Choose what kind of channel it is.');
       if (kind !== 'text' && group.kind !== 'server') fail(400, 'Only a server’s channels can have a type.');
+      // Destinova's own update notes: only its admins choose which servers get them.
+      if (kind === 'updates' && !isAdmin(req.user)) fail(403, 'Only Destinova’s admins can make an updates channel.');
       const id = randomUUID();
       q.insertChannel.run(id, group.id, channelName(req.body.name), now(), group.id, kind === 'text' ? null : kind);
-      const label = { text: 'channel', announcement: 'announcement channel', rules: 'rules channel', audit: 'audit log', tickets: 'tickets channel' }[kind];
+      const label = { text: 'channel', announcement: 'announcement channel', rules: 'rules channel', audit: 'audit log', tickets: 'tickets channel', updates: 'updates channel' }[kind];
       audit(group.id, req.user.id, `made the ${label} #${q.channel.get(id).name}`);
+      if (kind === 'updates') shareUpdate();
       groupChanged(group.id);
       return { channel: { id, name: q.channel.get(id).name } };
     }));
@@ -849,15 +872,38 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
   // A line of its own in a chat rather than a message: someone joined or left a server ('join' / 'leave'), or a call
   // started in a DM or group chat ('call'). Gives the message's id.
-  function postNotice(channelId, userId, kind, words, { picture = null } = {}) {
+  function postNotice(channelId, userId, kind, words, { picture = null, max = MAX_TEXT } = {}) {
     const channel = channelId && q.channel.get(channelId);
     if (!channel || !words) return null;
     const id = randomUUID();
     db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, kind) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)')
-      .run(id, channel.id, userId, words.slice(0, MAX_TEXT), now(), picture, kind);
+      .run(id, channel.id, userId, words.slice(0, max), now(), picture, kind);
     bump(channel.id);
     return id;
   }
+  // ---------- Updates channels ----------
+  // The newest update's notes ({ id, version, text }, from update-notes.md: see server.mjs) go into every updates
+  // channel once, as a notice of kind 'update' in the server owner's name. A channel made later gets the newest.
+  const uq = {
+    channels: db.prepare(`SELECT c.id, g.id AS group_id, g.owner_id FROM channels c JOIN groups g ON g.id = c.group_id
+      WHERE c.kind = 'updates' AND NOT EXISTS (SELECT 1 FROM update_posts p WHERE p.channel_id = c.id AND p.notes_id = ?)`),
+    posted: db.prepare('INSERT OR IGNORE INTO update_posts (channel_id, notes_id, posted_at) VALUES (?, ?, ?)'),
+  };
+  function shareUpdate() {
+    const notes = updateNotes;
+    if (!notes?.id || !notes.text) return 0;
+    const words = `${appTitle}${notes.version ? ` ${notes.version}` : ''}\n\n${notes.text}`;
+    const channels = uq.channels.all(notes.id);
+    for (const { id, group_id, owner_id } of channels) {
+      transaction(() => {
+        postNotice(id, owner_id, 'update', words, { max: 8000 });
+        uq.posted.run(id, notes.id, now());
+      });
+      groupChanged(group_id); // followers' apps hear of it (a notification)
+    }
+    return channels.length;
+  }
+
   // Rewords a notice, e.g. a call's once it has ended.
   function updateNotice(messageId, words) {
     const row = db.prepare('SELECT channel_id FROM messages WHERE id = ? AND kind IS NOT NULL').get(messageId);
@@ -872,5 +918,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return { mark: markOf(id), entry: liveOf(id) };
   }
 
-  return { routes, liveChannel, erase, postNotice, audit, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
+  return { routes, liveChannel, erase, postNotice, audit, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
 }

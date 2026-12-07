@@ -102,6 +102,15 @@ jobs:
     concurrency: { group: "${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'deploy' || 'deploy-test' }}", cancel-in-progress: false }
     steps:
       - uses: actions/checkout@v4
+      # Which version this is, for the update notes (version.json, see server/server.mjs).
+      - name: Version
+        shell: bash
+        run: |
+          n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
+          if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
+          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
+          echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
+          echo "Version $v (build ${{ github.run_number }})"
       - uses: actions/download-artifact@v4
         with: { name: destinova-web, path: out/web }
       # The big files squeezed as small as they go (file.br next to each), once here, instead of lightly on every
@@ -124,6 +133,9 @@ jobs:
       - name: Put the server next to the browser version
         run: |
           cp server/package.json server/package-lock.json server/*.mjs server/.env.example out/
+          # The update's notes (posted in updates channels, see server/server.mjs) and which version this is.
+          if [ -f server/update-notes.md ]; then cp server/update-notes.md out/; fi
+          printf '{"version":"%s"}\n' "$APP_VERSION" > out/version.json
           printf 'node_modules/\n.env\n' > out/.gitignore
           printf '# Destinova server, ready to run\n\nMade automatically from main (%s) for the %s site. Do not edit here.\nStart: npm install && npm start\n' "${GITHUB_SHA::7}" "$([ "$DEPLOY_BRANCH" = deploy ] && echo live || echo test)" > out/README.md
       # Replaces the branch, keeping the app downloads already on it. deploy-apps can publish meanwhile (it has its own
@@ -358,7 +370,8 @@ jobs:
           git push origin "v$APP_VERSION"
 
   ios:
-    # A release builds the iPhone app too; "ios" alone only checks that it compiles.
+    # A release builds the iPhone app too, and "ios" builds a test one (talks to the test server, says TEST BUILD).
+    # With the Apple keys set, either is uploaded to App Store Connect (TestFlight); without them it's only checked.
     if: github.event_name == 'workflow_dispatch' && (inputs.ios || inputs.release)
     runs-on: macos-latest
     defaults: { run: { working-directory: app } }
@@ -381,21 +394,22 @@ jobs:
           echo "Version $v (build ${{ github.run_number }})"
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
-      - name: Check that it compiles (not a release, or no Apple keys yet)
-        if: ${{ !inputs.release || env.ASC_KEY_ID == '' }}
+      - name: Check that it compiles (no Apple keys yet)
+        if: ${{ env.ASC_KEY_ID == '' }}
         run: flutter build ios --release --no-codesign --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
-      # A release: signed with the team's certificate (made and kept by Apple, through the API key) and uploaded to
+      # Signed with the team's certificate (made and kept by Apple, through the API key) and uploaded to
       # App Store Connect, where it shows in TestFlight after Apple's processing (about 15 minutes). From there it
       # can be sent to the App Store for review.
       - name: Sign and upload to App Store Connect
-        if: ${{ inputs.release && env.ASC_KEY_ID != '' }}
+        if: ${{ env.ASC_KEY_ID != '' }}
         run: |
           set -euo pipefail
           key="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
           printf '%s\n' "$ASC_KEY" > "$key"
           auth=(-allowProvisioningUpdates -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
           flutter build ios --release --config-only --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} \
-            --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
+            --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} \
+            --dart-define=TEST_APP=${{ env.TEST_APP }}
           xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/Runner.xcarchive" archive "${auth[@]}" \
             DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Development" | tail -n 40

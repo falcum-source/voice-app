@@ -419,6 +419,20 @@ export function openDatabase(dataDir) {
     created_at INTEGER NOT NULL,
     PRIMARY KEY (ticket_id, user_id)
   )`);
+  // Update notes (update-notes.md, see server.mjs) posted in an updates channel: each update once per channel.
+  db.exec(`CREATE TABLE IF NOT EXISTS update_posts (
+      channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      notes_id TEXT NOT NULL,
+      posted_at INTEGER NOT NULL,
+      PRIMARY KEY (channel_id, notes_id)
+    )`);
+  // Whether someone wants a notification when an update is posted in an updates channel (no row: not asked yet).
+  db.exec(`CREATE TABLE IF NOT EXISTS channel_follows (
+      channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      follow INTEGER NOT NULL,
+      PRIMARY KEY (channel_id, user_id)
+    )`);
   return db;
 }
 

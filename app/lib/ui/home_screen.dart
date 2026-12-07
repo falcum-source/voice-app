@@ -18,6 +18,7 @@ import 'dialogs.dart';
 import 'dms_view.dart';
 import 'friends_view.dart';
 import 'loading.dart';
+import 'profile_card.dart' show canMoveIn, moveToRoom;
 import 'role_name.dart';
 import 'server_settings.dart';
 import 'settings_screen.dart';
@@ -670,7 +671,7 @@ class RoomsPanel extends StatelessWidget {
                   enabled: group.can(ServerPermission.manageChannels),
                   save: (ids) => state.api.reorderChannels(group.id, ids),
                   reload: state.reloadGroup,
-                  builder: (channel) => _ChannelTile(state, group, channel),
+                  builder: (channel, grip) => grip(_ChannelTile(state, group, channel)),
                 ),
                 const SizedBox(height: 16),
                 Padding(
@@ -704,7 +705,8 @@ class RoomsPanel extends StatelessWidget {
                   enabled: group.can(ServerPermission.manageChannels),
                   save: (ids) => state.api.reorderRooms(group.id, ids),
                   reload: state.reloadGroup,
-                  builder: (room) => _RoomTile(state, group, room, current: voice.roomId == room.id),
+                  // Only a room's own row picks it up: the people under it can be dragged to another room instead.
+                  builder: (room, grip) => _RoomTile(state, group, room, current: voice.roomId == room.id, grip: grip),
                 ),
                 const SizedBox(height: 16),
               ],
@@ -829,7 +831,8 @@ class _Rearrangeable<T> extends StatefulWidget {
   final bool enabled;
   final Future<void> Function(List<String> ids) save;
   final Future<void> Function() reload;
-  final Widget Function(T) builder;
+  /// Builds an item; the part wrapped in `grip` is what picks it up.
+  final Widget Function(T item, Widget Function(Widget) grip) builder;
 
   @override
   State<_Rearrangeable<T>> createState() => _RearrangeableState<T>();
@@ -866,7 +869,7 @@ class _RearrangeableState<T> extends State<_Rearrangeable<T>> {
     if (!widget.enabled) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [for (final i in items) widget.builder(i)],
+        children: [for (final i in items) widget.builder(i, (child) => child)],
       );
     }
     return ReorderableListView(
@@ -880,9 +883,12 @@ class _RearrangeableState<T> extends State<_Rearrangeable<T>> {
         for (final (index, item) in items.indexed)
           KeyedSubtree(
             key: ValueKey(widget.idOf(item)),
-            child: _touchFirst
-                ? ReorderableDelayedDragStartListener(index: index, child: widget.builder(item))
-                : ReorderableDragStartListener(index: index, child: widget.builder(item)),
+            child: widget.builder(
+              item,
+              (child) => _touchFirst
+                  ? ReorderableDelayedDragStartListener(index: index, child: child)
+                  : ReorderableDragStartListener(index: index, child: child),
+            ),
           ),
       ],
     );
@@ -920,6 +926,13 @@ const channelKinds = [
     'Bug reports, feature requests and questions. People vote for them and add to them; '
         'moderators set their status. Limit who sees it with the channel\'s roles (say, testers only).',
     Icons.confirmation_number_outlined,
+  ),
+  (
+    'updates',
+    'Updates',
+    'Destinova posts each update here: what\'s new and what to test. Only moderators write. '
+        'Only Destinova\'s admins can make one.',
+    Icons.new_releases_outlined,
   ),
 ];
 
@@ -964,17 +977,18 @@ Future<void> addChannel(BuildContext context, AppState state, Group group) async
                     ),
                     const SizedBox(height: 6),
                     for (final (id, name, about, icon) in channelKinds)
-                      ListTile(
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                        selected: kind == id,
-                        selectedTileColor: accent.withValues(alpha: .12),
-                        leading: Icon(icon),
-                        title: Text(name),
-                        subtitle: Text(about, style: const TextStyle(fontSize: 12)),
-                        trailing: kind == id ? Icon(Icons.check_circle, color: accent) : null,
-                        onTap: () => setState(() => kind = id),
-                      ),
+                      if (id != 'updates' || state.admin)
+                        ListTile(
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          selected: kind == id,
+                          selectedTileColor: accent.withValues(alpha: .12),
+                          leading: Icon(icon),
+                          title: Text(name),
+                          subtitle: Text(about, style: const TextStyle(fontSize: 12)),
+                          trailing: kind == id ? Icon(Icons.check_circle, color: accent) : null,
+                          onTap: () => setState(() => kind = id),
+                        ),
                   ],
                 ),
               ),
@@ -1149,12 +1163,21 @@ class _ChannelAccessDialogState extends State<_ChannelAccessDialog> {
   );
 }
 
+/// Someone being dragged from one voice room to another (on a PC, by people who can move them).
+class _DraggedPerson {
+  const _DraggedPerson(this.id, this.name, this.fromRoomId);
+  final String id, name, fromRoomId;
+}
+
 class _RoomTile extends StatelessWidget {
-  const _RoomTile(this.state, this.group, this.room, {required this.current});
+  const _RoomTile(this.state, this.group, this.room, {required this.current, required this.grip});
   final AppState state;
   final Group group;
   final VoiceRoom room;
   final bool current;
+
+  /// Wraps the room's own row, which picks the room up to put the rooms in order.
+  final Widget Function(Widget) grip;
 
   @override
   Widget build(BuildContext context) {
@@ -1179,10 +1202,47 @@ class _RoomTile extends StatelessWidget {
                   sharing: room.states[u.id]?.sharing ?? false,
                 ),
           ];
-    return Column(
+    final me = state.user?.id ?? '';
+    // On a PC, people who can move someone drag them onto another room (see canMoveIn).
+    final canDrag = !_touchFirst && group.can(ServerPermission.move);
+    Widget person(({String id, String name, bool speaking, bool muted, bool deafened, bool sharing}) p, Widget row) {
+      final tappable = MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => personMenu(context, state, User(p.id, p.name), server: group),
+          child: row,
+        ),
+      );
+      if (!canDrag || !canMoveIn(group, me, p.id)) return tappable;
+      return Draggable<_DraggedPerson>(
+        data: _DraggedPerson(p.id, p.name, room.id),
+        dragAnchorStrategy: pointerDragAnchorStrategy,
+        feedback: Material(
+          color: cardColor,
+          elevation: 6,
+          borderRadius: BorderRadius.circular(8),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Avatar(p.name, size: 22),
+                const SizedBox(width: 8),
+                Text(p.name, style: const TextStyle(fontSize: 14, color: Colors.white)),
+              ],
+            ),
+          ),
+        ),
+        childWhenDragging: Opacity(opacity: .4, child: row),
+        child: tappable,
+      );
+    }
+
+    final tile = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Material(
+        grip(Material(
           color: current ? cardColor : Colors.transparent,
           borderRadius: BorderRadius.circular(8),
           child: InkWell(
@@ -1225,9 +1285,9 @@ class _RoomTile extends StatelessWidget {
               ),
             ),
           ),
-        ),
+        )),
         for (final p in people)
-          GestureDetector(
+          person(p, GestureDetector(
             // Someone in the room you're in: right-click (or hold) for how loud they are for you.
             onSecondaryTapDown: !current || !voice.connected || p.id == state.user?.id
                 ? null
@@ -1273,9 +1333,30 @@ class _RoomTile extends StatelessWidget {
                 ],
               ),
             ),
-          ),
+          )),
         const SizedBox(height: 4),
       ],
+    );
+    if (!canDrag) return tile;
+    return DragTarget<_DraggedPerson>(
+      onWillAcceptWithDetails: (d) => d.data.fromRoomId != room.id,
+      onAcceptWithDetails: (d) async {
+        try {
+          await moveToRoom(context, state, group, User(d.data.id, d.data.name), room);
+        } catch (e) {
+          if (context.mounted) showError(context, e);
+        }
+      },
+      builder: (context, hovering, _) => hovering.isEmpty
+          ? tile
+          : DecoratedBox(
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: .12),
+                border: Border.all(color: accent.withValues(alpha: .6)),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: tile,
+            ),
     );
   }
 }
@@ -1307,6 +1388,17 @@ class GroupMenu extends StatelessWidget {
               }
             case 'settings':
               openServerSettings(context);
+            case final String updates when updates.startsWith('updates:'):
+              final channel = group.channels.firstWhere((c) => c.id == updates.substring(8));
+              final follow = channel.follow != true;
+              await state.api.followUpdates(channel.id, follow);
+              await state.reloadGroup(quiet: true);
+              if (context.mounted) {
+                showMessage(
+                  context,
+                  follow ? 'You\'ll get a notification for each new update' : 'Update notifications off',
+                );
+              }
             case 'channel':
               await addChannel(context, state, group);
             case 'room':
@@ -1350,6 +1442,15 @@ class GroupMenu extends StatelessWidget {
               ? const ListTile(leading: Icon(Icons.notifications_active_outlined), title: Text('Unmute server'))
               : const ListTile(leading: Icon(Icons.notifications_off_outlined), title: Text('Mute server')),
         ),
+        for (final c in group.channels.where((c) => c.kind == 'updates'))
+          PopupMenuItem(
+            value: 'updates:${c.id}',
+            child: ListTile(
+              leading: Icon(c.follow == true ? Icons.notifications_off_outlined : Icons.new_releases_outlined),
+              title: Text(c.follow == true ? 'Stop update notifications' : 'Notify me about updates'),
+              subtitle: group.channels.where((c) => c.kind == 'updates').length > 1 ? Text('#${c.name}') : null,
+            ),
+          ),
         if (group.canManage)
           const PopupMenuItem(
             value: 'settings',

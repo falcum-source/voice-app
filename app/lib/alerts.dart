@@ -4,6 +4,8 @@
 // tab, and a flashing taskbar button. Servers you muted stay quiet and out of the number. Do not disturb keeps it all
 // quiet but the number. Your choices and muted servers follow your account (see settings_sync.dart); whether this
 // device shows notifications at all is kept on the device.
+import 'markdown.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -50,7 +52,8 @@ const _defaultChoices = {
 
 class Alerts extends ChangeNotifier {
   Alerts(this._prefs) {
-    notificationsOn = _prefs.getBool('alerts.notifications') ?? !kIsWeb; // the website asks first (see setNotifications)
+    notificationsOn =
+        _prefs.getBool('alerts.notifications') ?? !kIsWeb; // the website asks first (see setNotifications)
     Sounds.instance.voiceSounds = _prefs.getBool('alerts.voiceSounds') ?? true;
     Sounds.instance.setAlertVolume(_prefs.getDouble('alerts.soundVolume') ?? 1);
     try {
@@ -91,6 +94,7 @@ class Alerts extends ChangeNotifier {
 
   Map<String, int>? _mentions; // server → its @mentions of you and replies to you
   Map<String, int>? _tags; // server → its @mentions of you
+  Map<String, int>? _updates; // server → its updates channels you follow with an unread update
   Map<String, int>? _unread; // DM or group chat → unread messages
   int _shownCount = -1;
   bool _inFront = true;
@@ -267,12 +271,27 @@ class Alerts extends ChangeNotifier {
   void groupsLoaded(List<GroupSummary> groups) {
     final before = _mentions;
     final tagsBefore = _tags ?? const <String, int>{};
+    final updatesBefore = _updates ?? const <String, int>{};
+    _updates = {for (final g in groups) g.id: g.updates};
     _mentions = {for (final g in groups) g.id: g.mentions};
     _tags = {for (final g in groups) g.id: g.tags};
     _updateCount();
     if (before == null) return; // just started: what was already there isn't new
     for (final g in groups) {
       if (isMuted(g.id)) continue;
+      // A new update in an updates channel you follow (the server counts one until you've read it, so no pile-up).
+      if (g.updates > (updatesBefore[g.id] ?? 0)) {
+        unawaited(
+          _tell(
+            ping: true,
+            sound: true,
+            notify: true,
+            title: g.name,
+            body: '$appName has a new update: see what\'s new and what to test.',
+            target: 'group:${g.id}',
+          ),
+        );
+      }
       final added = g.mentions - (before[g.id] ?? 0);
       if (added <= 0) continue;
       final tagged = (g.tags - (tagsBefore[g.id] ?? 0)).clamp(0, added);
@@ -325,6 +344,7 @@ class Alerts extends ChangeNotifier {
   void clear() {
     _mentions = null;
     _tags = null;
+    _updates = null;
     _unread = null;
     _updateCount();
   }
@@ -344,7 +364,9 @@ class Alerts extends ChangeNotifier {
 
   void _updateCount({bool force = false}) {
     // Windows can drop the badge (when it remakes the taskbar button), so it's put on again now and then.
-    _badgeAgain ??= Desktop.available ? Timer.periodic(const Duration(seconds: 30), (_) => _updateCount(force: true)) : null;
+    _badgeAgain ??= Desktop.available
+        ? Timer.periodic(const Duration(seconds: 30), (_) => _updateCount(force: true))
+        : null;
     final total = count;
     if (total == _shownCount && !force) return;
     _shownCount = total;
@@ -392,7 +414,7 @@ class Alerts extends ChangeNotifier {
       await _plugin.show(
         id: _nextId++,
         title: title,
-        body: body,
+        body: plainMarkdown(body),
         payload: target,
         notificationDetails: const NotificationDetails(
           android: AndroidNotificationDetails(

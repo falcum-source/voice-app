@@ -15,9 +15,11 @@
 - Test apps (they talk to the test server and update from it) are built with `-f 'inputs[apps]=true'` and without
   `release`, when the user asks for them. Windows only (the user can't test Android right now): add
   `-f 'inputs[android]=false'`.
-- iPhone: a release also builds the iPhone app and, once the App Store Connect secrets are set (APPSTORE_KEY_ID,
-  APPSTORE_ISSUER_ID, APPSTORE_PRIVATE_KEY, APPLE_TEAM_ID), signs it and uploads it to App Store Connect (TestFlight).
-  Sending it to the App Store for review is done by the user in App Store Connect.
+- iPhone: a release also builds the iPhone app; `-f 'inputs[ios]=true'` without release builds a test one (test
+  server, TEST BUILD label). Once the App Store Connect secrets are set (APPSTORE_KEY_ID, APPSTORE_ISSUER_ID,
+  APPSTORE_PRIVATE_KEY, APPLE_TEAM_ID) each is signed and uploaded to App Store Connect (TestFlight). Sending a
+  release build (not a test one) to the App Store for review is done by the user in App Store Connect. The setup
+  steps are in IPHONE_SETUP.md.
 - Versions: each release is the next 0.1.x (0.1.0 was the first; counted by the `v0.1.*` tags the release adds).
   Test builds show the release they lead up to (`0.1.1-test.240`). Apps update by build number (the run number), not
   by the version name; `latest.json` keeps `version: 0.1.<run>` for apps from before (up to 0.1.211). Keep that.
@@ -34,7 +36,17 @@ The user relies on it and it has broken before. When changing anything near it:
   `setBackgroundColor`, `setTitleBarStyle`, `setAsFrameless`, `setHasShadow` or full screen after startup, and if one
   is ever needed, call `ReapplyGlass` (re-send the glass from Dart) right after.
 - A new plugin with Windows code: check it doesn't set any of the above.
+- The window has no system menu (`kWindowStyle` in `win32_window.cpp`), so Windows doesn't draw its own caption
+  buttons behind the see-through title bar. Keep `WS_SYSMENU` off; Alt+F4 is handled there (`SC_CLOSE`).
 - The default glass style is Windows acrylic (where Windows has it, else Clear; `defaultGlassStyle`). "Clear" on
   Windows 11 is accent 4 with `extend` false. Don't change those values, the default or the tints in
   `Appearance._apply` / `AppBackground` (theme.dart) without the user asking. Keep the "Glass grey or not showing?"
   tips under the style picker in Settings.
+
+## Update notes (the Updates channel)
+- `server/update-notes.md` is posted once in every Updates channel (only Destinova's admins can make one) when a
+  server starts with a new `<!-- id: ... -->` on its first line. The test site posts it on the next push to `main`,
+  the live site when the user releases. Format: `## Added`, `## Fixed`, `## Removed`, `## To test`, with `- ` points.
+- When the user asks for an update or a release, write the notes for everything since the last ones (plain, no
+  emojis, not AI-sounding), **show them to the user in a copyable code block and let them edit. Commit them only
+  once the user says they're good**, with a new id (e.g. the date and a word). Never push changed notes without that OK.

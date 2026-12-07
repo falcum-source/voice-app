@@ -748,6 +748,7 @@ class AppState extends ChangeNotifier {
       final changed = _callsMark.isNotEmpty && next != _callsMark;
       // Someone pinged you in a server: the mentions are fetched now (with their sound), not at the next check.
       if (pingsBefore != null && api.lastPings != pingsBefore) unawaited(refreshGroups().catchError((Object _) {}));
+      _followMove(api.lastMove);
       // While you're in a call, a call to that same conversation isn't shown as ringing.
       incomingCalls = calls.where((c) => !(voice.dmCall && voice.roomId == c.chatId)).toList();
       _callsMark = next;
@@ -759,6 +760,24 @@ class AppState extends ChangeNotifier {
       }
       return next;
     });
+  }
+
+  /// The last move seen (each is followed once).
+  String? _lastMoveId;
+
+  /// A moderator moved you to another voice room: if you're still in the room they moved you from, this leaves it and
+  /// joins the new one. The text channel you have open stays open.
+  void _followMove(VoiceMove? move) {
+    if (move == null || move.id == _lastMoveId) return;
+    _lastMoveId = move.id;
+    final here = !voice.dmCall && voice.groupId == move.groupId && voice.roomId == move.from && (voice.connected || voice.connecting);
+    if (!here) return;
+    unawaited(() async {
+      try {
+        await voice.join(api, groupId: move.groupId, roomId: move.roomId, roomName: move.roomName, gameAudio: gameAudio);
+        if (group?.id == move.groupId) await reloadGroup(quiet: true);
+      } catch (_) {}
+    }());
   }
 
   /// Whether you're in this DM's or group chat's call.

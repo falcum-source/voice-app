@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../main.dart';
 import '../api.dart';
+import '../markdown.dart';
 import '../state.dart';
 import 'chat_view.dart';
 import 'dialogs.dart';
@@ -128,7 +129,7 @@ class DmTile extends StatelessWidget {
               ? 'You: '
               : dm.isGroup
               ? '${dm.lastFrom}: '
-              : ''}${dm.lastText}';
+              : ''}${plainMarkdown(dm.lastText!)}';
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: PlayGifsOnHover(

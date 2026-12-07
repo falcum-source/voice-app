@@ -156,6 +156,31 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
       if (server == null) return;
       await state.api.disconnectMember(server.id, person.id);
       if (context.mounted) showMessage(context, '$name was disconnected from voice');
+    case 'move':
+      if (server == null) return;
+      final from = server.rooms.where((r) => r.inVoice.any((u) => u.id == person.id)).firstOrNull;
+      final to = await showDialog<VoiceRoom>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: Text('Move $name to…'),
+          children: [
+            for (final room in server.rooms)
+              if (room.id != from?.id)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(context, room),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.volume_up_outlined, size: 18, color: mutedText),
+                      const SizedBox(width: 10),
+                      Expanded(child: Text(room.name, overflow: TextOverflow.ellipsis)),
+                    ],
+                  ),
+                ),
+          ],
+        ),
+      );
+      if (to == null || !context.mounted) return;
+      await moveToRoom(context, state, server, person, to);
     case 'removeFromChat':
       if (groupChat == null) return;
       if (await confirm(
@@ -168,6 +193,23 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
       }
   }
 }
+
+/// Moves [person] (in one of [server]'s voice rooms) to [to], and says so.
+Future<void> moveToRoom(BuildContext context, AppState state, Group server, User person, VoiceRoom to) async {
+  await state.api.moveMember(server.id, person.id, to.id);
+  if (state.group?.id == server.id) await state.reloadGroup(quiet: true);
+  if (context.mounted) showMessage(context, '${person.username} was moved to ${to.name}');
+}
+
+/// Whether you can move [personId] to another of [server]'s voice rooms: they're in one, there's another, you have
+/// Move members and are above them in the server's roles.
+bool canMoveIn(Group server, String me, String personId) =>
+    personId != me &&
+    server.rooms.length > 1 &&
+    server.can(ServerPermission.move) &&
+    server.rooms.any((r) => r.inVoice.any((u) => u.id == personId)) &&
+    server.members.any((m) => m.id == personId) &&
+    server.outranks(me, personId);
 
 class _ProfileCard extends StatefulWidget {
   const _ProfileCard({required this.state, required this.person, this.server, this.groupChat});
@@ -411,6 +453,7 @@ class _ProfileCardState extends State<_ProfileCard> {
     final canBan = above && server.can(ServerPermission.ban);
     final canDisconnect = above && server.can(ServerPermission.disconnect);
     final canMute = above && server.can(ServerPermission.mute);
+    final canMove = server != null && canMoveIn(server, me, widget.person.id);
     final muted = inServer && server.members.any((m) => m.id == widget.person.id && m.muted);
     final ownsChat = chat != null && chat.isOwner && chat.members.any((m) => m.id == widget.person.id);
     PopupMenuItem<String> item(String value, IconData icon, String label, {bool red = false}) => PopupMenuItem(
@@ -430,6 +473,7 @@ class _ProfileCardState extends State<_ProfileCard> {
         if (ownsChat) item('removeFromChat', Icons.person_remove_outlined, 'Remove from group chat', red: true),
         if (canMute && muted) item('unmute', Icons.volume_up_outlined, 'Unmute in ${server.name}'),
         if (canMute && !muted) item('mute', Icons.volume_off_outlined, 'Mute in ${server.name}…'),
+        if (canMove) item('move', Icons.move_down, 'Move to…'),
         if (canDisconnect) item('disconnect', Icons.phone_disabled_outlined, 'Disconnect from voice'),
         if (canKick) item('remove', Icons.person_remove_outlined, 'Kick from ${server.name}', red: true),
         if (canBan) item('ban', Icons.gavel, 'Ban from ${server.name}', red: true),

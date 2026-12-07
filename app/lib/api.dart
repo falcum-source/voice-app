@@ -125,6 +125,7 @@ abstract final class ServerPermission {
   static const ban = 'ban';
   static const disconnect = 'disconnect';
   static const mute = 'mute';
+  static const move = 'move';
 
   /// In the order the role editor lists them: (permission, name, what it lets someone do).
   static const all = [
@@ -141,10 +142,25 @@ abstract final class ServerPermission {
     (ban, 'Ban members', 'Remove people and keep them out, and lift bans.'),
     (disconnect, 'Disconnect members', 'Take people out of voice rooms.'),
     (mute, 'Mute members', 'Stop people from writing in the text channels and talking in voice for a while (/mute).'),
+    (move, 'Move members', 'Move people between voice rooms.'),
   ];
 
   /// What this app knows about, sent when saving a role: the server keeps any others the role has as they are.
   static List<String> get known => [for (final p in all) p.$1];
+}
+
+/// A moderator moved you from one of a server's voice rooms ([from]) to another ([roomId]).
+class VoiceMove {
+  VoiceMove(this.id, this.groupId, this.from, this.roomId, this.roomName, this.by);
+  final String id, groupId, from, roomId, roomName, by;
+  factory VoiceMove.fromJson(Map<String, dynamic> json) => VoiceMove(
+    json['id'] as String? ?? '',
+    json['groupId'] as String? ?? '',
+    json['from'] as String? ?? '',
+    json['roomId'] as String? ?? '',
+    json['roomName'] as String? ?? '',
+    json['by'] as String? ?? '',
+  );
 }
 
 /// What a server says when someone joins or leaves, and where (a text channel's id; null when it's off).
@@ -164,7 +180,16 @@ class ServerSettings {
 }
 
 class GroupSummary {
-  GroupSummary(this.id, this.name, this.isOwner, {this.unread = false, this.mentions = 0, this.tags = 0, this.icon});
+  GroupSummary(
+    this.id,
+    this.name,
+    this.isOwner, {
+    this.unread = false,
+    this.mentions = 0,
+    this.tags = 0,
+    this.updates = 0,
+    this.icon,
+  });
   final String id;
   final String name;
   final bool isOwner;
@@ -180,6 +205,9 @@ class GroupSummary {
 
   /// How many of [mentions] @name you (the rest only reply to you).
   final int tags;
+
+  /// Updates channels you follow with an update you haven't read (one each, however many).
+  final int updates;
   factory GroupSummary.fromJson(Map<String, dynamic> json) => GroupSummary(
     json['id'] as String,
     json['name'] as String,
@@ -187,6 +215,7 @@ class GroupSummary {
     unread: json['unread'] == true,
     mentions: (json['mentions'] as num?)?.toInt() ?? 0,
     tags: (json['tags'] as num?)?.toInt() ?? 0,
+    updates: (json['updates'] as num?)?.toInt() ?? 0,
     icon: json['icon'] as String?,
   );
   Map<String, dynamic> toJson() => {
@@ -337,6 +366,7 @@ class TextChannel {
     this.viewRoles,
     this.sendRoles,
     this.kind = 'text',
+    this.follow,
   });
   final String id;
   final String name;
@@ -357,6 +387,9 @@ class TextChannel {
   final List<String>? viewRoles;
   final List<String>? sendRoles;
 
+  /// An updates channel: whether you get a notification for each update (null: not asked yet).
+  final bool? follow;
+
   factory TextChannel.fromJson(Map<String, dynamic> json) => TextChannel(
     json['id'] as String,
     json['name'] as String,
@@ -366,6 +399,7 @@ class TextChannel {
     viewRoles: (json['viewRoles'] as List?)?.cast<String>(),
     sendRoles: (json['sendRoles'] as List?)?.cast<String>(),
     kind: json['kind'] as String? ?? 'text',
+    follow: json['follow'] as bool?,
   );
 }
 
@@ -981,6 +1015,7 @@ class Api {
       'animated': animated,
     }),
   );
+
   /// Site admins: turns a server's platform roles (Windows, Android, Browser) on or off.
   Future<Group> setPlatformRoles(String groupId, bool on) =>
       _groupFrom(_send('PUT', '/api/groups/$groupId/platform-roles', {'on': on}));
@@ -1076,6 +1111,10 @@ class Api {
   Future<void> disconnectMember(String groupId, String userId) =>
       _send('POST', '/api/groups/$groupId/members/$userId/disconnect');
 
+  /// Moves someone who is in one of the server's voice rooms to another (Move members).
+  Future<void> moveMember(String groupId, String userId, String roomId) =>
+      _send('POST', '/api/groups/$groupId/members/$userId/move', {'roomId': roomId});
+
   Future<void> addRoom(String groupId, String name) => _send('POST', '/api/groups/$groupId/rooms', {'name': name});
   Future<void> renameRoom(String roomId, String name) => _send('PATCH', '/api/rooms/$roomId', {'name': name});
   Future<void> deleteRoom(String roomId) => _send('DELETE', '/api/rooms/$roomId');
@@ -1112,6 +1151,8 @@ class Api {
       const Duration(seconds: 40),
     );
     lastPings = json['pings'] as String?;
+    final move = json['move'];
+    lastMove = move is Map<String, dynamic> ? VoiceMove.fromJson(move) : null;
     return (
       [for (final c in json['calls'] as List) IncomingCall.fromJson(c as Map<String, dynamic>)],
       json['mark'] as String? ?? '',
@@ -1120,6 +1161,9 @@ class Api {
 
   /// From the last [incomingCalls]: changes each time someone pings you in a server.
   String? lastPings;
+
+  /// From the last [incomingCalls]: a moderator moved you to another voice room (in the last minute).
+  VoiceMove? lastMove;
 
   /// Tells the server you're now in a room's voice, so the others see you at once.
   Future<void> joinedVoice(String roomId) => _send('POST', '/api/rooms/$roomId/joined');
@@ -1259,17 +1303,17 @@ class Api {
   Future<void> replyToTicket(String ticketId, String text) =>
       _send('POST', '/api/tickets/$ticketId/replies', {'text': text});
   Future<Ticket> changeTicket(String ticketId, {String? status, String? title, String? body}) async => Ticket.fromJson(
-    (await _send('PATCH', '/api/tickets/$ticketId', {
-          'status': ?status,
-          'title': ?title,
-          'body': ?body,
-        }))['ticket']
+    (await _send('PATCH', '/api/tickets/$ticketId', {'status': ?status, 'title': ?title, 'body': ?body}))['ticket']
         as Map<String, dynamic>,
   );
   Future<Ticket> voteTicket(String ticketId, bool vote) async => Ticket.fromJson(
     (await _send('PUT', '/api/tickets/$ticketId/vote', {'vote': vote}))['ticket'] as Map<String, dynamic>,
   );
   Future<void> deleteTicket(String ticketId) => _send('DELETE', '/api/tickets/$ticketId');
+
+  /// Whether you get a notification for each update posted in an updates channel.
+  Future<void> followUpdates(String channelId, bool follow) =>
+      _send('PUT', '/api/channels/$channelId/follow', {'follow': follow});
 
   /// Who can see a channel and send messages in it: role ids, or null for everyone.
   Future<void> setChannelAccess(String channelId, {List<String>? viewRoles, List<String>? sendRoles}) =>

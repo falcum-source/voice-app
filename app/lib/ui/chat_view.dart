@@ -17,6 +17,7 @@ import 'package:pasteboard/pasteboard.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
+import '../markdown.dart';
 import '../browser_pictures.dart';
 import '../chat.dart';
 import '../e2ee.dart';
@@ -1223,6 +1224,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
               child: Text(chat.error!, style: const TextStyle(fontSize: 13)),
             ),
+          // An updates channel, the first time: whether to get a notification for each update.
+          if (_updatesChannel?.follow == null && _updatesChannel != null)
+            _FollowUpdatesBar(widget.state, _updatesChannel!),
           // A tickets channel shows its tickets instead of messages (tickets_view.dart).
           if (_isTickets)
             Expanded(child: TicketsView(widget.state, chat, key: ValueKey('tickets:${chat.channelId}')))
@@ -1267,6 +1271,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     );
   }
 
+  TextChannel? get _updatesChannel => chat.isServer
+      ? widget.state.group?.channels.where((c) => c.id == chat.channelId && c.kind == 'updates').firstOrNull
+      : null;
+
   bool get _isTickets =>
       chat.isServer && widget.state.group?.channels.any((c) => c.id == chat.channelId && c.kind == 'tickets') == true;
 
@@ -1286,7 +1294,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (m.kind != null) {
         // Someone joined or left the server: a line of its own, not a message bubble.
         rows.add(
-          m.kind == 'call' ? _CallNotice(m, widget.state, chat, key: ValueKey(m.id)) : _Notice(m, api: chat.api, key: ValueKey(m.id)),
+          m.kind == 'call'
+              ? _CallNotice(m, widget.state, chat, key: ValueKey(m.id))
+              : _Notice(m, api: chat.api, key: ValueKey(m.id)),
         );
         if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
         continue;
@@ -1446,13 +1456,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       Expanded(
                         child: Align(
                           alignment: Alignment.centerLeft,
-                          child: RoleName.of('@${role.name}', role, style: const TextStyle(fontWeight: FontWeight.w600)),
+                          child: RoleName.of(
+                            '@${role.name}',
+                            role,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
                         ),
                       ),
                       Builder(
                         builder: (context) {
                           final n = widget.state.group?.members.where((m) => m.roleIds.contains(role.id)).length ?? 0;
-                          return Text(n == 1 ? '1 person' : '$n people', style: const TextStyle(fontSize: 12, color: mutedText));
+                          return Text(
+                            n == 1 ? '1 person' : '$n people',
+                            style: const TextStyle(fontSize: 12, color: mutedText),
+                          );
                         },
                       ),
                     ],
@@ -1737,6 +1754,127 @@ class _TimeLine extends StatelessWidget {
   );
 }
 
+/// At the top of an updates channel until answered: a notification for each new update, or not. Changed later in the
+/// server's menu.
+class _FollowUpdatesBar extends StatelessWidget {
+  const _FollowUpdatesBar(this.state, this.channel);
+  final AppState state;
+  final TextChannel channel;
+
+  Future<void> _choose(BuildContext context, bool follow) async {
+    try {
+      await state.api.followUpdates(channel.id, follow);
+      await state.reloadGroup(quiet: true);
+      if (context.mounted) {
+        showMessage(
+          context,
+          follow
+              ? 'You\'ll get a notification for each new update. Change it in the server\'s menu.'
+              : 'No notifications for updates. Turn them on in the server\'s menu.',
+        );
+      }
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    color: accent.withValues(alpha: .14),
+    padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+    child: Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.notifications_active_outlined, size: 18, color: accent),
+            const SizedBox(width: 8),
+            const Text('Want a notification each time there\'s a new update?', style: TextStyle(fontSize: 13.5)),
+          ],
+        ),
+        TextButton(onPressed: () => _choose(context, false), child: const Text('No thanks')),
+        FilledButton(onPressed: () => _choose(context, true), child: const Text('Yes, notify me')),
+      ],
+    ),
+  );
+}
+
+/// Destinova's update notes, posted by the server in an updates channel: the first line is the title ("Destinova
+/// 0.1.215"), then "## " headings and "- " points.
+class _UpdatePost extends StatelessWidget {
+  const _UpdatePost(this.message);
+  final ChatMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final lines = message.text.split('\n');
+    final at = message.at;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 640),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+            decoration: BoxDecoration(
+              color: cardColor,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: accent.withValues(alpha: .45)),
+            ),
+            child: SelectionArea(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.new_releases_outlined, color: accent, size: 22),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(lines.first, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                      ),
+                      Text('${at.day}/${at.month}/${at.year}', style: const TextStyle(fontSize: 11, color: mutedText)),
+                    ],
+                  ),
+                  for (final line in lines.skip(1))
+                    if (line.trim().isEmpty)
+                      const SizedBox(height: 6)
+                    else if (line.startsWith('#'))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6, bottom: 2),
+                        child: Text(
+                          line.replaceFirst(RegExp(r'^#+\s*'), ''),
+                          style: TextStyle(fontWeight: FontWeight.w700, color: accent),
+                        ),
+                      )
+                    else if (RegExp(r'^\s*[-*] ').hasMatch(line))
+                      Padding(
+                        padding: EdgeInsets.only(left: line.startsWith(' ') ? 22 : 6, top: 2),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('•  ', style: TextStyle(color: mutedText)),
+                            Expanded(child: Text(line.replaceFirst(RegExp(r'^\s*[-*] '), ''))),
+                          ],
+                        ),
+                      )
+                    else
+                      Padding(padding: const EdgeInsets.only(top: 2), child: Text(line)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// A server's notice that someone joined (green arrow in) or left (grey arrow out), or a line of the audit log.
 class _Notice extends StatelessWidget {
   const _Notice(this.message, {required this.api, super.key});
@@ -1746,6 +1884,7 @@ class _Notice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (message.kind == 'audit') return _AuditLine(message, api: api);
+    if (message.kind == 'update') return _UpdatePost(message);
     final joined = message.kind == 'join';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -2333,8 +2472,12 @@ class _Bubble extends StatelessWidget {
     final me = AppScope.of(context).user?.id;
     final myPlatformRoles = group == null || me == null
         ? const <Role>[]
-        : group.roles.where((r) => r.platform != null && group.members.any((u) => u.id == me && u.roleIds.contains(r.id)));
-    final mentionsMe = !mine && !m.deleted &&
+        : group.roles.where(
+            (r) => r.platform != null && group.members.any((u) => u.id == me && u.roleIds.contains(r.id)),
+          );
+    final mentionsMe =
+        !mine &&
+        !m.deleted &&
         (_mentions(m.text, chat.myName) || myPlatformRoles.any((r) => _mentions(m.text, r.name)));
     const ink = Colors.white;
     const r = Radius.circular(14);
@@ -2529,7 +2672,7 @@ class _ReplyQuote extends StatelessWidget {
             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
           ),
           Text(
-            reply.deleted ? 'Message deleted' : reply.text,
+            reply.deleted ? 'Message deleted' : plainMarkdown(reply.text),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
@@ -2573,6 +2716,15 @@ class _LinkTextState extends State<_LinkText> {
     super.dispose();
   }
 
+  /// Spoilers tapped open, by line and spoiler.
+  final _revealed = <String>{};
+
+  @override
+  void didUpdateWidget(_LinkText old) {
+    super.didUpdateWidget(old);
+    if (old.text != widget.text) _revealed.clear();
+  }
+
   @override
   Widget build(BuildContext context) {
     for (final t in _taps) {
@@ -2580,10 +2732,109 @@ class _LinkTextState extends State<_LinkText> {
     }
     _taps.clear();
     final style = TextStyle(color: widget.color, fontSize: 14.5, height: 1.3);
+    // Markdown (see markdown.dart): bold, italics, code, spoilers, quotes, lists and headings.
+    if (!hasMarkdown(widget.text)) return Text.rich(TextSpan(style: style, children: _plain(widget.text)));
+    final blocks = parseBlocks(widget.text);
+    var lineNo = 0;
+    List<InlineSpan> lines(List<MdLine> lines) => [
+      for (final (i, line) in lines.indexed) ...[
+        if (i > 0) const TextSpan(text: '\n'),
+        if (line.bullet != null) TextSpan(text: '${'    ' * line.indent}${line.bullet}  '),
+        TextSpan(
+          style: switch (line.heading) {
+            1 => const TextStyle(fontSize: 21, fontWeight: FontWeight.w800, height: 1.4),
+            2 => const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, height: 1.4),
+            3 => const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, height: 1.4),
+            _ => null,
+          },
+          children: _inline(line.text, '${lineNo++}'),
+        ),
+      ],
+    ];
+    if (blocks.length == 1 && blocks.single is MdWords) {
+      return Text.rich(TextSpan(style: style, children: lines((blocks.single as MdWords).lines)));
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final (i, block) in blocks.indexed)
+          Padding(
+            padding: EdgeInsets.only(top: i == 0 ? 0 : 4),
+            child: switch (block) {
+              MdWords(lines: final l) => Text.rich(TextSpan(style: style, children: lines(l))),
+              MdQuote(lines: final l) => Container(
+                padding: const EdgeInsets.only(left: 10),
+                decoration: BoxDecoration(
+                  border: Border(left: BorderSide(color: widget.color.withValues(alpha: .45), width: 3)),
+                ),
+                child: Text.rich(TextSpan(style: style, children: lines(l))),
+              ),
+              MdCode(:final code) => Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: .35),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.white10),
+                ),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Text(code, style: style.merge(_mono).copyWith(fontSize: 13.5)),
+                ),
+              ),
+            },
+          ),
+      ],
+    );
+  }
+
+  static const _mono = TextStyle(fontFamily: 'monospace', fontFamilyFallback: ['Consolas', 'Menlo', 'Courier New']);
+
+  /// One line's styled runs.
+  List<InlineSpan> _inline(String text, String line) {
+    final spans = <InlineSpan>[];
+    for (final run in parseInline(text)) {
+      if (run.text.isEmpty) continue;
+      final lines = [if (run.underline) TextDecoration.underline, if (run.strike) TextDecoration.lineThrough];
+      var style = TextStyle(
+        fontWeight: run.bold ? FontWeight.w800 : null,
+        fontStyle: run.italic ? FontStyle.italic : null,
+        decoration: lines.isEmpty ? null : TextDecoration.combine(lines),
+        decorationColor: widget.color,
+      );
+      if (run.code) {
+        style = style
+            .merge(_mono)
+            .copyWith(fontSize: 13.5, background: Paint()..color = Colors.black.withValues(alpha: .35));
+      }
+      final spoiler = run.spoiler == null ? null : '$line:${run.spoiler}';
+      if (spoiler != null && !_revealed.contains(spoiler)) {
+        // Hidden: a dark bar until tapped.
+        final tap = TapGestureRecognizer()..onTap = () => setState(() => _revealed.add(spoiler));
+        _taps.add(tap);
+        final bar = Colors.grey.shade800;
+        spans.add(
+          TextSpan(
+            text: run.text,
+            recognizer: tap,
+            style: style.copyWith(color: bar, background: Paint()..color = bar),
+          ),
+        );
+        continue;
+      }
+      if (spoiler != null) style = style.copyWith(background: Paint()..color = Colors.white.withValues(alpha: .08));
+      spans.add(run.code ? TextSpan(text: run.text, style: style) : TextSpan(style: style, children: _plain(run.text)));
+    }
+    return spans;
+  }
+
+  /// Words with their links (tap to open) and @mentions.
+  List<InlineSpan> _plain(String text) {
     final spans = <InlineSpan>[];
     var at = 0;
-    for (final match in _links.allMatches(widget.text)) {
-      if (match.start > at) spans.addAll(_words(widget.text.substring(at, match.start)));
+    for (final match in _links.allMatches(text)) {
+      if (match.start > at) spans.addAll(_words(text.substring(at, match.start)));
       final url = match[0]!;
       if (url.startsWith('@')) {
         spans.add(
@@ -2620,8 +2871,8 @@ class _LinkTextState extends State<_LinkText> {
       );
       at = match.end;
     }
-    if (at < widget.text.length) spans.addAll(_words(widget.text.substring(at)));
-    return Text.rich(TextSpan(style: style, children: spans));
+    if (at < text.length) spans.addAll(_words(text.substring(at)));
+    return spans;
   }
 
   List<InlineSpan> _words(String words) => withCustomEmojis(words, widget.group, 22);
