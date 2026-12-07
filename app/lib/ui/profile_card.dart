@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../state.dart';
+import 'card_styles.dart';
 import 'chat_view.dart';
 import 'dialogs.dart';
 import 'profile_banner.dart';
@@ -263,8 +264,14 @@ class _ProfileCardState extends State<_ProfileCard> {
   Widget build(BuildContext context) {
     final person = widget.person;
     final p = profile;
-    return Material(
-      color: panelColor,
+    final style = cardStyleOf(p?.look.cardStyle);
+    final banner = ProfileBanner.colorOf(person.username, p?.look);
+    _boxColor = style.box(banner);
+    return StyledCard(
+      style: style,
+      banner: banner,
+      child: Material(
+      type: MaterialType.transparency,
       child: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -281,14 +288,14 @@ class _ProfileCardState extends State<_ProfileCard> {
                     top: 70,
                     child: Container(
                       padding: const EdgeInsets.all(5),
-                      decoration: BoxDecoration(color: panelColor, shape: BoxShape.circle),
+                      decoration: BoxDecoration(color: style.top(banner), shape: BoxShape.circle),
                       child: GifsPlay(
                         playing: true,
                         child: Avatar(
                           person.username,
                           size: 84,
                           status: isMe ? state.user?.status ?? 'online' : p?.user.status,
-                          statusRing: panelColor,
+                          statusRing: style.top(banner),
                         ),
                       ),
                     ),
@@ -424,13 +431,17 @@ class _ProfileCardState extends State<_ProfileCard> {
           ],
         ),
       ),
+      ),
     );
   }
+
+  /// The boxes' colour in the card's style.
+  Color _boxColor = railColor;
 
   Widget _box(List<Widget> children) => Container(
     width: double.infinity,
     padding: const EdgeInsets.all(14),
-    decoration: BoxDecoration(color: railColor, borderRadius: BorderRadius.circular(12)),
+    decoration: BoxDecoration(color: _boxColor, borderRadius: BorderRadius.circular(12)),
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
   );
 
