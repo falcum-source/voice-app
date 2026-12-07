@@ -12,7 +12,10 @@ name: Build
 on:
   push:
     branches: [main]
+    # Text-only changes (CLAUDE.md, READMEs) change nothing that's built.
+    paths-ignore: ['**.md']
   pull_request:
+    paths-ignore: ['**.md']
   # Pushes to main build and publish the server and website to the test site. Started by hand (or by Claude via the
   # API): "release" publishes to the live site instead, "apps" also builds the phone and PC apps.
   workflow_dispatch:
@@ -34,6 +37,12 @@ on:
         type: boolean
         default: false
 
+# Build minutes are limited: a push replaced by a newer one within minutes stops building (each build publishes the
+# whole of main, so only the newest matters). Runs started by hand (app builds, releases) are never stopped.
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || format('{0}-{1}', github.event_name, github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
 env:
   FLUTTER_VERSION: 3.50.2
   # Every build gets a higher version number; the Windows app updates itself when the site has a newer one.
@@ -46,21 +55,17 @@ env:
   TEST_APP: ${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'false' || 'true' }}
 
 jobs:
-  server:
-    runs-on: ubuntu-latest
-    defaults: { run: { working-directory: server } }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 24 }
-      - run: npm ci
-      - run: npm test
-
+  # The server's tests and the browser version, in one job: every job is billed as at least a whole minute.
   web:
+    name: server tests + web
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: app } }
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: server/package-lock.json }
+      - run: npm ci && npm test
+        working-directory: server
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       - run: flutter pub get
@@ -80,7 +85,7 @@ jobs:
   #      Windows app to update) replace the old ones.
   deploy-site:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [server, web]
+    needs: [web]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     concurrency: { group: "${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'deploy' || 'deploy-test' }}", cancel-in-progress: false }
@@ -98,17 +103,19 @@ jobs:
       # request: the server sends these to browsers that can open them (most), so the site loads faster.
       - name: Squeeze the browser version
         run: |
-          node -e '
-            const fs = require("fs"), path = require("path"), zlib = require("zlib");
+          # All the files at once, one per processor core (it was one after the other).
+          UV_THREADPOOL_SIZE=$(nproc) node -e '
+            const fs = require("fs"), path = require("path"), zlib = require("zlib"), { promisify } = require("util");
+            const brotli = promisify(zlib.brotliCompress);
             const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e =>
               e.isDirectory() ? (e.name === "downloads" ? [] : walk(path.join(dir, e.name))) : [path.join(dir, e.name)]);
-            for (const file of walk("out/web").filter(f => /\.(wasm|m?js|json|otf|ttf)$/.test(f))) {
+            Promise.all(walk("out/web").filter(f => /\.(wasm|m?js|json|otf|ttf)$/.test(f)).map(async file => {
               const data = fs.readFileSync(file);
-              if (data.length < 1024) continue;
-              const br = zlib.brotliCompressSync(data, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: data.length } });
+              if (data.length < 1024) return;
+              const br = await brotli(data, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: data.length } });
               fs.writeFileSync(file + ".br", br);
               console.log(file, data.length, "->", br.length);
-            }'
+            })).catch(e => { console.error(e); process.exit(1); });'
       - name: Put the server next to the browser version
         run: |
           cp server/package.json server/package-lock.json server/*.mjs server/.env.example out/
