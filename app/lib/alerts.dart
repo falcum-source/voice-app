@@ -322,7 +322,11 @@ class Alerts extends ChangeNotifier {
     return total;
   }
 
+  Timer? _badgeAgain;
+
   void _updateCount({bool force = false}) {
+    // Windows can drop the badge (when it remakes the taskbar button), so it's put on again now and then.
+    _badgeAgain ??= Desktop.available ? Timer.periodic(const Duration(seconds: 30), (_) => _updateCount(force: true)) : null;
     final total = count;
     if (total == _shownCount && !force) return;
     _shownCount = total;

@@ -182,8 +182,8 @@ class VoiceSettings extends StatelessWidget {
               isThreeLine: true,
             ),
           ]),
-        // Phones switch by themselves (headphones, Bluetooth, speaker), so only PCs and browsers choose.
-        if (!isPhone)
+        // Phones switch by themselves (headphones, Bluetooth, speaker), so only PCs and PC browsers choose.
+        if (!onPhone)
           SettingsSection('Devices', [_DeviceTile(input: true, state: state), _DeviceTile(input: false, state: state)]),
         // A browser can't play voices louder than they come, so only the apps have this.
         if (!kIsWeb)

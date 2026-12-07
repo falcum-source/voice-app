@@ -48,22 +48,36 @@
     async start(track, settings) {
       const binary = await loadWasm();
       const context = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' }); // RNNoise works at 48 kHz
-      await context.audioWorklet.addModule(new URL('rnnoise-worklet.js', here));
-      await context.audioWorklet.addModule(new URL('gate-worklet.js', here));
-      const source = context.createMediaStreamSource(new MediaStream([track]));
-      const volume = context.createGain();
-      volume.gain.value = volumeOf(settings);
-      const strength = strengthOf(settings);
-      const gate = new AudioWorkletNode(context, 'destinova-gate',
-        { processorOptions: { ...GATES[strength || 2], ...WARM }, channelCount: 1, channelCountMode: 'explicit' });
-      const out = context.createMediaStreamDestination();
-      out.channelCount = 1;
-      const graph = { context, binary, source, volume, rnnoise: [], gate, out, strength };
-      wire(graph);
-      if (context.state !== 'running') await context.resume().catch(() => {});
-      const sent = out.stream.getAudioTracks()[0];
-      running.set(sent, graph);
-      return sent;
+      try {
+        await context.audioWorklet.addModule(new URL('rnnoise-worklet.js', here));
+        await context.audioWorklet.addModule(new URL('gate-worklet.js', here));
+        const source = context.createMediaStreamSource(new MediaStream([track]));
+        const volume = context.createGain();
+        volume.gain.value = volumeOf(settings);
+        const strength = strengthOf(settings);
+        const gate = new AudioWorkletNode(context, 'destinova-gate',
+          { processorOptions: { ...GATES[strength || 2], ...WARM }, channelCount: 1, channelCountMode: 'explicit' });
+        const out = context.createMediaStreamDestination();
+        out.channelCount = 1;
+        const graph = { context, binary, source, volume, rnnoise: [], gate, out, strength };
+        wire(graph);
+        // Some phone browsers won't start the sound processing (or take long): then the microphone is sent as it
+        // is, rather than silence nobody can hear.
+        if (context.state !== 'running') {
+          await Promise.race([context.resume().catch(() => {}), new Promise(resolve => setTimeout(resolve, 1500))]);
+        }
+        if (context.state !== 'running') throw new Error('The browser did not start the audio processing (' + context.state + ')');
+        // A phone may pause it when the sound moves (headphones plugged in, Bluetooth, a call): start it again.
+        context.onstatechange = () => {
+          if (context.state === 'suspended' || context.state === 'interrupted') context.resume().catch(() => {});
+        };
+        const sent = out.stream.getAudioTracks()[0];
+        running.set(sent, graph);
+        return sent;
+      } catch (e) {
+        context.close().catch(() => {});
+        throw e;
+      }
     },
 
     /** Changes the strength and input volume for a track [start] gave, without reopening anything. */

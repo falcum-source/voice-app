@@ -63,13 +63,16 @@ class _NotificationSettingsState extends State<NotificationSettings> {
               },
             ),
             if (Desktop.available)
-              const ListTile(
-                leading: Icon(Icons.circle_notifications_outlined),
-                title: Text('Unread badge'),
+              ListTile(
+                leading: const Icon(Icons.circle_notifications_outlined),
+                title: const Text('Unread badge'),
                 subtitle: Text(
                   'The taskbar button shows how many unread messages and mentions you have (muted servers don’t '
-                  'count), and flashes when one comes in.',
+                  'count), and flashes when one comes in. If it doesn’t show, turn on “Show badges on taskbar apps” '
+                  'in Windows Settings → Personalization → Taskbar → Taskbar behaviors.'
+                  '${Desktop.badgeProblem == null ? '' : '\n\nLast try: ${Desktop.badgeProblem}'}',
                 ),
+                isThreeLine: true,
               ),
             if (state.user?.status == 'dnd')
               const ListTile(

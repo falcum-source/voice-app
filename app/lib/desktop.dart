@@ -25,7 +25,13 @@ class Desktop {
   }
 
   /// Shows [count] in a red dot on the taskbar button (none for 0).
-  static Future<void> badge(int count) => _call('badge', {'count': count});
+  static Future<void> badge(int count) async {
+    final problem = await _call<String>('badge', {'count': count});
+    badgeProblem = problem == null || problem.isEmpty ? null : problem;
+  }
+
+  /// Why Windows didn't show the last badge, if it didn't (shown in Settings → Notifications).
+  static String? badgeProblem;
 
   /// Flashes the taskbar button until the window is opened (not while it's in front).
   static Future<void> flash() => _call('flash');

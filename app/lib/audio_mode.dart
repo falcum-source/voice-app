@@ -14,6 +14,11 @@ bool get isAndroid => !kIsWeb && defaultTargetPlatform == TargetPlatform.android
 bool get isIOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 bool get isPhone => isAndroid || isIOS;
 
+/// A phone, in the app or in a phone's browser: the phone picks the microphone and speaker itself (headphones,
+/// Bluetooth), and a phone browser lists no devices to choose from.
+bool get onPhone =>
+    defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+
 const _gameAndroid = AndroidAudioSessionConfiguration(
   audioMode: AndroidAudioMode.normal,
   manageAudioFocus: false,

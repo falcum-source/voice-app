@@ -10,8 +10,8 @@
 // the push-to-talk key (heard even while a game has the keyboard) and the microphone's level in Windows.
 namespace desktop {
 
-// Shows [count] in a red dot on the window's taskbar button (none when 0).
-void SetBadge(HWND window, int count);
+// Shows [count] in a red dot on the window's taskbar button (none when 0). Gives what went wrong, or "" if it worked.
+std::string SetBadge(HWND window, int count);
 
 // Puts the badge back once the taskbar button exists (Windows' "TaskbarButtonCreated" message).
 void TaskbarButtonCreated(HWND window);

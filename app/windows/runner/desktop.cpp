@@ -7,24 +7,30 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace desktop {
 namespace {
 
 // ---------- The taskbar button ----------
 
-ITaskbarList3* Taskbar() {
+// Windows' taskbar, asked for again until it answers (it may not be ready when the app starts).
+ITaskbarList3* Taskbar(HRESULT* problem) {
   static ITaskbarList3* taskbar = nullptr;
-  static bool tried = false;
-  if (!tried) {
-    tried = true;
-    if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&taskbar))) &&
-        FAILED(taskbar->HrInit())) {
-      taskbar->Release();
-      taskbar = nullptr;
+  if (taskbar) return taskbar;
+  ITaskbarList3* made = nullptr;
+  HRESULT result = CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&made));
+  if (SUCCEEDED(result)) {
+    result = made->HrInit();
+    if (FAILED(result)) {
+      made->Release();
+      made = nullptr;
     }
   }
+  if (problem) *problem = result;
+  taskbar = made;
   return taskbar;
 }
 
@@ -88,6 +94,12 @@ HICON BadgeIcon(int count) {
 }
 
 int shown_badge = 0;
+
+std::string Hex(HRESULT result) {
+  char text[16];
+  snprintf(text, sizeof(text), "0x%08lX", static_cast<unsigned long>(result));
+  return text;
+}
 
 // ---------- Keys heard from anywhere ----------
 
@@ -223,18 +235,22 @@ IAudioEndpointVolume* MicVolume(const std::wstring& name) {
 
 }  // namespace
 
-void SetBadge(HWND window, int count) {
+std::string SetBadge(HWND window, int count) {
   shown_badge = count;
-  ITaskbarList3* taskbar = Taskbar();
-  if (!taskbar) return;
+  HRESULT problem = S_OK;
+  ITaskbarList3* taskbar = Taskbar(&problem);
+  if (!taskbar) return "The taskbar didn't answer (" + Hex(problem) + ")";
+  HRESULT result;
   if (count <= 0) {
-    taskbar->SetOverlayIcon(window, nullptr, L"");
-    return;
+    result = taskbar->SetOverlayIcon(window, nullptr, L"");
+  } else {
+    HICON icon = BadgeIcon(count);
+    if (!icon) return "Couldn't draw the badge";
+    const std::wstring words = count == 1 ? L"1 unread" : std::to_wstring(count) + L" unread";
+    result = taskbar->SetOverlayIcon(window, icon, words.c_str());
+    DestroyIcon(icon);
   }
-  HICON icon = BadgeIcon(count);
-  const std::wstring words = count == 1 ? L"1 unread" : std::to_wstring(count) + L" unread";
-  taskbar->SetOverlayIcon(window, icon, words.c_str());
-  if (icon) DestroyIcon(icon);
+  return SUCCEEDED(result) ? std::string() : "Windows refused the badge (" + Hex(result) + ")";
 }
 
 void TaskbarButtonCreated(HWND window) {

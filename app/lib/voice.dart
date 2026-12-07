@@ -244,8 +244,15 @@ class VoiceController extends ChangeNotifier {
   });
 
   /// The microphone and the speakers/headphones picked in Settings (their device ids); null for the system's default.
-  String? inputId;
-  String? outputId;
+  String? _inputId;
+  String? _outputId;
+
+  // A phone chooses for itself; a device picked once in a phone's browser may be gone the next time (its ids
+  // change), and asking for a missing one leaves you with no microphone at all.
+  String? get inputId => onPhone ? null : _inputId;
+  set inputId(String? id) => _inputId = id;
+  String? get outputId => onPhone ? null : _outputId;
+  set outputId(String? id) => _outputId = id;
 
   /// The microphones (input) or speakers/headphones (output) this device has. In a browser their names only show once
   /// the site may use the microphone, so that's asked first.

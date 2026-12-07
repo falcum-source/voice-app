@@ -137,8 +137,7 @@ bool FlutterWindow::OnCreate() {
         const flutter::EncodableMap& args = given ? *given : none;
         const std::string& method = call.method_name();
         if (method == "badge") {
-          desktop::SetBadge(GetHandle(), static_cast<int>(IntArgument(args, "count")));
-          result->Success();
+          result->Success(flutter::EncodableValue(desktop::SetBadge(GetHandle(), static_cast<int>(IntArgument(args, "count")))));
         } else if (method == "flash") {
           desktop::Flash(GetHandle());
           result->Success();
@@ -215,7 +214,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       flutter_controller_->engine()->ReloadSystemFonts();
       break;
   }
-  if (message == kTaskbarButtonCreated) desktop::TaskbarButtonCreated(hwnd);
+  // The taskbar button was made again (or the window came to the front): the badge goes back on it.
+  if (message == kTaskbarButtonCreated || (message == WM_ACTIVATE && LOWORD(wparam) != WA_INACTIVE)) {
+    desktop::TaskbarButtonCreated(hwnd);
+  }
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
 }
