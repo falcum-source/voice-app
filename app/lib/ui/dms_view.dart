@@ -256,7 +256,7 @@ Future<void> newMessage(BuildContext context, AppState state) async {
   final name = TextEditingController();
   final go = await showAppDialog<bool>(
     context: context,
-    builder: (context) => StatefulBuilder(
+    builder: (context) => DisposeWith([name], child: StatefulBuilder(
       builder: (context, setLocal) => AlertDialog(
         title: const Text('New message'),
         content: SizedBox(
@@ -311,14 +311,15 @@ Future<void> newMessage(BuildContext context, AppState state) async {
           ),
         ],
       ),
-    ),
+    )),
   );
+  final groupName = name.text.trim(); // read now: the controller goes with the dialog
   if (go != true || !context.mounted) return;
   try {
     if (picked.length == 1) {
       await state.messageUser(picked.single);
     } else {
-      await state.startGroupChat(picked.toList(), name: name.text.trim().isEmpty ? null : name.text.trim());
+      await state.startGroupChat(picked.toList(), name: groupName.isEmpty ? null : groupName);
     }
     if (context.mounted && !_isWide(context) && state.chat != null) {
       await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));

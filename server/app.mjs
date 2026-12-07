@@ -12,6 +12,7 @@ import { createChat, isEmoji, readsEncrypted } from './chat.mjs';
 import { createLinks } from './links.mjs';
 import { legalRoutes } from './legal.mjs';
 import { createModeration } from './moderation.mjs';
+import { liveEntries } from './live.mjs';
 
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
@@ -228,6 +229,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     for (const [userId, at] of lastSeen) {
       if (now() - at <= ONLINE_MS) wentAway.delete(userId);
       else if (!wentAway.has(userId)) { wentAway.add(userId); presenceChanged(userId); }
+      // Away for long and already told: forgotten (no entry reads the same, as offline), so the map doesn't grow forever.
+      else if (now() - at > 10 * ONLINE_MS) { lastSeen.delete(userId); wentAway.delete(userId); }
     }
   }, 15e3).unref();
   function seen(userId) {
@@ -344,20 +347,18 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // straight away, without asking every few seconds.
   const GROUP_WAIT_MS = 25000;
   const groupBoot = randomBytes(4).toString('hex');
-  const groupLive = new Map(); // group id → { version, waiters }
-  const groupMark = id => `${groupBoot}.${groupLive.get(id)?.version ?? 0}`;
+  const groupLives = liveEntries(now); // group id → { version, waiters }; ones nobody follows are dropped now and then
+  const groupMark = id => `${groupBoot}.${groupLives.value(id)}`;
   function groupChanged(id) {
-    let entry = groupLive.get(id);
-    if (!entry) groupLive.set(id, entry = { version: 0, waiters: new Set() });
-    entry.version++;
+    const entry = groupLives.entry(id);
+    entry.version = groupLives.next();
     for (const wake of entry.waiters) wake();
     entry.waiters.clear();
   }
   function waitForGroup(id, mark, req) {
     if (!mark || mark !== groupMark(id)) return Promise.resolve();
     return new Promise(resolve => {
-      let entry = groupLive.get(id);
-      if (!entry) groupLive.set(id, entry = { version: 0, waiters: new Set() });
+      const entry = groupLives.entry(id);
       const done = () => { clearTimeout(timer); entry.waiters.delete(done); req.off('close', done); resolve(); };
       const timer = setTimeout(done, GROUP_WAIT_MS);
       entry.waiters.add(done);
@@ -586,9 +587,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       return null;
     }
     // The sign-in the live site just made isn't needed.
-    fetch(`${accountsFrom.replace(/\/$/, '')}/api/logout`, { method: 'POST', headers: { authorization: 'Bearer ' + answer.token } })
-      .catch(() => {});
-    const { username, email } = answer.user ?? {};
+    if (typeof answer?.token === 'string') {
+      fetch(`${accountsFrom.replace(/\/$/, '')}/api/logout`, { method: 'POST', headers: { authorization: 'Bearer ' + answer.token } })
+        .catch(() => {});
+    }
+    const { username, email } = answer?.user ?? {};
     if (typeof username !== 'string' || typeof email !== 'string') return null;
     if (!adminEmails.includes(email.toLowerCase())) {
       fail(403, 'Only the admin’s live account works on this test site. Make a new account here instead.');
@@ -636,11 +639,19 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const stored = q.passwordOf.get(req.user.id).password;
     if (!await checkPassword(String(req.body.password ?? ''), stored)) fail(401, 'That password is not right.');
     const ownedRooms = q.roomsOwnedBy.all(req.user.id);
-    const joinedRooms = q.groupsOf.all(req.user.id).flatMap(g => q.rooms.all(g.id));
+    const servers = q.groupsOf.all(req.user.id);
+    const joinedRooms = servers.flatMap(g => q.rooms.all(g.id));
+    const chats = q.chatsOf.all(req.user.id).map(g => ({ id: g.id, people: q.members.all(g.id).map(m => m.id) }));
     transaction(() => {
       q.handOverChats.run(req.user.id);
       q.deleteUser.run(req.user.id);
     });
+    // Everyone following their servers (deleted with them, or one member fewer) and chats hears at once, as when a
+    // server is deleted, instead of waiting out their 25-second wait into a "not found".
+    for (const g of [...servers, ...chats]) groupChanged(g.id);
+    for (const c of chats) for (const id of c.people) if (id !== req.user.id) dmsChanged(null, id);
+    lastSeen.delete(req.user.id);
+    wentAway.delete(req.user.id);
     await Promise.all([...ownedRooms.map(room => liveKit.removeAll(voiceRoom(room.id))),
       ...joinedRooms.map(room => liveKit.removeParticipant(voiceRoom(room.id), req.user.id))]);
   }));
@@ -1359,7 +1370,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const changes = all.filter(r => wanted.has(r.id) !== has.has(r.id));
     for (const r of changes) {
       mustBeBelow(group, req, r);
-      if (!me.owner && wanted.has(r.id)) mustHavePerms(group, req, permsOf(r));
+      // Giving or taking alike (as the app allows): only roles without permissions you lack.
+      if (!me.owner && permsOf(r).some(p => !me.perms.has(p))) fail(403, 'You can only give or take roles with permissions you have yourself.');
     }
     transaction(() => {
       for (const r of changes) wanted.has(r.id) ? rq.give.run(r.id, group.id, target) : rq.take.run(r.id, target);
@@ -1471,13 +1483,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const RING_MS = 45000;
   const CALL_CHECK_MS = 15000;
   const ringing = new Map(); // chat id → { from: { id, username }, at, done: Set(user ids that answered or declined), timer }
-  const userLive = new Map(); // user id → { version, waiters }
+  const userLives = liveEntries(now); // user id → { version, dms, pings, waiters }; ones nobody follows are dropped now and then
   const callsBoot = randomBytes(4).toString('hex');
-  const callsMark = userId => `${callsBoot}.${userLive.get(userId)?.version ?? 0}`;
+  const callsMark = userId => `${callsBoot}.${userLives.value(userId)}`;
+  setInterval(() => { groupLives.prune(); userLives.prune(); }, 5 * 60e3).unref();
   function callsChanged(userId) {
-    let entry = userLive.get(userId);
-    if (!entry) userLive.set(userId, entry = { version: 0, waiters: new Set() });
-    entry.version++;
+    const entry = userLives.entry(userId);
+    entry.version = userLives.next();
     for (const wake of entry.waiters) wake();
     entry.waiters.clear();
   }
@@ -1485,9 +1497,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // checks your servers' mentions at once (and plays its sound) instead of at its next 15-second check.
   function pinged(userIds) {
     for (const id of userIds) {
-      let entry = userLive.get(id);
-      if (!entry) userLive.set(id, entry = { version: 0, waiters: new Set() });
-      entry.pings = (entry.pings ?? 0) + 1;
+      userLives.entry(id).pings = userLives.next();
       callsChanged(id);
     }
   }
@@ -1495,9 +1505,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // `dms` then differs, so the app reloads the DM list right away instead of at its next 8-second check.
   function dmsChanged(chatId, userId) {
     for (const id of userId ? [userId] : q.members.all(chatId).map(m => m.id)) {
-      let entry = userLive.get(id);
-      if (!entry) userLive.set(id, entry = { version: 0, waiters: new Set() });
-      entry.dms = (entry.dms ?? 0) + 1;
+      userLives.entry(id).dms = userLives.next();
       callsChanged(id);
     }
   }
@@ -1608,8 +1616,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const mark = String(req.query.mark ?? '');
     if (mark && mark === callsMark(me)) {
       await new Promise(resolve => {
-        let entry = userLive.get(me);
-        if (!entry) userLive.set(me, entry = { version: 0, waiters: new Set() });
+        const entry = userLives.entry(me);
         const done = () => { clearTimeout(timer); entry.waiters.delete(done); req.off('close', done); resolve(); };
         const timer = setTimeout(done, GROUP_WAIT_MS);
         entry.waiters.add(done);
@@ -1625,8 +1632,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (!group || blockedEither(me, ring.from.id)) continue;
       calls.push({ chatId, title: chatTitle(group, me), isGroup: group.kind === 'group', from: ring.from, at: ring.at });
     }
-    return { calls, mark: nextMark, dms: `${callsBoot}.${userLive.get(me)?.dms ?? 0}`,
-      pings: `${callsBoot}.${userLive.get(me)?.pings ?? 0}` };
+    return { calls, mark: nextMark, dms: `${callsBoot}.${userLives.value(me, 'dms')}`,
+      pings: `${callsBoot}.${userLives.value(me, 'pings')}` };
   }));
 
   // Everything an open app follows, in one waiting request: calls ringing for you, the open server and the open
@@ -1634,11 +1641,6 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // each filled them all up, so everything else queued for up to 25 seconds. (The single ones above stay for older
   // apps.) `w` is JSON: {"calls": mark, "group:<id>": mark, "channel:<id>": mark}. Answers {marks} as soon as one
   // of them is no longer the mark given, or after 25 seconds; a mark is null when that thing can't be followed.
-  const liveEntry = (map, id) => {
-    let entry = map.get(id);
-    if (!entry) map.set(id, entry = { version: 0, waiters: new Set() });
-    return entry;
-  };
   app.get('/api/live', auth, route(async (req, res) => {
     let want;
     try { want = JSON.parse(String(req.query.w ?? '{}')); } catch { fail(400, 'Bad request.'); }
@@ -1652,11 +1654,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         try {
           if (key === 'calls') {
             marks[key] = callsMark(req.user.id);
-            entries.push(liveEntry(userLive, req.user.id));
+            entries.push(userLives.entry(req.user.id));
           } else if (key.startsWith('group:')) {
             const group = memberGroup(req, key.slice(6));
             marks[key] = groupMark(group.id);
-            entries.push(liveEntry(groupLive, group.id));
+            entries.push(groupLives.entry(group.id));
           } else if (key.startsWith('channel:')) {
             const { mark, entry } = chat.liveChannel(req, key.slice(8));
             marks[key] = mark;
