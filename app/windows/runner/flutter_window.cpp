@@ -120,10 +120,12 @@ bool FlutterWindow::OnCreate() {
           result->NotImplemented();
           return;
         }
-        SetGlass(GetHandle(), static_cast<int>(IntArgument(*args, "accent")),
-                 static_cast<DWORD>(IntArgument(*args, "tint")),
-                 static_cast<int>(IntArgument(*args, "backdrop")), BoolArgument(*args, "extend"));
-        result->Success();
+        glass_ = {true, static_cast<int>(IntArgument(*args, "accent")), static_cast<DWORD>(IntArgument(*args, "tint")),
+                  static_cast<int>(IntArgument(*args, "backdrop")), BoolArgument(*args, "extend")};
+        ReapplyGlass();
+        // Whether Windows' energy saver is on, which turns its transparency (and so the glass) off.
+        SYSTEM_POWER_STATUS power = {};
+        result->Success(flutter::EncodableValue(GetSystemPowerStatus(&power) && power.SystemStatusFlag == 1));
       });
 
   desktop_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
@@ -184,6 +186,10 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
+void FlutterWindow::ReapplyGlass() {
+  if (glass_.set && GetHandle()) SetGlass(GetHandle(), glass_.accent, glass_.tint, glass_.backdrop, glass_.extend);
+}
+
 void FlutterWindow::OnDestroy() {
   desktop::Stop();
   desktop_channel_ = nullptr;
@@ -217,6 +223,12 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   // The taskbar button was made again (or the window came to the front): the badge goes back on it.
   if (message == kTaskbarButtonCreated || (message == WM_ACTIVATE && LOWORD(wparam) != WA_INACTIVE)) {
     desktop::TaskbarButtonCreated(hwnd);
+  }
+  // Windows can drop the see-through glass (the window shown or brought to the front, Windows' look or transparency
+  // setting changed, the desktop redrawn after sleep or a display change): it goes back on each time.
+  if (message == WM_ACTIVATE || message == WM_DWMCOMPOSITIONCHANGED || message == WM_THEMECHANGED ||
+      message == WM_SETTINGCHANGE || message == WM_DISPLAYCHANGE || (message == WM_SHOWWINDOW && wparam)) {
+    ReapplyGlass();
   }
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);

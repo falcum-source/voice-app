@@ -44,8 +44,10 @@ family chat:
 - **Typing:** "ana is typing" with bouncing dots. In a server, a new message just puts a dot beside its channel (and on the server); only messages that @mention you or reply to you get a red count. DMs and group chats count every new message.
 - **Replies, editing, deleting** for everyone (your own; owners can delete anyone's) or only for you. Blocked people's
   messages are hidden.
-- **Pictures:** the + beside the message box sends up to 10 at a time (the words go with the first). Big photos are
-  made smaller first; GIFs stay animated. Tap one to see it full size. Pictures are kept in the database, 6 MB at most.
+- **Pictures:** the + beside the message box sends up to 10 at a time (the words go with the first). They can also be
+  pasted (Ctrl+V a copied picture, or picture files copied in Explorer) or dragged onto the chat, and on Android a
+  keyboard's picture or GIF goes in too. Copied words still paste as words. Big photos are made smaller first; GIFs
+  stay animated. Tap one to see it full size. Pictures are kept in the database, 6 MB at most.
 - **@mentions** in servers and group chats: typing @ lists the people there, whoever is typing or messaged most recently
   first (↑ ↓ and Enter or Tab pick one on a computer). Mentions show in green, and messages that mention you stand out.
 - **Moderation commands** in a server's channels: `/kick @name`, `/ban @name`, `/mute @name 10m` (or 2h, 1d; up to

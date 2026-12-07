@@ -13,6 +13,7 @@ int get _build => int.tryParse(RegExp(r'Build (\d+)').firstMatch(Platform.operat
 bool _on = false;
 String _style = 'clear';
 const _glass = MethodChannel('destinova/glass'); // in windows/runner/flutter_window.cpp
+bool _energySaver = false; // Windows' energy saver was on when the glass was last set (it turns transparency off)
 
 /// The glass styles this PC can choose from, as (id, name, description). The first is the default.
 List<(String, String, String)> get glassStyles => [
@@ -51,7 +52,9 @@ Future<void> setSeeThrough(bool on, {String style = 'clear'}) async {
       ? (4, 0x01000000, 1, false)
       : (3, 0, 1, true);
   try {
-    await _glass.invokeMethod('set', {'accent': accent, 'tint': tint, 'backdrop': backdrop, 'extend': extend});
+    _energySaver =
+        await _glass.invokeMethod<bool>('set', {'accent': accent, 'tint': tint, 'backdrop': backdrop, 'extend': extend}) ??
+        false;
   } catch (e) {
     debugPrint('See-through window: $e');
   }
@@ -61,6 +64,10 @@ Future<void> setSeeThrough(bool on, {String style = 'clear'}) async {
 /// solid grey when "Transparency effects" are off (also turned off by energy saver).
 String? seeThroughProblem() {
   if (!canSeeThrough) return null;
+  if (_energySaver) {
+    return 'Windows’ energy saver is on, which turns transparency off, so Windows shows the glass as plain grey. '
+        'It comes back when energy saver is off (Windows Settings → System → Power & battery).';
+  }
   try {
     final key = RegistryKey.openCurrentUser();
     try {
