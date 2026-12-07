@@ -6,6 +6,7 @@
 // of what it already shows, and the server holds it until something in that channel changes (a message, a reaction,
 // someone reading or typing) or 25 seconds pass. The marks are kept in memory, so this suits one running server.
 import { randomBytes, randomUUID } from 'node:crypto';
+import { liveEntries } from './live.mjs';
 
 export const reactionEmojis = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
 // One emoji, as people see it: a picture character with its skin tone, variation and joined parts (👍🏽, ❤️, 👨‍👩‍👧),
@@ -20,6 +21,8 @@ const MAX_TEXT = 2000;
 const TYPING_MS = 6000;
 const WAIT_MS = 25000;
 export const MAX_PICTURE_BYTES = 6 * 1024 * 1024;
+// What a reply quotes in place of a message the viewer can't see.
+export const HIDDEN_TEXT = 'Message hidden';
 // What kind of picture some bytes are (PNG, JPEG, WebP or GIF), from their first bytes; undefined for anything else.
 // End-to-end encrypted DMs and group chats: the app sends `cipher` (base64 of the scrambled words) and `enc` (the
 // version of the conversation's key) instead of `text`, and pictures scrambled the same way. The server keeps them as
@@ -79,6 +82,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     dropUnsent: db.prepare('DELETE FROM pictures WHERE attached = 0 AND created_at < ?'),
     editMessage: db.prepare('UPDATE messages SET text = ?, enc = ?, edited_at = ? WHERE id = ?'),
     eraseMessage: db.prepare("UPDATE messages SET text = '', enc = NULL, deleted = 1, edited_at = NULL WHERE id = ?"),
+    hidden: db.prepare('SELECT 1 FROM hidden_messages WHERE user_id = ? AND message_id = ?'),
     hide: db.prepare('INSERT OR IGNORE INTO hidden_messages (user_id, message_id) VALUES (?, ?)'),
     reactionsOn: db.prepare(`SELECT r.message_id, r.user_id, r.emoji, u.username FROM reactions r JOIN users u ON u.id = r.user_id
       WHERE r.message_id IN (SELECT value FROM json_each(?)) ORDER BY r.created_at, r.rowid`),
@@ -119,13 +123,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
   // ---------- Live marks: what each open channel waits on ----------
   const bootId = randomBytes(4).toString('hex');
-  const live = new Map(); // channel id → { version, waiters, typing: Map(user id → { name, until, timer }) }
-  const liveOf = id => {
-    let entry = live.get(id);
-    if (!entry) live.set(id, entry = { version: 0, waiters: new Set(), typing: new Map() });
-    return entry;
-  };
-  const markOf = id => `${bootId}.${live.get(id)?.version ?? 0}`;
+  // channel id → { version, waiters, typing: Map(user id → { name, until, timer }) }; channels nobody follows are
+  // dropped now and then (see live.mjs).
+  const lives = liveEntries(now, { busy: entry => entry.typing.size > 0, fresh: () => ({ typing: new Map() }) });
+  const live = lives.map;
+  const liveOf = id => lives.entry(id);
+  const markOf = id => `${bootId}.${lives.value(id)}`;
+  setInterval(() => lives.prune(), 5 * 60e3).unref?.();
   // Marks emoji as just used by someone, in order (the last one ends up the most recent); keeps their latest 20.
   function useEmojis(userId, emojis) {
     if (!emojis.length) return;
@@ -136,7 +140,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
   function bump(id) {
     const entry = liveOf(id);
-    entry.version++;
+    entry.version = lives.next();
     for (const wake of entry.waiters) wake();
     entry.waiters.clear();
   }
@@ -166,6 +170,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (!was) bump(channelId);
   }
 
+  // In a DM, someone who blocked you (or whom you blocked) can't be messaged, nor old messages to them edited.
+  const blockedBetween = (a, b) => Boolean(q.blockedEither.get(a, b, b, a));
+  function mayWriteIn(group, userId) {
+    if (group.kind === 'dm' && q.otherMembers.all(group.id, userId).some(o => blockedBetween(userId, o.user_id))) {
+      fail(403, 'You can’t message this person.');
+    }
+  }
+
   // ---------- Shapes sent to the app ----------
   const pictureShape = id => {
     const p = q.pictureInfo.get(id);
@@ -180,9 +192,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (!encrypted) return { text: LOCKED_TEXT };
     return { text: '', cipher: row.text, enc: row.enc, ...(row.picture_id && { hasPicture: true }) };
   };
+  // A reply to a message the viewer can't see (its writer is blocked, or they deleted it for themselves) doesn't quote it.
   const replyPreview = (row, viewerId, encrypted) => {
     if (!row) return { deleted: true };
     if (row.deleted) return { id: row.id, username: row.username, deleted: true };
+    if (q.blocked.get(viewerId, row.user_id) || q.hidden.get(viewerId, row.id)) {
+      return { id: row.id, userId: row.user_id, username: row.username, text: HIDDEN_TEXT, hidden: true, mine: row.user_id === viewerId };
+    }
     return { id: row.id, userId: row.user_id, username: row.username, ...words(row, encrypted, 200), mine: row.user_id === viewerId };
   };
   function shape(rows, viewerId, encrypted = false) {
@@ -394,8 +410,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const rows = q.page.all(channel.id, before, req.user.id, req.user.id, PAGE + 1);
       const more = rows.length > PAGE;
       const page = rows.slice(0, PAGE).reverse();
+      // Not people you blocked (in a DM, nor someone who blocked you: neither of you can write to the other).
       const typing = [...(live.get(channel.id)?.typing ?? new Map())]
-        .filter(([id, t]) => id !== req.user.id && t.until > now()).map(([, t]) => t.name);
+        .filter(([id, t]) => id !== req.user.id && t.until > now() && !(group.kind === 'dm' ? blockedBetween(req.user.id, id) : q.blocked.get(req.user.id, id)))
+        .map(([, t]) => t.name);
       return {
         channel: { id: channel.id, name: group.kind === 'server' || !titleOf ? channel.name : titleOf(group, req.user.id), groupId: group.id, kind: group.kind },
         messages: shape(page, req.user.id, readsEncrypted(req)), more, mark: markOf(channel.id), typing,
@@ -407,10 +425,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
     app.post('/api/channels/:channelId/messages', auth, sendLimit, route(req => {
       const { channel, group } = channelFor(req, req.params.channelId, { send: true });
-      // In a DM, someone who blocked you (or whom you blocked) can't be messaged.
-      if (group.kind === 'dm' && q.otherMembers.all(group.id, req.user.id).some(o => q.blockedEither.get(req.user.id, o.user_id, o.user_id, req.user.id))) {
-        fail(403, 'You can’t message this person.');
-      }
+      mayWriteIn(group, req.user.id);
       const { words, enc } = messageWords(req, group);
       let picture = null;
       if (req.body.pictureId) {
@@ -505,6 +520,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       // A line like "ana joined" or a call's is written by the server, not a message to edit.
       if (message.kind) fail(400, 'That can’t be edited.');
       const { group } = channelFor(req, message.channel_id, { send: true });
+      mayWriteIn(group, req.user.id);
       const { words, enc } = messageWords(req, group);
       if (!words && !message.picture_id) fail(400, 'Write something, or delete the message instead.');
       // An older app can't open an encrypted message, so it can't edit one either.

@@ -25,7 +25,7 @@ Future<String?> askText(
         if (value.isNotEmpty || allowEmpty) Navigator.pop(context, value);
       }
 
-      return AlertDialog(
+      return DisposeWith([field], child: AlertDialog(
         title: Text(title),
         content: obscure
             ? PasswordField(controller: field, label: label, autofocus: true, onSubmitted: (_) => done())
@@ -40,7 +40,7 @@ Future<String?> askText(
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
           FilledButton(onPressed: done, child: Text(action)),
         ],
-      );
+      ));
     },
   );
 }

@@ -288,6 +288,31 @@ Future<T?> showAppDialog<T>({
 
 final _blur = ImageFilter.blur(sigmaX: 14, sigmaY: 14);
 
+/// Disposes [owned] (a dialog's text controllers) once [child] leaves the screen for good: for a dialog, after its
+/// closing animation. Not right after `await showDialog`, which returns as the dialog starts closing, while its
+/// text fields are still drawn.
+class DisposeWith extends StatefulWidget {
+  const DisposeWith(this.owned, {super.key, required this.child});
+  final List<ChangeNotifier> owned;
+  final Widget child;
+
+  @override
+  State<DisposeWith> createState() => _DisposeWithState();
+}
+
+class _DisposeWithState extends State<DisposeWith> {
+  @override
+  void dispose() {
+    for (final thing in widget.owned) {
+      thing.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 // The blur behind a popup: only on PCs and big screens. A blur is redone every frame something moves on screen
 // (even a blinking cursor), which phones feel; there the popup just gets a darker backdrop.
 bool _blurBehind(BuildContext context) =>

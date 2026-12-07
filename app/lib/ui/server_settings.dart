@@ -1118,7 +1118,7 @@ Future<int?> pickColor(BuildContext context, int start) {
   int rgbOf(HSVColor c) => c.toColor().toARGB32() & 0xFFFFFF;
   return showAppDialog<int>(
     context: context,
-    builder: (context) => StatefulBuilder(
+    builder: (context) => DisposeWith([hex], child: StatefulBuilder(
       builder: (context, setState) {
         void set(HSVColor c) => setState(() {
           hsv = c;
@@ -1207,7 +1207,7 @@ Future<int?> pickColor(BuildContext context, int start) {
           ],
         );
       },
-    ),
+    )),
   );
 }
 

@@ -641,6 +641,8 @@ class AppState extends ChangeNotifier {
 
   /// Loads your DMs and group chats, and keeps them (and their unread counts) fresh every 8 seconds.
   Future<void> loadDms() async {
+    // Not once signed out: a load that comes late (hanging up while signing out) mustn't start the poll again.
+    if (!signedIn) return;
     _dmPoll ??= Timer.periodic(const Duration(seconds: 8), (_) {
       if (signedIn) unawaited(loadDms().catchError((Object _) {}));
     });
@@ -907,6 +909,7 @@ class AppState extends ChangeNotifier {
 
   /// Loads friends and requests, and checks again every 15 seconds so new requests show up.
   Future<void> loadFriends() async {
+    if (!signedIn) return; // as in loadDms
     _friendsPoll ??= Timer.periodic(const Duration(seconds: 15), (_) {
       if (signedIn) unawaited(loadFriends().catchError((Object _) {}));
     });

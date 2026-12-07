@@ -110,11 +110,22 @@ bool talk_down = false;
 std::function<void(bool)> on_talk;
 std::function<void(int, const std::wstring&)> on_capture;
 
+void UpdateHooks();
+
+// Runs UpdateHooks once from the message loop (a thread timer, which DispatchMessage hands to this), so a hook is
+// never taken away from inside its own callback.
+void CALLBACK UpdateHooksLater(HWND, UINT, UINT_PTR timer, DWORD) {
+  KillTimer(nullptr, timer);
+  UpdateHooks();
+}
+
 void Pressed(int key, bool down) {
   if (on_capture && down) {
     auto done = std::move(on_capture);
     on_capture = nullptr;
     done(key == VK_ESCAPE ? 0 : key, key == VK_ESCAPE ? std::wstring() : KeyName(key));
+    // Nothing may listen any more (no push-to-talk key): take the hooks away, but not from inside the hook.
+    SetTimer(nullptr, 0, 0, UpdateHooksLater);
     return;
   }
   if (key == talk_key && down != talk_down) {
