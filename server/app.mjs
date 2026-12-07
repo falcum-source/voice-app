@@ -303,6 +303,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     people: db.prepare(`SELECT u.username, p.platform, p.last_at FROM user_platforms p JOIN users u ON u.id = p.user_id
       ORDER BY u.username COLLATE NOCASE, p.platform`),
   };
+  // Apps before 0.1.1 don't say which they are, so people still on one aren't known yet. What the server already knows
+  // counts too: Android crash reports, and the platform a ticket was opened from.
+  {
+    const known = db.prepare(`INSERT OR IGNORE INTO user_platforms (user_id, platform, last_at)
+      SELECT user_id, 'android', MAX(created_at) FROM crash_reports WHERE platform = 'android' AND user_id IS NOT NULL GROUP BY user_id
+      UNION ALL
+      SELECT user_id, lower(platform), MAX(created_at) FROM tickets WHERE lower(platform) IN ('android', 'windows') GROUP BY user_id, lower(platform)`)
+      .run().changes;
+    if (known) for (const { group_id } of db.prepare('SELECT DISTINCT group_id FROM roles WHERE platform IS NOT NULL').all()) syncPlatformRoles(group_id);
+  }
   const platformWritten = new Map(); // `user:platform` → when it was last written (at most once an hour each)
   function notePlatform(userId, platform) {
     if (!platform) return;
