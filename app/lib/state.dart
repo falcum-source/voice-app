@@ -1,6 +1,7 @@
 // What the app knows: who's signed in, their servers (the API's "groups"), the open server and text channel, their DMs
 // and group chats, friends, settings, and who they've blocked.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -42,13 +43,24 @@ class AppState extends ChangeNotifier {
     ChatCache.prefs = prefs;
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
     state.voice.processing = MicProcessing(
-      noiseSuppression: prefs.getBool('noiseSuppression') ?? true,
+      // Before there were strengths, noise suppression was only on or off.
+      noiseStrength: prefs.getInt('noiseStrength') ?? ((prefs.getBool('noiseSuppression') ?? true) ? 2 : 0),
       echoCancellation: prefs.getBool('echoCancellation') ?? true,
-      autoGain: prefs.getBool('autoGain') ?? true,
+      // Automatic mic volume used to be on for everyone; now it starts off (it made microphones hiss).
+      autoGain: prefs.getBool('autoGain.v2') ?? false,
+      inputVolume: prefs.getDouble('micVolume') ?? 1,
     );
     state.downloadBarClosed = prefs.getBool('downloadBarClosed') ?? false;
     state.showMembers = prefs.getBool('showMembers') ?? true;
     state.voice.inputId = prefs.getString('micDevice');
+    // How loud each person plays for you, by user id.
+    try {
+      state.voice.volumes = {
+        for (final e in (jsonDecode(prefs.getString('userVolumes') ?? '{}') as Map<String, dynamic>).entries)
+          e.key: (e.value as num).toDouble(),
+      };
+    } catch (_) {}
+    state.voice.onVolumesChanged = (volumes) => prefs.setString('userVolumes', jsonEncode(volumes));
     state.voice.outputId = prefs.getString('speakerDevice');
     final window = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
     if (window != null) state.wideLayout = window.physicalSize.width / window.devicePixelRatio >= 820;
@@ -58,7 +70,7 @@ class AppState extends ChangeNotifier {
         // Unlocks this device's encryption key (kept from signing in), before the DMs are opened.
         await state.api.e2ee.start().catchError((Object _) {});
         await state.clearLeftoverVoice();
-        unawaited(state.refreshGroups(openFirst: true));
+        unawaited(state._restoreView());
         unawaited(state.loadBlocked());
         unawaited(state.loadFriends());
         unawaited(state.loadRecentEmojis().catchError((Object _) {}));
@@ -294,6 +306,7 @@ class AppState extends ChangeNotifier {
     showFriends = false;
     Avatars.instance.clear();
     await _prefs.remove('token');
+    await _prefs.remove('lastView');
     notifyListeners();
   }
 
@@ -304,11 +317,15 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> setMicProcessing(MicProcessing next) async {
-    await voice.setProcessing(next);
+    // The switch moves at once; reopening the microphone with the new settings (in a call) can take a while, or hang.
+    final applying = voice.setProcessing(next);
+    notifyListeners();
+    await _prefs.setInt('noiseStrength', next.noiseStrength);
     await _prefs.setBool('noiseSuppression', next.noiseSuppression);
     await _prefs.setBool('echoCancellation', next.echoCancellation);
-    await _prefs.setBool('autoGain', next.autoGain);
-    notifyListeners();
+    await _prefs.setBool('autoGain.v2', next.autoGain);
+    await _prefs.setDouble('micVolume', next.inputVolume);
+    await applying.timeout(const Duration(seconds: 10), onTimeout: () {});
   }
 
   /// The name of the picked microphone ([input]) or speakers/headphones, or null for the system's default.
@@ -349,6 +366,20 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// After a restart or page refresh: opens what you had open, a DM or group chat (on a phone, Home with your DMs),
+  /// Home, or else your last server.
+  Future<void> _restoreView() async {
+    final last = _prefs.getString('lastView');
+    if (last == null || last == 'server') return refreshGroups(openFirst: true);
+    showFriends = true;
+    notifyListeners();
+    await refreshGroups();
+    if (!last.startsWith('dm:') || !wideLayout) return;
+    await loadDms().catchError((Object _) {});
+    final dm = dms.where((d) => d.id == last.substring(3)).firstOrNull;
+    if (dm != null && showFriends && chat == null) openDmChat(dm); // unless you've opened something else meanwhile
+  }
+
   /// Groups already loaded, so switching back to one shows it at once while a fresh copy loads.
   final Map<String, Group> _seen = {};
   String? _opening;
@@ -382,6 +413,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     unawaited(voice.warmUp(api, g.rooms.map((r) => r.id)));
     await _prefs.setString('lastGroup', g.id);
+    await _prefs.setString('lastView', 'server');
     _poll?.cancel();
     // The other groups' unread dots.
     _poll = Timer.periodic(const Duration(seconds: 15), (_) => unawaited(refreshGroups().catchError((Object _) {})));
@@ -555,6 +587,7 @@ class AppState extends ChangeNotifier {
   /// Opens a DM or group chat (in Home, next to Friends).
   void openDmChat(DmChat dm) {
     showFriends = true;
+    unawaited(_prefs.setString('lastView', 'dm:${dm.id}'));
     // Opening it reads it: its count (and its picture under Home in the left bar) goes at once, not at the next poll.
     dms = [for (final d in dms) d.id == dm.id && d.unread > 0 ? d.read() : d];
     if (chat?.channelId != dm.channelId) {
@@ -715,6 +748,7 @@ class AppState extends ChangeNotifier {
   void openFriends() {
     _opening = null;
     showFriends = true;
+    unawaited(_prefs.setString('lastView', 'home'));
     closeChannel(notify: false);
     unawaited(loadDms().catchError((Object _) {}));
     notifyListeners();

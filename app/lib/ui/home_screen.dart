@@ -44,71 +44,68 @@ class _WideLayout extends StatelessWidget {
   Widget build(BuildContext context) {
     final group = state.group;
     final inThisGroup = state.voice.connected && state.voice.groupId == group?.id;
-    return Scaffold(
-      body: Row(
+    // The servers and the channels, with you at the bottom across both (so there's no empty corner beside you).
+    final side = SizedBox(
+      width: 72 + 264,
+      child: Column(
         children: [
-          // The servers and the channels, with you at the bottom across both (so there's no empty corner beside you).
-          SizedBox(
-            width: 72 + 264,
-            child: Column(
+          Expanded(
+            child: Row(
               children: [
+                GroupRail(state),
                 Expanded(
-                  child: Row(
-                    children: [
-                      GroupRail(state),
-                      Expanded(
-                        child: ColoredBox(
-                          color: panelColor,
-                          child: Column(
-                            children: [
-                              Expanded(
-                                child: state.showFriends
-                                    ? HomeSidebar(state)
-                                    : group == null
-                                    ? const SizedBox()
-                                    : RoomsPanel(state, group),
-                              ),
-                              if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
-                            ],
-                          ),
+                  child: ColoredBox(
+                    color: panelColor,
+                    child: Column(
+                      children: [
+                        Expanded(
+                          child: state.showFriends
+                              ? HomeSidebar(state)
+                              : group == null
+                              ? const SizedBox()
+                              : RoomsPanel(state, group),
                         ),
-                      ),
-                    ],
+                        if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
+                      ],
+                    ),
                   ),
                 ),
-                UserBar(state),
               ],
             ),
           ),
-          Expanded(
-            child: state.showFriends
-                ? (state.chat != null ? ChatView(state, state.chat!, key: ValueKey(state.chat!.channelId)) : FriendsView(state))
-                : group == null
-                ? const NoGroupView()
-                : state.chat != null
-                ? ChatView(state, state.chat!, key: ValueKey(state.chat!.channelId))
-                : inThisGroup
-                ? VoiceView(state)
-                : MembersView(state, group),
-          ),
-          // The member list on the right, opened and closed with the members button in the channel's header.
-          if (!state.showFriends && group != null && (state.chat != null || inThisGroup))
-            ClipRect(
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOut,
-                width: state.showMembers ? _membersWidth : 0,
-                color: panelColor,
-                child: OverflowBox(
-                  alignment: Alignment.centerLeft,
-                  minWidth: _membersWidth,
-                  maxWidth: _membersWidth,
-                  child: MembersView(state, group, showHeader: false),
-                ),
-              ),
-            ),
+          UserBar(state),
         ],
       ),
+    );
+    final main = state.showFriends
+        ? (state.chat != null ? ChatView(state, state.chat!, key: ValueKey(state.chat!.channelId)) : FriendsView(state))
+        : group == null
+        ? const NoGroupView()
+        : state.chat != null
+        ? ChatView(state, state.chat!, key: ValueKey(state.chat!.channelId))
+        : inThisGroup
+        ? VoiceView(state)
+        : MembersView(state, group);
+    // The member list on the right, opened and closed with the members button in the channel's header.
+    final withMembers = !state.showFriends && group != null && (state.chat != null || inThisGroup);
+    final members = !withMembers
+        ? null
+        : ClipRect(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOut,
+              width: state.showMembers ? _membersWidth : 0,
+              color: panelColor,
+              child: OverflowBox(
+                alignment: Alignment.centerLeft,
+                minWidth: _membersWidth,
+                maxWidth: _membersWidth,
+                child: MembersView(state, group, showHeader: false),
+              ),
+            ),
+          );
+    return Scaffold(
+      body: Row(children: [side, Expanded(child: main), ?members]),
     );
   }
 }
@@ -856,7 +853,15 @@ class _RoomTile extends StatelessWidget {
           ),
         ),
         for (final p in people)
-          Padding(
+          GestureDetector(
+            // Someone in the room you're in: right-click (or hold) for how loud they are for you.
+            onSecondaryTapDown: !current || !voice.connected || p.id == state.user?.id
+                ? null
+                : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
+            onLongPressStart: !current || !voice.connected || p.id == state.user?.id
+                ? null
+                : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
+            child: Padding(
             padding: const EdgeInsets.fromLTRB(36, 2, 8, 2),
             child: Row(
               children: [
@@ -876,6 +881,7 @@ class _RoomTile extends StatelessWidget {
                 if (p.muted) const Icon(Icons.mic_off, size: 15, color: mutedText),
               ],
             ),
+          ),
           ),
         const SizedBox(height: 4),
       ],
@@ -1347,44 +1353,61 @@ class UserBar extends StatelessWidget {
         children: [
           // Press your picture or name to choose your status.
           Expanded(
-            child: PopupMenuButton<String>(
-              tooltip: 'Set your status',
-              position: PopupMenuPosition.over,
-              offset: const Offset(0, -8),
-              initialValue: status,
-              onSelected: (chosen) async {
-                try {
-                  await state.setStatus(chosen);
-                } catch (e) {
-                  if (context.mounted) showError(context, e);
-                }
-              },
-              itemBuilder: (context) => [
+            // Opens above the bar (not over it), so your picture and name stay in view.
+            child: MenuAnchor(
+              alignmentOffset: const Offset(0, 6),
+              style: MenuStyle(
+                backgroundColor: WidgetStatePropertyAll(Theme.of(context).popupMenuTheme.color ?? cardColor),
+                padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 6)),
+                shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+              ),
+              menuChildren: [
                 for (final (value, hint) in const [
                   ('online', null),
                   ('dnd', 'People see you’re busy'),
                   ('offline', 'You look offline to everyone else'),
                 ])
-                  PopupMenuItem(
-                    value: value,
-                    child: Row(
-                      children: [
-                        StatusDot(value, size: 12),
-                        const SizedBox(width: 12),
-                        Flexible(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(statusLook(value).$2, style: const TextStyle(fontWeight: FontWeight.w600)),
-                              if (hint != null) Text(hint, style: const TextStyle(fontSize: 12, color: mutedText)),
-                            ],
+                  MenuItemButton(
+                    style: ButtonStyle(
+                      padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 16, vertical: 10)),
+                      backgroundColor: WidgetStatePropertyAll(value == status ? Colors.white10 : null),
+                    ),
+                    onPressed: () async {
+                      try {
+                        await state.setStatus(value);
+                      } catch (e) {
+                        if (context.mounted) showError(context, e);
+                      }
+                    },
+                    child: SizedBox(
+                      width: 220,
+                      child: Row(
+                        children: [
+                          StatusDot(value, size: 12),
+                          const SizedBox(width: 12),
+                          Flexible(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(statusLook(value).$2, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                if (hint != null) Text(hint, style: const TextStyle(fontSize: 12, color: mutedText)),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
               ],
+              builder: (context, menu, child) => Tooltip(
+                message: 'Set your status',
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => menu.isOpen ? menu.close() : menu.open(),
+                  child: child,
+                ),
+              ),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),
                 child: Row(

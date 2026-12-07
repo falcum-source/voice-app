@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../audio_mode.dart';
 import '../state.dart';
+import '../track_volume.dart' show maxPersonVolume;
 import '../voice.dart' show VoiceController;
 import 'dialogs.dart';
 import 'chat_view.dart' show ChatScreen;
@@ -60,6 +61,7 @@ class VoiceView extends StatelessWidget {
                           speaking: m.speaking,
                           muted: m.muted,
                           blocked: state.isBlocked(m.id),
+                          onMenu: m.isYou ? null : (at) => showVoicePersonMenu(context, state, at, id: m.id, name: m.name),
                           onTap: m.isYou
                               ? null
                               : () => personMenu(
@@ -108,12 +110,22 @@ class VoiceView extends StatelessWidget {
 }
 
 class _MemberTile extends StatelessWidget {
-  const _MemberTile({required this.name, required this.speaking, required this.muted, required this.blocked, this.onTap});
+  const _MemberTile({
+    required this.name,
+    required this.speaking,
+    required this.muted,
+    required this.blocked,
+    this.onTap,
+    this.onMenu,
+  });
   final String name;
   final bool speaking;
   final bool muted;
   final bool blocked;
   final VoidCallback? onTap;
+
+  /// Right-click or press and hold: their volume (at the pointer).
+  final void Function(Offset at)? onMenu;
 
   @override
   Widget build(BuildContext context) {
@@ -126,6 +138,7 @@ class _MemberTile extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: onTap,
+        onSecondaryTapDown: onMenu == null ? null : (d) => onMenu!(d.globalPosition),
         child: Stack(
           children: [
             Center(
@@ -550,40 +563,49 @@ class DmCallPanel extends StatelessWidget {
                       runSpacing: 10,
                       children: [
                         for (final p in people)
-                          SizedBox(
-                            width: 72,
-                            child: Column(
-                              children: [
-                                Stack(
-                                  clipBehavior: Clip.none,
-                                  children: [
-                                    Opacity(
-                                      opacity: state.isBlocked(p.id) ? .35 : 1,
-                                      child: Avatar(p.name, size: 56, speaking: p.speaking),
-                                    ),
-                                    if (p.muted)
-                                      Positioned(
-                                        right: -4,
-                                        bottom: -4,
-                                        child: CircleAvatar(
-                                          radius: 11,
-                                          backgroundColor: railColor,
-                                          child: const Icon(Icons.mic_off, size: 14, color: danger),
-                                        ),
+                          GestureDetector(
+                            // Right-click or hold someone in your call for their volume.
+                            onSecondaryTapDown: !voice.connected || !inIt || p.id == state.user?.id
+                                ? null
+                                : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
+                            onLongPressStart: !voice.connected || !inIt || p.id == state.user?.id
+                                ? null
+                                : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
+                            child: SizedBox(
+                              width: 72,
+                              child: Column(
+                                children: [
+                                  Stack(
+                                    clipBehavior: Clip.none,
+                                    children: [
+                                      Opacity(
+                                        opacity: state.isBlocked(p.id) ? .35 : 1,
+                                        child: Avatar(p.name, size: 56, speaking: p.speaking),
                                       ),
-                                  ],
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  p.name,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: p.speaking ? speakingGreen : null,
+                                      if (p.muted)
+                                        Positioned(
+                                          right: -4,
+                                          bottom: -4,
+                                          child: CircleAvatar(
+                                            radius: 11,
+                                            backgroundColor: railColor,
+                                            child: const Icon(Icons.mic_off, size: 14, color: danger),
+                                          ),
+                                        ),
+                                    ],
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    p.name,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: p.speaking ? speakingGreen : null,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                       ],
@@ -668,4 +690,72 @@ class GameAudioChip extends StatelessWidget {
     label: Text('Game audio on'),
     visualDensity: VisualDensity.compact,
   );
+}
+
+/// Right-click (or press and hold) on someone in your call: how loud they are for you, and their profile.
+Future<void> showVoicePersonMenu(
+  BuildContext context,
+  AppState state,
+  Offset at, {
+  required String id,
+  required String name,
+}) async {
+  final voice = state.voice;
+  final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+  final picked = await showMenu<String>(
+    context: context,
+    position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
+    items: [
+      PopupMenuItem<String>(
+        enabled: false,
+        child: ListenableBuilder(
+          listenable: voice,
+          builder: (context, _) {
+            final volume = voice.volumeOf(id);
+            return SizedBox(
+              width: 240,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Volume for $name',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.white),
+                        ),
+                      ),
+                      Text('${(volume * 100).round()}%', style: const TextStyle(color: mutedText)),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      Icon(volume == 0 ? Icons.volume_off_rounded : Icons.volume_down_rounded, size: 18, color: mutedText),
+                      Expanded(
+                        child: Slider(
+                          value: volume,
+                          max: maxPersonVolume,
+                          divisions: (maxPersonVolume * 20).round(),
+                          onChanged: (v) => voice.setVolume(id, v),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+      const PopupMenuItem(value: 'reset', child: Text('Reset volume')),
+      const PopupMenuItem(value: 'profile', child: Text('View profile')),
+    ],
+  );
+  if (!context.mounted) return;
+  if (picked == 'reset') voice.setVolume(id, 1);
+  if (picked == 'profile') {
+    await personMenu(context, state, User(id, name), server: state.group?.id == voice.groupId ? state.group : null);
+  }
 }

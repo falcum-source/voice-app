@@ -15,7 +15,9 @@ const PAGE_BYTES = 768 * 1024; // enough for the <head> of nearly any page
 const IMAGE_BYTES = 6 * 1024 * 1024;
 const TIMEOUT_MS = 7000;
 const OK_TTL = 6 * 3600e3;
-const FAIL_TTL = 20 * 60e3;
+// A link that gave no card is tried again after a couple of minutes: it may only have been down for a moment (or
+// restarting, like this server right after an update).
+const FAIL_TTL = 2 * 60e3;
 const MAX_CACHED = 2000;
 const AGENT = 'Mozilla/5.0 (compatible; DestinovaBot/1.0; +https://destinovacall.com) facebookexternalhit/1.1';
 

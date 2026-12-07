@@ -1,6 +1,7 @@
 // Settings, split up like the dashboard's: a short list of sections, each opening its own page.
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:image_picker/image_picker.dart';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:material_ui/material_ui.dart';
@@ -17,11 +18,7 @@ import 'glass_window.dart';
 import 'theme.dart';
 
 Color get _pageColor => railColor;
-Color get _cardColor => Appearance.instance.seeThrough && canSeeThrough
-    ? const Color(0x591B1C21)
-    : Appearance.instance.glassy
-    ? const Color(0x8C1B1C21)
-    : const Color(0xFF1B1C21);
+Color get _cardColor => Appearance.instance.glassy ? panelColor : const Color(0xFF1B1C21);
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -123,10 +120,16 @@ class VoiceSettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-    final processing = state.voice.processing;
+    // Built again on every change (a list made once would keep showing the settings as they were when it opened).
     return SettingsPage(
       title: 'Voice & audio',
-      children: [
+      builder: () => _items(context, state),
+    );
+  }
+
+  List<Widget> _items(BuildContext context, AppState state) {
+    final processing = state.voice.processing;
+    return [
         // Game audio mode only does anything in the phone apps, so the PC app and website don't show it.
         if (isPhone)
           SettingsSection('Your game', [
@@ -151,13 +154,65 @@ class VoiceSettings extends StatelessWidget {
         if (!isPhone)
           SettingsSection('Devices', [_DeviceTile(input: true, state: state), _DeviceTile(input: false, state: state)]),
         SettingsSection('Microphone', [
-          SwitchListTile(
-            value: processing.noiseSuppression,
-            onChanged: (on) => state.setMicProcessing(processing.copyWith(noiseSuppression: on)),
-            secondary: const Icon(Icons.graphic_eq),
-            title: const Text('Noise suppression'),
-            subtitle: const Text('Filters out background noise like fans, keyboards, hiss and hum.'),
-          ),
+          // The browser version has its own clean-up with strengths; the apps' built-in one is only on or off.
+          if (kIsWeb)
+            ListTile(
+              leading: const Icon(Icons.graphic_eq),
+              title: const Text('Noise suppression'),
+              subtitle: Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(switch (processing.noiseStrength) {
+                      0 => 'Off: friends hear everything your microphone picks up.',
+                      1 => 'Light: takes out steady noise like fans and hiss.',
+                      3 => 'Strong: also keeps out loud typing and clicks. Speak up a little if words get cut.',
+                      _ => 'Normal: takes out fans, hiss and typing, and stays silent between your words.',
+                    }),
+                    const SizedBox(height: 10),
+                    SegmentedButton<int>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(value: 0, label: Text('Off')),
+                        ButtonSegment(value: 1, label: Text('Light')),
+                        ButtonSegment(value: 2, label: Text('Normal')),
+                        ButtonSegment(value: 3, label: Text('Strong')),
+                      ],
+                      selected: {processing.noiseStrength},
+                      onSelectionChanged: (picked) =>
+                          state.setMicProcessing(processing.copyWith(noiseStrength: picked.first)),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else
+            SwitchListTile(
+              value: processing.noiseSuppression,
+              onChanged: (on) => state.setMicProcessing(processing.copyWith(noiseStrength: on ? 2 : 0)),
+              secondary: const Icon(Icons.graphic_eq),
+              title: const Text('Noise suppression'),
+              subtitle: const Text('Filters out background noise like fans, keyboards, hiss and hum.'),
+            ),
+          if (kIsWeb)
+            ListTile(
+              leading: const Icon(Icons.mic_none_rounded),
+              title: Text('Input volume: ${(processing.inputVolume * 100).round()}%'),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('How loud friends hear you. Lower it if you sound loud or distorted.'),
+                  Slider(
+                    value: processing.inputVolume,
+                    max: 2,
+                    divisions: 40,
+                    label: '${(processing.inputVolume * 100).round()}%',
+                    onChanged: (v) => state.setMicProcessing(processing.copyWith(inputVolume: v)),
+                  ),
+                ],
+              ),
+            ),
           SwitchListTile(
             value: processing.echoCancellation,
             onChanged: (on) => state.setMicProcessing(processing.copyWith(echoCancellation: on)),
@@ -170,11 +225,10 @@ class VoiceSettings extends StatelessWidget {
             onChanged: (on) => state.setMicProcessing(processing.copyWith(autoGain: on)),
             secondary: const Icon(Icons.tune),
             title: const Text('Automatic mic volume'),
-            subtitle: const Text('Evens out how loud you sound. Turn off if friends hear hiss when you’re quiet.'),
+            subtitle: const Text('Turns your microphone up when you’re quiet. Can make you hiss and sound flat, so it’s off by default.'),
           ),
         ]),
-      ],
-    );
+      ];
   }
 }
 
@@ -246,6 +300,33 @@ class AppearanceSettings extends StatelessWidget {
                 'Windows draws the blur itself, so the app doesn’t get any slower.\n$seeThroughKind',
               ),
               isThreeLine: true,
+            ),
+          if (look.glassy)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.opacity, size: 22),
+                      const SizedBox(width: 16),
+                      const Expanded(child: Text('How see-through', style: TextStyle(fontSize: 16))),
+                      Text('${(look.glassLevel * 100).round()}%', style: const TextStyle(color: mutedText)),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      const SizedBox(width: 38),
+                      const Text('Solid', style: TextStyle(fontSize: 12, color: mutedText)),
+                      Expanded(
+                        child: Slider(value: look.glassLevel, divisions: 20, onChanged: look.setGlassLevel),
+                      ),
+                      const Text('Clear', style: TextStyle(fontSize: 12, color: mutedText)),
+                    ],
+                  ),
+                ],
+              ),
             ),
           SwitchListTile(
             value: look.frosted,
@@ -494,8 +575,11 @@ class SafetySettings extends StatelessWidget {
 /// A settings page: its title in the bar, and its sections down the middle. [builder], when given, makes them afresh
 /// whenever the app's state changes.
 class SettingsPage extends StatelessWidget {
-  const SettingsPage({super.key, required this.title, this.children = const [], this.builder});
+  const SettingsPage({super.key, required this.title, this.children = const [], this.builder, this.actions});
   final String title;
+
+  /// Buttons on the right of the top bar, such as Save.
+  final List<Widget>? actions;
   final List<Widget> children;
   final List<Widget> Function()? builder;
 
@@ -504,7 +588,7 @@ class SettingsPage extends StatelessWidget {
     final state = AppScope.of(context);
     return Scaffold(
       backgroundColor: _pageColor,
-      appBar: AppBar(title: Text(title), backgroundColor: _pageColor),
+      appBar: AppBar(title: Text(title), backgroundColor: _pageColor, actions: actions),
       body: LayoutBuilder(
         builder: (context, box) => ListenableBuilder(
           listenable: state,

@@ -10,7 +10,9 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'api.dart';
 import 'audio_mode.dart';
+import 'noise_filter.dart';
 import 'sounds.dart';
+import 'track_volume.dart';
 
 class VoiceMember {
   VoiceMember({required this.id, required this.name, required this.speaking, required this.muted, required this.isYou});
@@ -21,27 +23,39 @@ class VoiceMember {
   final bool isYou;
 }
 
-/// How the microphone is cleaned up before friends hear it. All on by default, like Discord.
+/// How the microphone is cleaned up before friends hear it.
 class MicProcessing {
-  const MicProcessing({this.noiseSuppression = true, this.echoCancellation = true, this.autoGain = true});
-  final bool noiseSuppression;
+  const MicProcessing({this.noiseStrength = 2, this.echoCancellation = true, this.autoGain = false, this.inputVolume = 1});
+
+  /// Noise suppression: 0 off, 1 light, 2 normal, 3 strong. The apps' own suppression is only on or off.
+  final int noiseStrength;
+  bool get noiseSuppression => noiseStrength > 0;
   final bool echoCancellation;
+
+  /// Off by default: it turns the microphone up (in a browser, even the system's own microphone level), which makes
+  /// hiss and the room louder; most microphones sound better as they are.
   final bool autoGain;
 
-  MicProcessing copyWith({bool? noiseSuppression, bool? echoCancellation, bool? autoGain}) => MicProcessing(
-    noiseSuppression: noiseSuppression ?? this.noiseSuppression,
+  /// How loud your microphone is sent in the browser version: 1 as it comes, up to 2 (twice as loud).
+  final double inputVolume;
+
+  MicProcessing copyWith({int? noiseStrength, bool? echoCancellation, bool? autoGain, double? inputVolume}) => MicProcessing(
+    noiseStrength: noiseStrength ?? this.noiseStrength,
     echoCancellation: echoCancellation ?? this.echoCancellation,
     autoGain: autoGain ?? this.autoGain,
+    inputVolume: inputVolume ?? this.inputVolume,
   );
 
-  // The low-rumble filter (fans, desk bumps, hum) goes with noise suppression.
-  AudioCaptureOptions captureOptions({String? deviceId}) => AudioCaptureOptions(
+  // The low-rumble filter (fans, desk bumps, hum) goes with noise suppression. In the browser, [filter] does the noise
+  // suppression (much better than the browser's own, which leaves hiss and lets typing through), so that's off there.
+  AudioCaptureOptions captureOptions({String? deviceId, NoiseFilter? filter}) => AudioCaptureOptions(
     deviceId: deviceId,
-    noiseSuppression: noiseSuppression,
+    noiseSuppression: noiseSuppression && filter == null,
     echoCancellation: echoCancellation,
     autoGainControl: autoGain,
     highPassFilter: noiseSuppression,
-    typingNoiseDetection: noiseSuppression,
+    typingNoiseDetection: noiseSuppression && filter == null,
+    processor: filter,
   );
 
   // ignore: experimental_member_use
@@ -96,7 +110,7 @@ class VoiceController extends ChangeNotifier {
         // Back to the default: reopen the microphone without a device, or let the system choose the output again.
         if (input) {
           final track = room?.localParticipant?.audioTrackPublications.firstOrNull?.track;
-          await track?.restartTrack(processing.captureOptions());
+          await track?.restartTrack(processing.captureOptions(filter: _filter));
         } else {
           final fallback = (await devices(input: false)).firstOrNull;
           if (fallback != null) await (room?.setAudioOutputDevice(fallback) ?? Hardware.instance.selectAudioOutput(fallback));
@@ -245,13 +259,22 @@ class VoiceController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Room _newRoom() => Room(
-    roomOptions: RoomOptions(
-      defaultAudioCaptureOptions: processing.captureOptions(deviceId: inputId),
-      defaultAudioOutputOptions: AudioOutputOptions(deviceId: outputId),
-      defaultAudioPublishOptions: const AudioPublishOptions(dtx: true),
-    ),
-  );
+  // Each room's microphone clean-up in the browser (none elsewhere).
+  final _filters = Expando<NoiseFilter>();
+  NoiseFilter? get _filter => _room == null ? null : _filters[_room!];
+
+  Room _newRoom() {
+    final filter = newNoiseFilter(strength: processing.noiseStrength, volume: processing.inputVolume);
+    final room = Room(
+      roomOptions: RoomOptions(
+        defaultAudioCaptureOptions: processing.captureOptions(deviceId: inputId, filter: filter),
+        defaultAudioOutputOptions: AudioOutputOptions(deviceId: outputId),
+        defaultAudioPublishOptions: const AudioPublishOptions(dtx: true),
+      ),
+    );
+    if (filter != null) _filters[room] = filter;
+    return room;
+  }
 
   void _discardPrepared() {
     final old = _prepared;
@@ -470,10 +493,17 @@ class VoiceController extends ChangeNotifier {
 
   /// Changes the microphone clean-up; applied straight away if you're in voice.
   Future<void> setProcessing(MicProcessing next) async {
+    final before = processing;
     processing = next;
     notifyListeners();
     final track = _room?.localParticipant?.audioTrackPublications.firstOrNull?.track;
     if (track == null) return;
+    // The browser's clean-up and input volume change live; only the other settings need the microphone reopened.
+    final filter = _filter;
+    if (filter != null) {
+      filter.set(strength: next.noiseStrength, volume: next.inputVolume);
+      if (before.echoCancellation == next.echoCancellation && before.autoGain == next.autoGain) return;
+    }
     try {
       if (kIsWeb) throw UnsupportedError('browser');
       // ignore: experimental_member_use
@@ -481,7 +511,7 @@ class VoiceController extends ChangeNotifier {
     } catch (_) {
       // Browsers (and any platform that can't change it live) reopen the microphone with the new settings.
       try {
-        await track.restartTrack(next.captureOptions(deviceId: inputId));
+        await track.restartTrack(next.captureOptions(deviceId: inputId, filter: filter));
       } catch (e) {
         debugPrint('Mic settings: $e');
       }
@@ -500,6 +530,36 @@ class VoiceController extends ChangeNotifier {
         } else {
           publication.disable();
         }
+      }
+    }
+    _applyVolumes();
+    // A new person's sound starts playing a moment after they're subscribed to; set their volume then too.
+    Future.delayed(const Duration(milliseconds: 600), _applyVolumes);
+  }
+
+  /// How loud each person plays for you, by user id (1 as they come). Kept on this device by [onVolumesChanged].
+  Map<String, double> volumes = {};
+  void Function(Map<String, double> volumes)? onVolumesChanged;
+
+  double volumeOf(String userId) => (volumes[userId] ?? 1).clamp(0.0, maxPersonVolume);
+
+  void setVolume(String userId, double volume) {
+    if ((volume - 1).abs() < .01) {
+      volumes.remove(userId);
+    } else {
+      volumes[userId] = volume;
+    }
+    _applyVolumes();
+    notifyListeners();
+    onVolumesChanged?.call(volumes);
+  }
+
+  void _applyVolumes() {
+    for (final person in _room?.remoteParticipants.values ?? const <RemoteParticipant>[]) {
+      for (final publication in person.audioTrackPublications) {
+        final track = publication.track;
+        if (track == null) continue;
+        unawaited(setTrackVolume(track, volumeOf(person.identity)).catchError((Object e) => debugPrint('Volume: $e')));
       }
     }
   }
