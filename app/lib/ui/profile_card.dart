@@ -131,6 +131,27 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
       }
       await state.api.removeMember(server.id, person.id, ban: ban);
       await state.reloadGroup();
+    case 'mute':
+      if (server == null) return;
+      final minutes = await showDialog<int>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: Text('Mute $name for…'),
+          children: [
+            for (final (label, minutes) in const [('10 minutes', 10), ('1 hour', 60), ('1 day', 24 * 60), ('1 week', 7 * 24 * 60)])
+              SimpleDialogOption(onPressed: () => Navigator.pop(context, minutes), child: Text(label)),
+          ],
+        ),
+      );
+      if (minutes == null) return;
+      await state.api.muteMember(server.id, person.id, minutes);
+      await state.reloadGroup();
+      if (context.mounted) showMessage(context, '$name can’t write or talk in ${server.name} for now');
+    case 'unmute':
+      if (server == null) return;
+      await state.api.unmuteMember(server.id, person.id);
+      await state.reloadGroup();
+      if (context.mounted) showMessage(context, '$name can write and talk again');
     case 'disconnect':
       if (server == null) return;
       await state.api.disconnectMember(server.id, person.id);
@@ -389,6 +410,8 @@ class _ProfileCardState extends State<_ProfileCard> {
     final canKick = above && server.can(ServerPermission.kick);
     final canBan = above && server.can(ServerPermission.ban);
     final canDisconnect = above && server.can(ServerPermission.disconnect);
+    final canMute = above && server.can(ServerPermission.mute);
+    final muted = inServer && server.members.any((m) => m.id == widget.person.id && m.muted);
     final ownsChat = chat != null && chat.isOwner && chat.members.any((m) => m.id == widget.person.id);
     PopupMenuItem<String> item(String value, IconData icon, String label, {bool red = false}) => PopupMenuItem(
       value: value,
@@ -405,6 +428,8 @@ class _ProfileCardState extends State<_ProfileCard> {
         if (p.blocked) item('unblock', Icons.volume_up_outlined, 'Unblock') else item('block', Icons.block, 'Block', red: true),
         item('report', Icons.flag_outlined, 'Report', red: true),
         if (ownsChat) item('removeFromChat', Icons.person_remove_outlined, 'Remove from group chat', red: true),
+        if (canMute && muted) item('unmute', Icons.volume_up_outlined, 'Unmute in ${server.name}'),
+        if (canMute && !muted) item('mute', Icons.volume_off_outlined, 'Mute in ${server.name}…'),
         if (canDisconnect) item('disconnect', Icons.phone_disabled_outlined, 'Disconnect from voice'),
         if (canKick) item('remove', Icons.person_remove_outlined, 'Kick from ${server.name}', red: true),
         if (canBan) item('ban', Icons.gavel, 'Ban from ${server.name}', red: true),
