@@ -20,6 +20,7 @@ import '../pictures.dart';
 import '../state.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
+import 'home_screen.dart' show MembersButton;
 import 'theme.dart';
 
 // Bubbles are dark with a thin outline; yours have a green tint.
@@ -98,6 +99,7 @@ class _ChatActions extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([state, state.voice]),
     builder: (context, _) {
+      if (chat.isServer) return MembersButton(state);
       final dm = state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
       if (dm == null) return const SizedBox();
       final other = dm.other(state.user?.id ?? '');
