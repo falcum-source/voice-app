@@ -305,8 +305,7 @@ class AppearanceSettings extends StatelessWidget {
               title: const Text('See-through window'),
               subtitle: Text(
                 'The app turns to dark glass: your desktop and the windows behind it show through, softly blurred. '
-                'Windows draws the blur itself, so the app doesn’t get any slower. On Windows 11 the glass turns '
-                'solid while another window is in front.',
+                'Windows draws the blur itself. On Windows 11 the glass turns solid while another window is in front.',
               ),
               isThreeLine: true,
             ),
@@ -316,15 +315,14 @@ class AppearanceSettings extends StatelessWidget {
                 leading: const Icon(Icons.info_outline, color: danger),
                 title: Text(problem, style: const TextStyle(fontSize: 13)),
               ),
-          if (canChooseAcrylic && look.seeThrough)
+          if (canChooseWallpaperGlass && look.seeThrough)
             SwitchListTile(
-              value: look.windowsAcrylic,
-              onChanged: look.setWindowsAcrylic,
-              secondary: const Icon(Icons.blur_on),
-              title: const Text('Windows’ own acrylic'),
+              value: look.wallpaperGlass,
+              onChanged: look.setWallpaperGlass,
+              secondary: const Icon(Icons.wallpaper),
+              title: const Text('Only the wallpaper'),
               subtitle: const Text(
-                'The glass Windows 11 uses itself. Smoother, but nearly solid grey, and solid while another window '
-                'is in front.',
+                'Lighter on your PC: only your desktop wallpaper shows through, not the windows behind the app.',
               ),
             ),
           if (look.glassy)

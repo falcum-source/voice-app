@@ -29,7 +29,7 @@ using SetWindowCompositionAttributeFn = BOOL(WINAPI*)(HWND, WindowCompositionAtt
 #endif
 
 // The see-through window. accent: 0 none, 3 plain blur, 4 acrylic blur (with [tint] over it, 0xAABBGGRR).
-// backdrop: Windows 11's own backdrop (1 none, 3 acrylic). With either, the window's frame is stretched over all of
+// backdrop: Windows 11's own backdrop (1 none, 2 Mica, 3 acrylic). With either, the window's frame is stretched over all of
 // it, so the parts the app leaves see-through let the effect show; without, the window is solid again.
 void SetGlass(HWND window, int accent, DWORD tint, int backdrop) {
   static const auto set_composition = reinterpret_cast<SetWindowCompositionAttributeFn>(
@@ -39,8 +39,11 @@ void SetGlass(HWND window, int accent, DWORD tint, int backdrop) {
     WindowCompositionAttribData data = {19, &policy, sizeof(policy)};
     set_composition(window, &data);
   }
-  // Fails harmlessly before Windows 11 22H2.
-  DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
+  // Fails harmlessly before Windows 11 22H2. The first Windows 11 turns Mica on with its own, undocumented attribute.
+  if (FAILED(DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop)))) {
+    BOOL mica = backdrop == 2;
+    DwmSetWindowAttribute(window, 1029, &mica, sizeof(mica));
+  }
   const bool on = accent != kAccentDisabled || backdrop > 1;
   MARGINS margins = on ? MARGINS{-1, -1, -1, -1} : MARGINS{0, 0, 0, 0};
   DwmExtendFrameIntoClientArea(window, &margins);
