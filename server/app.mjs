@@ -2475,7 +2475,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = code && q.groupByCode.get(code);
     if (!group || userId === 'deleted' || q.banned.get(group.id, userId)) return null;
     if (!q.insertMember.run(group.id, userId, now()).changes) return null;
-    if (welcome) memberJoined(group, q.userById.get(userId));
+    if (welcome) {
+      memberJoined(group, q.userById.get(userId));
+      chat.audit(group.id, userId, 'joined (new account, put in this server automatically)');
+    }
     else for (const r of rq.autoRoles.all(group.id)) rq.give.run(r.id, group.id, userId);
     return group;
   }
