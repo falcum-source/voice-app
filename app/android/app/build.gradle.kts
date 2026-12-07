@@ -27,6 +27,18 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // Only the processors Flutter is built for. Flutter adds all three on its own, so with
+        // `--target-platform android-arm,android-arm64` (see .github/workflows/build.yml) the plugins' x86_64
+        // libraries were still packed without Flutter's: emulators then chose x86_64 and crashed at start.
+        // Without them, they run the ARM build through their translation instead.
+        val abiOf = mapOf("android-arm" to "armeabi-v7a", "android-arm64" to "arm64-v8a", "android-x64" to "x86_64")
+        project.findProperty("target-platform")?.toString()?.let { targets ->
+            ndk {
+                abiFilters.clear()
+                abiFilters.addAll(targets.split(",").mapNotNull { abiOf[it.trim()] })
+            }
+        }
     }
 
     buildTypes {
