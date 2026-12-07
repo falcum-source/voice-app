@@ -1190,6 +1190,53 @@ class Api {
   Future<void> voiceState(String roomId, {required bool micOff, required bool deafened}) =>
       _send('POST', '/api/rooms/$roomId/state', {'micOff': micOff, 'deafened': deafened});
 
+  // ---------- Music in voice rooms (see music.dart) ----------
+
+  /// The room's music: its queue and where the song is up to. With [mark], the server holds the answer until it
+  /// changes (up to 25 seconds); closing [client] stops the wait.
+  Future<RoomMusic> music(String roomId, {String mark = '', http.Client? client}) async => RoomMusic.fromJson(
+    await _send(
+      'GET',
+      '/api/rooms/$roomId/music?mark=${Uri.encodeQueryComponent(mark)}',
+      null,
+      const Duration(seconds: 40),
+      client,
+    ),
+    baseUrl,
+  );
+
+  /// Adds a song (an audio file's bytes) to the end of the room's queue; it plays at once if nothing is playing.
+  Future<RoomMusic> addSong(String roomId, String title, Uint8List bytes) async {
+    final body = await _bytes(
+      'POST',
+      '/api/rooms/$roomId/music?title=${Uri.encodeQueryComponent(title)}',
+      body: bytes,
+      type: 'application/octet-stream',
+      timeout: const Duration(minutes: 3),
+    );
+    return RoomMusic.fromJson(jsonDecode(utf8.decode(body ?? Uint8List(0))) as Map<String, dynamic>, baseUrl);
+  }
+
+  /// 'pause', 'resume', 'skip' (the song [songId], if it's still the one playing), 'seek' (to [position]) or 'remove'
+  /// (the song [songId] from the queue).
+  Future<RoomMusic> musicControl(String roomId, String action, {String? songId, Duration? position}) async =>
+      RoomMusic.fromJson(
+        await _send('POST', '/api/rooms/$roomId/music/control', {
+          'action': action,
+          'songId': ?songId,
+          if (position != null) 'position': position.inMilliseconds,
+        }),
+        baseUrl,
+      );
+
+  /// This app has loaded the song and knows how long it is (the server then starts the next one on time).
+  Future<void> songLoaded(String roomId, String songId, Duration length) =>
+      _send('POST', '/api/rooms/$roomId/music/loaded', {'songId': songId, 'duration': length.inMilliseconds});
+
+  /// This app played the song to its end.
+  Future<void> songEnded(String roomId, String songId) =>
+      _send('POST', '/api/rooms/$roomId/music/ended', {'songId': songId});
+
   Future<void> addToGroup(String groupId, String userId) =>
       _send('POST', '/api/groups/$groupId/members', {'userId': userId});
 
@@ -1752,4 +1799,57 @@ class InviteInfo {
     members: (j['members'] as num).toInt(),
     joined: j['joined'] == true,
   );
+}
+
+/// A song in a voice room's queue.
+class Song {
+  Song(this.id, this.title, this.by, this.url, {this.length});
+  final String id;
+  final String title;
+
+  /// Who added it.
+  final User by;
+
+  /// Where the players fetch the file (no sign-in needed: the address has a key).
+  final String url;
+
+  /// How long it is, once an app in the room has loaded it.
+  final Duration? length;
+}
+
+/// A voice room's music: the queue (the first song is the one playing) and where that song is up to.
+class RoomMusic {
+  RoomMusic({required this.mark, required this.queue, required this.position, required this.paused, DateTime? at})
+    : at = at ?? DateTime.now();
+  final String mark;
+  final List<Song> queue;
+
+  /// How far into the first song the room was when the answer arrived ([at]).
+  final Duration position;
+  final bool paused;
+  final DateTime at;
+
+  Song? get current => queue.firstOrNull;
+
+  /// Where the first song is up to now.
+  Duration get positionNow => paused ? position : position + DateTime.now().difference(at);
+
+  factory RoomMusic.fromJson(Map<String, dynamic> json, String baseUrl) {
+    final base = baseUrl.replaceAll(RegExp(r'/$'), '');
+    return RoomMusic(
+      mark: json['mark'] as String? ?? '',
+      queue: [
+        for (final s in (json['queue'] as List? ?? []).cast<Map<String, dynamic>>())
+          Song(
+            s['id'] as String,
+            s['title'] as String? ?? 'Untitled',
+            User.fromJson(s['by'] as Map<String, dynamic>),
+            base + (s['url'] as String),
+            length: s['duration'] is num ? Duration(milliseconds: (s['duration'] as num).toInt()) : null,
+          ),
+      ],
+      position: Duration(milliseconds: (json['position'] as num? ?? 0).toInt()),
+      paused: json['paused'] == true,
+    );
+  }
 }
