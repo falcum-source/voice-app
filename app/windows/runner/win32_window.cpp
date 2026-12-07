@@ -117,12 +117,6 @@ Win32Window::~Win32Window() {
   Destroy();
 }
 
-// The app draws its own minimise, maximise and close (window_frame.dart). Without the system menu, Windows doesn't draw
-// its own too: behind the see-through window (whose frame covers all of it) they showed through the title bar, a pixel
-// or two off from the app's when maximised. Minimising and maximising (taskbar, snapping, Win+arrows) stay; Alt+F4 is
-// handled below (WM_SYSCOMMAND SC_CLOSE).
-constexpr DWORD kWindowStyle = WS_OVERLAPPEDWINDOW & ~WS_SYSMENU;
-
 bool Win32Window::Create(const std::wstring& title,
                          const Point& origin,
                          const Size& size) {
@@ -138,7 +132,7 @@ bool Win32Window::Create(const std::wstring& title,
   double scale_factor = dpi / 96.0;
 
   HWND window = CreateWindow(
-      window_class, title.c_str(), kWindowStyle,
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
       Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
       Scale(size.width, scale_factor), Scale(size.height, scale_factor),
       nullptr, nullptr, GetModuleHandle(nullptr), this);
@@ -159,7 +153,7 @@ bool Win32Window::CreateAt(const std::wstring& title, const RECT& bounds, bool m
       WindowClassRegistrar::GetInstance()->GetWindowClass();
 
   HWND window = CreateWindow(
-      window_class, title.c_str(), kWindowStyle, bounds.left, bounds.top,
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW, bounds.left, bounds.top,
       bounds.right - bounds.left, bounds.bottom - bounds.top, nullptr, nullptr,
       GetModuleHandle(nullptr), this);
 
@@ -246,14 +240,6 @@ Win32Window::MessageHandler(HWND hwnd,
     case WM_DWMCOLORIZATIONCOLORCHANGED:
       UpdateTheme(hwnd);
       return 0;
-
-    // Alt+F4 (and Close on the taskbar): closes the window the usual way, even without a system menu (kWindowStyle).
-    case WM_SYSCOMMAND:
-      if ((wparam & 0xFFF0) == SC_CLOSE) {
-        PostMessage(hwnd, WM_CLOSE, 0, 0);
-        return 0;
-      }
-      break;
   }
 
   return DefWindowProc(window_handle_, message, wparam, lparam);
