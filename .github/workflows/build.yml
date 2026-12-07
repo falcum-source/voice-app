@@ -1,4 +1,5 @@
-# Builds every version of the app on each push, so they can be downloaded from the run's "Artifacts".
+# Builds the server and website on each push to main and publishes them; the Android and Windows apps are built only
+# when the workflow is started by hand with "apps" ticked. Builds can be downloaded from the run's "Artifacts".
 # The phone and PC apps talk to https://destinovacall.com unless the repository variable API_URL says otherwise
 # (Settings → Secrets and variables → Actions → Variables).
 name: Build
@@ -7,8 +8,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Pushes to main build and publish only the server and website. The phone and PC apps are built and published
+  # when this workflow is started by hand (or by Claude via the API) with "apps" ticked.
   workflow_dispatch:
     inputs:
+      apps:
+        description: Also build and publish the Android and Windows apps
+        type: boolean
+        default: false
       ios:
         description: Also check the iPhone build (uses macOS minutes, which count 10x)
         type: boolean
@@ -45,26 +52,27 @@ jobs:
 
   # A ready-to-run copy of the server with the browser version and the app downloads inside, on the "deploy" branch.
   # Hostinger deploys from that branch, so it never has to build the Flutter app itself.
-  deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [server, web, android, windows]
+  # Published in two steps so the website doesn't wait for the slow app builds:
+  #   1. deploy-site: as soon as the server and the browser version are built, it goes out with the app downloads
+  #      that are already on the site.
+  #   2. deploy-apps: once the Android and Windows builds finish, their downloads (and latest.json, which tells the
+  #      Windows app to update) replace the old ones.
+  deploy-site:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [server, web]
     runs-on: ubuntu-latest
     permissions: { contents: write }
+    concurrency: { group: deploy-branch, cancel-in-progress: false }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: destinova-web, path: out/web }
-      - uses: actions/download-artifact@v4
-        with: { name: destinova-windows-installer, path: out/web/downloads }
-      - uses: actions/download-artifact@v4
-        with: { name: destinova-android, path: out/web/downloads }
-      # What the Windows app checks on start to see whether it should update itself.
-      - name: Announce the newest version
+      - name: Keep the app downloads already on the site
         run: |
-          cd out/web/downloads
-          printf '{"version":"%s","windows":{"url":"downloads/DestinovaSetup.exe","sha256":"%s"},"android":{"url":"downloads/Destinova.apk"}}\n' \
-            "$APP_VERSION" "$(sha256sum DestinovaSetup.exe | cut -d' ' -f1)" > latest.json
-          cat latest.json
+          if git clone -q --depth 1 -b deploy "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" previous; then
+            if [ -d previous/web/downloads ]; then cp -r previous/web/downloads out/web/; fi
+          fi
+          ls -la out/web/downloads 2>/dev/null || echo "No app downloads yet: they arrive with deploy-apps."
       - name: Put the server next to the browser version
         run: |
           cp server/package.json server/package-lock.json server/*.mjs server/.env.example out/
@@ -77,10 +85,41 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -q -m "Deploy ${GITHUB_SHA::7}"
+          git commit -q -m "Deploy site ${GITHUB_SHA::7}"
           git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" deploy
 
+  deploy-apps:
+    if: github.event_name == 'workflow_dispatch' && inputs.apps && github.ref == 'refs/heads/main'
+    needs: [deploy-site, android, windows]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    concurrency: { group: deploy-branch, cancel-in-progress: false }
+    steps:
+      # Starts from whatever is on the deploy branch now, so a newer site published meanwhile is kept.
+      - uses: actions/checkout@v4
+        with: { ref: deploy, path: out }
+      - uses: actions/download-artifact@v4
+        with: { name: destinova-windows-installer, path: out/web/downloads }
+      - uses: actions/download-artifact@v4
+        with: { name: destinova-android, path: out/web/downloads }
+      # What the Windows app checks on start to see whether it should update itself.
+      - name: Announce the newest version
+        run: |
+          cd out/web/downloads
+          printf '{"version":"%s","windows":{"url":"downloads/DestinovaSetup.exe","sha256":"%s"},"android":{"url":"downloads/Destinova.apk"}}\n' \
+            "$APP_VERSION" "$(sha256sum DestinovaSetup.exe | cut -d' ' -f1)" > latest.json
+          cat latest.json
+      - name: Publish to the deploy branch
+        run: |
+          cd out
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Deploy apps ${APP_VERSION} (${GITHUB_SHA::7})"
+          git push origin deploy
+
   android:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.apps)
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: app } }
     steps:
@@ -95,6 +134,7 @@ jobs:
         with: { name: destinova-android, path: app/build/Destinova.apk }
 
   windows:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.apps)
     runs-on: windows-latest
     defaults: { run: { working-directory: app } }
     steps:
