@@ -11,6 +11,17 @@ bool get canSeeThrough => defaultTargetPlatform == TargetPlatform.windows;
 // Which Windows this is, from e.g. '"Windows 11 Home" 10.0 (Build 22631)'.
 int get _build => int.tryParse(RegExp(r'Build (\d+)').firstMatch(Platform.operatingSystemVersion)?.group(1) ?? '') ?? 0;
 
+/// Which glass Windows gives this PC, in words, for the settings page.
+String get seeThroughKind {
+  final build = _build;
+  if (build >= 22523) return 'Your PC uses Windows acrylic: the windows and desktop behind show through, blurred.';
+  if (build >= 22000) {
+    return 'Your PC uses Mica: only your wallpaper shows through, blurred. Update to Windows 11 22H2 or newer to see the '
+        'windows behind too.';
+  }
+  return 'Your PC uses the Windows 10 blur.';
+}
+
 bool _ready = false;
 bool _on = false;
 

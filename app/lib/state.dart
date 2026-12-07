@@ -39,6 +39,7 @@ class AppState extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     final server = kIsWeb ? Uri.base.origin : (prefs.getString('server') ?? builtInServer);
     final state = AppState(prefs, Api(server, token: prefs.getString('token'), device: _deviceId(prefs)));
+    ChatCache.prefs = prefs;
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
     state.voice.processing = MicProcessing(
       noiseSuppression: prefs.getBool('noiseSuppression') ?? true,
@@ -244,6 +245,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _forget() async {
+    ChatCache.clear();
     await voice.leave();
     _poll?.cancel();
     _friendsPoll?.cancel();

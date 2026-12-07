@@ -16,7 +16,11 @@ import 'glass_window.dart';
 import 'theme.dart';
 
 Color get _pageColor => railColor;
-Color get _cardColor => Appearance.instance.glassy ? const Color(0x8C1B1C21) : const Color(0xFF1B1C21);
+Color get _cardColor => Appearance.instance.seeThrough && canSeeThrough
+    ? const Color(0x591B1C21)
+    : Appearance.instance.glassy
+    ? const Color(0x8C1B1C21)
+    : const Color(0xFF1B1C21);
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -236,9 +240,9 @@ class AppearanceSettings extends StatelessWidget {
               onChanged: look.setSeeThroughWindow,
               secondary: const Icon(Icons.window_outlined),
               title: const Text('See-through window'),
-              subtitle: const Text(
+              subtitle: Text(
                 'The app turns to glass: your desktop and the windows behind it show through, softly blurred. '
-                'Windows draws the blur itself, so the app doesn’t get any slower.',
+                'Windows draws the blur itself, so the app doesn’t get any slower.\n$seeThroughKind',
               ),
               isThreeLine: true,
             ),
