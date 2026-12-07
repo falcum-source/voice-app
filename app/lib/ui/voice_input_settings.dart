@@ -1,0 +1,200 @@
+// Voice & audio settings for how your microphone goes out: push to talk (the key, and a short release delay), and in
+// the Windows app the microphone's own level in Windows.
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../desktop.dart';
+import '../voice.dart';
+import 'settings_screen.dart' show SettingsSection;
+import 'theme.dart';
+
+/// Input mode (voice activity or push to talk), and with push to talk its key and release delay.
+Widget pushToTalkSection(BuildContext context, VoiceController voice) {
+  final key = voice.talkKey;
+  return SettingsSection('Input mode', [
+    ListTile(
+      leading: const Icon(Icons.record_voice_over_outlined),
+      title: const Text('Input mode'),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              voice.pushToTalk
+                  ? 'Push to talk: friends only hear you while you hold your shortcut.'
+                  : 'Voice activity: friends hear you whenever you’re not muted.',
+            ),
+            const SizedBox(height: 10),
+            SegmentedButton<bool>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(value: false, label: Text('Voice activity')),
+                ButtonSegment(value: true, label: Text('Push to talk')),
+              ],
+              selected: {voice.pushToTalk},
+              onSelectionChanged: (picked) async {
+                await voice.setPushToTalk(on: picked.first);
+                // Push to talk needs a key: ask for one straight away.
+                if (picked.first && voice.talkKey == null && context.mounted) await _recordKey(context, voice);
+              },
+            ),
+          ],
+        ),
+      ),
+    ),
+    if (voice.pushToTalk) ...[
+      ListTile(
+        leading: const Icon(Icons.keyboard_outlined),
+        title: const Text('Shortcut'),
+        subtitle: Text(
+          VoiceController.talkKeyWorksInBackground
+              ? 'Hold it to talk. Works while a game is in front too.'
+              : kIsWeb
+              ? 'Hold it to talk. Only works while this tab is in front: a browser can’t hear keys pressed in a game. '
+                    'Use the Windows app for that.'
+              : 'Hold it to talk while the app is in front.',
+        ),
+        trailing: OutlinedButton(onPressed: () => _recordKey(context, voice), child: Text(key?.name ?? 'Set a key')),
+        isThreeLine: kIsWeb,
+      ),
+      SwitchListTile(
+        value: voice.talkReleaseDelay,
+        onChanged: (on) => voice.setPushToTalk(releaseDelay: on),
+        secondary: const Icon(Icons.timer_outlined),
+        title: const Text('Release delay'),
+        subtitle: const Text(
+          'Keeps sending for a fifth of a second after you let go, so your last word isn’t cut off.',
+        ),
+      ),
+    ],
+  ]);
+}
+
+/// Waits for the next key (or, in the Windows app, mouse button) and makes it the push to talk shortcut.
+Future<void> _recordKey(BuildContext context, VoiceController voice) async {
+  TalkKey? picked;
+  if (Desktop.available) {
+    // Windows hears the key itself (mouse side buttons too); the dialog only says what to do.
+    final dialog = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => const _PressAKey(mouseToo: true),
+    );
+    final got = await Desktop.captureKey();
+    if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
+    await dialog;
+    if (got != null) picked = TalkKey(got.$1, got.$2);
+  } else {
+    picked = await showDialog<TalkKey>(context: context, builder: (context) => const _PressAKey(mouseToo: false));
+  }
+  if (picked != null) await voice.setPushToTalk(key: picked);
+}
+
+class _PressAKey extends StatelessWidget {
+  const _PressAKey({required this.mouseToo});
+  final bool mouseToo;
+
+  static String _name(LogicalKeyboardKey key) {
+    if (key == LogicalKeyboardKey.space) return 'Space';
+    final label = key.keyLabel.trim();
+    if (label.isNotEmpty) return label;
+    return key.debugName ?? 'Key ${key.keyId}';
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Press a key'),
+    content: Focus(
+      autofocus: true,
+      // In the Windows app the key is caught by Windows itself, so this only listens elsewhere.
+      onKeyEvent: mouseToo
+          ? null
+          : (node, event) {
+              if (event is! KeyDownEvent) return KeyEventResult.handled;
+              if (event.logicalKey == LogicalKeyboardKey.escape) {
+                Navigator.pop(context);
+              } else {
+                Navigator.pop(context, TalkKey(event.logicalKey.keyId, _name(event.logicalKey)));
+              }
+              return KeyEventResult.handled;
+            },
+      child: Text(
+        mouseToo
+            ? 'Press the key or mouse button to hold while you talk. Esc cancels.'
+            : 'Press the key to hold while you talk. Esc cancels.',
+        style: const TextStyle(color: mutedText),
+      ),
+    ),
+  );
+}
+
+/// The Windows app: the microphone's level in Windows (the same as Sound settings → your microphone → Volume).
+class WindowsMicLevelTile extends StatefulWidget {
+  const WindowsMicLevelTile({super.key, required this.deviceName});
+
+  /// The chosen microphone's name; null for Windows' default one.
+  final String? deviceName;
+
+  @override
+  State<WindowsMicLevelTile> createState() => _WindowsMicLevelTileState();
+}
+
+class _WindowsMicLevelTileState extends State<WindowsMicLevelTile> {
+  double? _level;
+  bool _read = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(WindowsMicLevelTile old) {
+    super.didUpdateWidget(old);
+    if (old.deviceName != widget.deviceName) _load();
+  }
+
+  Future<void> _load() async {
+    final level = await Desktop.micLevel(widget.deviceName);
+    if (mounted) {
+      setState(() {
+        _level = level;
+        _read = true;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final level = _level;
+    final percent = level == null ? null : (level * 100).round();
+    return ListTile(
+      leading: const Icon(Icons.mic_none_rounded),
+      title: Text(percent == null ? 'Microphone level' : 'Microphone level: $percent%'),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            level == null && _read
+                ? 'Couldn’t read this microphone’s level from Windows.'
+                : 'How loud friends hear you. This changes your microphone’s level in Windows, so other apps use it too. '
+                      'Lower it if you sound loud or distorted.',
+          ),
+          if (level != null)
+            Slider(
+              value: level.clamp(0.0, 1.0),
+              divisions: 100,
+              label: '$percent%',
+              onChanged: (v) {
+                setState(() => _level = v);
+                Desktop.setMicLevel(widget.deviceName, v);
+              },
+            ),
+        ],
+      ),
+    );
+  }
+}
