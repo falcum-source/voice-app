@@ -30,6 +30,7 @@ import 'dms_view.dart';
 import 'custom_emoji.dart';
 import '../emoji_names.dart';
 import 'emoji_picker.dart';
+import 'levels_view.dart';
 import 'link_card.dart';
 import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
@@ -737,7 +738,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (group == null) return const [];
     return [
       for (final c in _commands)
-        if (group.can(c.permission)) c,
+        if (c.permission.isEmpty ? group.levels : group.can(c.permission)) c,
     ];
   }
 
@@ -861,6 +862,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final api = widget.state.api;
     final args = words.split(RegExp(r'\s+')).skip(1).where((a) => a.isNotEmpty).toList();
     try {
+      if (command.name == 'levels') {
+        await showLeaderboard(context, widget.state, group);
+        return true;
+      }
       if (command.name == 'clear') {
         final count = args.isEmpty ? null : int.tryParse(args.first);
         if (count == null || count < 1 || count > 100) throw 'Say how many messages to clear, from 1 to 100: /clear 20';
@@ -1886,6 +1891,7 @@ class _Notice extends StatelessWidget {
   Widget build(BuildContext context) {
     if (message.kind == 'audit') return _AuditLine(message, api: api);
     if (message.kind == 'update') return _UpdatePost(message);
+    if (message.kind == 'level') return _LevelUpNotice(message);
     final joined = message.kind == 'join';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -1914,6 +1920,36 @@ class _Notice extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Someone reached a new level (when the server has levels on).
+class _LevelUpNotice extends StatelessWidget {
+  const _LevelUpNotice(this.message);
+  final ChatMessage message;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+    child: Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Icon(Icons.military_tech, size: 20, color: accent),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            message.text,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: accent, fontWeight: FontWeight.w700),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Text(
+          TimeOfDay.fromDateTime(message.at).format(context),
+          style: const TextStyle(fontSize: 11, color: mutedText),
+        ),
+      ],
+    ),
+  );
 }
 
 /// A line of a server's audit log: who did what, and when.
@@ -3767,7 +3803,8 @@ class _ForwardHeading extends StatelessWidget {
 }
 
 /// A standard emoji suggested for what's typed after a colon.
-/// A moderation command typed in a server's chat, for people whose roles allow [permission].
+/// A command typed in a server's chat, for people whose roles allow [permission] (empty: everyone, when the server
+/// has levels on).
 class _Command {
   const _Command(this.name, this.args, this.about, this.permission, this.icon);
   final String name;
@@ -3780,6 +3817,7 @@ class _Command {
 }
 
 const _commands = [
+  _Command('levels', '', 'See the server’s leaderboard and your level.', '', Icons.military_tech),
   _Command(
     'kick',
     '@member',

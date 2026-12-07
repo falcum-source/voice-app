@@ -1,24 +1,20 @@
-<!-- id: 2026-12-07-tickets -->
+<!-- id: 2026-12-07-levels -->
 ## Added
-- Tickets channel: report bugs, ask for features or ask questions. Vote for the tickets you want fixed first, the most voted show on top. Reply to a ticket to add details or build on an idea.
-- Screen sharing: you now choose when to watch someone's screen, and you can stop watching at any time.
-- You can see who is streaming, muted or deafened in a voice channel without joining it.
-- Channel types: announcements, rules and an audit log for moderators.
-- The audit log now shows deleted messages (with what they said and their pictures), and who joins and leaves the server.
-- Platform roles (Windows, Android, Browser) that can be turned on in a server.
-- The Windows app opens where you left it, at the same size, maximised or not.
-- Settings shows which version you're on, and the Windows app shows it at the top.
+- Levels: server owners can turn on XP and levels in Server settings. You earn XP by chatting (once a minute at most), and level-ups can be announced in a channel of your choice with your own message.
+- Roles can be given out automatically when someone reaches a level.
+- A leaderboard for each server, from the server menu or with /levels. Levels also show on profile cards.
+- Import from Discord: when adding a server, paste a Discord server template link to copy its channels, voice rooms, roles and who can see what. Messages and members don't come along.
+- The server's member count and how many are online now show under its name.
+- The member list is grouped by role, with offline members greyed out at the bottom.
+- You can edit your own tickets (type, title and description).
 
 ## Fixed
-- Pasting a screenshot into a chat on Windows now sends it.
-- Switching accounts now loads the right servers, chats and friends.
-- Messages from a deleted account stay in chats, shown as from "Deleted user".
-- Deleted messages disappear from chats properly.
+- Enter now sends a ticket reply, Shift+Enter starts a new line, like in chats.
 
 ## To test
-- Open a ticket of each type, vote on a few, reply to one. Check the most voted is on top.
-- Have someone share their screen: you should get a Watch button instead of it opening by itself. Try stopping watching.
-- Leave the voice channel and check you can still see who is muted, deafened or live.
-- Delete a message with a picture and check it shows in the audit log (moderators only).
-- Windows: close and reopen the app, it should open in the same spot.
-- Windows: paste a screenshot into a chat.
+- Turn on levels in a server, send messages a minute apart and check you level up and the message shows where you set it.
+- Add a role reward for level 2 and check you get the role.
+- Open the leaderboard from the server menu and with /levels.
+- Make a template of a Discord server, import it and check the channels, roles and permissions look right.
+- Check the member count under the server name and that the member list is grouped by role, offline at the bottom.
+- Edit one of your tickets, and reply to one using Enter.

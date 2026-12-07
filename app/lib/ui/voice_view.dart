@@ -9,6 +9,7 @@ import '../track_volume.dart' show maxPersonVolume;
 import '../voice.dart' show VoiceController;
 import 'chat_view.dart' show ChatScreen;
 import 'dialogs.dart';
+import 'music_bar.dart';
 import 'home_screen.dart' show MembersButton;
 import 'role_name.dart';
 import 'screen_share.dart';
@@ -157,6 +158,8 @@ class VoiceView extends StatelessWidget {
                   ],
                 ),
         ),
+        // A server's room: music everyone in it hears (see music.dart).
+        if (voice.connected && !voice.dmCall) MusicBar(state.music),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
           child: Row(

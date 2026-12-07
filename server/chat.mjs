@@ -45,7 +45,7 @@ export function pictureType(bytes) {
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {},
   keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null,
-  rolePings = () => [], updateNotes = null, appTitle = 'Destinova', isAdmin = () => false }) {
+  rolePings = () => [], updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {} }) {
   const q = {
     channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles FROM channels WHERE group_id = ?
       ORDER BY position IS NULL, position, created_at, id`),
@@ -100,7 +100,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       ON CONFLICT(channel_id, user_id) DO UPDATE SET seq = MAX(seq, excluded.seq), at = excluded.at WHERE excluded.seq > seq`),
     readSeq: db.prepare('SELECT seq FROM channel_reads WHERE channel_id = ? AND user_id = ?'),
     // Unread: messages by others after the newest one you've seen (not deleted, not from someone you blocked).
-    unread: db.prepare(`SELECT c.id, (SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND m.user_id != ?
+    // Your own messages aren't unread, except an update's notes: they're posted in the server owner's name, and the
+    // owner should see them light up too.
+    unread: db.prepare(`SELECT c.id, (SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND (m.user_id != ? OR m.kind = 'update')
         AND m.deleted = 0 AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0)
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id) LIMIT 100)) AS n
       FROM channels c WHERE c.group_id = ?`),
@@ -120,7 +122,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // The updates channels you follow that have an update you haven't read.
     newUpdates: db.prepare(`SELECT c.id FROM channels c JOIN channel_follows f ON f.channel_id = c.id AND f.user_id = ? AND f.follow = 1
       WHERE c.group_id = ? AND c.kind = 'updates' AND EXISTS (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND m.kind = 'update'
-        AND m.deleted = 0 AND m.user_id != ? AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0))`),
+        AND m.deleted = 0 AND (m.user_id != ? OR m.kind = 'update') AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0))`),
     notePing: db.prepare('INSERT OR IGNORE INTO message_pings (message_id, user_id) VALUES (?, ?)'),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
     firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
@@ -403,6 +405,15 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return { unread, mentions, tags: tags.n, ...(updates && { updates }) };
   }
   const hasUnread = (groupId, userId) => unreadOf(groupId, userId).unread;
+  /// A channel made by importing a server: [name] tidied like any channel name; viewRoles / sendRoles are role ids or null.
+  function importChannel(groupId, { name, kind = 'text', viewRoles = null, sendRoles = null }) {
+    let tidy;
+    try { tidy = channelName(name); } catch { tidy = 'channel'; }
+    const id = randomUUID();
+    q.insertChannel.run(id, groupId, tidy, now(), groupId, CHANNEL_KINDS.includes(kind) && kind !== 'text' ? kind : null);
+    if (viewRoles || sendRoles) q.setAccess.run(viewRoles?.join(',') ?? null, sendRoles?.join(',') ?? null, id);
+    return id;
+  }
   const addFirstChannel = (groupId, name = 'general') => q.insertChannel.run(randomUUID(), groupId, name, now(), groupId, null);
   const firstChannel = groupId => q.firstChannel.get(groupId)?.id ?? null;
   // The newest message in a channel, for the DM list.
@@ -549,6 +560,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (group.kind !== 'server') onDmActivity(group.id, null);
       // In a server, whoever it pings hears about it at once (their app shows the mention and plays its sound).
       else onPing(pingedBy(channel, group, req.user.id, words, replyTo, roleTagged));
+      // Levels (if the server has them on): XP for writing, maybe a level-up.
+      if (group.kind === 'server') onServerMessage(group, channel, req.user);
       return { message: shape([q.message.get(id)], req.user.id, readsEncrypted(req))[0] };
     }));
 
@@ -923,5 +936,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return { mark: markOf(id), entry: liveOf(id) };
   }
 
-  return { routes, liveChannel, erase, postNotice, audit, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
+  return { routes, liveChannel, erase, postNotice, audit, importChannel, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
 }

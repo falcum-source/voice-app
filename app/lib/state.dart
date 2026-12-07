@@ -15,6 +15,7 @@ import 'live.dart';
 import 'settings_sync.dart';
 import 'avatars.dart';
 import 'chat.dart';
+import 'music.dart';
 import 'voice.dart';
 
 /// The server the phone and PC apps talk to. A different one can be set when building:
@@ -40,6 +41,11 @@ class AppState extends ChangeNotifier {
         return reloadGroup(quiet: true);
       }),
     );
+    // The music of the server voice room you're in plays while you're connected (not in DM calls), quiet when deafened.
+    voice.addListener(() {
+      music.follow(voice.connected && !voice.dmCall ? voice.roomId : null);
+      music.deafened = voice.deafened;
+    });
     Avatars.instance.api = api;
     alerts = Alerts(_prefs)
       ..quiet = (() => user?.status == 'dnd')
@@ -95,6 +101,8 @@ class AppState extends ChangeNotifier {
     state.voice.voiceVolume = prefs.getDouble('voiceVolume') ?? VoiceController.defaultVoiceVolume;
     state.voice.onVoiceVolumeChanged = (volume) => prefs.setDouble('voiceVolume', volume);
     state.voice.outputId = prefs.getString('speakerDevice');
+    state.music.volume = prefs.getDouble('musicVolume') ?? MusicController.defaultVolume;
+    state.music.onVolumeChanged = (volume) => prefs.setDouble('musicVolume', volume);
     final window = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
     if (window != null) state.wideLayout = window.physicalSize.width / window.devicePixelRatio >= 820;
     if (state.api.token != null) {
@@ -220,6 +228,9 @@ class AppState extends ChangeNotifier {
   final Api api;
   late final SettingsSync settingsSync;
   final voice = VoiceController();
+
+  /// The shared music of the voice room you're in (see music.dart).
+  late final music = MusicController(api);
   User? user;
 
   /// Whether you're one of Destinova's admins: Settings then has the moderation queue.
@@ -957,6 +968,23 @@ class AppState extends ChangeNotifier {
     final made = await api.createGroup(name);
     await refreshGroups();
     await openGroup(made.id);
+  }
+
+  /// Makes a server from a Discord server template link and opens it. Gives what was brought over, in words.
+  Future<String> importDiscordServer(String link) async {
+    final (made, imported) = await api.importDiscordServer(link);
+    await refreshGroups();
+    await openGroup(made.id);
+    int n(String key, [Map<String, dynamic>? from]) => ((from ?? imported)[key] as num?)?.toInt() ?? 0;
+    String count(int number, String one) => '$number $one${number == 1 ? '' : 's'}';
+    final skipped = (imported['skipped'] as Map?)?.cast<String, dynamic>() ?? {};
+    final left = [
+      if (n('channels', skipped) > 0) count(n('channels', skipped), 'channel'),
+      if (n('rooms', skipped) > 0) count(n('rooms', skipped), 'voice room'),
+      if (n('roles', skipped) > 0) count(n('roles', skipped), 'role'),
+    ];
+    return 'Imported ${made.name}: ${count(n('channels'), 'channel')}, ${count(n('rooms'), 'voice room')} and '
+        '${count(n('roles'), 'role')}.${left.isEmpty ? '' : ' Left out (over the limit): ${left.join(', ')}.'}';
   }
 
   Future<void> joinGroup(String code) async {

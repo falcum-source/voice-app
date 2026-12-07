@@ -384,6 +384,8 @@ export function openDatabase(dataDir) {
 
   // Invites everyone already here was put in once (AUTO_JOIN_INVITE, see app.mjs), so leaving it sticks.
   db.exec('CREATE TABLE IF NOT EXISTS everyone_joined (code TEXT PRIMARY KEY, at INTEGER NOT NULL)');
+  // The everyone server whose levels were turned on at start (once, so its owners can still turn them off).
+  db.exec('CREATE TABLE IF NOT EXISTS everyone_levels (code TEXT PRIMARY KEY, at INTEGER NOT NULL)');
 
   // Stands in for people who deleted their account: their messages stay (as Discord's do), shown as from
   // "Deleted user". Nobody can sign in as it (no password), find it (the space isn't allowed in usernames) or add it.
@@ -446,6 +448,29 @@ export function openDatabase(dataDir) {
       at INTEGER NOT NULL,
       platform TEXT
     )`);
+  // Levels (a server can turn them on in its settings): what each member has earned there by writing (xp), their
+  // level from it, and when they last earned some (once a minute at most). Kept when levels are turned off.
+  db.exec(`CREATE TABLE IF NOT EXISTS member_levels (
+      group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      xp INTEGER NOT NULL DEFAULT 0,
+      level INTEGER NOT NULL DEFAULT 0,
+      earned_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (group_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS member_levels_by_xp ON member_levels (group_id, xp DESC);
+    -- A role given to whoever reaches a level (its reward).
+    CREATE TABLE IF NOT EXISTS level_roles (
+      group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+      level INTEGER NOT NULL,
+      role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+      PRIMARY KEY (group_id, role_id)
+    )`);
+  // Whether levels are on, where a level-up is announced (NULL: in the channel they wrote in) and what it says.
+  for (const [column, type] of [['levels_on', 'INTEGER NOT NULL DEFAULT 0'], ['level_channel_id', 'TEXT REFERENCES channels(id) ON DELETE SET NULL'],
+    ['level_text', "TEXT NOT NULL DEFAULT ''"], ['level_announce', 'INTEGER NOT NULL DEFAULT 1']]) {
+    if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === column)) db.exec(`ALTER TABLE server_settings ADD COLUMN ${column} ${type}`);
+  }
   // Everyone's name ends in # and 4 digits (ana#4821): the name is what people see, and the whole thing is how they're
   // added as a friend, so names don't have to be unique. Accounts from before get theirs here. The two accounts with
   // an .invalid email (Deleted user, the app review account) keep a plain name.

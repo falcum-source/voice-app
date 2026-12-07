@@ -1,5 +1,5 @@
 // A server's settings: its name, icon and emojis, roles (made, coloured, ordered, given permissions, given to people, or given to everyone
-// who joins), bans, and the messages posted when someone joins or leaves. The owner sees all of it; others see the
+// who joins), bans, the messages posted when someone joins or leaves, and levels. The owner sees all of it; others see the
 // parts their roles' permissions let them manage.
 import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:image_picker/image_picker.dart';
@@ -12,6 +12,7 @@ import '../state.dart';
 import 'custom_emoji.dart';
 import 'dialogs.dart';
 import 'emoji_picker.dart' show pickEmoji;
+import 'levels_view.dart';
 import 'role_name.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
@@ -56,6 +57,8 @@ class ServerSettingsScreen extends StatelessWidget {
               title: 'Welcome & goodbye',
               onTap: () => open(const _NoticeSettings()),
             ),
+          if (group.can(ServerPermission.manageServer))
+            SettingsNavRow(icon: Icons.military_tech_outlined, title: 'Levels', onTap: () => open(const _LevelSettings())),
         ]),
         if (!group.isOwner)
           const Padding(
@@ -564,6 +567,307 @@ class _NoticeSettings extends StatelessWidget {
       ];
     },
   );
+}
+
+/// Levels: members earn XP by writing and go up levels; level-ups can be announced and give roles.
+class _LevelSettings extends StatelessWidget {
+  const _LevelSettings();
+
+  @override
+  Widget build(BuildContext context) => _ManagePage(
+    title: 'Levels',
+    permission: ServerPermission.manageServer,
+    sections: (state, group) => [_LevelSettingsBody(key: ValueKey('levels-${group.id}'), state: state, group: group)],
+  );
+}
+
+class _LevelSettingsBody extends StatefulWidget {
+  const _LevelSettingsBody({super.key, required this.state, required this.group});
+  final AppState state;
+  final Group group;
+
+  @override
+  State<_LevelSettingsBody> createState() => _LevelSettingsBodyState();
+}
+
+class _LevelSettingsBodyState extends State<_LevelSettingsBody> {
+  late final words = TextEditingController(text: _settings.levelText);
+  bool busy = false;
+
+  Group get group => widget.group;
+  ServerSettings get _settings => group.settings ?? ServerSettings();
+
+  @override
+  void didUpdateWidget(_LevelSettingsBody old) {
+    super.didUpdateWidget(old);
+    final before = old.group.settings?.levelText ?? '';
+    // Saved elsewhere (or on another device): show the new words unless you're editing them.
+    if (before != _settings.levelText && words.text == before) words.text = _settings.levelText;
+  }
+
+  @override
+  void dispose() {
+    words.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save(Map<String, Object?> changes) async {
+    setState(() => busy = true);
+    try {
+      widget.state.setGroup(await widget.state.api.saveServerSettings(group.id, changes));
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _saveRewards(List<LevelReward> rewards) => _save({
+    'levelRoles': [for (final r in rewards) r.toJson()],
+  });
+
+  Future<void> _addReward() async {
+    final me = widget.state.user?.id ?? '';
+    final taken = {for (final r in _settings.levelRoles) r.roleId};
+    // Roles you could give yourself, not ones the app looks after (platform roles), and not already a reward.
+    final roles = [
+      for (final r in group.roles)
+        if (r.platform == null && !taken.contains(r.id) && group.canManageRole(me, r) && r.permissions.every(group.can)) r,
+    ];
+    if (roles.isEmpty) {
+      showError(context, 'There are no roles left to give. Make one in Server settings → Roles first.');
+      return;
+    }
+    final picked = await showAppDialog<LevelReward>(
+      context: context,
+      builder: (context) => _RewardDialog(roles: roles),
+    );
+    if (picked != null) await _saveRewards([..._settings.levelRoles, picked]);
+  }
+
+  Future<void> _reset() async {
+    final sure = await confirm(
+      context,
+      title: 'Reset everyone’s levels?',
+      message: 'Everyone in ${group.name} goes back to level 0 with no XP. Roles they got as rewards stay.',
+      action: 'Reset',
+    );
+    if (!sure) return;
+    try {
+      widget.state.setGroup(await widget.state.api.resetLevels(group.id));
+      if (mounted) showMessage(context, 'Everyone’s levels were reset');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = _settings;
+    final channelId = s.levelChannelId != null && group.channels.any((c) => c.id == s.levelChannelId)
+        ? s.levelChannelId!
+        : '';
+    final edited = words.text.trim() != s.levelText;
+    final canRoles = group.can(ServerPermission.manageRoles);
+    final me = widget.state.user?.id ?? '';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SettingsSection('Levels', [
+          SwitchListTile(
+            value: s.levelsOn,
+            secondary: const Icon(Icons.military_tech_outlined),
+            title: const Text('Levels'),
+            subtitle: const Text(
+              'Members earn XP for writing in the server’s channels (20 XP a message, once a minute) and go up '
+              'levels. Everyone can see the leaderboard.',
+              style: TextStyle(color: mutedText),
+            ),
+            onChanged: busy ? null : (on) => _save({'levelsOn': on}),
+          ),
+          ListTile(
+            leading: const Icon(Icons.leaderboard_outlined),
+            title: const Text('Leaderboard'),
+            trailing: const Icon(Icons.chevron_right, color: mutedText),
+            onTap: () => showLeaderboard(context, widget.state, group),
+          ),
+        ]),
+        if (s.levelsOn) ...[
+          SettingsSection('Level-up message', [
+            SwitchListTile(
+              value: s.levelAnnounce,
+              title: const Text('Post a message when someone levels up'),
+              onChanged: busy ? null : (on) => _save({'levelAnnounce': on}),
+            ),
+            if (s.levelAnnounce)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    DropdownButtonFormField<String>(
+                      key: ValueKey('level-channel-$channelId'),
+                      initialValue: channelId,
+                      decoration: const InputDecoration(labelText: 'Channel'),
+                      items: [
+                        const DropdownMenuItem(value: '', child: Text('Where they wrote')),
+                        for (final c in group.channels) DropdownMenuItem(value: c.id, child: Text('# ${c.name}')),
+                      ],
+                      onChanged: busy
+                          ? null
+                          : (id) => _save({'levelChannelId': id == null || id.isEmpty ? null : id}),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: words,
+                      maxLength: 300,
+                      minLines: 1,
+                      maxLines: 3,
+                      decoration: const InputDecoration(
+                        labelText: 'Message',
+                        helperText: '{user} becomes their name, {level} their new level, {server} the server’s name.',
+                        helperMaxLines: 2,
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                    if (edited)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: FilledButton(
+                          onPressed: busy || words.text.trim().isEmpty
+                              ? null
+                              : () => _save({'levelText': words.text.trim()}),
+                          child: const Text('Save message'),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+          ]),
+          SettingsSection('Role rewards', [
+            for (final reward in s.levelRoles)
+              if (group.roles.where((r) => r.id == reward.roleId).firstOrNull case final role?)
+                ListTile(
+                  leading: CircleAvatar(
+                    radius: 16,
+                    backgroundColor: cardColor,
+                    child: Text(
+                      '${reward.level}',
+                      style: TextStyle(color: accent, fontWeight: FontWeight.w800, fontSize: 13),
+                    ),
+                  ),
+                  title: RoleName.of(role.name, role, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text('Given at level ${reward.level}', style: const TextStyle(color: mutedText)),
+                  trailing: canRoles && group.canManageRole(me, role)
+                      ? IconButton(
+                          tooltip: 'Remove reward',
+                          icon: const Icon(Icons.delete_outline),
+                          onPressed: busy
+                              ? null
+                              : () => _saveRewards([
+                                  for (final r in s.levelRoles)
+                                    if (r.roleId != reward.roleId) r,
+                                ]),
+                        )
+                      : null,
+                ),
+            if (canRoles)
+              ListTile(
+                leading: const Icon(Icons.add),
+                title: const Text('Add a role reward'),
+                subtitle: const Text('Give a role to everyone who reaches a level', style: TextStyle(color: mutedText)),
+                onTap: busy ? null : _addReward,
+              )
+            else if (s.levelRoles.isEmpty)
+              const ListTile(
+                title: Text('No role rewards yet', style: TextStyle(color: mutedText)),
+                subtitle: Text('Someone who can manage roles can add them.', style: TextStyle(color: mutedText)),
+              ),
+          ]),
+        ],
+        SettingsSection('Reset', [
+          ListTile(
+            leading: const Icon(Icons.restart_alt, color: danger),
+            title: const Text('Reset everyone’s levels', style: TextStyle(color: danger)),
+            subtitle: const Text('Everyone starts again from level 0', style: TextStyle(color: mutedText)),
+            onTap: busy ? null : _reset,
+          ),
+        ]),
+      ],
+    );
+  }
+}
+
+/// Picks a level (1 to 500) and a role to give at it.
+class _RewardDialog extends StatefulWidget {
+  const _RewardDialog({required this.roles});
+  final List<Role> roles;
+
+  @override
+  State<_RewardDialog> createState() => _RewardDialogState();
+}
+
+class _RewardDialogState extends State<_RewardDialog> {
+  final level = TextEditingController(text: '5');
+  late String roleId = widget.roles.first.id;
+
+  int? get _level {
+    final n = int.tryParse(level.text.trim());
+    return n != null && n >= 1 && n <= 500 ? n : null;
+  }
+
+  @override
+  void dispose() {
+    level.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final picked = _level;
+    return AlertDialog(
+      title: const Text('Add a role reward'),
+      content: SizedBox(
+        width: 360,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: level,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: 'Level',
+                errorText: level.text.trim().isEmpty || picked != null ? null : 'From 1 to 500',
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: roleId,
+              decoration: const InputDecoration(labelText: 'Role'),
+              items: [
+                for (final r in widget.roles)
+                  DropdownMenuItem(
+                    value: r.id,
+                    child: RoleName.of(r.name, r, overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              onChanged: (id) => setState(() => roleId = id ?? roleId),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: picked == null ? null : () => Navigator.pop(context, LevelReward(picked, roleId)),
+          child: const Text('Add'),
+        ),
+      ],
+    );
+  }
 }
 
 String _platformLabel(String platform) => switch (platform) {

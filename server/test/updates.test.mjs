@@ -46,6 +46,11 @@ test('an update is posted once in every updates channel, and a new update after 
   assert.equal(await updatesFor(), 1);
   await s.api('POST', `/api/channels/${channel}/read`, { token: ben.token, body: {} });
   assert.equal(await updatesFor(), 0);
+  // The notes are posted in the owner's name, but they're news to the owner too: unread, and counted when following.
+  const anaChannel = async () => (await s.api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels.find(c => c.id === channel);
+  assert.ok((await anaChannel()).unread > 0);
+  await s.api('PUT', `/api/channels/${channel}/follow`, { token: ana.token, body: { follow: true } });
+  assert.equal((await s.api('GET', '/api/groups', { token: ana.token })).body.groups.find(g => g.id === group.id).updates, 1);
   s.stop();
 
   // Restarting with the same notes doesn't post them again; new notes are posted.

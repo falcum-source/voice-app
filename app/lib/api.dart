@@ -19,7 +19,7 @@ class ApiException implements Exception {
 }
 
 class User {
-  User(this.id, this.username, {this.email, this.roleIds = const [], this.status, this.mutedUntil});
+  User(this.id, this.username, {this.email, this.roleIds = const [], this.status, this.mutedUntil, this.level});
   final String id;
   final String username;
   final String? email;
@@ -30,7 +30,10 @@ class User {
   /// 'online', 'dnd' (do not disturb) or 'offline'; null where the server doesn't say. For you, the one you chose.
   final String? status;
   User withStatus(String status) =>
-      User(id, username, email: email, roleIds: roleIds, status: status, mutedUntil: mutedUntil);
+      User(id, username, email: email, roleIds: roleIds, status: status, mutedUntil: mutedUntil, level: level);
+
+  /// In a server's member list, when the server has levels on: their level there.
+  final int? level;
 
   /// In a server's member list: when their mute there ends (/mute), if they're muted.
   final DateTime? mutedUntil;
@@ -47,6 +50,7 @@ class User {
     mutedUntil: json['mutedUntil'] is num
         ? DateTime.fromMillisecondsSinceEpoch((json['mutedUntil'] as num).toInt())
         : null,
+    level: (json['level'] as num?)?.toInt(),
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -55,6 +59,7 @@ class User {
     'roleIds': roleIds,
     'status': status,
     if (mutedUntil != null) 'mutedUntil': mutedUntil!.millisecondsSinceEpoch,
+    if (level != null) 'level': level,
   };
 }
 
@@ -175,16 +180,94 @@ class VoiceMove {
 /// What a server says when someone joins or leaves, and where (a text channel's id; null when it's off).
 /// `{user}` and `{server}` in the text are filled in with the person's and the server's names.
 class ServerSettings {
-  ServerSettings({this.welcomeChannelId, this.welcomeText = '', this.goodbyeChannelId, this.goodbyeText = ''});
+  ServerSettings({
+    this.welcomeChannelId,
+    this.welcomeText = '',
+    this.goodbyeChannelId,
+    this.goodbyeText = '',
+    this.levelsOn = false,
+    this.levelAnnounce = true,
+    this.levelChannelId,
+    this.levelText = '',
+    this.levelRoles = const [],
+  });
   final String? welcomeChannelId;
   final String welcomeText;
   final String? goodbyeChannelId;
   final String goodbyeText;
+
+  /// Levels: whether they're on, whether a level-up is announced, where (null: in the channel they wrote in), what it
+  /// says (`{user}`, `{level}`, `{server}`), and the roles given at each level.
+  final bool levelsOn;
+  final bool levelAnnounce;
+  final String? levelChannelId;
+  final String levelText;
+  final List<LevelReward> levelRoles;
   factory ServerSettings.fromJson(Map<String, dynamic> json) => ServerSettings(
     welcomeChannelId: json['welcomeChannelId'] as String?,
     welcomeText: json['welcomeText'] as String? ?? '',
     goodbyeChannelId: json['goodbyeChannelId'] as String?,
     goodbyeText: json['goodbyeText'] as String? ?? '',
+    levelsOn: json['levelsOn'] == true,
+    levelAnnounce: json['levelAnnounce'] != false,
+    levelChannelId: json['levelChannelId'] as String?,
+    levelText: json['levelText'] as String? ?? '',
+    levelRoles: [for (final r in json['levelRoles'] as List? ?? []) LevelReward.fromJson(r as Map<String, dynamic>)],
+  );
+}
+
+/// A role given to whoever reaches [level] in a server.
+class LevelReward {
+  const LevelReward(this.level, this.roleId);
+  final int level;
+  final String roleId;
+  factory LevelReward.fromJson(Map<String, dynamic> json) =>
+      LevelReward((json['level'] as num).toInt(), json['roleId'] as String);
+  Map<String, dynamic> toJson() => {'level': level, 'roleId': roleId};
+}
+
+/// Someone on a server's leaderboard: their XP, level, how far into it they are ([into] of [next] XP to the next
+/// one), and their place (null when they have no XP yet).
+class LevelEntry {
+  LevelEntry({
+    required this.userId,
+    required this.username,
+    required this.xp,
+    required this.level,
+    required this.into,
+    required this.next,
+    this.rank,
+  });
+  final String userId;
+  final String username;
+  final int xp;
+  final int level;
+  final int into;
+  final int next;
+  final int? rank;
+  factory LevelEntry.fromJson(Map<String, dynamic> json) => LevelEntry(
+    userId: json['userId'] as String,
+    username: json['username'] as String? ?? '',
+    xp: (json['xp'] as num? ?? 0).toInt(),
+    level: (json['level'] as num? ?? 0).toInt(),
+    into: (json['into'] as num? ?? 0).toInt(),
+    next: (json['next'] as num? ?? 100).toInt(),
+    rank: (json['rank'] as num?)?.toInt(),
+  );
+}
+
+/// A server's leaderboard: the top people by XP, and you.
+class Leaderboard {
+  Leaderboard({required this.on, required this.people, required this.me, this.xpPerMessage = 20});
+  final bool on;
+  final List<LevelEntry> people;
+  final LevelEntry me;
+  final int xpPerMessage;
+  factory Leaderboard.fromJson(Map<String, dynamic> json) => Leaderboard(
+    on: json['on'] == true,
+    people: [for (final p in json['people'] as List? ?? []) LevelEntry.fromJson(p as Map<String, dynamic>)],
+    me: LevelEntry.fromJson(json['me'] as Map<String, dynamic>),
+    xpPerMessage: (json['xpPerMessage'] as num? ?? 20).toInt(),
   );
 }
 
@@ -463,7 +546,11 @@ class Group {
     this.permissions = const {},
     this.emojis = const [],
     this.icon,
+    this.levels = false,
   });
+
+  /// Whether the server has levels on (members earn XP by writing; see the leaderboard).
+  final bool levels;
 
   /// The server's own emojis.
   final List<CustomEmoji> emojis;
@@ -549,6 +636,7 @@ class Group {
     permissions: {for (final p in json['permissions'] as List? ?? []) p as String},
     emojis: [for (final e in json['emojis'] as List? ?? []) CustomEmoji.fromJson(e as Map<String, dynamic>)],
     icon: json['icon'] as String?,
+    levels: json['levels'] == true,
   );
 }
 
@@ -992,6 +1080,13 @@ class Api {
 
   Future<Group> createGroup(String name) async =>
       Group.fromJson((await _send('POST', '/api/groups', {'name': name}))['group'] as Map<String, dynamic>);
+  /// Makes a server from a Discord server template link. Gives it, and what was brought over (roles, channels, rooms
+  /// and how many of each didn't fit, under 'skipped').
+  Future<(Group, Map<String, dynamic>)> importDiscordServer(String link) async {
+    final json = await _send('POST', '/api/groups/import-discord', {'link': link});
+    return (Group.fromJson(json['group'] as Map<String, dynamic>), (json['imported'] as Map?)?.cast<String, dynamic>() ?? {});
+  }
+
   Future<Group> joinGroup(String code) async =>
       Group.fromJson((await _send('POST', '/api/groups/join', {'code': code}))['group'] as Map<String, dynamic>);
   Future<void> renameGroup(String id, String name) => _send('PATCH', '/api/groups/$id', {'name': name});
@@ -1078,6 +1173,13 @@ class Api {
   /// Changes the join and leave messages. Pass a channel id of '' to turn one off.
   Future<Group> saveServerSettings(String groupId, Map<String, Object?> changes) =>
       _groupFrom(_send('PATCH', '/api/groups/$groupId/settings', changes));
+
+  /// The server's leaderboard (levels), and where you are on it.
+  Future<Leaderboard> leaderboard(String groupId) async =>
+      Leaderboard.fromJson((await _send('GET', '/api/groups/$groupId/levels'))['levels'] as Map<String, dynamic>);
+
+  /// Starts everyone's levels in the server again from nothing.
+  Future<Group> resetLevels(String groupId) => _groupFrom(_send('DELETE', '/api/groups/$groupId/levels'));
   Future<void> deleteGroup(String id) => _send('DELETE', '/api/groups/$id');
   Future<void> leaveGroup(String id) => _send('POST', '/api/groups/$id/leave');
 
@@ -1194,6 +1296,53 @@ class Api {
   /// Whether your microphone is off or you're deafened in a room's voice, for the people who aren't in it.
   Future<void> voiceState(String roomId, {required bool micOff, required bool deafened}) =>
       _send('POST', '/api/rooms/$roomId/state', {'micOff': micOff, 'deafened': deafened});
+
+  // ---------- Music in voice rooms (see music.dart) ----------
+
+  /// The room's music: its queue and where the song is up to. With [mark], the server holds the answer until it
+  /// changes (up to 25 seconds); closing [client] stops the wait.
+  Future<RoomMusic> music(String roomId, {String mark = '', http.Client? client}) async => RoomMusic.fromJson(
+    await _send(
+      'GET',
+      '/api/rooms/$roomId/music?mark=${Uri.encodeQueryComponent(mark)}',
+      null,
+      const Duration(seconds: 40),
+      client,
+    ),
+    baseUrl,
+  );
+
+  /// Adds a song (an audio file's bytes) to the end of the room's queue; it plays at once if nothing is playing.
+  Future<RoomMusic> addSong(String roomId, String title, Uint8List bytes) async {
+    final body = await _bytes(
+      'POST',
+      '/api/rooms/$roomId/music?title=${Uri.encodeQueryComponent(title)}',
+      body: bytes,
+      type: 'application/octet-stream',
+      timeout: const Duration(minutes: 3),
+    );
+    return RoomMusic.fromJson(jsonDecode(utf8.decode(body ?? Uint8List(0))) as Map<String, dynamic>, baseUrl);
+  }
+
+  /// 'pause', 'resume', 'skip' (the song [songId], if it's still the one playing), 'seek' (to [position]) or 'remove'
+  /// (the song [songId] from the queue).
+  Future<RoomMusic> musicControl(String roomId, String action, {String? songId, Duration? position}) async =>
+      RoomMusic.fromJson(
+        await _send('POST', '/api/rooms/$roomId/music/control', {
+          'action': action,
+          'songId': ?songId,
+          if (position != null) 'position': position.inMilliseconds,
+        }),
+        baseUrl,
+      );
+
+  /// This app has loaded the song and knows how long it is (the server then starts the next one on time).
+  Future<void> songLoaded(String roomId, String songId, Duration length) =>
+      _send('POST', '/api/rooms/$roomId/music/loaded', {'songId': songId, 'duration': length.inMilliseconds});
+
+  /// This app played the song to its end.
+  Future<void> songEnded(String roomId, String songId) =>
+      _send('POST', '/api/rooms/$roomId/music/ended', {'songId': songId});
 
   Future<void> addToGroup(String groupId, String userId) =>
       _send('POST', '/api/groups/$groupId/members', {'userId': userId});
@@ -1757,4 +1906,57 @@ class InviteInfo {
     members: (j['members'] as num).toInt(),
     joined: j['joined'] == true,
   );
+}
+
+/// A song in a voice room's queue.
+class Song {
+  Song(this.id, this.title, this.by, this.url, {this.length});
+  final String id;
+  final String title;
+
+  /// Who added it.
+  final User by;
+
+  /// Where the players fetch the file (no sign-in needed: the address has a key).
+  final String url;
+
+  /// How long it is, once an app in the room has loaded it.
+  final Duration? length;
+}
+
+/// A voice room's music: the queue (the first song is the one playing) and where that song is up to.
+class RoomMusic {
+  RoomMusic({required this.mark, required this.queue, required this.position, required this.paused, DateTime? at})
+    : at = at ?? DateTime.now();
+  final String mark;
+  final List<Song> queue;
+
+  /// How far into the first song the room was when the answer arrived ([at]).
+  final Duration position;
+  final bool paused;
+  final DateTime at;
+
+  Song? get current => queue.firstOrNull;
+
+  /// Where the first song is up to now.
+  Duration get positionNow => paused ? position : position + DateTime.now().difference(at);
+
+  factory RoomMusic.fromJson(Map<String, dynamic> json, String baseUrl) {
+    final base = baseUrl.replaceAll(RegExp(r'/$'), '');
+    return RoomMusic(
+      mark: json['mark'] as String? ?? '',
+      queue: [
+        for (final s in (json['queue'] as List? ?? []).cast<Map<String, dynamic>>())
+          Song(
+            s['id'] as String,
+            s['title'] as String? ?? 'Untitled',
+            User.fromJson(s['by'] as Map<String, dynamic>),
+            base + (s['url'] as String),
+            length: s['duration'] is num ? Duration(milliseconds: (s['duration'] as num).toInt()) : null,
+          ),
+      ],
+      position: Duration(milliseconds: (json['position'] as num? ?? 0).toInt()),
+      paused: json['paused'] == true,
+    );
+  }
 }

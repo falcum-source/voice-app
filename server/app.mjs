@@ -5,16 +5,20 @@
 import express from 'express';
 import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
 import { createChat, isEmoji, readsEncrypted } from './chat.mjs';
 import { createLinks } from './links.mjs';
+import { fetchTemplate, planImport, templateCode } from './discord-import.mjs';
 import { legalRoutes } from './legal.mjs';
 import { createModeration } from './moderation.mjs';
 import { handleFor, shownName } from './db.mjs';
 import { liveEntries } from './live.mjs';
+import { createMusic, audioType, songTitle, MAX_SONG_BYTES } from './music.mjs';
 import { voiceState } from './livekit.mjs';
+import { levelOf, XP_PER_MESSAGE } from './levels.mjs';
 
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
@@ -78,7 +82,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, reviewAccount = null, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, musicDir = null }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -335,7 +339,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     updateNotes,
     isAdmin: user => moderation.isAdmin(user),
     customEmoji: (group, value) => group?.kind === 'server' && Boolean(eq.byName.get(group.id, emojiNameIn(value))),
-    rolePings: (...a) => rolePings(...a) });
+    rolePings: (...a) => rolePings(...a),
+    onServerMessage: (...a) => earnXp(...a) });
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
   const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner });
 
@@ -453,12 +458,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const mine = powers(group, viewerId);
     const roleIdsOf = new Map();
     for (const r of rq.memberRoles.all(group.id)) roleIdsOf.set(r.user_id, [...(roleIdsOf.get(r.user_id) ?? []), r.role_id]);
+    const levelsOn = Boolean(rq.settings.get(group.id)?.levels_on);
+    const levelOfMember = levelsOn ? new Map(lq.levels.all(group.id).map(r => [r.user_id, r.level])) : null;
     return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.invite_code, rooms,
       permissions: [...mine.perms],
       members: members.map(m => {
         const until = mutedUntil(group.id, m.id);
-        return { ...withStatus(m), roleIds: roleIdsOf.get(m.id) ?? [], ...(until != null && { mutedUntil: until }) };
+        return { ...withStatus(m), roleIds: roleIdsOf.get(m.id) ?? [], ...(until != null && { mutedUntil: until }),
+          ...(levelsOn && { level: levelOfMember.get(m.id) ?? 0 }) };
       }),
+      ...(levelsOn && { levels: true }),
       roles: rq.roles.all(group.id).map(roleJson),
       channels: chat.channelsFor(group.id, viewerId),
       ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id) }),
@@ -498,6 +507,63 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       welcome_text = excluded.welcome_text, goodbye_channel_id = excluded.goodbye_channel_id, goodbye_text = excluded.goodbye_text`),
     channelOf: db.prepare('SELECT id FROM channels WHERE id = ? AND group_id = ?'),
   };
+  // ---------- Levels ----------
+  // A server can turn levels on (Server settings → Levels): each message in its channels earns XP (see levels.mjs),
+  // and reaching a new level can be announced and can give roles (rewards). Everyone in it can see the leaderboard.
+  const lq = {
+    levels: db.prepare(`SELECT l.user_id, l.level FROM member_levels l JOIN members m ON m.group_id = l.group_id AND m.user_id = l.user_id
+      WHERE l.group_id = ?`),
+    of: db.prepare('SELECT * FROM member_levels WHERE group_id = ? AND user_id = ?'),
+    save: db.prepare(`INSERT INTO member_levels (group_id, user_id, xp, level, earned_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (group_id, user_id) DO UPDATE SET xp = excluded.xp, level = excluded.level, earned_at = excluded.earned_at`),
+    board: db.prepare(`SELECT l.user_id, l.xp, l.level, u.username FROM member_levels l JOIN users u ON u.id = l.user_id
+      JOIN members m ON m.group_id = l.group_id AND m.user_id = l.user_id WHERE l.group_id = ? AND l.xp > 0
+      ORDER BY l.xp DESC, u.username COLLATE NOCASE LIMIT ?`),
+    above: db.prepare(`SELECT COUNT(*) AS n FROM member_levels l JOIN members m ON m.group_id = l.group_id AND m.user_id = l.user_id
+      WHERE l.group_id = ? AND l.xp > ?`),
+    reset: db.prepare('DELETE FROM member_levels WHERE group_id = ?'),
+    rewards: db.prepare(`SELECT lr.level, lr.role_id FROM level_roles lr JOIN roles r ON r.id = lr.role_id
+      WHERE lr.group_id = ? ORDER BY lr.level, r.position`),
+    rewardsUpTo: db.prepare('SELECT role_id FROM level_roles WHERE group_id = ? AND level <= ?'),
+    clearRewards: db.prepare('DELETE FROM level_roles WHERE group_id = ?'),
+    addReward: db.prepare('INSERT OR REPLACE INTO level_roles (group_id, level, role_id) VALUES (?, ?, ?)'),
+    reachedBy: db.prepare(`SELECT l.user_id FROM member_levels l JOIN members m ON m.group_id = l.group_id AND m.user_id = l.user_id
+      WHERE l.group_id = ? AND l.level >= ?`),
+    saveSettings: db.prepare(`INSERT INTO server_settings (group_id, levels_on, level_channel_id, level_text, level_announce)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT(group_id) DO UPDATE SET levels_on = excluded.levels_on,
+      level_channel_id = excluded.level_channel_id, level_text = excluded.level_text, level_announce = excluded.level_announce`),
+  };
+  const MAX_LEVEL_ROLES = 25;
+  /// Gives [userId] the reward roles for the levels up to [level] they don't have yet. Whether any was given.
+  function giveLevelRoles(groupId, userId, level) {
+    let given = false;
+    for (const { role_id } of lq.rewardsUpTo.all(groupId, level)) given = rq.give.run(role_id, groupId, userId).changes > 0 || given;
+    return given;
+  }
+  /// After someone wrote in [channel]: XP for it (once a minute at most), and on a new level the announcement and the
+  /// reward roles. Never stops the message going through.
+  function earnXp(group, channel, user) {
+    try {
+      const s = rq.settings.get(group.id);
+      if (!s?.levels_on) return;
+      const row = lq.of.get(group.id, user.id);
+      const t = now();
+      if (row && t - row.earned_at < levelCooldownMs) return;
+      const xp = (row?.xp ?? 0) + XP_PER_MESSAGE;
+      const { level } = levelOf(xp);
+      lq.save.run(group.id, user.id, xp, level, t);
+      if (level <= (row?.level ?? 0)) return;
+      giveLevelRoles(group.id, user.id, level);
+      if (s.level_announce) {
+        const where = s.level_channel_id && rq.channelOf.get(s.level_channel_id, group.id) ? s.level_channel_id : channel.id;
+        chat.postNotice(where, user.id, 'level', fill(s.level_text || defaultLevelUp, user, group).replaceAll('{level}', String(level)));
+      }
+      groupChanged(group.id);
+    } catch (error) {
+      console.error('Levels:', error.message);
+    }
+  }
+  const levelEntry = (r, rank) => ({ userId: r.user_id, username: r.username, xp: r.xp, rank, ...levelOf(r.xp) });
   const roleJson = r => ({ id: r.id, name: r.name, color: r.color, auto: r.auto === 1, permissions: permsOf(r),
     ...(r.platform && { platform: r.platform }),
     ...(r.color2 != null && { color2: r.color2, animated: r.animated === 1 }),
@@ -508,17 +574,24 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const secondColor = value => value == null ? null : roleColor(value);
   const defaultWelcome = 'Welcome {user} to {server}!';
   const defaultGoodbye = '{user} left the server.';
+  const defaultLevelUp = '{user} reached level {level}!';
   function settingsJson(groupId) {
     const s = rq.settings.get(groupId);
     return {
       welcomeChannelId: s?.welcome_channel_id ?? null, welcomeText: s?.welcome_text || defaultWelcome,
       goodbyeChannelId: s?.goodbye_channel_id ?? null, goodbyeText: s?.goodbye_text || defaultGoodbye,
+      levelsOn: Boolean(s?.levels_on), levelAnnounce: s ? Boolean(s.level_announce) : true,
+      levelChannelId: s?.level_channel_id ?? null, levelText: s?.level_text || defaultLevelUp,
+      levelRoles: lq.rewards.all(groupId).map(r => ({ level: r.level, roleId: r.role_id })),
     };
   }
   const fill = (template, user, group) => template.replaceAll('{user}', shownName(user.username)).replaceAll('{server}', group.name);
 
   function memberJoined(group, user) {
     for (const r of rq.autoRoles.all(group.id)) rq.give.run(r.id, group.id, user.id);
+    // Back after leaving: the reward roles for the level they had.
+    const level = lq.of.get(group.id, user.id)?.level ?? 0;
+    if (level > 0 && rq.settings.get(group.id)?.levels_on) giveLevelRoles(group.id, user.id, level);
     syncPlatformRoles(group.id);
     const s = settingsJson(group.id);
     if (s.welcomeChannelId) chat.postNotice(s.welcomeChannelId, user.id, 'join', fill(s.welcomeText, user, group));
@@ -872,6 +945,37 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { group: await groupDetail(q.group.get(id), req.user.id) };
   }));
 
+  // A new server made from a Discord server template link ({ link }): its name, roles, channels (with who can see and
+  // write in them) and voice rooms. You own it, like one you made. See discord-import.mjs.
+  app.post('/api/groups/import-discord', auth, limiter(10, 3600e3, req => req.user.id), route(async req => {
+    if (q.ownedCount.get(req.user.id).n >= MAX_GROUPS_OWNED) fail(400, `You can own up to ${MAX_GROUPS_OWNED} servers.`);
+    const code = templateCode(req.body.link);
+    if (!code) fail(400, 'Paste a Discord server template link (it looks like discord.new/AbCdEf).');
+    let template;
+    try { template = await discordTemplate(code); } catch (e) { fail(400, e.message); }
+    const plan = planImport(template, { channels: chat.MAX_CHANNELS, rooms: MAX_ROOMS, roles: MAX_ROLES });
+    const id = randomUUID();
+    transaction(() => {
+      q.insertGroup.run(id, plan.name, req.user.id, inviteCode(), now());
+      q.insertMember.run(id, req.user.id, now());
+      const roleIds = plan.roles.map((role, i) => {
+        const roleId = randomUUID();
+        rq.insertRole.run(roleId, id, role.name, roleColor(role.color ?? 0x99aab5), i + 1, 0, now(), role.permissions.join(','), null, 0);
+        return roleId;
+      });
+      const ids = list => list && list.map(i => roleIds[i]);
+      for (const channel of plan.channels) {
+        chat.importChannel(id, { ...channel, viewRoles: ids(channel.viewRoles), sendRoles: ids(channel.sendRoles) });
+      }
+      if (!plan.channels.some(c => c.kind === 'text' && !c.viewRoles)) chat.importChannel(id, { name: 'general' });
+      for (const room of plan.rooms.length ? plan.rooms : ['Lobby']) q.insertRoom.run(randomUUID(), id, room, now(), id);
+    });
+    return {
+      group: await groupDetail(q.group.get(id), req.user.id),
+      imported: { roles: plan.roles.length, channels: plan.channels.length, rooms: plan.rooms.length, skipped: plan.skipped },
+    };
+  }));
+
   app.post('/api/groups/join', auth, signLimit, route(async req => {
     const code = codeOf(req.body.code);
     const group = code && q.groupByCode.get(code);
@@ -917,6 +1021,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const rooms = q.rooms.all(group.id);
     q.deleteGroup.run(group.id);
     groupChanged(group.id);
+    for (const room of rooms) music.clear(room.id);
     await Promise.all(rooms.map(room => liveKit.removeAll(voiceRoom(room.id))));
   }));
 
@@ -1662,6 +1767,69 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const words = (key, current) => (key in req.body ? text(req.body[key], { max: 300, name: 'Message' }) : current);
     rq.saveSettings.run(group.id, channel('welcomeChannelId', current.welcomeChannelId), words('welcomeText', current.welcomeText),
       channel('goodbyeChannelId', current.goodbyeChannelId), words('goodbyeText', current.goodbyeText));
+    // Levels: on or off, whether and where a level-up is announced (no channel: where they wrote), and what it says
+    // ({user}, {level}, {server}).
+    const flag = (key, current) => (key in req.body ? req.body[key] === true : current);
+    const levelsOn = flag('levelsOn', current.levelsOn);
+    lq.saveSettings.run(group.id, levelsOn ? 1 : 0, channel('levelChannelId', current.levelChannelId),
+      'levelText' in req.body ? text(req.body.levelText, { max: 300, name: 'Message' }) : rq.settings.get(group.id)?.level_text ?? '',
+      flag('levelAnnounce', current.levelAnnounce) ? 1 : 0);
+    if (levelsOn !== current.levelsOn) audit(group, req, `turned levels ${levelsOn ? 'on' : 'off'}`);
+    // Reward roles: [{ level, roleId }], all of them (replacing the ones before). Setting them takes managing roles,
+    // and only roles you could give yourself.
+    if ('levelRoles' in req.body) {
+      if (!Array.isArray(req.body.levelRoles)) fail(400, 'Bad request.');
+      if (req.body.levelRoles.length > MAX_LEVEL_ROLES) fail(400, `A server can have up to ${MAX_LEVEL_ROLES} level rewards.`);
+      const me = powers(group, req.user.id);
+      const before = new Map(current.levelRoles.map(r => [r.roleId, r.level]));
+      const wanted = new Map();
+      for (const entry of req.body.levelRoles) {
+        const level = Number(entry?.level);
+        if (!Number.isInteger(level) || level < 1 || level > 500) fail(400, 'A reward’s level has to be from 1 to 500.');
+        const role = rq.role.get(String(entry?.roleId ?? ''));
+        if (!role || role.group_id !== group.id || role.platform) fail(404, 'That role was not found.');
+        wanted.set(role.id, { role, level });
+      }
+      const changed = [...wanted.values()].filter(w => before.get(w.role.id) !== w.level);
+      const dropped = [...before.keys()].filter(id => !wanted.has(id));
+      if (changed.length || dropped.length) {
+        if (!me.perms.has('manage_roles')) fail(403, NOT_ALLOWED.manage_roles);
+        for (const { role } of changed) {
+          mustBeBelow(group, req, role);
+          if (!me.owner && permsOf(role).some(p => !me.perms.has(p))) fail(403, 'You can only give roles with permissions you have yourself.');
+        }
+        transaction(() => {
+          lq.clearRewards.run(group.id);
+          for (const { role, level } of wanted.values()) lq.addReward.run(group.id, level, role.id);
+          // Those already at that level get it now.
+          if (levelsOn) for (const { role, level } of changed) for (const { user_id } of lq.reachedBy.all(group.id, level)) rq.give.run(role.id, group.id, user_id);
+        });
+        for (const { role, level } of changed) audit(group, req, `made the role ${role.name} the reward for level ${level}`);
+      }
+    }
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // The leaderboard: the top 100 by XP, and where you are (also when you're not in it). Anyone in the server.
+  app.get('/api/groups/:groupId/levels', auth, route(req => {
+    const group = memberGroup(req);
+    const on = Boolean(rq.settings.get(group.id)?.levels_on);
+    const people = lq.board.all(group.id, 100);
+    // Equal XP, equal rank.
+    let rank = 0;
+    const board = people.map((r, i) => levelEntry(r, (rank = i > 0 && people[i - 1].xp === r.xp ? rank : i + 1)));
+    const mine = lq.of.get(group.id, req.user.id);
+    const me = board.find(e => e.userId === req.user.id) ?? levelEntry({ user_id: req.user.id, username: req.user.username, xp: mine?.xp ?? 0 },
+      (mine?.xp ?? 0) > 0 ? lq.above.get(group.id, mine.xp).n + 1 : null);
+    return { levels: { on, people: board, me, xpPerMessage: XP_PER_MESSAGE } };
+  }));
+
+  // Starts everyone's levels again from nothing (their reward roles stay). Whoever can change the server's settings.
+  app.delete('/api/groups/:groupId/levels', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    lq.reset.run(group.id);
+    audit(group, req, 'reset everyone’s levels');
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -1705,6 +1873,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     allowedGroup(req, 'manage_channels', group.id);
     if (q.roomCount.get(group.id).n <= 1) fail(400, 'A server needs at least one voice room.');
     q.deleteRoom.run(room.id);
+    music.clear(room.id);
     await liveKit.removeAll(voiceRoom(room.id));
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
@@ -1756,6 +1925,64 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     liveKit.forget(voiceRoom(room.id));
     groupChanged(group.id);
   }));
+
+  // ---------- Music in voice rooms (see music.mjs) ----------
+  // Anyone in the server who may talk (not muted) adds songs and plays, pauses or skips them for the whole room.
+  const music = createMusic({
+    now, dir: musicDir ?? `${tmpdir()}/destinova-music-${randomBytes(6).toString('hex')}`,
+    occupied: async roomId => {
+      if (!liveKit.ready) return null;
+      return ((await liveKit.occupants([voiceRoom(roomId)])).get(voiceRoom(roomId)) ?? []).length > 0;
+    },
+  });
+  function musicRoom(req, { control = false } = {}) {
+    const { room, group } = roomFor(req);
+    if (control && mutedUntil(group.id, req.user.id) != null) fail(403, 'You’re muted in this server.');
+    return room;
+  }
+  const musicState = roomId => ({ ...music.state(roomId), now: now() });
+  // The room's queue and where the song is up to; with `mark`, waits until that changes.
+  app.get('/api/rooms/:roomId/music', auth, route(async req => {
+    const room = musicRoom(req);
+    await music.wait(room.id, typeof req.query.mark === 'string' ? req.query.mark : null, req);
+    return musicState(room.id);
+  }));
+  // A song for the queue: the file's bytes, with ?title= (its name).
+  const songBody = express.raw({ type: () => true, limit: MAX_SONG_BYTES });
+  app.post('/api/rooms/:roomId/music', auth, limiter(20, 60e3, req => req.user.id), songBody, route(req => {
+    const room = musicRoom(req, { control: true });
+    const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const type = bytes.length ? audioType(bytes) : undefined;
+    if (!type) fail(400, 'Choose an MP3, M4A, OGG, FLAC, WAV or WebM audio file.');
+    const song = music.add(room.id, { bytes, type, title: songTitle(req.query.title), by: { id: req.user.id, username: req.user.username } });
+    if (!song) fail(400, 'The queue is full. Wait for a few songs to finish.');
+    return musicState(room.id);
+  }));
+  app.post('/api/rooms/:roomId/music/control', auth, limiter(120, 60e3, req => req.user.id), route(req => {
+    const room = musicRoom(req, { control: true });
+    const { action, songId, position } = req.body;
+    if (!['pause', 'resume', 'skip', 'seek', 'remove'].includes(action)) fail(400, 'Unknown music action.');
+    music.control(room.id, { action, songId: typeof songId === 'string' ? songId : undefined, position });
+    return musicState(room.id);
+  }));
+  // The app has loaded the song (its length, in ms) or played it to the end.
+  app.post('/api/rooms/:roomId/music/loaded', auth, route(req => {
+    const room = musicRoom(req);
+    music.duration(room.id, String(req.body.songId ?? ''), req.body.duration);
+  }));
+  app.post('/api/rooms/:roomId/music/ended', auth, route(req => {
+    const room = musicRoom(req);
+    music.ended(room.id, String(req.body.songId ?? ''));
+  }));
+  // The song's file. Its address has a key only the room's apps are given, so players (which can't sign in) can fetch
+  // it; it supports ranges, so they can jump within it.
+  app.get('/api/music/:songId/:key', (req, res, next) => {
+    const file = music.file(req.params.songId, req.params.key);
+    if (!file) return next(new ApiError(404, 'That song isn’t playing any more.'));
+    res.sendFile(file.path, { headers: { 'content-type': file.type, 'cache-control': 'private, max-age=3600' } }, error => {
+      if (error && !res.headersSent) next(error);
+    });
+  });
 
   // ---------- Calls in DMs and group chats ----------
   // Each DM and group chat has its own voice room. Whoever starts a call rings the others: their apps wait on
@@ -2251,6 +2478,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         db.prepare('INSERT INTO everyone_joined (code, at) VALUES (?, ?)').run(code, now());
       });
       syncPlatformRoles(group.id);
+      groupChanged(group.id);
+    }
+    // Levels are on in that server: turned on once, the first time the server starts with that invite, so its owners
+    // can still turn them off afterwards.
+    if (group && !db.prepare('SELECT 1 FROM everyone_levels WHERE code = ?').get(code)) {
+      transaction(() => {
+        db.prepare(`INSERT INTO server_settings (group_id, levels_on) VALUES (?, 1)
+          ON CONFLICT(group_id) DO UPDATE SET levels_on = 1`).run(group.id);
+        db.prepare('INSERT INTO everyone_levels (code, at) VALUES (?, ?)').run(code, now());
+      });
       groupChanged(group.id);
     }
   }
