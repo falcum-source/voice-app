@@ -312,26 +312,10 @@ class _ProfileCardState extends State<_ProfileCard> {
                   Row(
                     children: [
                       Flexible(
-                        // The name, then the # and numbers people add them by (dimmer; tap to copy).
-                        child: GestureDetector(
-                          onTap: () {
-                            Clipboard.setData(ClipboardData(text: person.username));
-                            showMessage(context, 'Copied ${person.username}');
-                          },
-                          child: Text.rich(
-                            TextSpan(
-                              text: person.name,
-                              children: [
-                                if (person.username != person.name)
-                                  TextSpan(
-                                    text: person.username.substring(person.name.length),
-                                    style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600),
-                                  ),
-                              ],
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
-                          ),
+                        child: Text(
+                          person.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -342,6 +326,16 @@ class _ProfileCardState extends State<_ProfileCard> {
                         const _Chip('Owner', icon: Icons.star_rounded),
                     ],
                   ),
+                  // Small, under the name: their name with its # number, what people add them with (tap to copy).
+                  // The only place it shows.
+                  if (person.username != person.name)
+                    GestureDetector(
+                      onTap: () {
+                        Clipboard.setData(ClipboardData(text: person.username));
+                        showMessage(context, 'Copied ${person.username}');
+                      },
+                      child: Text(person.username, style: const TextStyle(color: mutedText, fontSize: 13)),
+                    ),
                   const SizedBox(height: 16),
                   if (error != null)
                     Text(error!, style: const TextStyle(color: danger))

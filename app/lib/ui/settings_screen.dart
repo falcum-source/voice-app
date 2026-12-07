@@ -4,7 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:image_picker/image_picker.dart';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
-import 'package:flutter/services.dart' show Clipboard, ClipboardData, MaxLengthEnforcement;
+import 'package:flutter/services.dart' show MaxLengthEnforcement;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -1325,8 +1325,8 @@ class _ProfileState extends State<_Profile> {
   }
 }
 
-/// Your name (what everyone sees, it doesn't have to be unique) and, under it, your name with its # and 4 numbers:
-/// what people type to add you as a friend.
+/// Your name: what everyone sees (it doesn't have to be unique). The # number people add you with stays the same
+/// when it can, and shows only on your profile card.
 class _NameEditor extends StatefulWidget {
   const _NameEditor();
 
@@ -1363,7 +1363,6 @@ class _NameEditorState extends State<_NameEditor> {
   @override
   Widget build(BuildContext context) {
     final user = AppScope.of(context).user;
-    final handle = user?.username ?? '';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1385,26 +1384,6 @@ class _NameEditorState extends State<_NameEditor> {
               child: saving
                   ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
                   : const Text('Save'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Friends add you with $handle. Only your name shows in chats.',
-                style: const TextStyle(color: mutedText, fontSize: 13),
-              ),
-            ),
-            IconButton(
-              tooltip: 'Copy $handle',
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.copy, size: 16, color: mutedText),
-              onPressed: () {
-                Clipboard.setData(ClipboardData(text: handle));
-                showMessage(context, 'Copied $handle');
-              },
             ),
           ],
         ),

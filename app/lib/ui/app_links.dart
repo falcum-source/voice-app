@@ -100,7 +100,7 @@ class _AskDialog extends StatelessWidget {
 
   factory _AskDialog.friend(User user, String? friend) => _AskDialog(
     picture: Avatar(user.username, size: 72),
-    title: user.username,
+    title: user.name,
     text: friend == 'incoming'
         ? '${user.name} already sent you a friend request.'
         : friend == 'outgoing'

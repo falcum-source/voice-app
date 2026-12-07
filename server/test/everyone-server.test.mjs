@@ -30,8 +30,12 @@ test('everyone is put in the invite’s server; leaving sticks', async () => {
   s = await start(db, `https://destinovacall.com/invite/${group.inviteCode}`);
   const members = async () => (await s.api('GET', `/api/groups/${group.id}`, { token: owner.token })).body.group.members.map(m => shownName(m.user?.username ?? m.username)).sort();
   assert.deepEqual(await members(), ['eold', 'eowner']);
+  const log = (await s.api('POST', `/api/groups/${group.id}/channels`, { token: owner.token, body: { name: 'log', kind: 'audit' } })).body.channel.id;
   const fresh = await s.person('enew');
   assert.deepEqual(await members(), ['enew', 'eold', 'eowner']);
+  // A new account put in automatically shows in the audit log.
+  const lines = (await s.api('GET', `/api/channels/${log}/messages`, { token: owner.token })).body.messages.map(m => m.text);
+  assert.ok(lines.includes('joined (new account, put in this server automatically)'), lines.join(' | '));
   await s.api('POST', `/api/groups/${group.id}/leave`, { token: old.token });
   await s.api('POST', `/api/groups/${group.id}/leave`, { token: fresh.token });
   s.stop();
