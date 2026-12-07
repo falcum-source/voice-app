@@ -66,6 +66,21 @@ class MainActivity : FlutterActivity() {
                 result.error("update", e.message, null)
             }
         }
+        // Opening a file sent in a chat with an app that can (see lib/file_saver_io.dart): false when none can.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/files").setMethodCallHandler { call, result ->
+            if (call.method != "open") return@setMethodCallHandler result.notImplemented()
+            try {
+                val file = File(call.argument<String>("path")!!)
+                val uri = FileProvider.getUriForFile(this, "$packageName.updates", file)
+                val view = Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, call.argument<String>("type") ?: "application/octet-stream")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                startActivity(Intent.createChooser(view, file.name).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                result.success(true)
+            } catch (e: Exception) {
+                result.success(false)
+            }
+        }
     }
 }
 

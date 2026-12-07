@@ -10,6 +10,7 @@ import 'api.dart';
 import 'live.dart';
 import 'pictures.dart';
 import 'video_source.dart';
+import 'voice_messages.dart';
 
 class ChannelChat extends ChangeNotifier {
   ChannelChat(
@@ -190,10 +191,10 @@ class ChannelChat extends ChangeNotifier {
   }
 
   /// Shows the message at once as "sending", then swaps in the saved one.
-  /// Sends a message: words, a picture, or both.
-  Future<void> send(String text, {ChatMessage? replyTo, OutgoingPicture? picture}) async {
+  /// Sends a message: words, a picture (or a file or voice message), or both.
+  Future<void> send(String text, {ChatMessage? replyTo, OutgoingPicture? picture, OutgoingFile? file}) async {
     final words = text.trim();
-    if (words.isEmpty && picture == null) return;
+    if (words.isEmpty && picture == null && file == null) return;
     final temp = ChatMessage(
       id: 'pending-${_tempIds++}',
       seq: 0,
@@ -207,13 +208,12 @@ class ChannelChat extends ChangeNotifier {
           : ReplyPreview(
               id: replyTo.id,
               username: replyTo.username,
-              text: replyTo.text.isEmpty && replyTo.hasPicture
-                  ? (replyTo.hasVideo ? '🎬 Video' : '📷 Photo')
-                  : replyTo.text,
+              text: replyTo.text.isEmpty ? replyTo.attachmentPreview : replyTo.text,
               mine: replyTo.mine,
             ),
       pending: true,
       outgoing: picture,
+      outgoingFile: file,
     );
     messages = [...messages, temp];
     notifyListeners();
@@ -234,7 +234,25 @@ class ChannelChat extends ChangeNotifier {
       // The picture goes up first (once: trying again reuses it), then the message that shows it.
       final outgoing = temp.outgoing;
       if (outgoing != null && temp.picture == null) temp.picture = await api.uploadPicture(channelId, outgoing);
-      final saved = await api.sendMessage(channelId, temp.text, replyTo: replyId, pictureId: temp.picture?.id);
+      // A file or voice message the same way.
+      final outgoingFile = temp.outgoingFile;
+      if (outgoingFile != null && temp.file == null && temp.voice == null) {
+        final (file, voice) = await api.uploadFile(channelId, outgoingFile);
+        temp
+          ..file = file
+          ..voice = voice;
+      }
+      final saved = await api.sendMessage(
+        channelId,
+        temp.text,
+        replyTo: replyId,
+        pictureId: temp.picture?.id ?? temp.file?.id ?? temp.voice?.id,
+        fallback: outgoingFile?.fallback,
+      );
+      // Your voice message plays without downloading it again.
+      if (outgoingFile != null && outgoingFile.voice && saved.voice != null) {
+        VoicePlayer.instance.keep(saved.voice!.id, outgoingFile.bytes);
+      }
       if (outgoing != null && saved.picture != null) {
         // Kept here, so it shows (or plays) without downloading it again.
         if (outgoing.video) {

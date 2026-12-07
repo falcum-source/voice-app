@@ -2,6 +2,7 @@
 // channels and voice passes. (The server's API calls servers "groups".)
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:cryptography/cryptography.dart' show SecretKey;
 import 'package:flutter/foundation.dart';
@@ -791,6 +792,9 @@ class ChatMessage {
     this.failed = false,
     this.picture,
     this.outgoing,
+    this.file,
+    this.voice,
+    this.outgoingFile,
     this.kind,
     this.forwarded = false,
     this.pinned = false,
@@ -831,6 +835,25 @@ class ChatMessage {
   /// What's sent with it is a video.
   bool get hasVideo => picture?.video ?? outgoing?.video ?? false;
 
+  /// A file or a voice message sent with it, if any (both are sent like pictures, as `file` and `voice`).
+  ChatFile? file;
+  ChatVoice? voice;
+
+  /// While your file or voice message is still sending: its bytes, shown straight away.
+  final OutgoingFile? outgoingFile;
+
+  bool get hasFile => file != null || (outgoingFile != null && !outgoingFile!.voice);
+  bool get hasVoice => voice != null || (outgoingFile?.voice ?? false);
+
+  /// What it sends besides words, in a word or two ("📷 Photo", "📎 report.pdf"), for where there's no room to show
+  /// it; empty when it's only words.
+  String get attachmentPreview {
+    if (hasVoice) return '🎤 Voice message';
+    if (hasFile) return '📎 ${file?.name ?? outgoingFile?.name ?? 'File'}';
+    if (hasVideo) return '🎬 Video';
+    return hasPicture ? '📷 Photo' : '';
+  }
+
   String? get myReaction => reactions.where((r) => r.mine).firstOrNull?.emoji;
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
@@ -839,7 +862,8 @@ class ChatMessage {
     userId: json['userId'] as String,
     username: json['username'] as String,
     mine: json['mine'] == true,
-    text: json['text'] as String? ?? '',
+    // A file or voice message without words comes with words for apps from before them; they're left out here.
+    text: json['textIsFallback'] == true ? '' : json['text'] as String? ?? '',
     at: DateTime.fromMillisecondsSinceEpoch((json['at'] as num).toInt()),
     editedAt: json['editedAt'] == null ? null : DateTime.fromMillisecondsSinceEpoch((json['editedAt'] as num).toInt()),
     deleted: json['deleted'] == true,
@@ -850,6 +874,8 @@ class ChatMessage {
         : json['video'] != null
         ? ChatPicture.fromJson(json['video'] as Map<String, dynamic>, video: true)
         : null,
+    file: json['file'] == null ? null : ChatFile.fromJson(json['file'] as Map<String, dynamic>),
+    voice: json['voice'] == null ? null : ChatVoice.fromJson(json['voice'] as Map<String, dynamic>),
     kind: json['kind'] as String?,
     forwarded: json['forwarded'] == true,
     pinned: json['pinned'] == true,
@@ -903,6 +929,133 @@ String? videoTypeOf(Uint8List bytes) {
   }
   if (bytes[0] == 0x1a && bytes[1] == 0x45 && bytes[2] == 0xdf && bytes[3] == 0xa3) return 'video/webm';
   return null;
+}
+
+/// A file sent in a chat: its name, size and type. In an encrypted chat its name comes scrambled and is opened with
+/// the message (e2ee.openMessage), and its type is worked out from the name.
+class ChatFile {
+  ChatFile(this.id, this.name, this.size, {String? type, this.chatId, this.enc}) : type = type ?? fileTypeOf(name);
+  final String id;
+  final String name;
+
+  /// In bytes, as sent (an encrypted file's scrambling adds 28 bytes, which aren't counted).
+  final int size;
+  final String type;
+  final String? chatId;
+  final int? enc;
+
+  factory ChatFile.fromJson(Map<String, dynamic> json) {
+    final enc = (json['enc'] as num?)?.toInt();
+    final size = (json['size'] as num?)?.toInt() ?? 0;
+    return ChatFile(
+      json['id'] as String,
+      json['name'] as String? ?? 'file',
+      enc == null ? size : math.max(0, size - 28),
+      type: json['type'] as String?,
+      chatId: json['chat'] as String?,
+      enc: enc,
+    );
+  }
+}
+
+/// A voice message: how long it is, and how loud each moment of it was (a bar 0-9 each), for the bubble's waveform.
+class ChatVoice {
+  ChatVoice(this.id, this.duration, this.wave, {this.chatId, this.enc});
+  final String id;
+  final Duration duration;
+  final List<int> wave;
+  final String? chatId;
+  final int? enc;
+
+  factory ChatVoice.fromJson(Map<String, dynamic> json) => ChatVoice(
+    json['id'] as String,
+    Duration(milliseconds: (json['duration'] as num?)?.toInt() ?? 0),
+    waveOf(json['wave'] as String?),
+    chatId: json['chat'] as String?,
+    enc: (json['enc'] as num?)?.toInt(),
+  );
+}
+
+/// A voice message's loudness bars from their digits (an empty list when there are none).
+List<int> waveOf(String? digits) => [
+  for (final unit in (digits ?? '').codeUnits)
+    if (unit >= 0x30 && unit <= 0x39) unit - 0x30,
+];
+
+/// A file or voice message you're about to send.
+class OutgoingFile {
+  OutgoingFile(
+    this.bytes,
+    this.name, {
+    String? type,
+    this.voice = false,
+    this.duration = Duration.zero,
+    this.wave = const [],
+  }) : type = type ?? fileTypeOf(name);
+  final Uint8List bytes;
+  final String name;
+  final String type;
+
+  /// A voice message (its [duration] and loudness [wave]), not a file.
+  final bool voice;
+  final Duration duration;
+  final List<int> wave;
+
+  /// What apps from before files and voice messages show for it, in an encrypted chat (the server writes its own
+  /// for the others).
+  String get fallback => voice
+      ? '🎤 Voice message (${durationText(duration)}). Update Destinova to play it.'
+      : '📎 $name (${sizeText(bytes.length)}). Update Destinova to download it.';
+}
+
+/// The most a file sent in a chat can be.
+const maxFileBytes = 25 * 1024 * 1024;
+
+/// The longest a voice message can be.
+const maxVoiceLength = Duration(minutes: 5);
+
+/// A size in bytes as people read it: "12 KB", "3.4 MB".
+String sizeText(int bytes) => bytes < 1024 * 1024
+    ? '${math.max(1, (bytes / 1024).round())} KB'
+    : '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+
+/// A length as a clock shows it: "0:07", "4:32".
+String durationText(Duration length) =>
+    '${length.inMinutes}:${(length.inSeconds % 60).toString().padLeft(2, '0')}';
+
+/// What kind of file a name says it is (from its extension), for opening it with the right app.
+String fileTypeOf(String name) {
+  final dot = name.lastIndexOf('.');
+  final extension = dot < 0 ? '' : name.substring(dot + 1).toLowerCase();
+  return const {
+        'pdf': 'application/pdf',
+        'zip': 'application/zip',
+        '7z': 'application/x-7z-compressed',
+        'rar': 'application/vnd.rar',
+        'txt': 'text/plain',
+        'csv': 'text/csv',
+        'json': 'application/json',
+        'doc': 'application/msword',
+        'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'xls': 'application/vnd.ms-excel',
+        'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'ppt': 'application/vnd.ms-powerpoint',
+        'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        'png': 'image/png',
+        'jpg': 'image/jpeg',
+        'jpeg': 'image/jpeg',
+        'gif': 'image/gif',
+        'webp': 'image/webp',
+        'mp3': 'audio/mpeg',
+        'm4a': 'audio/mp4',
+        'wav': 'audio/wav',
+        'ogg': 'audio/ogg',
+        'mp4': 'video/mp4',
+        'mov': 'video/quicktime',
+        'webm': 'video/webm',
+        'apk': 'application/vnd.android.package-archive',
+      }[extension] ??
+      'application/octet-stream';
 }
 
 /// How far someone else has read in a channel.
@@ -1748,13 +1901,20 @@ class Api {
     String? replyTo,
     String? pictureId,
     bool forwarded = false,
+    String? fallback,
   }) async {
     final lock = await _lockFor(channelId);
     final json = await _send('POST', '/api/channels/$channelId/messages', {
       if (lock == null)
         'text': text
       else ...{
-        'cipher': await e2ee.encryptText(lock.$1, lock.$2, text),
+        // A file or voice message without words: words for apps from before them, which newer apps leave out (the
+        // server can't write them itself here, as it can't read the chat).
+        'cipher': await e2ee.encryptText(
+          lock.$1,
+          lock.$2,
+          text.isEmpty && fallback != null ? '${E2ee.fallbackMark}$fallback' : text,
+        ),
         'enc': lock.$2.$2,
       },
       'replyTo': ?replyTo,
@@ -1781,6 +1941,52 @@ class Api {
     final json = (jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)[what] as Map<String, dynamic>;
     if (lock != null) json['chat'] = lock.$1;
     return ChatPicture.fromJson(json, video: picture.video);
+  }
+
+  /// Uploads a file or a voice message to send in a channel, like a picture; the message that sends it names the
+  /// returned id. In an encrypted chat its bytes are scrambled, and so are a file's name and a voice message's
+  /// loudness bars.
+  Future<(ChatFile?, ChatVoice?)> uploadFile(String channelId, OutgoingFile file) async {
+    final lock = await _lockFor(channelId);
+    Future<String> hide(String words) async =>
+        lock == null ? words : await e2ee.encryptText(lock.$1, lock.$2, words);
+    final wave = file.wave.join();
+    final query = [
+      if (file.voice) ...[
+        'duration=${file.duration.inMilliseconds}',
+        if (wave.isNotEmpty) 'wave=${Uri.encodeQueryComponent(await hide(wave))}',
+      ] else ...[
+        'name=${Uri.encodeQueryComponent(await hide(file.name))}',
+        if (lock == null) 'type=${Uri.encodeQueryComponent(file.type)}',
+      ],
+      if (lock != null) 'enc=${lock.$2.$2}',
+    ].join('&');
+    final what = file.voice ? 'voice' : 'file';
+    final body = await _bytes(
+      'POST',
+      '/api/channels/$channelId/${file.voice ? 'voice' : 'files'}?$query',
+      body: lock == null ? file.bytes : await e2ee.encryptBytes(lock.$1, lock.$2, file.bytes),
+      type: lock == null ? file.type : 'application/octet-stream',
+      timeout: const Duration(minutes: 10),
+    );
+    final json = (jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)[what] as Map<String, dynamic>;
+    // Sent scrambled: what this device already knows is put back, rather than opened again.
+    if (lock != null) {
+      json['chat'] = lock.$1;
+      if (file.voice) {
+        json['wave'] = wave;
+      } else {
+        json['name'] = file.name;
+      }
+    }
+    return file.voice ? (null, ChatVoice.fromJson(json)) : (ChatFile.fromJson(json), null);
+  }
+
+  /// A file's or voice message's bytes, opened when they're encrypted (null when it's gone or can't be opened).
+  Future<Uint8List?> attachment(String id, {String? chatId, int? enc}) async {
+    final bytes = await _bytes('GET', '/api/pictures/$id', timeout: const Duration(minutes: 10));
+    if (bytes == null || chatId == null || enc == null) return bytes;
+    return e2ee.openPicture(chatId, enc, bytes);
   }
 
   /// A picture sent in a chat (null when it's gone).

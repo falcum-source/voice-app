@@ -69,7 +69,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     endSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
     message: db.prepare(`SELECT m.id, m.user_id, m.text, m.enc, m.deleted, m.picture_id, m.channel_id, c.group_id FROM messages m
       JOIN channels c ON c.id = m.channel_id WHERE m.id = ?`),
-    picture: db.prepare('SELECT image, type FROM pictures WHERE id = ?'),
+    // Pictures and videos only: a file or voice message isn't something the reports page can show.
+    picture: db.prepare('SELECT image, type FROM pictures WHERE id = ? AND kind IS NULL'),
     member: db.prepare('SELECT 1 FROM members WHERE group_id = ? AND user_id = ?'),
   };
 

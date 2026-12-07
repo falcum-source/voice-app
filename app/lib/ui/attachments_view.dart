@@ -1,0 +1,412 @@
+// Files and voice messages in a chat: a file as a card (its icon, name and size, and a button to download it), a
+// voice message as a play button beside its waveform, which fills in as it plays. Also what the message box shows of
+// them: a file waiting to be sent, the mic button, and the bar shown while you record.
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../api.dart';
+import '../file_saver.dart';
+import '../voice_messages.dart';
+import 'theme.dart';
+
+/// A phone or tablet: hold the mic to record there; on a computer it's click to start, click to send.
+bool get _touchDevice => defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+
+/// An icon that says what kind of file it is, from its type and name.
+IconData fileIcon(String type, String name) {
+  final lower = name.toLowerCase();
+  if (type.startsWith('image/')) return Icons.image_outlined;
+  if (type.startsWith('video/')) return Icons.movie_outlined;
+  if (type.startsWith('audio/')) return Icons.audio_file_outlined;
+  if (type == 'application/pdf') return Icons.picture_as_pdf_outlined;
+  if (RegExp(r'\.(zip|7z|rar|tar|gz)$').hasMatch(lower)) return Icons.folder_zip_outlined;
+  if (RegExp(r'\.(xlsx?|csv|ods)$').hasMatch(lower)) return Icons.table_chart_outlined;
+  if (RegExp(r'\.(txt|md|docx?|odt|rtf)$').hasMatch(lower)) return Icons.description_outlined;
+  return Icons.insert_drive_file_outlined;
+}
+
+/// A file in a chat: what it is, and a button to download it (then, on a computer, to open it).
+class ChatFileCard extends StatefulWidget {
+  const ChatFileCard(this.message, {super.key, required this.api});
+  final ChatMessage message;
+  final Api api;
+
+  @override
+  State<ChatFileCard> createState() => _ChatFileCardState();
+}
+
+class _ChatFileCardState extends State<ChatFileCard> {
+  bool downloading = false;
+  String? savedAt; // where it was saved on this computer, to open it from here
+
+  Future<void> _download() async {
+    final file = widget.message.file;
+    if (file == null || downloading) return;
+    setState(() => downloading = true);
+    try {
+      final bytes = await widget.api.attachment(file.id, chatId: file.chatId, enc: file.enc);
+      if (bytes == null) throw ApiException(404, 'That file is gone.');
+      final saved = await saveFile(file.name, file.type, bytes);
+      if (!mounted) return;
+      if (saved.canOpen && saved.path != null) setState(() => savedAt = saved.path);
+      if (saved.message != null) showMessage(context, saved.message!);
+    } catch (e) {
+      if (mounted) showError(context, e is ApiException ? e : 'That file couldn’t be saved.');
+    } finally {
+      if (mounted) setState(() => downloading = false);
+    }
+  }
+
+  Future<void> _open() async {
+    try {
+      await openSavedFile(savedAt!);
+    } catch (_) {
+      if (mounted) showError(context, 'That file couldn’t be opened. It’s saved at $savedAt');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = widget.message;
+    final name = m.file?.name ?? m.outgoingFile?.name ?? 'file';
+    final type = m.file?.type ?? m.outgoingFile?.type ?? 'application/octet-stream';
+    final size = m.file?.size ?? m.outgoingFile?.bytes.length ?? 0;
+    final sent = m.file != null;
+    return Container(
+      width: 280,
+      padding: const EdgeInsets.fromLTRB(10, 9, 6, 9),
+      decoration: BoxDecoration(color: Colors.black.withValues(alpha: .22), borderRadius: BorderRadius.circular(11)),
+      child: Row(
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(color: accent.withValues(alpha: .14), borderRadius: BorderRadius.circular(9)),
+            child: Icon(fileIcon(type, name), color: accent, size: 22),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                ),
+                const SizedBox(height: 2),
+                Text(sizeText(size), style: const TextStyle(color: mutedText, fontSize: 12)),
+              ],
+            ),
+          ),
+          const SizedBox(width: 4),
+          if (!sent)
+            const SizedBox.square(dimension: 36)
+          else if (downloading)
+            const SizedBox.square(
+              dimension: 36,
+              child: Padding(padding: EdgeInsets.all(9), child: CircularProgressIndicator(strokeWidth: 2)),
+            )
+          else if (savedAt != null)
+            IconButton(tooltip: 'Open', icon: const Icon(Icons.open_in_new, size: 20), color: accent, onPressed: _open)
+          else
+            IconButton(
+              tooltip: kIsWeb || !_touchDevice
+                  ? 'Download'
+                  : defaultTargetPlatform == TargetPlatform.iOS
+                  ? 'Save to Files'
+                  : 'Open',
+              icon: Icon(kIsWeb || !_touchDevice ? Icons.download : Icons.open_in_new, size: 20),
+              color: accent,
+              onPressed: _download,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A voice message in a chat: play or pause, its waveform filling in as it plays (tap or drag along it to skip), and
+/// how long it is (how far it's got, while it plays).
+class ChatVoiceBubble extends StatelessWidget {
+  const ChatVoiceBubble(this.message, {super.key, required this.api});
+  final ChatMessage message;
+  final Api api;
+
+  Future<void> _toggle(BuildContext context, ChatVoice voice) async {
+    try {
+      await VoicePlayer.instance.toggle(api, voice);
+    } catch (e) {
+      if (context.mounted) showError(context, e is ApiException ? e : 'That voice message couldn’t be played.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final voice = message.voice;
+    final outgoing = message.outgoingFile;
+    final wave = voice?.wave ?? outgoing?.wave ?? const <int>[];
+    final length = voice?.duration ?? outgoing?.duration ?? Duration.zero;
+    final player = VoicePlayer.instance;
+    return ListenableBuilder(
+      listenable: player,
+      builder: (context, _) {
+        final current = voice != null && player.current == voice.id;
+        final whole = current ? player.length ?? length : length;
+        final progress = current && whole > Duration.zero
+            ? (player.position.inMilliseconds / whole.inMilliseconds).clamp(0.0, 1.0)
+            : 0.0;
+        void seekTo(double dx, double width) {
+          if (voice != null && current) unawaited(player.seek(voice, dx / width));
+        }
+
+        return SizedBox(
+          width: 250,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(4, 4, 10, 4),
+            child: Row(
+              children: [
+                SizedBox.square(
+                  dimension: 40,
+                  child: current && player.loading
+                      ? const Padding(padding: EdgeInsets.all(10), child: CircularProgressIndicator(strokeWidth: 2))
+                      : IconButton.filled(
+                          tooltip: current && player.playing ? 'Pause' : 'Play',
+                          style: IconButton.styleFrom(backgroundColor: accent, foregroundColor: accentInk),
+                          icon: Icon(current && player.playing ? Icons.pause : Icons.play_arrow, size: 22),
+                          onPressed: voice == null ? null : () => _toggle(context, voice),
+                        ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, box) => GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTapDown: (d) => seekTo(d.localPosition.dx, box.maxWidth),
+                      onHorizontalDragUpdate: (d) => seekTo(d.localPosition.dx, box.maxWidth),
+                      child: SizedBox(
+                        height: 30,
+                        child: CustomPaint(painter: _WavePainter(wave, progress, accent)),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  durationText(current && player.position > Duration.zero ? player.position : whole),
+                  style: const TextStyle(color: mutedText, fontSize: 12, fontFeatures: [FontFeature.tabularFigures()]),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// A voice message's waveform: a bar per moment (0-9 loud), the played part in the accent colour. Without bars (an
+/// app that couldn't measure them), an even line.
+class _WavePainter extends CustomPainter {
+  _WavePainter(this.wave, this.progress, this.color);
+  final List<int> wave;
+  final double progress;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final levels = wave.isEmpty ? List.filled(40, 2) : wave;
+    final step = size.width / levels.length;
+    final width = (step * .6).clamp(1.5, 4.0);
+    for (var i = 0; i < levels.length; i++) {
+      final height = (size.height * (.15 + .85 * levels[i] / 9)).clamp(3.0, size.height);
+      final x = i * step + step / 2;
+      final paint = Paint()
+        ..color = (i + .5) / levels.length <= progress ? color : Colors.white.withValues(alpha: .35)
+        ..strokeWidth = width
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(
+        Offset(x, (size.height - height) / 2 + width / 2),
+        Offset(x, (size.height + height) / 2 - width / 2),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WavePainter old) => old.progress != progress || old.wave != wave || old.color != color;
+}
+
+/// A file waiting in the message box to be sent, with a button to take it out.
+class OutgoingFileChip extends StatelessWidget {
+  const OutgoingFileChip(this.file, {super.key, required this.onRemove});
+  final OutgoingFile file;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 190,
+    height: 74,
+    padding: const EdgeInsets.fromLTRB(10, 8, 28, 8),
+    decoration: BoxDecoration(
+      color: surfaceColor,
+      borderRadius: BorderRadius.circular(10),
+      border: Border.all(color: lineColor),
+    ),
+    child: Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Row(
+          children: [
+            Icon(fileIcon(file.type, file.name), color: accent, size: 26),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(file.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+                  Text(sizeText(file.bytes.length), style: const TextStyle(color: mutedText, fontSize: 11)),
+                ],
+              ),
+            ),
+          ],
+        ),
+        Positioned(
+          top: -4,
+          right: -24,
+          child: IconButton(
+            tooltip: 'Remove',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.close, size: 16),
+            onPressed: onRemove,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// The mic button beside the message box. On a phone: hold to record, let go to send, slide left to cancel. On a
+/// computer (and the website): click to start; the recording bar then has the buttons to send or cancel it.
+class MicButton extends StatefulWidget {
+  const MicButton({
+    super.key,
+    required this.recorder,
+    required this.onStart,
+    required this.onSend,
+    required this.onCancel,
+  });
+  final VoiceRecorder recorder;
+  final Future<void> Function() onStart;
+  final VoidCallback onSend;
+  final VoidCallback onCancel;
+
+  @override
+  State<MicButton> createState() => _MicButtonState();
+}
+
+class _MicButtonState extends State<MicButton> {
+  double slide = 0; // how far left a held mic has been slid (past 90 it cancels)
+  bool held = false; // still held: let go before the microphone was ready (say, Android asking first), it stops
+
+  Future<void> _hold() async {
+    held = true;
+    slide = 0;
+    await widget.onStart();
+    if (!held && mounted) widget.onCancel();
+  }
+
+  void _letGo() {
+    held = false;
+    slide > 90 ? widget.onCancel() : widget.onSend();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final button = SizedBox(
+      height: 42,
+      width: 42,
+      child: IconButton.filled(
+        tooltip: _touchDevice ? 'Hold to record a voice message' : 'Record a voice message',
+        style: IconButton.styleFrom(backgroundColor: accent, foregroundColor: accentInk),
+        icon: const Icon(Icons.mic, size: 22),
+        onPressed: _touchDevice
+            ? () => showMessage(context, 'Hold the mic to record, and let go to send.')
+            : widget.onStart,
+      ),
+    );
+    if (!_touchDevice) return button;
+    return GestureDetector(
+      onLongPressStart: (_) => unawaited(_hold()),
+      onLongPressMoveUpdate: (d) => slide = -d.offsetFromOrigin.dx,
+      onLongPressEnd: (_) => _letGo(),
+      onLongPressCancel: () {
+        held = false;
+        widget.onCancel();
+      },
+      child: button,
+    );
+  }
+}
+
+/// Shown in place of the message box while you record: a red dot, the time so far (of 5 minutes), the last moments'
+/// loudness, and (on a computer) buttons to cancel or send.
+class VoiceRecordingBar extends StatelessWidget {
+  const VoiceRecordingBar({super.key, required this.recorder, required this.onCancel, required this.onSend});
+  final VoiceRecorder recorder;
+  final VoidCallback onCancel;
+  final VoidCallback onSend;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: recorder,
+    builder: (context, _) {
+      final levels = recorder.recent;
+      return Row(
+        children: [
+          if (!_touchDevice)
+            IconButton(tooltip: 'Cancel', icon: const Icon(Icons.delete_outline), color: danger, onPressed: onCancel),
+          const SizedBox(width: 6),
+          const Icon(Icons.fiber_manual_record, color: danger, size: 14),
+          const SizedBox(width: 6),
+          Text(
+            durationText(recorder.elapsed),
+            style: const TextStyle(fontWeight: FontWeight.w600, fontFeatures: [FontFeature.tabularFigures()]),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: _touchDevice
+                ? const Text('Slide left to cancel', style: TextStyle(color: mutedText), textAlign: TextAlign.center)
+                : SizedBox(
+                    height: 26,
+                    child: CustomPaint(
+                      painter: _WavePainter([for (final l in levels) (l * 9).round()], 1, accent),
+                    ),
+                  ),
+          ),
+          const SizedBox(width: 8),
+          if (!_touchDevice)
+            SizedBox(
+              height: 42,
+              child: FilledButton.icon(
+                onPressed: onSend,
+                style: FilledButton.styleFrom(
+                  backgroundColor: accent,
+                  foregroundColor: accentInk,
+                  shape: const StadiumBorder(),
+                  textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                ),
+                icon: const Icon(Icons.send, size: 18),
+                label: const Text('Send'),
+              ),
+            ),
+        ],
+      );
+    },
+  );
+}

@@ -24,6 +24,10 @@ const TYPING_MS = 6000;
 const WAIT_MS = 25000;
 export const MAX_PICTURE_BYTES = 6 * 1024 * 1024;
 export const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
+export const MAX_FILE_BYTES = 25 * 1024 * 1024;
+// A voice message is up to 5 minutes; even uncompressed (the website's WAV) that fits in 12 MB.
+export const MAX_VOICE_BYTES = 12 * 1024 * 1024;
+export const MAX_VOICE_MS = 5 * 60e3;
 // What a reply quotes in place of a message the viewer can't see.
 export const HIDDEN_TEXT = 'Message hidden';
 // What kind of picture some bytes are (PNG, JPEG, WebP or GIF), from their first bytes; undefined for anything else.
@@ -50,6 +54,37 @@ export function videoType(bytes) {
   if (bytes.subarray(4, 8).toString('latin1') === 'ftyp') return bytes.subarray(8, 12).toString('latin1') === 'qt  ' ? 'video/quicktime' : 'video/mp4';
   if (bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))) return 'video/webm';
 }
+
+// What kind of recording some bytes are (M4A/AAC, Ogg, WebM, WAV or MP3), from their first bytes; undefined for
+// anything else.
+export function audioType(bytes) {
+  if (bytes.length < 12) return undefined;
+  if (bytes.subarray(4, 8).toString('latin1') === 'ftyp') return 'audio/mp4';
+  if (bytes.subarray(0, 4).toString('latin1') === 'OggS') return 'audio/ogg';
+  if (bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))) return 'audio/webm';
+  if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WAVE') return 'audio/wav';
+  if (bytes.subarray(0, 3).toString('latin1') === 'ID3' || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)) return 'audio/mpeg';
+}
+
+// A file's name as people sent it, made safe to show and to save: no folders, no characters Windows refuses, no
+// invisible ones, not too long (the end, with its extension, is kept). 'file' when nothing is left.
+export function fileName(value) {
+  let name = String(value ?? '').split(/[\\/]/).pop()
+    .replace(/[\u0000-\u001f\u007f<>:"|?*​-‏‪-‮⁦-⁩]/g, '').replace(/\s+/g, ' ').trim()
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+  if (name.length > 120) {
+    const dot = name.lastIndexOf('.');
+    const extension = dot > 0 && name.length - dot <= 12 ? name.slice(dot) : '';
+    name = name.slice(0, 120 - extension.length).trim() + extension;
+  }
+  return name || 'file';
+}
+
+// What a file says it is (its MIME type, as the app guessed from its name) when it looks like one; else plain bytes.
+const fileType = value => {
+  const type = String(value ?? '').toLowerCase();
+  return /^[a-z0-9][a-z0-9!#$&^_.+-]{0,60}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,100}$/.test(type) ? type : 'application/octet-stream';
+};
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {},
   keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null,
@@ -88,9 +123,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     insertMessage: db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, enc, forwarded) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     memberNames: db.prepare('SELECT u.id, u.username FROM members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ?'),
     insertPicture: db.prepare('INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, video) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    insertAttachment: db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, kind, name,
+      wave, duration) VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?)`),
     pictureInfo: db.prepare('SELECT id, channel_id, user_id, width, height, attached, enc, video FROM pictures WHERE id = ?'),
+    attachmentInfo: db.prepare('SELECT id, type, enc, kind, name, wave, duration, length(image) AS size FROM pictures WHERE id = ?'),
     isVideo: db.prepare('SELECT video FROM pictures WHERE id = ?'),
-    pictureFile: db.prepare('SELECT image, type, channel_id FROM pictures WHERE id = ?'),
+    attachmentKind: db.prepare('SELECT kind FROM pictures WHERE id = ?'),
+    pictureFile: db.prepare('SELECT image, type, channel_id, kind, name, enc FROM pictures WHERE id = ?'),
     attachPicture: db.prepare('UPDATE pictures SET attached = 1 WHERE id = ?'),
     dropPicture: db.prepare('DELETE FROM pictures WHERE id = ?'),
     // Pictures uploaded but never sent (the app was closed in between) are cleared out after a day.
@@ -239,16 +278,45 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   const isVideo = pictureId => q.isVideo.get(pictureId)?.video === 1;
   // A message's picture or video: as `picture`, or as `video` (so apps from before videos don't try to show one as a
   // picture).
-  const attachment = pictureId => ({ [isVideo(pictureId) ? 'video' : 'picture']: pictureShape(pictureId) });
-  // A message that is only a picture reads "Photo" where there's no room to show it ("Video" for a video).
-  const preview = row => row.text || (row.picture_id ? (isVideo(row.picture_id) ? '🎬 Video' : '📷 Photo') : '');
+  // Files and voice messages go as `file` and `voice`, which apps from before them don't know.
+  const attachment = pictureId => {
+    const kind = attachmentKind(pictureId);
+    if (kind) {
+      const p = q.attachmentInfo.get(pictureId);
+      return { [kind]: kind === 'file' ? fileShape(p) : voiceShape(p) };
+    }
+    return { [isVideo(pictureId) ? 'video' : 'picture']: pictureShape(pictureId) };
+  };
+  // A file or voice message ('file' or 'voice'); undefined for a picture or video.
+  const attachmentKind = pictureId => q.attachmentKind.get(pictureId)?.kind ?? undefined;
+  // A file as the app shows it: its name and type (in an encrypted chat the name is scrambled and the type left out:
+  // the app works it out from the name), and its size. A voice message: its length (ms) and loudness bars.
+  const fileShape = p => ({ id: p.id, name: p.name ?? 'file', size: p.size,
+    ...(p.enc ? { enc: p.enc } : { type: p.type }) });
+  const voiceShape = p => ({ id: p.id, duration: p.duration ?? 0,
+    ...(p.wave && { wave: p.wave }), ...(p.enc && { enc: p.enc }) });
+  // A message that is only a picture reads "Photo" where there's no room to show it ("Video" for a video, "File" or
+  // "Voice message").
+  const kindPreview = { file: '📎 File', voice: '🎤 Voice message' };
+  const preview = row => row.text || (row.picture_id
+    ? kindPreview[attachmentKind(row.picture_id)] ?? (isVideo(row.picture_id) ? '🎬 Video' : '📷 Photo') : '');
+  // What apps from before files and voice messages show for one sent without words (they can't show the file).
+  const durationText = ms => `${Math.floor(ms / 60e3)}:${String(Math.floor(ms / 1e3) % 60).padStart(2, '0')}`;
+  const sizeText = bytes => bytes < 1024 * 1024
+    ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const fallbackText = pictureId => {
+    const p = q.attachmentInfo.get(pictureId);
+    return p.kind === 'file' ? `📎 ${p.name} (${sizeText(p.size)}). Update Destinova to download it.`
+      : `🎤 Voice message (${durationText(p.duration ?? 0)}). Update Destinova to play it.`;
+  };
   // An encrypted message's words: for apps that can open them, the scrambled words and the key version (the app
   // makes its own preview); for older apps, a note to update.
   const words = (row, encrypted, max) => {
     if (!row.enc) return { text: preview(row).slice(0, max) };
     if (!encrypted) return { text: LOCKED_TEXT };
     return { text: '', cipher: row.text, enc: row.enc,
-      ...(row.picture_id && (isVideo(row.picture_id) ? { hasVideo: true } : { hasPicture: true })) };
+      ...(row.picture_id && ({ file: { hasFile: true }, voice: { hasVoice: true } }[attachmentKind(row.picture_id)]
+        ?? (isVideo(row.picture_id) ? { hasVideo: true } : { hasPicture: true }))) };
   };
   // A reply to a message the viewer can't see (its writer is blocked, or they deleted it for themselves) doesn't quote it.
   const replyPreview = (row, viewerId, encrypted) => {
@@ -273,6 +341,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       id: row.id, seq: row.seq, userId: row.user_id, username: row.username, mine: row.user_id === viewerId,
       text: row.deleted ? '' : row.text, at: row.created_at,
       ...(row.enc && !row.deleted && (encrypted ? { text: '', cipher: row.text, enc: row.enc } : { text: LOCKED_TEXT })),
+      // A file or voice message without words: words for apps from before them, marked so newer apps leave them out.
+      ...(!row.enc && !row.deleted && !row.text && row.picture_id && attachmentKind(row.picture_id)
+        && { text: fallbackText(row.picture_id), textIsFallback: true }),
       ...(row.edited_at && { editedAt: row.edited_at }),
       ...(row.deleted && { deleted: true }),
       ...(row.reply_to && { replyTo: replyPreview(q.message.get(row.reply_to), viewerId, encrypted) }),
@@ -337,13 +408,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   function quoteOf(message) {
     const words = message.enc ? '' : String(message.text ?? '').replace(/\s+/g, ' ').trim();
     const cut = words.length > 150 ? `${words.slice(0, 150)}…` : words;
-    const what = message.picture_id && isVideo(message.picture_id) ? 'video' : 'picture';
+    const kind = message.picture_id && attachmentKind(message.picture_id);
+    const what = kind === 'voice' ? 'voice message' : kind || (message.picture_id && isVideo(message.picture_id) ? 'video' : 'picture');
     return `${cut ? `: “${cut}”` : ''}${message.picture_id ? (cut ? ` (with a ${what})` : ` (a ${what})`) : ''}`;
   }
   // A line in each of the server's audit logs. With `picture`: a copy of that picture goes with it (kept there after
   // the original is deleted).
   const copyPicture = db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, attached)
-    SELECT ?, ?, user_id, image, type, width, height, created_at, 1 FROM pictures WHERE id = ? AND enc IS NULL AND video = 0`);
+    SELECT ?, ?, user_id, image, type, width, height, created_at, 1 FROM pictures WHERE id = ? AND enc IS NULL AND video = 0 AND kind IS NULL`);
   function audit(groupId, actorId, words, { picture = null } = {}) {
     for (const { id } of q.auditChannels.all(groupId)) {
       const copy = picture ? randomUUID() : null;
@@ -659,13 +731,75 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       return { video: pictureShape(id) };
     }));
 
+    // Any file to send (up to 25 MB), like a picture: its raw bytes, with its name as ?name= and what it is as ?type=
+    // (both from the app). In an encrypted chat the bytes come scrambled and the name too (as the words are: base64);
+    // the type is left out there (and a little over 25 MB let in, for the scrambling's few extra bytes). Files aren't
+    // opened or checked by the server: people can report them.
+    app.post('/api/channels/:channelId/files', auth, pictureLimit, (req, res, next) =>
+      raw({ type: () => true, limit: MAX_FILE_BYTES + 1024 })(req, res, error =>
+        next(error?.type === 'entity.too.large' ? tooBig('Files can be up to 25 MB.') : error)),
+    route(req => {
+      const { channel, group } = channelFor(req, req.params.channelId, { send: true });
+      notMuted(group, req.user.id);
+      const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
+      if (!bytes.length || (enc && bytes.length <= 28)) fail(400, 'That file is empty.');
+      let name;
+      if (!enc) name = fileName(req.query.name);
+      else if (isCipher(req.query.name) && req.query.name.length <= 1000) name = req.query.name;
+      else fail(400, 'That encrypted file name isn’t valid.');
+      const id = randomUUID();
+      q.dropUnsent.run(now() - 24 * 3600e3);
+      const type = enc ? 'application/octet-stream' : fileType(req.query.type);
+      q.insertAttachment.run(id, channel.id, req.user.id, bytes, type, now(), enc, 'file', name, null, null);
+      return { file: fileShape(q.attachmentInfo.get(id)) };
+    }));
+
+    // A voice message to send (up to 5 minutes): the recording's raw bytes (M4A, Ogg, WebM, WAV or MP3), with its
+    // length in milliseconds as ?duration= and its loudness bars as ?wave= (digits 0-9; scrambled in an encrypted
+    // chat).
+    app.post('/api/channels/:channelId/voice', auth, pictureLimit, (req, res, next) =>
+      raw({ type: () => true, limit: MAX_VOICE_BYTES })(req, res, error =>
+        next(error?.type === 'entity.too.large' ? tooBig('Voice messages can be up to 5 minutes.') : error)),
+    route(req => {
+      const { channel, group } = channelFor(req, req.params.channelId, { send: true });
+      notMuted(group, req.user.id);
+      const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
+      const type = enc ? (bytes.length > 28 ? 'application/octet-stream' : undefined) : audioType(bytes);
+      if (!type) fail(400, 'That recording couldn’t be read. Try recording it again.');
+      // A little over 5 minutes is let through: the app stops at 5, and its count may run a moment ahead.
+      const duration = Math.round(Number(req.query.duration) || 0);
+      if (duration > MAX_VOICE_MS + 5e3) fail(400, 'Voice messages can be up to 5 minutes.');
+      const wave = req.query.wave == null || req.query.wave === '' ? null : String(req.query.wave);
+      if (wave && !(enc ? isCipher(wave) && wave.length <= 1000 : /^[0-9]{1,100}$/.test(wave))) fail(400, 'That voice message isn’t valid.');
+      const id = randomUUID();
+      q.dropUnsent.run(now() - 24 * 3600e3);
+      const length = Math.min(Math.max(duration, 0), MAX_VOICE_MS);
+      q.insertAttachment.run(id, channel.id, req.user.id, bytes, type, now(), enc, 'voice', null, wave, length);
+      return { voice: voiceShape(q.attachmentInfo.get(id)) };
+    }));
+
     // A picture sent in a chat you're in. It never changes, so the app (and browser) may keep it.
     app.get('/api/pictures/:pictureId', auth, (req, res, next) => {
       try {
         const picture = q.pictureFile.get(req.params.pictureId);
         if (!picture) fail(404, 'That picture is gone.');
         channelFor(req, picture.channel_id);
-        res.set({ 'content-type': picture.type, 'cache-control': 'private, max-age=31536000, immutable' }).end(Buffer.from(picture.image));
+        res.set({ 'content-type': picture.type, 'cache-control': 'private, max-age=31536000, immutable' });
+        // A file is only ever downloaded, never shown in the browser as a page from this site (it could be anything,
+        // even a web page with scripts in it).
+        if (picture.kind === 'file') {
+          const name = picture.enc ? 'file' : picture.name ?? 'file';
+          // The name twice: plain letters for old browsers, and in full (any language) for the rest.
+          const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+          const full = encodeURIComponent(name).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+          res.set({
+            'content-type': 'application/octet-stream', 'x-content-type-options': 'nosniff',
+            'content-disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${full}`,
+          });
+        }
+        res.end(Buffer.from(picture.image));
       } catch (error) {
         next(error);
       }

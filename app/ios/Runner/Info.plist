@@ -5,7 +5,11 @@
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Destinova lets you choose a picture from your photos for your profile.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Destinova uses the microphone so your friends can hear you in voice rooms.</string>
+	<string>Destinova uses the microphone so your friends can hear you in voice rooms and voice messages.</string>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
