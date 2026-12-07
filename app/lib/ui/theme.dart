@@ -95,7 +95,8 @@ class Avatar extends StatelessWidget {
               builder: (context, picture, _) => picture == null
                   ? initials
                   : CircleAvatar(
-                      backgroundColor: color,
+                      // No colour behind a picture: it would show as a thin ring around its edge.
+                      backgroundColor: Colors.transparent,
                       backgroundImage: MemoryImage(picture),
                       onBackgroundImageError: (_, _) {},
                     ),

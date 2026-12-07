@@ -93,6 +93,10 @@ The iPhone build is checked on demand (Run workflow → "Also check the iPhone b
 ## Still to do before a public release
 
 - **Hosting:** the server keeps its database and daily backups in `DATA_DIR`, which defaults to `~/.destinova`. That folder is outside the deploy folder, the same setup the dashboard uses on Hostinger.
+- **Test site:** once the app is ready for real users, every change goes to an unlisted test site first
+  (`test.destinovacall.com`, a second Node.js website in Hostinger on its own `deploy-test` branch, with its own
+  `DATA_DIR` so test data never mixes with real accounts). The live site and the apps then only update when a tested
+  version is released, so users get one update per release instead of a restart every few minutes.
 - **Store accounts:** Google Play ($25 once) and Apple Developer ($99/year). Apple builds come from GitHub's Mac machines and install through TestFlight.
 - **Android release key:** release builds are currently signed with a debug key, which is fine for testing but not for the Play Store.
 - **Legal pages:** a privacy policy and terms of use are needed for both stores.
