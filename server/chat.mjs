@@ -78,7 +78,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     eraseMessage: db.prepare("UPDATE messages SET text = '', enc = NULL, deleted = 1, edited_at = NULL WHERE id = ?"),
     hide: db.prepare('INSERT OR IGNORE INTO hidden_messages (user_id, message_id) VALUES (?, ?)'),
     reactionsOn: db.prepare(`SELECT r.message_id, r.user_id, r.emoji, u.username FROM reactions r JOIN users u ON u.id = r.user_id
-      WHERE r.message_id IN (SELECT value FROM json_each(?)) ORDER BY r.created_at`),
+      WHERE r.message_id IN (SELECT value FROM json_each(?)) ORDER BY r.created_at, r.rowid`),
     react: db.prepare(`INSERT INTO reactions (message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(message_id, user_id) DO UPDATE SET emoji = excluded.emoji, created_at = excluded.created_at`),
     unreact: db.prepare('DELETE FROM reactions WHERE message_id = ? AND user_id = ?'),
@@ -514,7 +514,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (emoji && !custom) useEmojis(req.user.id, [emoji]);
       const current = q.reactionsOn.all(JSON.stringify([message.id])).find(r => r.user_id === req.user.id)?.emoji;
       const adding = Boolean(emoji) && current !== emoji;
-      if (adding) q.react.run(message.id, req.user.id, emoji, now()); else q.unreact.run(message.id, req.user.id);
+      // Changing your reaction takes the old one off first, so the new one comes last even within the same millisecond.
+      q.unreact.run(message.id, req.user.id);
+      if (adding) q.react.run(message.id, req.user.id, emoji, now());
       bump(message.channel_id);
       return { reacted: adding ? emoji : null };
     }));
