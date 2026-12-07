@@ -652,7 +652,12 @@ class Api {
   Future<List<String>> recentEmojis() async => [
     for (final e in (await _send('GET', '/api/me/emojis'))['emojis'] as List? ?? []) e as String,
   ];
-  Future<User> me() async => User.fromJson((await _send('GET', '/api/me'))['user'] as Map<String, dynamic>);
+
+  /// Who you are and whether you're an admin, in one request.
+  Future<(User, bool)> meAndAdmin() async {
+    final json = await _send('GET', '/api/me');
+    return (User.fromJson(json['user'] as Map<String, dynamic>), json['admin'] == true);
+  }
   Future<void> deleteAccount(String password) => _send('DELETE', '/api/me', {'password': password});
 
   Future<List<GroupSummary>> groups() async => [

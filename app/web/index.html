@@ -32,6 +32,17 @@
   <meta name="theme-color" content="#121316">
   <!-- Safari on iPhone colours the bars above and below the page from its background: dark, like the app. -->
   <style>html, body { background-color: #121316; margin: 0; }</style>
+  <!-- Shown straight away while the app downloads (a few MB, which takes a while on a slow connection), and taken away
+       when the app draws its first screen. -->
+  <style>
+    #loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+               gap: 28px; background: #121316; z-index: 10; transition: opacity .25s; }
+    #loading.gone { opacity: 0; pointer-events: none; }
+    #loading svg { width: 56px; height: 56px; fill: #C9F569; }
+    #loading .spinner { width: 28px; height: 28px; border: 3px solid #2a2d33; border-top-color: #C9F569; border-radius: 50%;
+                        animation: spin .8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
 
   <!--
     Uncomment the tag below to lay the app out underneath the parts of the
@@ -58,6 +69,17 @@
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
+  <div id="loading" aria-label="Loading Destinova">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1c-4.97 0-9 4.03-9 9v7c0 1.66 1.34 3 3 3h3v-8H5v-2c0-3.87 3.13-7 7-7s7 3.13 7 7v2h-4v8h4v1h-7v2h6c1.66 0 3-1.34 3-3V10c0-4.97-4.03-9-9-9z"/></svg>
+    <div class="spinner"></div>
+  </div>
+  <script>
+    addEventListener('flutter-first-frame', () => {
+      const loading = document.getElementById('loading');
+      loading.classList.add('gone');
+      setTimeout(() => loading.remove(), 300);
+    }, { once: true });
+  </script>
   <!--
     You can customize the "flutter_bootstrap.js" script.
     This is useful to provide a custom configuration to the Flutter loader

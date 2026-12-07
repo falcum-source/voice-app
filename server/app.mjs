@@ -5,6 +5,7 @@
 import express from 'express';
 import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { extname, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
 import { createChat, isEmoji, readsEncrypted } from './chat.mjs';
@@ -1718,12 +1719,25 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // ---------- The browser version ----------
   if (webDir && existsSync(webDir)) {
+    // The site's files keep the same names between versions (main.dart.js, flutter_bootstrap.js…), so browsers
+    // check for a newer copy every time; an unchanged file is answered with a quick "not modified". Only the
+    // rendering engine (canvaskit), which changes with the Flutter version alone, is kept for a day.
+    const cacheControl = path => /[\\/]canvaskit[\\/]/.test(path) ? 'public, max-age=86400' : 'no-cache';
+    // The build squeezes the big files ahead of time (file.br next to file, see build.yml), much smaller than what
+    // gets squeezed on the fly: browsers that can open them get those, which makes the site load faster.
+    const root = resolve(webDir);
+    app.use((req, res, next) => {
+      if ((req.method !== 'GET' && req.method !== 'HEAD') || !/\bbr\b/.test(req.get('accept-encoding') ?? '')) return next();
+      let path;
+      try { path = resolve(root, '.' + decodeURIComponent(req.path)); } catch { return next(); }
+      if (!path.startsWith(root + sep) || !/\.(wasm|m?js|json|otf|ttf)$/.test(path) || !existsSync(path + '.br')) return next();
+      res.set({ 'content-encoding': 'br', vary: 'Accept-Encoding', 'cache-control': cacheControl(path) });
+      res.type(extname(path));
+      res.sendFile(path + '.br', { cacheControl: false }, error => error && next(error));
+    });
     app.use(express.static(webDir, {
-      // The site's files keep the same names between versions (main.dart.js, flutter_bootstrap.js…), so browsers
-      // check for a newer copy every time; an unchanged file is answered with a quick "not modified". Only the
-      // rendering engine (canvaskit), which changes with the Flutter version alone, is kept for a day.
       setHeaders: (res, path) => {
-        res.set('cache-control', /[\\/]canvaskit[\\/]/.test(path) ? 'public, max-age=86400' : 'no-cache');
+        res.set('cache-control', cacheControl(path));
         if (/\.apk$/.test(path)) res.set('content-type', 'application/vnd.android.package-archive');
       },
     }));

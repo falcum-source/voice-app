@@ -90,6 +90,21 @@ jobs:
             if [ -d previous/web/downloads ]; then cp -r previous/web/downloads out/web/; fi
           fi
           ls -la out/web/downloads 2>/dev/null || echo "No app downloads yet: they arrive with deploy-apps."
+      # The big files squeezed as small as they go (file.br next to each), once here, instead of lightly on every
+      # request: the server sends these to browsers that can open them (most), so the site loads faster.
+      - name: Squeeze the browser version
+        run: |
+          node -e '
+            const fs = require("fs"), path = require("path"), zlib = require("zlib");
+            const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e =>
+              e.isDirectory() ? (e.name === "downloads" ? [] : walk(path.join(dir, e.name))) : [path.join(dir, e.name)]);
+            for (const file of walk("out/web").filter(f => /\.(wasm|m?js|json|otf|ttf)$/.test(f))) {
+              const data = fs.readFileSync(file);
+              if (data.length < 1024) continue;
+              const br = zlib.brotliCompressSync(data, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: data.length } });
+              fs.writeFileSync(file + ".br", br);
+              console.log(file, data.length, "->", br.length);
+            }'
       - name: Put the server next to the browser version
         run: |
           cp server/package.json server/package-lock.json server/*.mjs server/.env.example out/
