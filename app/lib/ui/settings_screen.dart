@@ -314,6 +314,17 @@ class AppearanceSettings extends StatelessWidget {
                 leading: const Icon(Icons.info_outline, color: danger),
                 title: Text(problem, style: const TextStyle(fontSize: 13)),
               ),
+          if (canChooseAcrylic && look.seeThrough)
+            SwitchListTile(
+              value: look.windowsAcrylic,
+              onChanged: look.setWindowsAcrylic,
+              secondary: const Icon(Icons.blur_on),
+              title: const Text('Windows’ own acrylic'),
+              subtitle: const Text(
+                'The glass Windows 11 uses itself. Smoother, but nearly solid grey, and solid while another window '
+                'is in front.',
+              ),
+            ),
           if (look.glassy)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
