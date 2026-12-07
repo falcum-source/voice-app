@@ -125,6 +125,7 @@ abstract final class ServerPermission {
   static const ban = 'ban';
   static const disconnect = 'disconnect';
   static const mute = 'mute';
+  static const move = 'move';
 
   /// In the order the role editor lists them: (permission, name, what it lets someone do).
   static const all = [
@@ -141,10 +142,25 @@ abstract final class ServerPermission {
     (ban, 'Ban members', 'Remove people and keep them out, and lift bans.'),
     (disconnect, 'Disconnect members', 'Take people out of voice rooms.'),
     (mute, 'Mute members', 'Stop people from writing in the text channels and talking in voice for a while (/mute).'),
+    (move, 'Move members', 'Move people between voice rooms.'),
   ];
 
   /// What this app knows about, sent when saving a role: the server keeps any others the role has as they are.
   static List<String> get known => [for (final p in all) p.$1];
+}
+
+/// A moderator moved you from one of a server's voice rooms ([from]) to another ([roomId]).
+class VoiceMove {
+  VoiceMove(this.id, this.groupId, this.from, this.roomId, this.roomName, this.by);
+  final String id, groupId, from, roomId, roomName, by;
+  factory VoiceMove.fromJson(Map<String, dynamic> json) => VoiceMove(
+    json['id'] as String? ?? '',
+    json['groupId'] as String? ?? '',
+    json['from'] as String? ?? '',
+    json['roomId'] as String? ?? '',
+    json['roomName'] as String? ?? '',
+    json['by'] as String? ?? '',
+  );
 }
 
 /// What a server says when someone joins or leaves, and where (a text channel's id; null when it's off).
@@ -1076,6 +1092,10 @@ class Api {
   Future<void> disconnectMember(String groupId, String userId) =>
       _send('POST', '/api/groups/$groupId/members/$userId/disconnect');
 
+  /// Moves someone who is in one of the server's voice rooms to another (Move members).
+  Future<void> moveMember(String groupId, String userId, String roomId) =>
+      _send('POST', '/api/groups/$groupId/members/$userId/move', {'roomId': roomId});
+
   Future<void> addRoom(String groupId, String name) => _send('POST', '/api/groups/$groupId/rooms', {'name': name});
   Future<void> renameRoom(String roomId, String name) => _send('PATCH', '/api/rooms/$roomId', {'name': name});
   Future<void> deleteRoom(String roomId) => _send('DELETE', '/api/rooms/$roomId');
@@ -1112,6 +1132,8 @@ class Api {
       const Duration(seconds: 40),
     );
     lastPings = json['pings'] as String?;
+    final move = json['move'];
+    lastMove = move is Map<String, dynamic> ? VoiceMove.fromJson(move) : null;
     return (
       [for (final c in json['calls'] as List) IncomingCall.fromJson(c as Map<String, dynamic>)],
       json['mark'] as String? ?? '',
@@ -1120,6 +1142,9 @@ class Api {
 
   /// From the last [incomingCalls]: changes each time someone pings you in a server.
   String? lastPings;
+
+  /// From the last [incomingCalls]: a moderator moved you to another voice room (in the last minute).
+  VoiceMove? lastMove;
 
   /// Tells the server you're now in a room's voice, so the others see you at once.
   Future<void> joinedVoice(String roomId) => _send('POST', '/api/rooms/$roomId/joined');

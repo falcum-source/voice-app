@@ -77,7 +77,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3 }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -357,7 +357,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // A role can let its members do some of what the owner can. Admin is all of them. Someone's place is their highest
   // role (the owner is above everyone): you can only kick, ban, disconnect or manage the roles of people below you, and
   // only make and edit roles below your own, with permissions you have yourself. Deleting the server stays the owner's.
-  const PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'disconnect', 'mute'];
+  const PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'disconnect', 'mute', 'move'];
   // The permissions apps from before 'mute' know about. A role saved by one of them keeps the others as they were,
   // rather than losing them (newer apps say which they know, as knownPermissions).
   const OLD_APP_PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'disconnect'];
@@ -370,6 +370,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     ban: 'You aren’t allowed to ban people here.',
     disconnect: 'You aren’t allowed to disconnect people from voice here.',
     mute: 'You aren’t allowed to mute people here.',
+    move: 'You aren’t allowed to move people between voice rooms here.',
   };
   const permsOf = role => (role.permissions ?? '').split(',').filter(p => PERMISSIONS.includes(p));
   const cleanPerms = value => [...new Set((Array.isArray(value) ? value : []).map(String).filter(p => PERMISSIONS.includes(p)))];
@@ -1000,6 +1001,40 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (target !== req.user.id) audit(group, req, `disconnected ${nameOf(target)} from voice`);
     await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
     groupChanged(group.id);
+  }));
+
+  // Move someone in one of the server's voice rooms to another (Move members). Their app hears it through /api/calls
+  // (`move`), leaves the room and joins the new one. Apps from before moves don't know it: if they're still in the old
+  // room after MOVE_GRACE_MS, they're taken out of it, so a move never leaves anyone silently in the wrong room.
+  app.post('/api/groups/:groupId/members/:userId/move', auth, route(async req => {
+    const group = allowedGroup(req, 'move');
+    const target = req.params.userId;
+    if (target === req.user.id) fail(400, 'Join the room yourself to move.');
+    if (!q.member.get(group.id, target)) fail(404, 'That person isn’t in this server.');
+    mustOutrank(group, req, target, 'move');
+    const to = q.room.get(String(req.body?.roomId ?? ''));
+    if (!to || to.group_id !== group.id) fail(404, 'That voice room isn’t in this server.');
+    const rooms = q.rooms.all(group.id);
+    for (const room of rooms) liveKit.forget(voiceRoom(room.id));
+    const inRooms = await liveKit.occupants(rooms.map(room => voiceRoom(room.id)));
+    const from = rooms.find(room => room.id !== to.id && inRooms.get(voiceRoom(room.id))?.includes(target));
+    if (!from) {
+      if (inRooms.get(voiceRoom(to.id))?.includes(target)) return { moved: false };
+      fail(409, `${nameOf(target)} isn’t in a voice room here.`);
+    }
+    audit(group, req, `moved ${nameOf(target)} from ${from.name} to ${to.name}`);
+    const move = { id: randomBytes(6).toString('hex'), groupId: group.id, from: from.id, roomId: to.id, roomName: to.name, by: req.user.username, at: now() };
+    userLives.entry(target).move = move;
+    callsChanged(target);
+    const check = setTimeout(async () => {
+      liveKit.forget(voiceRoom(from.id));
+      const still = (await liveKit.occupants([voiceRoom(from.id)])).get(voiceRoom(from.id)) ?? [];
+      if (still.includes(target)) await liveKit.removeParticipant(voiceRoom(from.id), target);
+      groupChanged(group.id);
+    }, moveGraceMs);
+    check.unref?.();
+    groupChanged(group.id);
+    return { moved: true };
   }));
 
   // Anyone in a server can add one of their friends to it straight away.
@@ -1839,8 +1874,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (!group || blockedEither(me, ring.from.id)) continue;
       calls.push({ chatId, title: chatTitle(group, me), isGroup: group.kind === 'group', from: ring.from, at: ring.at });
     }
+    // A moderator moved you to another voice room in the last minute: the app leaves `from` and joins `roomId`.
+    const move = userLives.entry(me).move;
     return { calls, mark: nextMark, dms: `${callsBoot}.${userLives.value(me, 'dms')}`,
-      pings: `${callsBoot}.${userLives.value(me, 'pings')}` };
+      pings: `${callsBoot}.${userLives.value(me, 'pings')}`, ...(move && now() - move.at < 60e3 && { move }) };
   }));
 
   // Everything an open app follows, in one waiting request: calls ringing for you, the open server and the open
