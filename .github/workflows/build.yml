@@ -36,8 +36,8 @@ on:
         description: Also build the iPhone app (uses macOS minutes, which count 10x), releases too (off by default while it doesn't work yet). Uploaded to App Store Connect once the Apple keys are set
         type: boolean
         default: false
-      cocoapods:
-        description: Fetch the iPhone app's add-ons with CocoaPods instead of Swift Package Manager
+      swift_packages:
+        description: Fetch the iPhone app's add-ons with Swift Package Manager instead of CocoaPods (it hung on GitHub's Macs)
         type: boolean
         default: false
       apple_silicon:
@@ -423,8 +423,9 @@ jobs:
           defaults write com.apple.dt.Xcode IDESkipMacroFingerprintValidation -bool YES
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+      # CocoaPods: Swift Package Manager hung for 20+ minutes resolving the add-ons on GitHub's Macs.
       - name: Use CocoaPods for the add-ons
-        if: ${{ inputs.cocoapods }}
+        if: ${{ !inputs.swift_packages }}
         run: flutter config --no-enable-swift-package-manager
       - name: Check that it compiles (no Apple keys yet)
         if: ${{ env.ASC_KEY_ID == '' }}
@@ -453,7 +454,9 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s\n' "$ASC_KEY" > "$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
-          flutter build ios --release --config-only -v --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} \
+          # --no-codesign: Flutter's own check wants a certificate on the machine; Xcode signs in the next step instead,
+          # with the API key.
+          flutter build ios --release --config-only --no-codesign -v --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} \
             --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} \
             --dart-define=TEST_APP=${{ env.TEST_APP }}
       # Faster: no code index (only Xcode's editor uses it), and test builds skip the crash symbol files (dSYM);
