@@ -1651,6 +1651,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         ? page(`Add ${other.username} on Destinova`, `${other.username} wants to be friends on Destinova.`)
         : page('Destinova', 'This friend link doesn’t work anymore.'));
     });
+    app.get('/download', (_req, res) => res.set('cache-control', 'no-cache').type('html')
+      .send(page('Download Destinova', 'Get Destinova for Windows and Android: voice chat that doesn’t silence your game.')));
     app.get('/{*path}', (_req, res) => res.sendFile('index.html', { root: webDir }));
   }
 

@@ -11,6 +11,7 @@ import 'audio_mode.dart';
 import 'sounds.dart';
 import 'state.dart';
 import 'updater.dart';
+import 'web_address.dart';
 import 'ui/auth_screen.dart';
 import 'ui/call_banner.dart';
 import 'ui/download_screen.dart';
@@ -38,7 +39,12 @@ Future<void> start() async {
   await Sounds.instance.init(); // before the audio engine, whose settings must win
   await startAudioEngine(gameAudio: state.gameAudio);
   hangUpOnExit(state);
-  runApp(DestinovaApp(state));
+  final app = DestinovaApp(state);
+  runApp(app);
+  // destinovacall.com/download opens straight on the download page, signed in or not.
+  if (kIsWeb && Uri.base.path == '/download') {
+    WidgetsBinding.instance.addPostFrameCallback((_) => app.openDownloads());
+  }
 }
 
 /// Shown for a moment when the Windows app starts: checks for a newer version and installs it first, like Discord.
@@ -112,6 +118,14 @@ class DestinovaApp extends StatelessWidget {
   final AppState state;
   final _navigator = GlobalKey<NavigatorState>();
 
+  /// Opens the download page, with its own address (…/download) in the address bar while it's open, to share.
+  void openDownloads() {
+    replaceWebAddress('/download');
+    _navigator.currentState
+        ?.push(MaterialPageRoute<void>(builder: (_) => const DownloadScreen()))
+        .whenComplete(() => replaceWebAddress('/'));
+  }
+
   Widget _withCalls(Widget page) => Stack(children: [page, IncomingCallBanner(state)]);
 
   @override
@@ -133,8 +147,7 @@ class DestinovaApp extends StatelessWidget {
                   children: [
                     if (!state.downloadBarClosed)
                       DownloadBar(
-                        onOpen: () =>
-                            _navigator.currentState?.push(MaterialPageRoute<void>(builder: (_) => const DownloadScreen())),
+                        onOpen: openDownloads,
                         onClose: state.closeDownloadBar,
                       ),
                     Expanded(child: _withCalls(child!)),
