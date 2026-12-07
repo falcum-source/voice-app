@@ -378,7 +378,8 @@ class AppState extends ChangeNotifier {
       _seen[id] = fresh;
       if (group?.id == id) group = fresh;
       final open = chat;
-      if (open != null && group?.id == id) {
+      // Only a channel of this server can have been deleted from it (DMs and group chats aren't in it).
+      if (open != null && open.isServer && group?.id == id) {
         final channel = fresh.channels.where((c) => c.id == open.channelId).firstOrNull;
         if (channel == null) {
           closeChannel(notify: false);
