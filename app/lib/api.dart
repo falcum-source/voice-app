@@ -124,10 +124,13 @@ class ServerSettings {
 }
 
 class GroupSummary {
-  GroupSummary(this.id, this.name, this.isOwner, {this.unread = false, this.mentions = 0});
+  GroupSummary(this.id, this.name, this.isOwner, {this.unread = false, this.mentions = 0, this.icon});
   final String id;
   final String name;
   final bool isOwner;
+
+  /// Its icon's version, if it has one (see [Api.groupIcon]).
+  final String? icon;
 
   /// Something new in one of its text channels.
   final bool unread;
@@ -140,7 +143,17 @@ class GroupSummary {
     json['isOwner'] == true,
     unread: json['unread'] == true,
     mentions: (json['mentions'] as num?)?.toInt() ?? 0,
+    icon: json['icon'] as String?,
   );
+}
+
+/// One of a server's own emojis, written :name: in messages and reactions.
+class CustomEmoji {
+  CustomEmoji(this.id, this.name);
+  final String id;
+  final String name;
+  String get code => ':$name:';
+  factory CustomEmoji.fromJson(Map<String, dynamic> json) => CustomEmoji(json['id'] as String, json['name'] as String);
 }
 
 /// A text channel in a group, with how many messages you haven't seen yet.
@@ -184,7 +197,18 @@ class Group {
     this.roles = const [],
     this.settings,
     this.permissions = const {},
+    this.emojis = const [],
+    this.icon,
   });
+
+  /// The server's own emojis.
+  final List<CustomEmoji> emojis;
+
+  /// The one written [code] (:name:), if the server has it.
+  CustomEmoji? emoji(String code) => emojis.where((e) => e.code == code).firstOrNull;
+
+  /// Its icon's version, if it has one.
+  final String? icon;
 
   /// What you can do here; the owner can do everything.
   final Set<String> permissions;
@@ -258,6 +282,8 @@ class Group {
     roles: [for (final r in json['roles'] as List? ?? []) Role.fromJson(r as Map<String, dynamic>)],
     settings: json['settings'] == null ? null : ServerSettings.fromJson(json['settings'] as Map<String, dynamic>),
     permissions: {for (final p in json['permissions'] as List? ?? []) p as String},
+    emojis: [for (final e in json['emojis'] as List? ?? []) CustomEmoji.fromJson(e as Map<String, dynamic>)],
+    icon: json['icon'] as String?,
   );
 }
 
@@ -678,6 +704,18 @@ class Api {
 
   Future<Group> removeRoleIcon(String roleId) => _groupFrom(_send('DELETE', '/api/roles/$roleId/icon'));
   Future<Uint8List?> roleIcon(String roleId) => _bytes('GET', '/api/roles/$roleId/icon');
+
+  Future<Group> _groupFromBytes(Future<Uint8List?> body) async =>
+      Group.fromJson((jsonDecode(utf8.decode((await body)!)) as Map<String, dynamic>)['group'] as Map<String, dynamic>);
+  Future<Group> addEmoji(String groupId, String name, Uint8List bytes, String type) =>
+      _groupFromBytes(_bytes('POST', '/api/groups/$groupId/emojis?name=${Uri.encodeQueryComponent(name)}', body: bytes, type: type));
+  Future<Group> renameEmoji(String emojiId, String name) => _groupFrom(_send('PATCH', '/api/emojis/$emojiId', {'name': name}));
+  Future<Group> deleteEmoji(String emojiId) => _groupFrom(_send('DELETE', '/api/emojis/$emojiId'));
+  Future<Uint8List?> emojiImage(String emojiId) => _bytes('GET', '/api/emojis/$emojiId');
+  Future<Group> setGroupIcon(String groupId, Uint8List bytes, String type) =>
+      _groupFromBytes(_bytes('PUT', '/api/groups/$groupId/icon', body: bytes, type: type));
+  Future<Group> removeGroupIcon(String groupId) => _groupFrom(_send('DELETE', '/api/groups/$groupId/icon'));
+  Future<Uint8List?> groupIcon(String groupId) => _bytes('GET', '/api/groups/$groupId/icon');
   Future<Group> deleteRole(String roleId) => _groupFrom(_send('DELETE', '/api/roles/$roleId'));
   Future<Group> setMemberRoles(String groupId, String userId, List<String> roleIds) =>
       _groupFrom(_send('PUT', '/api/groups/$groupId/members/$userId/roles', {'roleIds': roleIds}));

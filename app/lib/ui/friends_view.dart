@@ -8,6 +8,7 @@ import '../api.dart';
 import '../state.dart';
 import 'app_links.dart';
 import 'chat_view.dart';
+import 'custom_emoji.dart' show ServerAvatar;
 import 'dialogs.dart';
 import 'theme.dart';
 
@@ -205,7 +206,7 @@ class _FriendsViewState extends State<FriendsView> {
           for (final u in f.friends)
             ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-              leading: Avatar(u.username, status: u.status, statusRing: surfaceColor),
+              leading: Avatar(u.username, status: state.statusOf(u), statusRing: surfaceColor),
               title: Text(u.username),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -257,7 +258,7 @@ Future<void> addToGroup(BuildContext context, AppState state, User friend) async
         for (final g in state.groups)
           SimpleDialogOption(
             onPressed: () => Navigator.pop(context, g.id),
-            child: ListTile(leading: Avatar(g.name, size: 36, group: true), title: Text(g.name)),
+            child: ListTile(leading: ServerAvatar(g.id, g.name, icon: g.icon, size: 36), title: Text(g.name)),
           ),
       ],
     ),

@@ -38,7 +38,7 @@ export function pictureType(bytes) {
 }
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {},
-  keyVersion = () => false, checkPicture = async () => {} }) {
+  keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false }) {
   const q = {
     channels: db.prepare('SELECT id, name FROM channels WHERE group_id = ? ORDER BY created_at, id'),
     channel: db.prepare('SELECT * FROM channels WHERE id = ?'),
@@ -430,13 +430,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       return { deleted: true, forEveryone: everyone };
     }));
 
-    // React with any emoji; the same one again (or an empty one) takes yours off.
+    // React with any emoji (or one of the server's own); the same one again (or an empty one) takes yours off.
     app.post('/api/messages/:messageId/react', auth, route(req => {
-      const { message } = messageFor(req);
+      const { message, group } = messageFor(req);
       if (message.deleted) fail(400, 'That message was deleted.');
       const emoji = String(req.body?.emoji ?? '');
-      if (emoji && !isEmoji(emoji)) fail(400, 'Choose an emoji to react with.');
-      if (emoji) useEmojis(req.user.id, [emoji]);
+      // A server's own emoji (:name:) works in that server only, and isn't kept in your recent ones (used elsewhere,
+      // it would be just words).
+      const custom = Boolean(emoji) && customEmoji(group, emoji);
+      if (emoji && !custom && !isEmoji(emoji)) fail(400, 'Choose an emoji to react with.');
+      if (emoji && !custom) useEmojis(req.user.id, [emoji]);
       const current = q.reactionsOn.all(JSON.stringify([message.id])).find(r => r.user_id === req.user.id)?.emoji;
       const adding = Boolean(emoji) && current !== emoji;
       if (adding) q.react.run(message.id, req.user.id, emoji, now()); else q.unreact.run(message.id, req.user.id);

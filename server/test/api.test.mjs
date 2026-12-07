@@ -277,6 +277,23 @@ test('a DM message reaches the other person at once, not at their next check', a
   assert.equal(shown.unread, 1);
 });
 
+test('a friend changing their status reaches you at once, even without a DM', async () => {
+  const a = await signup('statusa');
+  const b = await signup('statusb');
+  await api('POST', '/api/friends', { token: a.token, body: { username: 'statusb' } });
+  await api('POST', `/api/friends/${a.user.id}/accept`, { token: b.token });
+
+  const first = (await api('GET', '/api/calls', { token: b.token })).body;
+  const started = Date.now();
+  const waiting = api('GET', `/api/calls?mark=${first.mark}`, { token: b.token });
+  setTimeout(() => api('PUT', '/api/me/status', { token: a.token, body: { status: 'dnd' } }), 200);
+  const woke = (await waiting).body;
+  assert.ok(Date.now() - started < 5000, 'woken by the change');
+  assert.notEqual(woke.dms, first.dms);
+  const friend = (await api('GET', '/api/friends', { token: b.token })).body.friends.find(f => f.id === a.user.id);
+  assert.equal(friend.status, 'dnd');
+});
+
 test('role permissions: admins, kicks, bans, channels, messages, and who is above whom', async () => {
   const [owner, admin, mod, joe, sam] = await Promise.all(['permowner', 'permadmin', 'permmod', 'permjoe', 'permsam'].map(n => signup(n)));
   const { group } = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Perms' } })).body;
@@ -421,4 +438,53 @@ test('roles can have an emoji or a picture as their icon', async () => {
   g = (await api('DELETE', `/api/roles/${role.id}/icon`, { token: owner.token })).body.group;
   assert.equal(g.roles[0].iconPicture, undefined);
   assert.equal((await fetch(`${base}/api/roles/${role.id}/icon`, { headers: { authorization: 'Bearer ' + other.token } })).status, 404);
+});
+
+test('servers can have their own emojis and an icon', async () => {
+  const owner = await signup('emojiowner');
+  const member = await signup('emojimember');
+  const { group } = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Emojis' } })).body;
+  await api('POST', '/api/groups/join', { token: member.token, body: { code: group.inviteCode } });
+  const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
+  const upload = (token, name, body = png) => fetch(`${base}/api/groups/${group.id}/emojis?name=${encodeURIComponent(name)}`,
+    { method: 'POST', body, headers: { 'content-type': 'image/png', authorization: 'Bearer ' + token } });
+
+  let res = await upload(owner.token, 'party parrot');
+  assert.equal(res.status, 200);
+  let g = (await res.json()).group;
+  assert.deepEqual(g.emojis.map(e => e.name), ['party_parrot']);
+  const id = g.emojis[0].id;
+  assert.equal((await upload(owner.token, 'party_parrot')).status, 400, 'names are unique');
+  assert.equal((await upload(owner.token, 'x')).status, 400, 'names are 2 or more');
+  assert.equal((await upload(owner.token, 'nope', Buffer.from('nope'))).status, 400, 'only pictures');
+  assert.equal((await upload(member.token, 'mine')).status, 403, 'needs Manage server');
+
+  // Members see it, and can fetch its picture.
+  g = (await api('GET', `/api/groups/${group.id}`, { token: member.token })).body.group;
+  assert.deepEqual(g.emojis, [{ id, name: 'party_parrot' }]);
+  const got = await fetch(`${base}/api/emojis/${id}`, { headers: { authorization: 'Bearer ' + member.token } });
+  assert.deepEqual(Buffer.from(await got.arrayBuffer()), png);
+
+  // Reactions with it work in its server only.
+  const channel = g.channels[0].id;
+  const said = (await api('POST', `/api/channels/${channel}/messages`, { token: member.token, body: { text: 'hi :party_parrot:' } })).body.message;
+  assert.equal((await api('POST', `/api/messages/${said.id}/react`, { token: owner.token, body: { emoji: ':party_parrot:' } })).body.reacted, ':party_parrot:');
+  assert.equal((await api('POST', `/api/messages/${said.id}/react`, { token: owner.token, body: { emoji: ':unknown:' } })).status, 400);
+
+  // Renaming and deleting.
+  g = (await api('PATCH', `/api/emojis/${id}`, { token: owner.token, body: { name: 'parrot' } })).body.group;
+  assert.equal(g.emojis[0].name, 'parrot');
+  assert.equal((await api('PATCH', `/api/emojis/${id}`, { token: member.token, body: { name: 'x2' } })).status, 403);
+  g = (await api('DELETE', `/api/emojis/${id}`, { token: owner.token })).body.group;
+  assert.deepEqual(g.emojis, []);
+
+  // The icon shows in the server list.
+  res = await fetch(`${base}/api/groups/${group.id}/icon`, { method: 'PUT', body: png,
+    headers: { 'content-type': 'image/png', authorization: 'Bearer ' + owner.token } });
+  assert.ok((await res.json()).group.icon);
+  const list = (await api('GET', '/api/groups', { token: member.token })).body.groups;
+  assert.ok(list.find(x => x.id === group.id).icon);
+  assert.equal((await fetch(`${base}/api/groups/${group.id}/icon`, { headers: { authorization: 'Bearer ' + member.token } })).status, 200);
+  g = (await api('DELETE', `/api/groups/${group.id}/icon`, { token: owner.token })).body.group;
+  assert.equal(g.icon, undefined);
 });

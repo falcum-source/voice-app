@@ -2,6 +2,7 @@
 // chat is a few friends together. Both are texted exactly like a server's channels.
 import 'package:material_ui/material_ui.dart';
 
+import '../main.dart';
 import '../api.dart';
 import '../state.dart';
 import 'chat_view.dart';
@@ -207,7 +208,7 @@ class DmAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     if (!dm.isGroup) {
       final other = dm.other(myId);
-      return Avatar(other?.username ?? dm.title, size: size, status: showStatus ? other?.status : null);
+      return Avatar(other?.username ?? dm.title, size: size, status: showStatus && other != null ? AppScope.of(context).statusOf(other) : null);
     }
     return Container(
       width: size,

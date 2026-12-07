@@ -23,6 +23,7 @@ import '../state.dart';
 import 'app_links.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
+import 'custom_emoji.dart';
 import 'emoji_picker.dart';
 import 'link_card.dart';
 import 'server_settings.dart' show showMemberMenu;
@@ -250,7 +251,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   bool preparing = false;
 
   /// People to @mention for what's typed after the @ before the cursor, most likely first; [picked] is highlighted.
-  List<User> suggestions = [];
+  /// What's being typed could be: people (after @) or the server's emojis (after :).
+  List<Object> suggestions = [];
   int picked = 0;
   int? _mentionAt;
   int? _dismissedAt;
@@ -302,7 +304,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
-    // While @ suggestions show: up and down pick one, Enter or Tab puts it in, Escape hides them.
+    // While @ or : suggestions show: up and down pick one, Enter or Tab puts it in, Escape hides them.
     if (suggestions.isNotEmpty) {
       if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
         final step = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
@@ -310,7 +312,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter || key == LogicalKeyboardKey.tab) {
-        _mention(suggestions[picked]);
+        _accept(suggestions[picked]);
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.escape) {
@@ -426,8 +428,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ? _typedMention.firstMatch(input.text.substring(0, selection.baseOffset))
         : null;
     if (match == null) {
-      suggestions = [];
-      _mentionAt = null;
+      _findEmoji(selection);
       return;
     }
     final typed = match[1]!.toLowerCase();
@@ -456,6 +457,52 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (picked >= suggestions.length) picked = 0;
   }
 
+  static final _typedEmoji = RegExp(r'(?:^|\s):([A-Za-z0-9_]{2,32})$');
+
+  /// Looks for :na being typed just before the cursor, and lists the server's emojis it could be.
+  void _findEmoji(TextSelection selection) {
+    final emojis = _group?.emojis ?? const [];
+    final match = emojis.isNotEmpty && selection.isValid && selection.isCollapsed
+        ? _typedEmoji.firstMatch(input.text.substring(0, selection.baseOffset))
+        : null;
+    if (match == null) {
+      suggestions = [];
+      _mentionAt = null;
+      return;
+    }
+    final typed = match[1]!.toLowerCase();
+    final at = selection.baseOffset - typed.length - 1;
+    if (at != _mentionAt) picked = 0;
+    _mentionAt = at;
+    if (at == _dismissedAt) {
+      suggestions = [];
+      return;
+    }
+    final found = emojis.where((e) => e.name.toLowerCase().contains(typed)).toList()
+      ..sort((a, b) => (b.name.toLowerCase().startsWith(typed) ? 1 : 0) - (a.name.toLowerCase().startsWith(typed) ? 1 : 0));
+    suggestions = found.take(6).toList();
+    if (picked >= suggestions.length) picked = 0;
+  }
+
+  /// The server whose emojis show here: the open one, in its channels.
+  Group? get _group => chat.isServer ? widget.state.group : null;
+
+  void _accept(Object suggestion) => switch (suggestion) {
+    User person => _mention(person),
+    CustomEmoji emoji => _putEmoji(emoji),
+    _ => null,
+  };
+
+  /// Puts ":name: " in place of what was typed after the :.
+  void _putEmoji(CustomEmoji emoji) {
+    final at = _mentionAt;
+    final end = input.selection.baseOffset;
+    if (at == null || end < at) return;
+    final text = input.text.replaceRange(at, end, '${emoji.code} ');
+    input.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: at + emoji.code.length + 1));
+    focus.requestFocus();
+  }
+
   /// Puts "@name " in place of what was typed after the @.
   void _mention(User person) {
     final at = _mentionAt;
@@ -471,7 +518,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Reacts (or, with your current reaction, takes it off). A new reaction counts as a recently used emoji.
   Future<void> _react(ChatMessage message, String emoji) async {
-    if (message.myReaction != emoji) widget.state.usedEmojis([emoji]);
+    // A server's own emoji only works in its server, so it isn't kept with your recent ones.
+    if (message.myReaction != emoji && _group?.emoji(emoji) == null) widget.state.usedEmojis([emoji]);
     await chat.react(message, emoji);
   }
 
@@ -522,7 +570,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     try {
       switch (picked) {
         case _moreEmoji:
-          final emoji = await pickEmoji(context);
+          final emoji = await pickEmoji(context, group: _group);
           if (emoji != null) await _react(message, emoji);
         case String emoji:
           await _react(message, emoji);
@@ -674,7 +722,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           children: [
             for (final r in message.reactions)
               ListTile(
-                leading: Text(r.emoji, style: const TextStyle(fontSize: 26)),
+                leading: EmojiGlyph(r.emoji, size: 26, group: _group),
                 title: Text(r.users.join(', ')),
                 subtitle: r.mine ? const Text('Tap to take yours off', style: TextStyle(color: mutedText)) : null,
                 onTap: r.mine
@@ -844,36 +892,48 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        for (final (i, person) in suggestions.indexed)
+        for (final (i, item) in suggestions.indexed)
           Material(
             color: i == picked ? cardColor : Colors.transparent,
             child: InkWell(
-              onTap: () => _mention(person),
+              onTap: () => _accept(item),
               onHover: (on) {
                 if (on && picked != i) setState(() => picked = i);
               },
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                child: Row(
-                  children: [
-                    Avatar(person.username, size: 28),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: MemberName(
-                          person.username,
-                          group: chat.isServer ? widget.state.group : null,
-                          userId: person.id,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
+                child: switch (item) {
+                  CustomEmoji emoji => Row(
+                    children: [
+                      SizedBox.square(dimension: 28, child: Center(child: CustomEmojiImage(emoji, size: 24))),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(emoji.code, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      ),
+                    ],
+                  ),
+                  final User person => Row(
+                    children: [
+                      Avatar(person.username, size: 28),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: MemberName(
+                            person.username,
+                            group: chat.isServer ? widget.state.group : null,
+                            userId: person.id,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
                         ),
                       ),
-                    ),
-                    if (chat.typing.contains(person.username))
-                      const Text('typing…', style: TextStyle(fontSize: 12, color: mutedText)),
-                  ],
-                ),
+                      if (chat.typing.contains(person.username))
+                        const Text('typing…', style: TextStyle(fontSize: 12, color: mutedText)),
+                    ],
+                  ),
+                  _ => const SizedBox.shrink(),
+                },
               ),
             ),
           ),
@@ -994,7 +1054,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     onPressed: editing == null && !preparing ? _pickPictures : null,
                   ),
                   const SizedBox(width: 8),
-                  _EmojiButton(onPick: _insertEmoji),
+                  _EmojiButton(onPick: _insertEmoji, group: _group),
                   const SizedBox(width: 8),
                   Expanded(
                     child: TextField(
@@ -1428,12 +1488,12 @@ class _MessageRowState extends State<_MessageRow> {
                   child: GestureDetector(
                     onTap: () => _profile(context, User(m.userId, m.username)),
                     onSecondaryTapDown: (d) => _menu(context, User(m.userId, m.username), d.globalPosition),
-                    // In a server: in their highest role's colours (or their own colour without a role).
+                    // In a server: in their highest role's colours; white without a role.
                     child: MemberName(
                       m.username,
                       group: widget.chat.isServer ? widget.state.group : null,
                       userId: m.userId,
-                      fallback: nameColor(m.username),
+                      fallback: Colors.white,
                       style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                     ),
                   ),
@@ -1544,12 +1604,6 @@ class _ToolButton extends StatelessWidget {
   );
 }
 
-/// Each person's name in their own colour (the same every time).
-Color nameColor(String name) {
-  final hue = (name.toLowerCase().codeUnits.fold(7, (a, b) => (a * 31 + b) & 0xffffff) % 360).toDouble();
-  return HSLColor.fromAHSL(1, hue, .7, .72).toColor();
-}
-
 // The analyzer doesn't know Unicode property classes, but Dart's RegExp does (unicode: true).
 final _emojiOnly = RegExp(
   // ignore: valid_regexps
@@ -1575,7 +1629,11 @@ class _Bubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final m = message;
     final mine = m.mine;
-    final emoji = m.deleted ? 0 : _emojiCount(m.text);
+    // The server's own emojis (:name:) show as their pictures, in its channels only.
+    final group = chat.isServer ? AppScope.of(context).group : null;
+    final (rest, custom) = withoutCustomEmojis(m.text, group);
+    final others = rest.trim().isEmpty ? 0 : _emojiCount(rest.trim());
+    final emoji = m.deleted || (others == 0 && rest.trim().isNotEmpty) ? 0 : custom + others;
     final big = emoji > 0 && emoji <= 4 && m.replyTo == null && !m.hasPicture;
     // A message that @mentions you stands out.
     final mentionsMe = !mine && !m.deleted && _mentions(m.text, chat.myName);
@@ -1598,7 +1656,10 @@ class _Bubble extends StatelessWidget {
     } else if (big) {
       body = Padding(
         padding: const EdgeInsets.symmetric(vertical: 2),
-        child: Text(m.text, style: TextStyle(fontSize: emoji == 1 ? 48 : 38, height: 1.15)),
+        child: Text.rich(
+          TextSpan(children: withCustomEmojis(m.text, group, emoji == 1 ? 52 : 40)),
+          style: TextStyle(fontSize: emoji == 1 ? 48 : 38, height: 1.15),
+        ),
       );
     } else {
       // With a picture, the bubble hugs it (a few pixels around), and the words and the reply get their own padding.
@@ -1634,7 +1695,7 @@ class _Bubble extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (m.text.isNotEmpty) _LinkText(m.text, color: ink),
+                          if (m.text.isNotEmpty) _LinkText(m.text, color: ink, group: group),
                           if (m.text.isNotEmpty && !m.pending) LinkCardList(api: chat.api, text: m.text),
                           if (m.editedAt != null)
                             Padding(
@@ -1666,7 +1727,7 @@ class _Bubble extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(shown.take(3).join(), style: const TextStyle(fontSize: 14)),
+            for (final e in shown.take(3)) EmojiGlyph(e, size: 14, group: group),
             if (count > 1)
               Padding(
                 padding: const EdgeInsets.only(left: 3),
@@ -1752,9 +1813,12 @@ class _ReplyQuote extends StatelessWidget {
 
 /// Words with web addresses that open when tapped.
 class _LinkText extends StatefulWidget {
-  const _LinkText(this.text, {required this.color});
+  const _LinkText(this.text, {required this.color, this.group});
   final String text;
   final Color color;
+
+  /// Whose own emojis show as pictures.
+  final Group? group;
 
   @override
   State<_LinkText> createState() => _LinkTextState();
@@ -1786,7 +1850,7 @@ class _LinkTextState extends State<_LinkText> {
     final spans = <InlineSpan>[];
     var at = 0;
     for (final match in _links.allMatches(widget.text)) {
-      if (match.start > at) spans.add(TextSpan(text: widget.text.substring(at, match.start)));
+      if (match.start > at) spans.addAll(_words(widget.text.substring(at, match.start)));
       final url = match[0]!;
       if (url.startsWith('@')) {
         spans.add(
@@ -1823,9 +1887,11 @@ class _LinkTextState extends State<_LinkText> {
       );
       at = match.end;
     }
-    if (at < widget.text.length) spans.add(TextSpan(text: widget.text.substring(at)));
+    if (at < widget.text.length) spans.addAll(_words(widget.text.substring(at)));
     return Text.rich(TextSpan(style: style, children: spans));
   }
+
+  List<InlineSpan> _words(String words) => withCustomEmojis(words, widget.group, 22);
 }
 
 /// "ana is typing" with three bouncing dots, at the bottom of the chat.
@@ -2207,7 +2273,7 @@ class _ReactionChoiceState extends State<_ReactionChoice> with SingleTickerProvi
               ),
               child: widget.emoji == null
                   ? const Icon(Icons.add_rounded, size: 26, color: Colors.white)
-                  : Text(widget.emoji!, style: const TextStyle(fontSize: 26)),
+                  : EmojiGlyph(widget.emoji!, size: 26, group: AppScope.of(context).group),
             ),
           ),
         ),
@@ -2217,58 +2283,112 @@ class _ReactionChoiceState extends State<_ReactionChoice> with SingleTickerProvi
 }
 
 /// A round smiley button beside the message box that opens a grid of emoji to add to the message.
-class _EmojiButton extends StatelessWidget {
-  const _EmojiButton({required this.onPick});
+class _EmojiButton extends StatefulWidget {
+  const _EmojiButton({required this.onPick, this.group});
   final ValueChanged<String> onPick;
 
+  /// Its own emojis come first.
+  final Group? group;
+
+  @override
+  State<_EmojiButton> createState() => _EmojiButtonState();
+}
+
+class _EmojiButtonState extends State<_EmojiButton> {
   static const _emoji = [
     '😂', '😭', '😍', '🥰', '😊', '😅', '😎', '🤔', //
     '😮', '😢', '😡', '🥲', '😴', '🤯', '🙃', '😏',
     '👍', '👎', '👏', '🙏', '💪', '👀', '🤝', '✌️',
     '❤️', '🔥', '✨', '🎉', '💯', '🎮', '🏆', '💀',
   ];
+  final menu = MenuController();
+
+  Widget _cell(Widget child, VoidCallback onTap, {String? tooltip}) {
+    final cell = InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: SizedBox(width: 40, height: 40, child: Center(child: child)),
+    );
+    return tooltip == null ? cell : Tooltip(message: tooltip, child: cell);
+  }
+
+  Future<void> _more() async {
+    menu.close();
+    final picked = await pickEmoji(context, group: widget.group);
+    if (picked != null) widget.onPick(picked);
+  }
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    width: 42,
-    height: 42,
-    child: MenuAnchor(
-      style: MenuStyle(
-        backgroundColor: WidgetStatePropertyAll(panelColor),
-        shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
-        padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
-      ),
-      menuChildren: [
-        SizedBox(
-          width: 8 * 40,
-          child: Wrap(
-            children: [
-              for (final e in _emoji)
-                InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () => onPick(e),
-                  child: SizedBox(
-                    width: 40,
-                    height: 40,
-                    child: Center(child: Text(e, style: const TextStyle(fontSize: 22))),
+  Widget build(BuildContext context) {
+    final own = widget.group?.emojis ?? const <CustomEmoji>[];
+    return SizedBox(
+      width: 42,
+      height: 42,
+      child: MenuAnchor(
+        controller: menu,
+        style: MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(panelColor),
+          shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+          padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
+        ),
+        menuChildren: [
+          SizedBox(
+            width: 8 * 40,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (own.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(6, 2, 6, 4),
+                    child: Text(
+                      widget.group!.name,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 120),
+                    child: SingleChildScrollView(
+                      child: Wrap(
+                        children: [
+                          for (final e in own) _cell(CustomEmojiImage(e, size: 26), () => widget.onPick(e.code)),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const Divider(height: 12),
+                ],
+                Wrap(
+                  children: [
+                    for (final e in _emoji) _cell(Text(e, style: const TextStyle(fontSize: 22)), () => widget.onPick(e)),
+                  ],
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: _more,
+                    icon: const Icon(Icons.add_reaction_outlined, size: 18),
+                    label: const Text('More emoji'),
                   ),
                 ),
-            ],
+              ],
+            ),
           ),
+        ],
+        builder: (context, controller, _) => OutlinedButton(
+          onPressed: () => controller.isOpen ? controller.close() : controller.open(),
+          style: OutlinedButton.styleFrom(
+            padding: EdgeInsets.zero,
+            shape: const CircleBorder(),
+            side: const BorderSide(color: _theirBorder),
+            foregroundColor: accent,
+          ),
+          child: const Icon(Icons.sentiment_satisfied_alt_outlined, size: 22),
         ),
-      ],
-      builder: (context, controller, _) => OutlinedButton(
-        onPressed: () => controller.isOpen ? controller.close() : controller.open(),
-        style: OutlinedButton.styleFrom(
-          padding: EdgeInsets.zero,
-          shape: const CircleBorder(),
-          side: const BorderSide(color: _theirBorder),
-          foregroundColor: accent,
-        ),
-        child: const Icon(Icons.sentiment_satisfied_alt_outlined, size: 22),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// Whether [text] @mentions [username].
