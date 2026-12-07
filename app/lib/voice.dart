@@ -10,6 +10,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'api.dart';
 import 'audio_mode.dart';
+import 'noise_filter.dart';
 
 class VoiceMember {
   VoiceMember({required this.id, required this.name, required this.speaking, required this.muted, required this.isYou});
@@ -33,14 +34,16 @@ class MicProcessing {
     autoGain: autoGain ?? this.autoGain,
   );
 
-  // The low-rumble filter (fans, desk bumps, hum) goes with noise suppression.
-  AudioCaptureOptions captureOptions({String? deviceId}) => AudioCaptureOptions(
+  // The low-rumble filter (fans, desk bumps, hum) goes with noise suppression. In the browser, [filter] does the noise
+  // suppression (much better than the browser's own, which leaves hiss and lets typing through), so that's off there.
+  AudioCaptureOptions captureOptions({String? deviceId, NoiseFilter? filter}) => AudioCaptureOptions(
     deviceId: deviceId,
-    noiseSuppression: noiseSuppression,
+    noiseSuppression: noiseSuppression && filter == null,
     echoCancellation: echoCancellation,
     autoGainControl: autoGain,
     highPassFilter: noiseSuppression,
-    typingNoiseDetection: noiseSuppression,
+    typingNoiseDetection: noiseSuppression && filter == null,
+    processor: filter,
   );
 
   // ignore: experimental_member_use
@@ -95,7 +98,7 @@ class VoiceController extends ChangeNotifier {
         // Back to the default: reopen the microphone without a device, or let the system choose the output again.
         if (input) {
           final track = room?.localParticipant?.audioTrackPublications.firstOrNull?.track;
-          await track?.restartTrack(processing.captureOptions());
+          await track?.restartTrack(processing.captureOptions(filter: _filter));
         } else {
           final fallback = (await devices(input: false)).firstOrNull;
           if (fallback != null) await (room?.setAudioOutputDevice(fallback) ?? Hardware.instance.selectAudioOutput(fallback));
@@ -215,13 +218,22 @@ class VoiceController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Room _newRoom() => Room(
-    roomOptions: RoomOptions(
-      defaultAudioCaptureOptions: processing.captureOptions(deviceId: inputId),
-      defaultAudioOutputOptions: AudioOutputOptions(deviceId: outputId),
-      defaultAudioPublishOptions: const AudioPublishOptions(dtx: true),
-    ),
-  );
+  // Each room's microphone clean-up in the browser (none elsewhere).
+  final _filters = Expando<NoiseFilter>();
+  NoiseFilter? get _filter => _room == null ? null : _filters[_room!];
+
+  Room _newRoom() {
+    final filter = newNoiseFilter(on: processing.noiseSuppression);
+    final room = Room(
+      roomOptions: RoomOptions(
+        defaultAudioCaptureOptions: processing.captureOptions(deviceId: inputId, filter: filter),
+        defaultAudioOutputOptions: AudioOutputOptions(deviceId: outputId),
+        defaultAudioPublishOptions: const AudioPublishOptions(dtx: true),
+      ),
+    );
+    if (filter != null) _filters[room] = filter;
+    return room;
+  }
 
   void _discardPrepared() {
     final old = _prepared;
@@ -432,10 +444,17 @@ class VoiceController extends ChangeNotifier {
 
   /// Changes the microphone clean-up; applied straight away if you're in voice.
   Future<void> setProcessing(MicProcessing next) async {
+    final before = processing;
     processing = next;
     notifyListeners();
     final track = _room?.localParticipant?.audioTrackPublications.firstOrNull?.track;
     if (track == null) return;
+    // The browser's clean-up switches on and off live; only the other settings need the microphone reopened.
+    final filter = _filter;
+    if (filter != null) {
+      filter.setOn(next.noiseSuppression);
+      if (before.echoCancellation == next.echoCancellation && before.autoGain == next.autoGain) return;
+    }
     try {
       if (kIsWeb) throw UnsupportedError('browser');
       // ignore: experimental_member_use
@@ -443,7 +462,7 @@ class VoiceController extends ChangeNotifier {
     } catch (_) {
       // Browsers (and any platform that can't change it live) reopen the microphone with the new settings.
       try {
-        await track.restartTrack(next.captureOptions(deviceId: inputId));
+        await track.restartTrack(next.captureOptions(deviceId: inputId, filter: filter));
       } catch (e) {
         debugPrint('Mic settings: $e');
       }
