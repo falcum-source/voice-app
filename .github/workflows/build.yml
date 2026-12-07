@@ -36,6 +36,10 @@ on:
         description: Also build the iPhone app (uses macOS minutes, which count 10x), releases too (off by default while it doesn't work yet). Uploaded to App Store Connect once the Apple keys are set
         type: boolean
         default: false
+      cocoapods:
+        description: Fetch the iPhone app's add-ons with CocoaPods instead of Swift Package Manager
+        type: boolean
+        default: false
       apple_silicon:
         description: Build the iPhone app on GitHub's Apple Silicon Macs (faster, but often too busy to start) instead of the Intel ones
         type: boolean
@@ -413,8 +417,15 @@ jobs:
           sudo xcodebuild -runFirstLaunch
           xcodebuild -version
           xcodebuild -showsdks | grep -i ios
+          # Swift packages: use Xcode's own git and skip the trust checks, which can wait forever for a click on CI.
+          defaults write com.apple.dt.Xcode IDEPackageSupportUseBuiltinSCM -bool YES
+          defaults write com.apple.dt.Xcode IDESkipPackagePluginFingerprintValidatation -bool YES
+          defaults write com.apple.dt.Xcode IDESkipMacroFingerprintValidation -bool YES
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+      - name: Use CocoaPods for the add-ons
+        if: ${{ inputs.cocoapods }}
+        run: flutter config --no-enable-swift-package-manager
       - name: Check that it compiles (no Apple keys yet)
         if: ${{ env.ASC_KEY_ID == '' }}
         run: flutter build ios --release --no-codesign --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
@@ -430,6 +441,7 @@ jobs:
           path: |
             ~/Library/Caches/CocoaPods
             app/ios/Pods
+            app/build/ios/SourcePackages
             ~/ios-build
           key: ios-build-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-${{ github.run_id }}
           restore-keys: |
@@ -455,6 +467,7 @@ jobs:
           xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/Runner.xcarchive" archive -derivedDataPath ~/ios-build \
             -allowProvisioningUpdates -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            -clonedSourcePackagesDirPath build/ios/SourcePackages -skipPackagePluginValidation -skipMacroValidation \
             DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Development" \
             COMPILER_INDEX_STORE_ENABLE=NO $([ "$TEST_APP" = true ] && echo DEBUG_INFORMATION_FORMAT=dwarf)
       - name: Upload to App Store Connect
