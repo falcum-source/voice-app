@@ -69,6 +69,22 @@ class Avatars {
   }
 }
 
+/// The first frame of a moving picture (a GIF), as a PNG: what's shown while it isn't playing. Made once per picture.
+final _stills = Expando<Uint8List>();
+final _stilling = Expando<Future<Uint8List>>();
+
+Uint8List? stillReady(Uint8List gif) => _stills[gif];
+
+Future<Uint8List> stillOf(Uint8List gif) => _stilling[gif] ??= () async {
+  final codec = await ui.instantiateImageCodec(gif);
+  final image = (await codec.getNextFrame()).image;
+  codec.dispose();
+  final png = await image.toByteData(format: ui.ImageByteFormat.png);
+  image.dispose();
+  if (png == null) return gif;
+  return _stills[gif] = png.buffer.asUint8List();
+}();
+
 /// GIFs up to this size are uploaded as they are, so they stay animated.
 const maxGifBytes = 2 * 1024 * 1024;
 
