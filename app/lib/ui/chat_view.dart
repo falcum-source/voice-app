@@ -601,6 +601,56 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   static final _typedCommand = RegExp(r'^/([a-z]*)$');
+  static final _typedUnban = RegExp(r'^/unban\s+(@?[A-Za-z0-9_.]*)$');
+
+  /// Who's banned from the open server, for /unban's suggestions: fetched when /unban is typed.
+  List<User> _bans = const [];
+  String? _bansOf;
+  bool _loadingBans = false;
+
+  Future<void> _loadBans(String groupId) async {
+    if (_loadingBans) return;
+    _loadingBans = true;
+    try {
+      final bans = await widget.state.api.bans(groupId);
+      if (!mounted) return;
+      setState(() {
+        _bans = bans;
+        _bansOf = groupId;
+        _findMention();
+      });
+    } catch (_) {
+      // No suggestions then (not asked again for this server); /unban @name still works.
+      if (mounted) _bansOf = groupId;
+    } finally {
+      _loadingBans = false;
+    }
+  }
+
+  /// After "/unban ": the people banned from this server whose names match what's typed.
+  bool _findBanned(TextSelection selection) {
+    final group = _group;
+    if (group == null || !group.can(ServerPermission.ban) || !selection.isValid || !selection.isCollapsed || editing != null) {
+      return false;
+    }
+    final match = _typedUnban.firstMatch(input.text.substring(0, selection.baseOffset));
+    if (match == null) return false;
+    if (_bansOf != group.id) {
+      _bans = const [];
+      unawaited(_loadBans(group.id));
+    }
+    final typed = match[1]!.replaceFirst('@', '').toLowerCase();
+    final at = selection.baseOffset - match[1]!.length;
+    if (at != _mentionAt) picked = 0;
+    _mentionAt = at;
+    if (_dismissedAt == at) {
+      suggestions = [];
+      return true;
+    }
+    suggestions = _bans.where((u) => u.username.toLowerCase().contains(typed)).take(6).toList();
+    if (picked >= suggestions.length) picked = 0;
+    return true;
+  }
 
   /// While a command's name is typed at the start of the message (/, /ba), lists the ones it could be.
   bool _findCommand(TextSelection selection) {
@@ -608,7 +658,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ? _typedCommand.firstMatch(input.text.substring(0, selection.baseOffset))
         : null;
     final mine = match == null ? const <_Command>[] : _myCommands;
-    if (mine.isEmpty) return false;
+    if (mine.isEmpty) return _findBanned(selection);
     if (_mentionAt != 0) picked = 0;
     _mentionAt = 0;
     if (_dismissedAt == 0) {
@@ -667,6 +717,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       }
       if (args.isEmpty) throw 'Say who: /${command.name} ${command.args}';
       final name = args.first.startsWith('@') ? args.first.substring(1) : args.first;
+      if (command.name == 'unban') {
+        // Banned people aren't members: they're looked up in the server's bans.
+        final banned = (await api.bans(group.id)).where((u) => u.username.toLowerCase() == name.toLowerCase()).firstOrNull;
+        if (banned == null) throw '$name isn’t banned from ${group.name}.';
+        final left = await api.unban(group.id, banned.id);
+        if (mounted) {
+          setState(() {
+            _bans = left;
+            _bansOf = group.id;
+          });
+          showMessage(context, '${banned.username} can join ${group.name} again with an invite.');
+        }
+        return true;
+      }
       final who = group.members.where((m) => m.username.toLowerCase() == name.toLowerCase()).firstOrNull;
       if (who == null) throw 'There’s nobody called $name in this server.';
       if (who.id == chat.myId) throw 'You can’t ${command.name} yourself.';
@@ -3009,6 +3073,7 @@ class _Command {
 const _commands = [
   _Command('kick', '@member', 'Remove someone from the server. They can come back with an invite.', ServerPermission.kick, Icons.logout),
   _Command('ban', '@member', 'Remove someone and keep them out.', ServerPermission.ban, Icons.gavel),
+  _Command('unban', '@name', 'Let someone who was banned join again with an invite.', ServerPermission.ban, Icons.how_to_reg),
   _Command(
     'mute',
     '@member [10m, 2h, 1d]',

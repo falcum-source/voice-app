@@ -49,9 +49,11 @@ family chat:
 - **@mentions** in servers and group chats: typing @ lists the people there, whoever is typing or messaged most recently
   first (↑ ↓ and Enter or Tab pick one on a computer). Mentions show in green, and messages that mention you stand out.
 - **Moderation commands** in a server's channels: `/kick @name`, `/ban @name`, `/mute @name 10m` (or 2h, 1d; up to
-  28 days), `/unmute @name` and `/clear 20` (the newest messages, up to 100). Typing `/` lists only the ones your roles
+  28 days), `/unmute @name`, `/unban @name` (suggests who's banned) and `/clear 20` (the newest messages, up to 100). Typing `/` lists only the ones your roles
   allow (Kick, Ban, Mute members, Manage messages); for anyone else a `/` message is just a message. Someone muted can
   read and listen, but can't write, react or talk in that server until it ends, even if they leave and come back.
+  Profile cards also have Mute… / Unmute, and server settings lists who's muted (Muted) and banned (Bans) with buttons
+  to let them back.
 - **Microphone clean-up in the browser:** RNNoise (a small neural network, in `app/web/noise/`) takes out hiss, fans and
   typing, then a noise gate sends real silence between words (it ignores short clicks, looks a few milliseconds ahead
   so words aren't cut, and stays shut for the first seconds while RNNoise learns the noise). It replaces the browser's
