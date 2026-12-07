@@ -82,45 +82,6 @@ class _DownloadBarState extends State<DownloadBar> {
   }
 }
 
-/// Along the top of the Windows app when a newer version has been downloaded: "Destinova 0.1.90 is ready [Restart]".
-class UpdateBar extends StatelessWidget {
-  const UpdateBar({super.key, required this.version, required this.onRestart});
-  final String version;
-  final VoidCallback onRestart;
-
-  @override
-  Widget build(BuildContext context) => Material(
-    color: cardColor,
-    child: SizedBox(
-      height: 40,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.system_update_alt_rounded, size: 18, color: accent),
-          const SizedBox(width: 10),
-          Flexible(
-            child: Text(
-              'A new version ($version) is ready',
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-            ),
-          ),
-          const SizedBox(width: 12),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              minimumSize: const Size(0, 28),
-            ),
-            onPressed: onRestart,
-            child: const Text('Restart'),
-          ),
-        ],
-      ),
-    ),
-  );
-}
-
 /// One card per device, with the download button and how to install.
 class DownloadScreen extends StatefulWidget {
   const DownloadScreen({super.key});

@@ -1,8 +1,7 @@
 // Auto-update for the Windows app, like Discord: on every start it asks the server which version is newest
 // (/downloads/latest.json, written by each GitHub build). If it's newer than this copy, it downloads the
 // installer, checks its fingerprint (SHA-256), runs it silently and closes; the installer reopens the new version.
-// The app doesn't wait long for the answer (see main.dart): one that comes late is downloaded in the background and
-// offered with a "Restart" bar instead.
+// The app gets ready while it waits for the answer (see main.dart), so it opens as soon as the answer comes.
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
