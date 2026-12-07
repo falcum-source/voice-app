@@ -171,7 +171,10 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
       site: tidy(meta['og:site_name'] ?? meta['application-name'], 80),
       image: absolute(meta['og:image:secure_url'] ?? meta['og:image'] ?? meta['og:image:url'] ?? meta['twitter:image'] ?? meta['twitter:image:src']),
       imageWidth: Number(meta['og:image:width']) || null,
-      small: meta['twitter:card'] === 'summary', // the page asks for a small picture beside the words
+      // A page that asks for a small card ("summary"), or whose picture is square (a logo or icon), gets its picture
+      // small beside the words, like Discord.
+      small: meta['twitter:card'] === 'summary' ||
+        (Number(meta['og:image:width']) > 0 && Number(meta['og:image:width']) === Number(meta['og:image:height'])),
       large: meta['twitter:card'] === 'summary_large_image' || Boolean(meta['og:video'] || meta['og:video:url']),
       color: /^#[\da-f]{6}$/i.test(meta['theme-color'] ?? '') ? meta['theme-color'] : null,
       icon: absolute(link('icon') ?? link('shortcut icon') ?? link('apple-touch-icon')) ?? absolute('/favicon.ico'),
@@ -218,7 +221,8 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
       // Big for videos and pages that ask for a big picture; small beside the words for covers, profile pictures and
       // logos (music, people on X, GitHub's own picture).
       large: !SMALL.has(brand?.id) && !/profile_images|avatars\./.test(page?.image ?? '') &&
-        Boolean(page?.large || brand?.video || ytId || page?.imageOnly || (!page?.small && (page?.imageWidth ?? 0) >= 500)),
+        !(page?.small && !ytId && !brand?.video) &&
+        Boolean(page?.large || brand?.video || ytId || page?.imageOnly || (page?.imageWidth ?? 0) >= 500),
       video: Boolean(brand?.video && (ytId || page?.large || embed)),
       imageOnly: Boolean(page?.imageOnly),
       icon: page?.icon ?? null,
