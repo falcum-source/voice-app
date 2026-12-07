@@ -146,8 +146,31 @@ bool Win32Window::Create(const std::wstring& title,
   return OnCreate();
 }
 
+bool Win32Window::CreateAt(const std::wstring& title, const RECT& bounds, bool maximized) {
+  Destroy();
+
+  const wchar_t* window_class =
+      WindowClassRegistrar::GetInstance()->GetWindowClass();
+
+  HWND window = CreateWindow(
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW, bounds.left, bounds.top,
+      bounds.right - bounds.left, bounds.bottom - bounds.top, nullptr, nullptr,
+      GetModuleHandle(nullptr), this);
+
+  if (!window) {
+    return false;
+  }
+  show_maximized_ = maximized;
+
+  UpdateTheme(window);
+
+  return OnCreate();
+}
+
 bool Win32Window::Show() {
-  return ShowWindow(window_handle_, SW_SHOWNORMAL);
+  const bool maximized = show_maximized_;
+  show_maximized_ = false;
+  return ShowWindow(window_handle_, maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
 }
 
 // static

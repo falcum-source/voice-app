@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwctype>
 #include <string>
 
 namespace desktop {
@@ -245,6 +246,117 @@ IAudioEndpointVolume* MicVolume(const std::wstring& name) {
 }
 
 }  // namespace
+
+// ---------- Where the window is, for the next launch ----------
+namespace {
+
+constexpr wchar_t kPlacementKey[] = L"Software\\Destinova\\Window";
+constexpr UINT_PTR kPlacementTimer = 0x7A11;
+
+struct Placement {
+  RECT bounds;
+  int32_t maximized;
+};
+Placement placement = {};
+bool placement_known = false;
+bool placement_pending = false;
+
+// The live and test apps (and any other copy) are installed in their own folders: each remembers its own place.
+std::wstring PlacementName() {
+  wchar_t path[MAX_PATH * 2] = {};
+  const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH * 2);
+  std::wstring name(path, length);
+  for (auto& c : name) c = static_cast<wchar_t>(towlower(c));
+  return name;
+}
+
+void WritePlacement() {
+  placement_pending = false;
+  if (!placement_known) return;
+  HKEY key;
+  if (RegCreateKeyExW(HKEY_CURRENT_USER, kPlacementKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) !=
+      ERROR_SUCCESS) {
+    return;
+  }
+  RegSetValueExW(key, PlacementName().c_str(), 0, REG_BINARY, reinterpret_cast<const BYTE*>(&placement),
+                 sizeof(placement));
+  RegCloseKey(key);
+}
+
+void CALLBACK WritePlacementLater(HWND window, UINT, UINT_PTR timer, DWORD) {
+  KillTimer(window, timer);
+  WritePlacement();
+}
+
+}  // namespace
+
+bool SavedPlacement(RECT* bounds, bool* maximized) {
+  Placement saved = {};
+  DWORD size = sizeof(saved);
+  if (RegGetValueW(HKEY_CURRENT_USER, kPlacementKey, PlacementName().c_str(), RRF_RT_REG_BINARY, nullptr, &saved,
+                   &size) != ERROR_SUCCESS ||
+      size != sizeof(saved)) {
+    return false;
+  }
+  const RECT& r = saved.bounds;
+  if (r.right - r.left < 200 || r.bottom - r.top < 200) return false;
+  // Its title bar has to be on a screen, where it can be grabbed; otherwise it opens in the default place.
+  const RECT title_bar = {r.left + 40, r.top, r.right - 40, r.top + 30};
+  if (!MonitorFromRect(&title_bar, MONITOR_DEFAULTTONULL)) return false;
+  *bounds = r;
+  *maximized = saved.maximized != 0;
+  placement = saved;
+  placement_known = true;
+  return true;
+}
+
+RECT DefaultPlacement() {
+  const POINT origin = {0, 0};
+  HMONITOR monitor = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
+  MONITORINFO info = {};
+  info.cbSize = sizeof(info);
+  RECT work = {0, 0, 1280, 800};
+  if (GetMonitorInfoW(monitor, &info)) work = info.rcWork;
+  UINT dpi_x = 96, dpi_y = 96;
+  using GetDpi = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+  if (HMODULE shcore = LoadLibraryW(L"Shcore.dll")) {
+    if (auto get_dpi = reinterpret_cast<GetDpi>(GetProcAddress(shcore, "GetDpiForMonitor"))) {
+      get_dpi(monitor, 0 /* MDT_EFFECTIVE_DPI */, &dpi_x, &dpi_y);
+    }
+    FreeLibrary(shcore);
+  }
+  const LONG work_width = work.right - work.left, work_height = work.bottom - work.top;
+  const LONG width = (std::min)(static_cast<LONG>(MulDiv(1280, dpi_x, 96)), work_width * 9 / 10);
+  const LONG height = (std::min)(static_cast<LONG>(MulDiv(800, dpi_x, 96)), work_height * 9 / 10);
+  const LONG left = work.left + (work_width - width) / 2, top = work.top + (work_height - height) / 2;
+  return {left, top, left + width, top + height};
+}
+
+void PlacementChanged(HWND window) {
+  if (!IsWindowVisible(window) || IsIconic(window)) return;
+  if (IsZoomed(window)) {
+    // Maximised: the bounds it goes back to when restored stay as they were.
+    WINDOWPLACEMENT shown = {};
+    shown.length = sizeof(shown);
+    if (!placement_known && GetWindowPlacement(window, &shown)) {
+      // Only known in workspace coordinates; close enough for a window that opens maximised anyway.
+      placement.bounds = shown.rcNormalPosition;
+    }
+    placement.maximized = 1;
+  } else {
+    RECT bounds;
+    if (!GetWindowRect(window, &bounds)) return;
+    placement.bounds = bounds;
+    placement.maximized = 0;
+  }
+  placement_known = true;
+  placement_pending = true;
+  SetTimer(window, kPlacementTimer, 600, WritePlacementLater);
+}
+
+void SavePlacementNow() {
+  if (placement_pending) WritePlacement();
+}
 
 std::string SetBadge(HWND window, int count) {
   shown_badge = count;
