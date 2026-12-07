@@ -422,12 +422,123 @@ class _PlayGifsOnHoverState extends State<PlayGifsOnHover> {
   );
 }
 
-void showError(BuildContext context, Object error) {
-  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString()), backgroundColor: danger));
+/// Shows what went wrong in a small pop-up at the bottom of the window (see [showMessage]).
+void showError(BuildContext context, Object error) => _showToast(context, error.toString(), error: true);
+
+/// Shows [message] in a small rounded pop-up at the bottom middle of the window for a few seconds.
+void showMessage(BuildContext context, String message) => _showToast(context, message);
+
+OverlayEntry? _toast;
+
+void _showToast(BuildContext context, String message, {bool error = false}) {
+  final overlay = Overlay.maybeOf(context, rootOverlay: true);
+  if (overlay == null) return;
+  _toast?.remove(); // one at a time: the newest replaces the last
+  late final OverlayEntry entry;
+  entry = OverlayEntry(
+    builder: (context) => _Toast(
+      message: message,
+      error: error,
+      onDone: () {
+        if (_toast == entry) _toast = null;
+        if (entry.mounted) entry.remove();
+      },
+    ),
+  );
+  _toast = entry;
+  overlay.insert(entry);
 }
 
-void showMessage(BuildContext context, String message) {
-  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+class _Toast extends StatefulWidget {
+  const _Toast({required this.message, required this.error, required this.onDone});
+  final String message;
+  final bool error;
+  final VoidCallback onDone;
+
+  @override
+  State<_Toast> createState() => _ToastState();
+}
+
+class _ToastState extends State<_Toast> with SingleTickerProviderStateMixin {
+  late final controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 220))..forward();
+  Timer? timer;
+
+  @override
+  void initState() {
+    super.initState();
+    // Longer messages stay up longer.
+    final seconds = (2.5 + widget.message.length / 30).clamp(2.5, 7.0);
+    timer = Timer(Duration(milliseconds: (seconds * 1000).round()), _hide);
+  }
+
+  Future<void> _hide() async {
+    timer?.cancel();
+    if (!mounted) return;
+    await controller.reverse();
+    widget.onDone();
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final curve = CurvedAnimation(parent: controller, curve: Curves.easeOutCubic);
+    final bottom = MediaQuery.viewInsetsOf(context).bottom + MediaQuery.paddingOf(context).bottom + 28;
+    return Positioned(
+      left: 16,
+      right: 16,
+      bottom: bottom,
+      child: Center(
+        child: FadeTransition(
+          opacity: curve,
+          child: SlideTransition(
+            position: Tween(begin: const Offset(0, .4), end: Offset.zero).animate(curve),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Material(
+                color: dialogColor,
+                elevation: 8,
+                shadowColor: Colors.black,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: BorderSide(color: widget.error ? danger.withValues(alpha: .5) : lineColor),
+                ),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: _hide, // tap to close it early
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 11, 18, 11),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          widget.error ? Icons.error_outline_rounded : Icons.check_circle_rounded,
+                          size: 20,
+                          color: widget.error ? danger : accent,
+                        ),
+                        const SizedBox(width: 10),
+                        Flexible(
+                          child: Text(
+                            widget.message,
+                            style: const TextStyle(color: Colors.white, fontSize: 14, height: 1.3),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// The colour and words for a status.

@@ -339,8 +339,15 @@ class VoiceController extends ChangeNotifier {
         ..on<RoomReconnectedEvent>((_) => _set(() => reconnecting = false))
         ..on<TrackSubscribedEvent>((_) => _applyListening())
         ..on<TrackPublishedEvent>((_) => _applyListening())
-        ..on<ParticipantConnectedEvent>((_) => notifyListeners())
-        ..on<ParticipantDisconnectedEvent>((_) => notifyListeners())
+        // Someone else coming or going plays the same chimes as you joining or leaving.
+        ..on<ParticipantConnectedEvent>((e) {
+          if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherJoined();
+          notifyListeners();
+        })
+        ..on<ParticipantDisconnectedEvent>((e) {
+          if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherLeft();
+          notifyListeners();
+        })
         ..on<ParticipantConnectionQualityUpdatedEvent>((e) {
           if (e.participant is LocalParticipant) notifyListeners();
         })

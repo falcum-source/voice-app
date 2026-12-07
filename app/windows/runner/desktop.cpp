@@ -1,0 +1,315 @@
+#include "desktop.h"
+
+#include <endpointvolume.h>
+#include <mmdeviceapi.h>
+#include <shobjidl.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+
+namespace desktop {
+namespace {
+
+// ---------- The taskbar button ----------
+
+ITaskbarList3* Taskbar() {
+  static ITaskbarList3* taskbar = nullptr;
+  static bool tried = false;
+  if (!tried) {
+    tried = true;
+    if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&taskbar))) &&
+        FAILED(taskbar->HrInit())) {
+      taskbar->Release();
+      taskbar = nullptr;
+    }
+  }
+  return taskbar;
+}
+
+// A red dot with [count] in white ("9+" past nine), 32 pixels square (Windows shrinks it to fit).
+HICON BadgeIcon(int count) {
+  const int size = 32;
+  BITMAPINFO info = {};
+  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  info.bmiHeader.biWidth = size;
+  info.bmiHeader.biHeight = -size;  // top row first
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  info.bmiHeader.biCompression = BI_RGB;
+  HDC screen = GetDC(nullptr);
+  HDC dc = CreateCompatibleDC(screen);
+  void* bits = nullptr;
+  HBITMAP color = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+  ReleaseDC(nullptr, screen);
+  if (!color || !bits) {
+    DeleteDC(dc);
+    return nullptr;
+  }
+  auto* pixels = static_cast<uint32_t*>(bits);
+  std::memset(pixels, 0, size * size * 4);
+
+  // The number, white on black: how white each pixel is says how much of it is the number.
+  const std::wstring label = count > 9 ? L"9+" : std::to_wstring(count);
+  HFONT font = CreateFontW(label.size() > 1 ? -19 : -24, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+  HGDIOBJ old_bitmap = SelectObject(dc, color);
+  HGDIOBJ old_font = SelectObject(dc, font);
+  SetBkMode(dc, TRANSPARENT);
+  SetTextColor(dc, RGB(255, 255, 255));
+  RECT area = {0, 0, size, size + 1};
+  DrawTextW(dc, label.c_str(), -1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  GdiFlush();
+  SelectObject(dc, old_font);
+  SelectObject(dc, old_bitmap);
+  DeleteObject(font);
+  DeleteDC(dc);
+
+  // Then the dot under it, with soft edges (the alpha is straight, not premultiplied, as icons want).
+  const double red[3] = {240, 71, 90};
+  for (int y = 0; y < size; y++) {
+    for (int x = 0; x < size; x++) {
+      const double dx = x + .5 - size / 2.0, dy = y + .5 - size / 2.0;
+      const double dot = std::clamp(size / 2.0 - std::sqrt(dx * dx + dy * dy), 0.0, 1.0);
+      const double ink = (pixels[y * size + x] & 0xFF) / 255.0;
+      uint32_t channels[3];
+      for (int i = 0; i < 3; i++) channels[i] = static_cast<uint32_t>(red[i] + (255 - red[i]) * ink + .5);
+      const auto alpha = static_cast<uint32_t>(dot * 255 + .5);
+      pixels[y * size + x] = (alpha << 24) | (channels[0] << 16) | (channels[1] << 8) | channels[2];
+    }
+  }
+  HBITMAP mask = CreateBitmap(size, size, 1, 1, nullptr);
+  ICONINFO icon_info = {TRUE, 0, 0, mask, color};
+  HICON icon = CreateIconIndirect(&icon_info);
+  DeleteObject(mask);
+  DeleteObject(color);
+  return icon;
+}
+
+int shown_badge = 0;
+
+// ---------- Keys heard from anywhere ----------
+
+HHOOK keyboard_hook = nullptr;
+HHOOK mouse_hook = nullptr;
+int talk_key = 0;
+bool talk_down = false;
+std::function<void(bool)> on_talk;
+std::function<void(int, const std::wstring&)> on_capture;
+
+void Pressed(int key, bool down) {
+  if (on_capture && down) {
+    auto done = std::move(on_capture);
+    on_capture = nullptr;
+    done(key == VK_ESCAPE ? 0 : key, key == VK_ESCAPE ? std::wstring() : KeyName(key));
+    return;
+  }
+  if (key == talk_key && down != talk_down) {
+    talk_down = down;
+    if (on_talk) on_talk(down);
+  }
+}
+
+// The left and right Shift, Ctrl and Alt count as the same key.
+int Plain(int key) {
+  switch (key) {
+    case VK_LSHIFT:
+    case VK_RSHIFT:
+      return VK_SHIFT;
+    case VK_LCONTROL:
+    case VK_RCONTROL:
+      return VK_CONTROL;
+    case VK_LMENU:
+    case VK_RMENU:
+      return VK_MENU;
+    default:
+      return key;
+  }
+}
+
+LRESULT CALLBACK KeyboardHook(int code, WPARAM message, LPARAM data) {
+  if (code == HC_ACTION) {
+    const auto* key = reinterpret_cast<KBDLLHOOKSTRUCT*>(data);
+    const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+    const bool up = message == WM_KEYUP || message == WM_SYSKEYUP;
+    if (down || up) Pressed(Plain(static_cast<int>(key->vkCode)), down);
+  }
+  return CallNextHookEx(nullptr, code, message, data);
+}
+
+LRESULT CALLBACK MouseHook(int code, WPARAM message, LPARAM data) {
+  if (code == HC_ACTION) {
+    const auto* mouse = reinterpret_cast<MSLLHOOKSTRUCT*>(data);
+    switch (message) {
+      case WM_MBUTTONDOWN:
+      case WM_MBUTTONUP:
+        Pressed(VK_MBUTTON, message == WM_MBUTTONDOWN);
+        break;
+      case WM_XBUTTONDOWN:
+      case WM_XBUTTONUP:
+        Pressed(HIWORD(mouse->mouseData) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2, message == WM_XBUTTONDOWN);
+        break;
+      default:
+        break;
+    }
+  }
+  return CallNextHookEx(nullptr, code, message, data);
+}
+
+// The hooks are only in while something listens.
+void UpdateHooks() {
+  const bool wanted = talk_key != 0 || on_capture;
+  if (wanted && !keyboard_hook) {
+    keyboard_hook = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHook, GetModuleHandleW(nullptr), 0);
+    mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, MouseHook, GetModuleHandleW(nullptr), 0);
+  } else if (!wanted && keyboard_hook) {
+    UnhookWindowsHookEx(keyboard_hook);
+    if (mouse_hook) UnhookWindowsHookEx(mouse_hook);
+    keyboard_hook = nullptr;
+    mouse_hook = nullptr;
+  }
+}
+
+// ---------- The microphone's level ----------
+
+// The name Windows shows for a sound device (PKEY_Device_FriendlyName).
+const PROPERTYKEY kFriendlyName = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
+
+template <typename T>
+void Release(T*& thing) {
+  if (thing) thing->Release();
+  thing = nullptr;
+}
+
+// The volume control of the microphone named [name], or of the default one. Release it when done.
+IAudioEndpointVolume* MicVolume(const std::wstring& name) {
+  IMMDeviceEnumerator* devices = nullptr;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices)))) {
+    return nullptr;
+  }
+  IMMDevice* chosen = nullptr;
+  IMMDeviceCollection* list = nullptr;
+  UINT count = 0;
+  if (!name.empty() && SUCCEEDED(devices->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &list)) &&
+      SUCCEEDED(list->GetCount(&count))) {
+    for (UINT i = 0; i < count && !chosen; i++) {
+      IMMDevice* device = nullptr;
+      IPropertyStore* properties = nullptr;
+      if (SUCCEEDED(list->Item(i, &device)) && SUCCEEDED(device->OpenPropertyStore(STGM_READ, &properties))) {
+        PROPVARIANT value;
+        PropVariantInit(&value);
+        if (SUCCEEDED(properties->GetValue(kFriendlyName, &value)) && value.vt == VT_LPWSTR && name == value.pwszVal) {
+          chosen = device;
+          device = nullptr;
+        }
+        PropVariantClear(&value);
+      }
+      Release(properties);
+      Release(device);
+    }
+  }
+  Release(list);
+  if (!chosen) devices->GetDefaultAudioEndpoint(eCapture, eConsole, &chosen);
+  Release(devices);
+  if (!chosen) return nullptr;
+  IAudioEndpointVolume* volume = nullptr;
+  if (FAILED(chosen->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&volume)))) {
+    volume = nullptr;
+  }
+  Release(chosen);
+  return volume;
+}
+
+}  // namespace
+
+void SetBadge(HWND window, int count) {
+  shown_badge = count;
+  ITaskbarList3* taskbar = Taskbar();
+  if (!taskbar) return;
+  if (count <= 0) {
+    taskbar->SetOverlayIcon(window, nullptr, L"");
+    return;
+  }
+  HICON icon = BadgeIcon(count);
+  const std::wstring words = count == 1 ? L"1 unread" : std::to_wstring(count) + L" unread";
+  taskbar->SetOverlayIcon(window, icon, words.c_str());
+  if (icon) DestroyIcon(icon);
+}
+
+void TaskbarButtonCreated(HWND window) {
+  if (shown_badge > 0) SetBadge(window, shown_badge);
+}
+
+void Flash(HWND window) {
+  if (GetForegroundWindow() == window) return;
+  FLASHWINFO flash = {sizeof(FLASHWINFO), window, FLASHW_TRAY | FLASHW_TIMERNOFG, 0, 0};
+  FlashWindowEx(&flash);
+}
+
+bool IsFocused(HWND window) { return GetForegroundWindow() == window && !IsIconic(window); }
+
+void SetPushToTalkKey(int key, std::function<void(bool)> on_change) {
+  if (talk_down && on_talk) on_talk(false);
+  talk_key = key;
+  talk_down = false;
+  on_talk = std::move(on_change);
+  UpdateHooks();
+}
+
+void CaptureKey(std::function<void(int, const std::wstring&)> on_key) {
+  if (on_capture) on_capture(0, std::wstring());
+  on_capture = std::move(on_key);
+  UpdateHooks();
+}
+
+std::wstring KeyName(int key) {
+  switch (key) {
+    case VK_MBUTTON:
+      return L"Middle mouse button";
+    case VK_XBUTTON1:
+      return L"Mouse 4";
+    case VK_XBUTTON2:
+      return L"Mouse 5";
+    default:
+      break;
+  }
+  UINT scan = MapVirtualKeyW(static_cast<UINT>(key), MAPVK_VK_TO_VSC);
+  switch (key) {  // keys whose names need the "extended" flag (or they read as the number pad's)
+    case VK_LEFT: case VK_RIGHT: case VK_UP: case VK_DOWN: case VK_PRIOR: case VK_NEXT: case VK_END: case VK_HOME:
+    case VK_INSERT: case VK_DELETE: case VK_DIVIDE: case VK_NUMLOCK: case VK_RCONTROL: case VK_RMENU:
+      scan |= 0x100;
+      break;
+    default:
+      break;
+  }
+  wchar_t name[64] = {};
+  if (scan && GetKeyNameTextW(static_cast<LONG>(scan << 16), name, 64) > 0) return name;
+  return L"Key " + std::to_wstring(key);
+}
+
+double MicLevel(const std::wstring& name) {
+  IAudioEndpointVolume* volume = MicVolume(name);
+  if (!volume) return -1;
+  float level = -1;
+  if (FAILED(volume->GetMasterVolumeLevelScalar(&level))) level = -1;
+  Release(volume);
+  return level;
+}
+
+bool SetMicLevel(const std::wstring& name, double level) {
+  IAudioEndpointVolume* volume = MicVolume(name);
+  if (!volume) return false;
+  const bool done = SUCCEEDED(volume->SetMasterVolumeLevelScalar(static_cast<float>(std::clamp(level, 0.0, 1.0)), nullptr));
+  Release(volume);
+  return done;
+}
+
+void Stop() {
+  talk_key = 0;
+  on_talk = nullptr;
+  on_capture = nullptr;
+  UpdateHooks();
+}
+
+}  // namespace desktop

@@ -3,9 +3,13 @@
 #include <dwmapi.h>
 #include <flutter/standard_method_codec.h>
 
+#include <memory>
 #include <optional>
+#include <string>
 
+#include "desktop.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "utils.h"
 
 namespace {
 
@@ -54,6 +58,26 @@ int64_t IntArgument(const flutter::EncodableMap& args, const char* name) {
   return found == args.end() ? 0 : found->second.LongValue();
 }
 
+double DoubleArgument(const flutter::EncodableMap& args, const char* name) {
+  const auto found = args.find(flutter::EncodableValue(name));
+  if (found == args.end()) return 0;
+  if (const auto* value = std::get_if<double>(&found->second)) return *value;
+  return static_cast<double>(found->second.LongValue());
+}
+
+std::wstring WideArgument(const flutter::EncodableMap& args, const char* name) {
+  const auto found = args.find(flutter::EncodableValue(name));
+  const auto* text = found == args.end() ? nullptr : std::get_if<std::string>(&found->second);
+  if (!text || text->empty()) return std::wstring();
+  const int length = MultiByteToWideChar(CP_UTF8, 0, text->c_str(), -1, nullptr, 0);
+  if (length <= 0) return std::wstring();
+  std::wstring wide(length - 1, L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, text->c_str(), -1, wide.data(), length);
+  return wide;
+}
+
+const UINT kTaskbarButtonCreated = RegisterWindowMessageW(L"TaskbarButtonCreated");
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -96,6 +120,53 @@ bool FlutterWindow::OnCreate() {
         result->Success();
       });
 
+  desktop_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+      flutter_controller_->engine()->messenger(), "destinova/desktop",
+      &flutter::StandardMethodCodec::GetInstance());
+  desktop_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+        const flutter::EncodableMap none;
+        const auto* given = std::get_if<flutter::EncodableMap>(call.arguments());
+        const flutter::EncodableMap& args = given ? *given : none;
+        const std::string& method = call.method_name();
+        if (method == "badge") {
+          desktop::SetBadge(GetHandle(), static_cast<int>(IntArgument(args, "count")));
+          result->Success();
+        } else if (method == "flash") {
+          desktop::Flash(GetHandle());
+          result->Success();
+        } else if (method == "focused") {
+          result->Success(flutter::EncodableValue(desktop::IsFocused(GetHandle())));
+        } else if (method == "pushToTalkKey") {
+          desktop::SetPushToTalkKey(static_cast<int>(IntArgument(args, "key")), [this](bool down) {
+            if (desktop_channel_) {
+              desktop_channel_->InvokeMethod("pushToTalk", std::make_unique<flutter::EncodableValue>(down));
+            }
+          });
+          result->Success();
+        } else if (method == "captureKey") {
+          // Answered when the next key is pressed.
+          std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> waiting(std::move(result));
+          desktop::CaptureKey([waiting](int key, const std::wstring& name) {
+            waiting->Success(flutter::EncodableValue(flutter::EncodableMap{
+                {flutter::EncodableValue("key"), flutter::EncodableValue(key)},
+                {flutter::EncodableValue("name"), flutter::EncodableValue(Utf8FromUtf16(name.c_str()))},
+            }));
+          });
+        } else if (method == "keyName") {
+          const std::wstring name = desktop::KeyName(static_cast<int>(IntArgument(args, "key")));
+          result->Success(flutter::EncodableValue(Utf8FromUtf16(name.c_str())));
+        } else if (method == "micLevel") {
+          result->Success(flutter::EncodableValue(desktop::MicLevel(WideArgument(args, "name"))));
+        } else if (method == "setMicLevel") {
+          result->Success(flutter::EncodableValue(
+              desktop::SetMicLevel(WideArgument(args, "name"), DoubleArgument(args, "level"))));
+        } else {
+          result->NotImplemented();
+        }
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -109,6 +180,8 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  desktop::Stop();
+  desktop_channel_ = nullptr;
   glass_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -136,6 +209,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       flutter_controller_->engine()->ReloadSystemFonts();
       break;
   }
+  if (message == kTaskbarButtonCreated) desktop::TaskbarButtonCreated(hwnd);
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
 }

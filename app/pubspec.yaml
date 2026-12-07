@@ -50,6 +50,7 @@ dependencies:
   audioplayers: ^6.8.1
   win32_registry: ^3.0.3 # reading Windows' transparency setting (see-through window)
   cryptography: ^2.9.0
+  flutter_local_notifications: ^23.0.4
 
 dev_dependencies:
   flutter_test:

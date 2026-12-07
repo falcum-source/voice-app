@@ -459,6 +459,13 @@ class AppState extends ChangeNotifier {
 
   /// Groups already loaded, so switching back to one shows it at once while a fresh copy loads.
   final Map<String, Group> _seen = {};
+
+  /// A server of yours, as last loaded (fetched if it hasn't been yet).
+  Future<Group> groupFor(String id) async {
+    if (group?.id == id) return group!;
+    return _seen[id] ??= await api.group(id);
+  }
+
   String? _opening;
   bool _prefetching = false;
 
