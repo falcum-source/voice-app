@@ -4,7 +4,7 @@
     "start_url": ".",
     "display": "standalone",
     "background_color": "#111215",
-    "theme_color": "#C9F569",
+    "theme_color": "#121316",
     "description": "Voice chat that doesn’t silence your game.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
