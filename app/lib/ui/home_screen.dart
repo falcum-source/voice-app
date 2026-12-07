@@ -601,7 +601,11 @@ class _RoomTile extends StatelessWidget {
     // Your own room shows live (who's talking right now); others come from the server every few seconds.
     final people = current && voice.connected
         ? [for (final m in voice.members) (id: m.id, name: m.name, speaking: m.speaking, muted: m.muted)]
-        : [for (final u in room.inVoice) (id: u.id, name: u.username, speaking: false, muted: false)];
+        : [
+            for (final u in room.inVoice)
+              // You just left this room: drop your name now instead of when the server next updates.
+              if (!(u.id == state.user?.id && voice.justLeft(room.id))) (id: u.id, name: u.username, speaking: false, muted: false),
+          ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

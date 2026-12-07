@@ -66,6 +66,21 @@ class VoiceController extends ChangeNotifier {
   String? error;
   Set<String> _blocked = {};
 
+  /// Called once you've hung up (the app tells the server, so others see you gone sooner).
+  VoidCallback? onLeft;
+
+  // The room you just left and when: your name is hidden there at once, before the server catches up.
+  String? _leftRoom;
+  DateTime? _leftAt;
+  bool justLeft(String roomId) =>
+      _leftRoom == roomId && _leftAt != null && DateTime.now().difference(_leftAt!) < const Duration(seconds: 15);
+
+  // Made ahead of time so joining is quicker: a voice pass for each room of the open group, and a connection to the
+  // voice service that's already been looked up.
+  final _passes = <String, (VoicePass, DateTime)>{};
+  Room? _prepared;
+  MicProcessing? _preparedWith;
+
   // Who's talking, measured on this device from each voice's loudness several times a second. The server's own
   // "active speaker" updates come less often and miss quieter voices, so the green ring used to flicker.
   Timer? _levelTimer;
@@ -108,27 +123,75 @@ class VoiceController extends ChangeNotifier {
     ];
   }
 
+  /// Gets the open group's rooms ready to join: fetches their voice passes and starts connecting to the voice
+  /// service, so a click on a room only has to finish the last step.
+  Future<void> warmUp(Api api, Iterable<String> roomIds) async {
+    final now = DateTime.now();
+    _passes.removeWhere((_, entry) => now.difference(entry.$2) > const Duration(minutes: 10));
+    final missing = roomIds.where((id) => !_passes.containsKey(id)).toList();
+    await Future.wait(missing.map((id) async {
+      try {
+        _passes[id] = (await api.voicePass(id), DateTime.now());
+      } catch (_) {}
+    }));
+    if (connected || connecting) return;
+    if (_prepared != null && identical(_preparedWith, processing)) return;
+    final pass = roomIds.map((id) => _passes[id]?.$1).nonNulls.firstOrNull;
+    if (pass == null) return;
+    final room = _newRoom();
+    _discardPrepared();
+    _prepared = room;
+    _preparedWith = processing;
+    try {
+      await room.prepareConnection(pass.url, pass.token);
+    } catch (_) {}
+  }
+
+  Room _newRoom() => Room(
+    roomOptions: RoomOptions(
+      defaultAudioCaptureOptions: processing.captureOptions,
+      defaultAudioPublishOptions: const AudioPublishOptions(dtx: true),
+    ),
+  );
+
+  void _discardPrepared() {
+    final old = _prepared;
+    _prepared = null;
+    _preparedWith = null;
+    if (old != null) unawaited(old.dispose());
+  }
+
+  Future<VoicePass> _passFor(Api api, String roomId) async {
+    final saved = _passes.remove(roomId); // used once: the next join gets a fresh one
+    if (saved != null && DateTime.now().difference(saved.$2) < const Duration(minutes: 10)) return saved.$1;
+    return api.voicePass(roomId);
+  }
+
   Future<void> join(Api api, {required String groupId, required String roomId, required String roomName, required bool gameAudio}) async {
     if (this.roomId == roomId && (connected || connecting)) return;
     await leave();
     connecting = true;
     error = null;
+    _leftRoom = null;
     this.roomId = roomId;
     this.roomName = roomName;
     this.groupId = groupId;
     notifyListeners();
     try {
-      if (isPhone && !(await Permission.microphone.request()).isGranted) {
+      // These don't depend on each other, so they run at the same time.
+      final results = await Future.wait<Object?>([
+        if (isPhone) Permission.microphone.request(),
+        applyAudioMode(gameAudio: gameAudio).then((_) => null),
+        _passFor(api, roomId),
+      ]);
+      if (isPhone && !(results.first as PermissionStatus).isGranted) {
         throw ApiException(0, 'Allow microphone access in your phone’s settings to talk.');
       }
-      await applyAudioMode(gameAudio: gameAudio);
-      final pass = await api.voicePass(roomId);
-      final room = Room(
-        roomOptions: RoomOptions(
-          defaultAudioCaptureOptions: processing.captureOptions,
-          defaultAudioPublishOptions: const AudioPublishOptions(dtx: true),
-        ),
-      );
+      final pass = results.last as VoicePass;
+      final room = _prepared != null && identical(_preparedWith, processing) ? _prepared! : _newRoom();
+      if (!identical(room, _prepared)) _discardPrepared();
+      _prepared = null;
+      _preparedWith = null;
       _events = room.createListener()
         ..on<RoomDisconnectedEvent>((event) {
           if (_room == room) {
@@ -145,16 +208,33 @@ class VoiceController extends ChangeNotifier {
         ..on<ActiveSpeakersChangedEvent>((_) => notifyListeners())
         ..on<TrackMutedEvent>((_) => notifyListeners())
         ..on<TrackUnmutedEvent>((_) => notifyListeners());
-      await room.connect(pass.url, pass.token);
+      // The microphone is switched on while connecting, rather than after.
+      final micWanted = micOn && !deafened;
+      await room.connect(
+        pass.url,
+        pass.token,
+        fastConnectOptions: FastConnectOptions(microphone: TrackOption(enabled: micWanted)),
+      );
+      if (this.roomId != roomId) {
+        // Left or switched rooms while this one was connecting.
+        await room.disconnect();
+        await room.dispose();
+        return;
+      }
       _room = room;
-      await room.localParticipant?.setMicrophoneEnabled(micOn && !deafened);
+      // You're in: show it now, and finish the rest without making you wait.
+      connecting = false;
+      notifyListeners();
       if (kIsWeb) await room.startAudio();
       _applyListening();
       _levelTimer = Timer.periodic(const Duration(milliseconds: 150), (_) => unawaited(_measureLevels()));
+      if ((micOn && !deafened) != micWanted) await room.localParticipant?.setMicrophoneEnabled(micOn && !deafened);
       await _keepAliveInBackground(true);
     } catch (e) {
       error = e is ApiException ? e.message : 'Couldn’t join voice: $e';
-      await _room?.disconnect();
+      final room = _room;
+      _room = null;
+      await room?.disconnect();
       _cleanUp();
     } finally {
       connecting = false;
@@ -162,11 +242,24 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
+  /// Hangs up. Your name goes from the room at once; the connection closes just after.
   Future<void> leave() async {
     final room = _room;
+    final wasIn = room != null || connecting;
     _room = null;
-    await room?.disconnect();
+    if (roomId != null) {
+      _leftRoom = roomId;
+      _leftAt = DateTime.now();
+    }
+    connecting = false;
     _cleanUp();
+    if (room != null) {
+      try {
+        await room.disconnect();
+      } catch (_) {}
+      unawaited(room.dispose());
+    }
+    if (wasIn) onLeft?.call();
   }
 
   void _cleanUp() {
