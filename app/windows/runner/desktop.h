@@ -41,6 +41,22 @@ bool SetMicLevel(const std::wstring& name, double level);
 // Takes the hooks away (when the window closes).
 void Stop();
 
+// Where the window was when the app last closed (kept in the registry, for each installed copy of the app): its
+// bounds when not maximised, in physical pixels on the screen, and whether it was maximised. False if nothing is
+// saved yet, or that place is no longer on any screen (a monitor was unplugged).
+bool SavedPlacement(RECT* bounds, bool* maximized);
+
+// Where the window should first open without a saved place: centred on the main screen, as big as fits up to
+// 1280 x 800 (at that screen's scaling).
+RECT DefaultPlacement();
+
+// The window was moved, resized, maximised or restored: remembered, and saved a moment later (not at every step of a
+// drag). Minimised or hidden doesn't count.
+void PlacementChanged(HWND window);
+
+// Saves now if a save is waiting (the window is closing).
+void SavePlacementNow();
+
 }  // namespace desktop
 
 #endif  // RUNNER_DESKTOP_H_

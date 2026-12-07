@@ -36,6 +36,10 @@ class Win32Window {
   // |Show| is called. Returns true if the window was created successfully.
   bool Create(const std::wstring& title, const Point& origin, const Size& size);
 
+  // Creates the window with exactly [bounds] (physical pixels on the screen), so it starts on that monitor with its
+  // scaling. With [maximized], the first |Show| shows it maximised (and [bounds] is where it goes when restored).
+  bool CreateAt(const std::wstring& title, const RECT& bounds, bool maximized);
+
   // Show the current window. Returns true if the window was successfully shown.
   bool Show();
 
@@ -97,6 +101,9 @@ class Win32Window {
 
   // window handle for hosted content.
   HWND child_content_ = nullptr;
+
+  // Shown maximised the first time (the window was maximised when the app last closed).
+  bool show_maximized_ = false;
 };
 
 #endif  // RUNNER_WIN32_WINDOW_H_

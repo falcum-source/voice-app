@@ -2,6 +2,7 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include "desktop.h"
 #include "flutter_window.h"
 #include "utils.h"
 
@@ -25,9 +26,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);
-  Win32Window::Point origin(10, 10);
-  Win32Window::Size size(1280, 720);
-  if (!window.Create(L"Destinova", origin, size)) {
+  // Where you left it last time (and maximised if it was); the first time, centred on the main screen.
+  RECT bounds;
+  bool maximized = false;
+  if (!desktop::SavedPlacement(&bounds, &maximized)) bounds = desktop::DefaultPlacement();
+  if (!window.CreateAt(L"Destinova", bounds, maximized)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

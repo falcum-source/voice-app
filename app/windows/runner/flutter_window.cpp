@@ -191,6 +191,7 @@ void FlutterWindow::ReapplyGlass() {
 }
 
 void FlutterWindow::OnDestroy() {
+  desktop::SavePlacementNow();
   desktop::Stop();
   desktop_channel_ = nullptr;
   glass_channel_ = nullptr;
@@ -205,6 +206,11 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // Remembered for the next launch (before the plugins, which may keep some of these messages to themselves).
+  if (message == WM_WINDOWPOSCHANGED || message == WM_SIZE || message == WM_EXITSIZEMOVE) {
+    desktop::PlacementChanged(hwnd);
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
