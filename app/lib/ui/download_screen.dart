@@ -205,10 +205,10 @@ class _PlatformCard extends StatelessWidget {
                     width: 22,
                     height: 22,
                     alignment: Alignment.center,
-                    decoration: const BoxDecoration(color: cardColor, shape: BoxShape.circle),
+                    decoration: BoxDecoration(color: cardColor, shape: BoxShape.circle),
                     child: Text(
                       '${i + 1}',
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: accent),
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: accent),
                     ),
                   ),
                   const SizedBox(width: 10),
