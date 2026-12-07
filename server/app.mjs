@@ -220,6 +220,33 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     return group;
   }
 
+  // ---------- Live group marks ----------
+  // Apps with a group open ask for it with the mark they last saw; the answer waits until something in the group
+  // changes (someone joins or leaves voice, rooms or members change) or GROUP_WAIT_MS pass. So everyone sees a change
+  // straight away, without asking every few seconds.
+  const GROUP_WAIT_MS = 25000;
+  const groupBoot = randomBytes(4).toString('hex');
+  const groupLive = new Map(); // group id → { version, waiters }
+  const groupMark = id => `${groupBoot}.${groupLive.get(id)?.version ?? 0}`;
+  function groupChanged(id) {
+    let entry = groupLive.get(id);
+    if (!entry) groupLive.set(id, entry = { version: 0, waiters: new Set() });
+    entry.version++;
+    for (const wake of entry.waiters) wake();
+    entry.waiters.clear();
+  }
+  function waitForGroup(id, mark, req) {
+    if (!mark || mark !== groupMark(id)) return Promise.resolve();
+    return new Promise(resolve => {
+      let entry = groupLive.get(id);
+      if (!entry) groupLive.set(id, entry = { version: 0, waiters: new Set() });
+      const done = () => { clearTimeout(timer); entry.waiters.delete(done); req.off('close', done); resolve(); };
+      const timer = setTimeout(done, GROUP_WAIT_MS);
+      entry.waiters.add(done);
+      req.once('close', done);
+    });
+  }
+
   async function groupDetail(group, viewerId) {
     const members = q.members.all(group.id);
     const names = new Map(members.map(m => [m.id, m.username]));
@@ -408,14 +435,24 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     if (!group) fail(404, 'No server has that invite code.');
     if (q.banned.get(group.id, req.user.id)) fail(403, 'You were banned from that server.');
     q.insertMember.run(group.id, req.user.id, now());
+    groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
 
-  app.get('/api/groups/:groupId', auth, route(async req => ({ group: await groupDetail(memberGroup(req), req.user.id) })));
+  // With `mark`, waits until the group has changed since then (see Live group marks).
+  app.get('/api/groups/:groupId', auth, route(async (req, res) => {
+    const first = memberGroup(req);
+    await waitForGroup(first.id, String(req.query.mark ?? ''), req);
+    if (res.destroyed) return;
+    const group = memberGroup(req); // may have been deleted, or you removed, while waiting
+    const mark = groupMark(group.id); // taken first, so a change during the lookup isn't missed
+    return { group: await groupDetail(group, req.user.id), mark };
+  }));
 
   app.patch('/api/groups/:groupId', auth, route(async req => {
     const group = ownedGroup(req);
     q.renameGroup.run(text(req.body.name, { max: 40, name: 'Group name' }), group.id);
+    groupChanged(group.id);
     return { group: await groupDetail(q.group.get(group.id), req.user.id) };
   }));
 
@@ -423,6 +460,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     const group = ownedGroup(req);
     const rooms = q.rooms.all(group.id);
     q.deleteGroup.run(group.id);
+    groupChanged(group.id);
     await Promise.all(rooms.map(room => liveKit.removeAll(voiceRoom(room.id))));
   }));
 
@@ -437,6 +475,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     const group = memberGroup(req);
     if (group.owner_id === req.user.id) fail(400, 'You own this server: delete it instead of leaving.');
     q.deleteMember.run(group.id, req.user.id);
+    groupChanged(group.id);
   }));
 
   // Owners can remove someone (and keep them out with ban: true). They are also dropped from voice at once.
@@ -449,6 +488,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
       if (req.query.ban === '1' || req.body?.ban) q.insertBan.run(group.id, target);
     });
     await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
+    groupChanged(group.id);
   }));
 
   // Anyone in a server can add one of their friends to it straight away.
@@ -459,6 +499,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     if (q.banned.get(group.id, friend.id)) fail(403, `${friend.username} was banned from this server.`);
     if (q.member.get(group.id, friend.id)) fail(400, `${friend.username} is already in ${group.name}.`);
     q.insertMember.run(group.id, friend.id, now());
+    groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
 
@@ -635,6 +676,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     const group = ownedGroup(req);
     if (q.roomCount.get(group.id).n >= MAX_ROOMS) fail(400, `A server can have up to ${MAX_ROOMS} voice rooms.`);
     q.insertRoom.run(randomUUID(), group.id, text(req.body.name, { max: 32, name: 'Room name' }), now());
+    groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
 
@@ -648,6 +690,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     const { room, group } = roomFor(req);
     ownedGroup(req, group.id);
     q.renameRoom.run(text(req.body.name, { max: 32, name: 'Room name' }), room.id);
+    groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
 
@@ -657,6 +700,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     if (q.roomCount.get(group.id).n <= 1) fail(400, 'A server needs at least one voice room.');
     q.deleteRoom.run(room.id);
     await liveKit.removeAll(voiceRoom(room.id));
+    groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
 
@@ -675,8 +719,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   app.post('/api/voice/leave', auth, route(async req => {
     const device = deviceId(req.body?.device);
     if (!device) fail(400, 'Missing device.');
-    const rooms = q.groupsOf.all(req.user.id).flatMap(g => q.rooms.all(g.id));
+    const groups = q.groupsOf.all(req.user.id);
+    const rooms = groups.flatMap(g => q.rooms.all(g.id));
     await Promise.all(rooms.map(room => liveKit.removeDevice(voiceRoom(room.id), req.user.id, device)));
+    for (const g of groups) groupChanged(g.id);
+  }));
+
+  // The app has just connected to a room's voice: everyone with the group open sees you there at once.
+  app.post('/api/rooms/:roomId/joined', auth, route(req => {
+    const { room, group } = roomFor(req);
+    liveKit.forget(voiceRoom(room.id));
+    groupChanged(group.id);
   }));
 
   // ---------- Text channels ----------

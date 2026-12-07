@@ -143,3 +143,30 @@ test('an app that opens clears a call it left behind on the same device', async 
   assert.equal((await api('POST', '/api/voice/leave', { token: a.token, body: { device: 'abcdefgh12345678' } })).status, 200);
   assert.equal((await api('POST', '/api/voice/leave', { body: { device: 'abcdefgh12345678' } })).status, 401);
 });
+
+test('someone with a group open hears straight away when another person joins or leaves voice', async () => {
+  const a = await signup('livea');
+  const b = await signup('liveb');
+  const { group } = (await api('POST', '/api/groups', { token: a.token, body: { name: 'Live' } })).body;
+  await api('POST', '/api/groups/join', { token: b.token, body: { code: group.inviteCode } });
+  const { mark } = (await api('GET', `/api/groups/${group.id}`, { token: a.token })).body;
+  assert.ok(mark);
+
+  // a's app waits for a change; b joins voice 200 ms later.
+  const started = Date.now();
+  const waiting = api('GET', `/api/groups/${group.id}?mark=${mark}`, { token: a.token });
+  setTimeout(() => api('POST', `/api/rooms/${group.rooms[0].id}/joined`, { token: b.token }), 200);
+  const woke = await waiting;
+  assert.equal(woke.status, 200);
+  assert.notEqual(woke.body.mark, mark);
+  assert.ok(Date.now() - started < 3000, 'answered as soon as b joined, not after the wait ran out');
+
+  // And again when b leaves.
+  const leaving = api('GET', `/api/groups/${group.id}?mark=${woke.body.mark}`, { token: a.token });
+  setTimeout(() => api('POST', '/api/voice/leave', { token: b.token, body: { device: 'deviceofb1234' } }), 200);
+  assert.notEqual((await leaving).body.mark, woke.body.mark);
+
+  // Someone outside the group can't wait on it.
+  const c = await signup('livec');
+  assert.equal((await api('GET', `/api/groups/${group.id}?mark=${mark}`, { token: c.token })).status, 404);
+});

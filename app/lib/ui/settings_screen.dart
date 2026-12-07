@@ -1,3 +1,6 @@
+// Settings, split up like the dashboard's: a short list of sections, each opening its own page.
+import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,108 +13,73 @@ import '../updater.dart';
 import 'dialogs.dart';
 import 'theme.dart';
 
+const _pageColor = railColor;
+const _cardColor = Color(0xFF1B1C21);
+
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-    return ListenableBuilder(
-      listenable: state,
-      builder: (context, _) => Scaffold(
-        appBar: AppBar(title: const Text('Settings')),
-        body: ListView(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          children: [
-            const _Heading('Voice'),
-            SwitchListTile(
-              value: state.gameAudio,
-              onChanged: (on) async {
-                await state.setGameAudio(on);
-                if (context.mounted && isAndroid) showMessage(context, 'Close and reopen the app for this to take effect.');
-                if (context.mounted && isIOS && state.voice.connected) {
-                  showMessage(context, 'Takes effect the next time you join a room.');
-                }
-              },
-              secondary: const Icon(Icons.sports_esports_outlined),
-              title: const Text('Game audio mode'),
-              subtitle: Text(
-                isPhone
-                    ? 'Your game’s sound keeps playing at full volume while you’re in voice. Use headphones, or friends may hear your game.'
-                    : kIsWeb
-                    ? 'Only changes anything in the phone apps.'
-                    : 'Only changes anything in the phone apps. On Windows, also set Sound settings › Communications to “Do nothing”.',
-              ),
-              isThreeLine: true,
-            ),
-            SwitchListTile(
-              value: state.voice.processing.noiseSuppression,
-              onChanged: (on) => state.setMicProcessing(state.voice.processing.copyWith(noiseSuppression: on)),
-              secondary: const Icon(Icons.graphic_eq),
-              title: const Text('Noise suppression'),
-              subtitle: const Text('Filters out background noise like fans, keyboards, hiss and hum.'),
-            ),
-            SwitchListTile(
-              value: state.voice.processing.echoCancellation,
-              onChanged: (on) => state.setMicProcessing(state.voice.processing.copyWith(echoCancellation: on)),
-              secondary: const Icon(Icons.surround_sound_outlined),
-              title: const Text('Echo cancellation'),
-              subtitle: const Text('Stops friends hearing themselves through your speakers. Leave on unless you use headphones.'),
-            ),
-            SwitchListTile(
-              value: state.voice.processing.autoGain,
-              onChanged: (on) => state.setMicProcessing(state.voice.processing.copyWith(autoGain: on)),
-              secondary: const Icon(Icons.tune),
-              title: const Text('Automatic mic volume'),
-              subtitle: const Text('Evens out how loud you sound. Turn off if friends hear hiss when you’re quiet.'),
-            ),
-            const _Heading('Safety'),
-            ListTile(
-              leading: const Icon(Icons.block),
-              title: const Text('Blocked people'),
-              subtitle: Text(state.blocked.isEmpty ? 'No one' : state.blocked.map((u) => u.username).join(', ')),
-            ),
-            for (final person in state.blocked)
-              ListTile(
-                contentPadding: const EdgeInsets.only(left: 72, right: 16),
-                leading: Avatar(person.username, size: 30),
-                title: Text(person.username),
-                trailing: TextButton(
-                  onPressed: () => state.setBlocked(person.id, false).catchError((Object e) {
-                    if (context.mounted) showError(context, e);
-                  }),
-                  child: const Text('Unblock'),
-                ),
-              ),
-            const _Heading('Account'),
-            const _Profile(),
-            if (state.canChangeServer)
-              ListTile(leading: const Icon(Icons.dns_outlined), title: const Text('Server'), subtitle: Text(state.server)),
-            ListTile(
-              leading: const Icon(Icons.logout),
-              title: const Text('Sign out'),
-              onTap: () async {
-                Navigator.pop(context);
-                await state.signOut();
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.delete_forever_outlined, color: danger),
-              title: const Text('Delete account', style: TextStyle(color: danger)),
-              subtitle: const Text('Removes your account, and deletes the servers you own.'),
-              onTap: () => _deleteAccount(context),
-            ),
-            const SizedBox(height: 24),
-            Center(
-              child: Text(
-                '$appName ${appVersion.isEmpty ? 'dev' : appVersion}',
-                style: const TextStyle(color: mutedText, fontSize: 12),
-              ),
-            ),
-            const SizedBox(height: 24),
-          ],
+    void open(Widget page) => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
+    return _Page(
+      title: 'Settings',
+      children: [
+        _Section('Account settings', [
+          _NavRow(
+            leading: Avatar(state.user?.username ?? '', size: 28),
+            title: 'Your account',
+            onTap: () => open(const AccountSettings()),
+          ),
+          _NavRow(icon: Icons.graphic_eq, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
+          _NavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
+        ]),
+        const SizedBox(height: 8),
+        Center(
+          child: Text(
+            '$appName version ${appVersion.isEmpty ? 'dev' : appVersion}',
+            style: const TextStyle(color: mutedText, fontSize: 12),
+          ),
         ),
-      ),
+      ],
+    );
+  }
+}
+
+/// Your profile picture, email, server, signing out and deleting the account.
+class AccountSettings extends StatelessWidget {
+  const AccountSettings({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    return _Page(
+      title: 'Your account',
+      children: [
+        const _Section('Profile', [_Profile()]),
+        _Section('Sign-in', [
+          ListTile(leading: const Icon(Icons.mail_outline), title: const Text('Email'), subtitle: Text(state.user?.email ?? '')),
+          if (state.canChangeServer)
+            ListTile(leading: const Icon(Icons.dns_outlined), title: const Text('Server'), subtitle: Text(state.server)),
+          ListTile(
+            leading: const Icon(Icons.logout),
+            title: const Text('Sign out'),
+            onTap: () async {
+              Navigator.popUntil(context, (route) => route.isFirst);
+              await state.signOut();
+            },
+          ),
+        ]),
+        _Section('Danger zone', [
+          ListTile(
+            leading: const Icon(Icons.delete_forever_outlined, color: danger),
+            title: const Text('Delete account', style: TextStyle(color: danger)),
+            subtitle: const Text('Removes your account, and deletes the servers you own.'),
+            onTap: () => _deleteAccount(context),
+          ),
+        ]),
+      ],
     );
   }
 
@@ -136,14 +104,187 @@ class SettingsScreen extends StatelessWidget {
     if (password == null) return;
     try {
       await state.deleteAccount(password);
-      if (context.mounted) Navigator.pop(context);
+      if (context.mounted) Navigator.popUntil(context, (route) => route.isFirst);
     } on ApiException catch (e) {
       if (context.mounted) showError(context, e);
     }
   }
 }
 
-/// Your name, email and profile picture, with buttons to choose a new picture or remove it.
+/// Game audio mode and how the microphone is cleaned up.
+class VoiceSettings extends StatelessWidget {
+  const VoiceSettings({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    final processing = state.voice.processing;
+    return _Page(
+      title: 'Voice & audio',
+      children: [
+        // Game audio mode only does anything in the phone apps, so the PC app and website don't show it.
+        if (isPhone)
+          _Section('Your game', [
+            SwitchListTile(
+              value: state.gameAudio,
+              onChanged: (on) async {
+                await state.setGameAudio(on);
+                if (context.mounted && isAndroid) showMessage(context, 'Close and reopen the app for this to take effect.');
+                if (context.mounted && isIOS && state.voice.connected) {
+                  showMessage(context, 'Takes effect the next time you join a room.');
+                }
+              },
+              secondary: const Icon(Icons.sports_esports_outlined),
+              title: const Text('Game audio mode'),
+              subtitle: const Text(
+                'Your game’s sound keeps playing at full volume while you’re in voice. Use headphones, or friends may hear your game.',
+              ),
+              isThreeLine: true,
+            ),
+          ]),
+        _Section('Microphone', [
+          SwitchListTile(
+            value: processing.noiseSuppression,
+            onChanged: (on) => state.setMicProcessing(processing.copyWith(noiseSuppression: on)),
+            secondary: const Icon(Icons.graphic_eq),
+            title: const Text('Noise suppression'),
+            subtitle: const Text('Filters out background noise like fans, keyboards, hiss and hum.'),
+          ),
+          SwitchListTile(
+            value: processing.echoCancellation,
+            onChanged: (on) => state.setMicProcessing(processing.copyWith(echoCancellation: on)),
+            secondary: const Icon(Icons.surround_sound_outlined),
+            title: const Text('Echo cancellation'),
+            subtitle: const Text('Stops friends hearing themselves through your speakers. Leave on unless you use headphones.'),
+          ),
+          SwitchListTile(
+            value: processing.autoGain,
+            onChanged: (on) => state.setMicProcessing(processing.copyWith(autoGain: on)),
+            secondary: const Icon(Icons.tune),
+            title: const Text('Automatic mic volume'),
+            subtitle: const Text('Evens out how loud you sound. Turn off if friends hear hiss when you’re quiet.'),
+          ),
+        ]),
+      ],
+    );
+  }
+}
+
+/// The people you've blocked, with a button to unblock each.
+class SafetySettings extends StatelessWidget {
+  const SafetySettings({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    return _Page(
+      title: 'Privacy & safety',
+      children: [
+        _Section('Blocked people', [
+          if (state.blocked.isEmpty)
+            const ListTile(
+              leading: Icon(Icons.block),
+              title: Text('No one'),
+              subtitle: Text('People you block can’t send you friend requests, and you won’t hear them in voice.'),
+            ),
+          for (final person in state.blocked)
+            ListTile(
+              leading: Avatar(person.username, size: 32),
+              title: Text(person.username),
+              trailing: TextButton(
+                onPressed: () => state.setBlocked(person.id, false).catchError((Object e) {
+                  if (context.mounted) showError(context, e);
+                }),
+                child: const Text('Unblock'),
+              ),
+            ),
+        ]),
+      ],
+    );
+  }
+}
+
+/// A settings page: a title bar, then its sections in a centred column, kept up to date with the app's state.
+class _Page extends StatelessWidget {
+  const _Page({required this.title, required this.children});
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    return Scaffold(
+      backgroundColor: _pageColor,
+      appBar: AppBar(title: Text(title), backgroundColor: _pageColor),
+      body: LayoutBuilder(
+        builder: (context, box) => ListenableBuilder(
+          listenable: state,
+          builder: (context, _) => ListView(
+            padding: EdgeInsets.symmetric(horizontal: max(16, (box.maxWidth - 720) / 2), vertical: 16),
+            children: children,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A heading and a rounded card holding [children], with lines between them.
+class _Section extends StatelessWidget {
+  const _Section(this.title, this.children);
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 20),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+          child: Text(
+            title,
+            style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600, fontSize: 13),
+          ),
+        ),
+        Material(
+          color: _cardColor,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: const BorderSide(color: Colors.white10),
+          ),
+          child: Column(
+            children: [
+              for (final (i, child) in children.indexed) ...[if (i > 0) const Divider(height: 1, indent: 56), child],
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// A row that opens another settings page.
+class _NavRow extends StatelessWidget {
+  const _NavRow({this.icon, this.leading, required this.title, required this.onTap});
+  final IconData? icon;
+  final Widget? leading;
+  final String title;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    minTileHeight: 60,
+    leading: SizedBox(width: 28, child: Center(child: leading ?? Icon(icon))),
+    title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
+    trailing: const Icon(Icons.chevron_right, color: mutedText),
+    onTap: onTap,
+  );
+}
+
+/// Your profile picture, name and email, with buttons to choose a new picture or remove it.
 class _Profile extends StatefulWidget {
   const _Profile();
   @override
@@ -198,58 +339,71 @@ class _ProfileState extends State<_Profile> {
     final name = user?.username ?? '';
     return ValueListenableBuilder(
       valueListenable: Avatars.instance.of(name),
-      builder: (context, picture, _) => ListTile(
-        leading: Tooltip(
-          message: picture == null ? 'Add a profile picture' : 'Change your profile picture',
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              busy
-                  ? const SizedBox.square(
-                      dimension: 44,
-                      child: Padding(padding: EdgeInsets.all(10), child: CircularProgressIndicator(strokeWidth: 2.5)),
-                    )
-                  : Avatar(name, size: 44),
-              const Positioned(
-                right: -4,
-                bottom: -4,
-                child: CircleAvatar(
-                  radius: 10,
-                  backgroundColor: accent,
-                  child: Icon(Icons.photo_camera, size: 12, color: accentInk),
+      builder: (context, picture, _) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+        child: Column(
+          children: [
+            Tooltip(
+              message: picture == null ? 'Add a profile picture' : 'Change your profile picture',
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: busy ? null : _choose,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    busy
+                        ? const SizedBox.square(
+                            dimension: 88,
+                            child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator(strokeWidth: 3)),
+                          )
+                        : Avatar(name, size: 88),
+                    const Positioned(
+                      right: 0,
+                      bottom: 0,
+                      child: CircleAvatar(
+                        radius: 15,
+                        backgroundColor: accent,
+                        child: Icon(Icons.photo_camera, size: 16, color: accentInk),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
-          ),
-        ),
-        title: Text(name),
-        subtitle: Text(user?.email ?? ''),
-        onTap: busy ? null : _choose,
-        trailing: Wrap(
-          spacing: 4,
-          children: [
-            if (picture != null)
-              TextButton(
-                onPressed: busy ? null : _remove,
-                child: const Text('Remove picture', style: TextStyle(color: danger)),
-              ),
-            TextButton(onPressed: busy ? null : _choose, child: Text(picture == null ? 'Add picture' : 'Change picture')),
+            ),
+            const SizedBox(height: 12),
+            Text(name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 2),
+            Text(
+              picture == null ? 'Friends see your initials until you add a picture.' : 'Friends see this next to your name.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: mutedText, fontSize: 13),
+            ),
+            const SizedBox(height: 16),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton.icon(
+                  onPressed: busy ? null : _choose,
+                  icon: const Icon(Icons.photo_outlined, size: 18),
+                  label: Text(picture == null ? 'Add picture' : 'Change picture'),
+                ),
+                if (picture != null)
+                  OutlinedButton(
+                    onPressed: busy ? null : _remove,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: danger,
+                      minimumSize: const Size(0, 48),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    child: const Text('Remove'),
+                  ),
+              ],
+            ),
           ],
         ),
       ),
     );
   }
-}
-
-class _Heading extends StatelessWidget {
-  const _Heading(this.text);
-  final String text;
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 20, 16, 6),
-    child: Text(
-      text.toUpperCase(),
-      style: const TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
-    ),
-  );
 }

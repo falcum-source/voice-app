@@ -338,6 +338,13 @@ class Api {
   ];
   Future<Group> group(String id) async =>
       Group.fromJson((await _send('GET', '/api/groups/$id'))['group'] as Map<String, dynamic>);
+
+  /// The group once it has changed since [mark] (the server holds the answer until then, up to 25 seconds), and the
+  /// mark to wait on next. An empty mark answers at once.
+  Future<(Group, String)> groupWhenChanged(String id, String mark) async {
+    final json = await _send('GET', '/api/groups/$id?mark=${Uri.encodeQueryComponent(mark)}', null, const Duration(seconds: 40));
+    return (Group.fromJson(json['group'] as Map<String, dynamic>), json['mark'] as String? ?? '');
+  }
   Future<Group> createGroup(String name) async =>
       Group.fromJson((await _send('POST', '/api/groups', {'name': name}))['group'] as Map<String, dynamic>);
   Future<Group> joinGroup(String code) async =>
@@ -359,6 +366,9 @@ class Api {
 
   /// Takes you out of any voice room you're still shown in from this device.
   Future<void> leaveVoice() => _send('POST', '/api/voice/leave', {'device': device});
+
+  /// Tells the server you're now in a room's voice, so the others see you at once.
+  Future<void> joinedVoice(String roomId) => _send('POST', '/api/rooms/$roomId/joined');
 
   Future<void> addToGroup(String groupId, String userId) => _send('POST', '/api/groups/$groupId/members', {'userId': userId});
 

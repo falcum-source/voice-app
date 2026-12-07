@@ -19,6 +19,7 @@ class AppState extends ChangeNotifier {
   AppState(this._prefs, this.api) {
     api.onSignedOut = () => unawaited(_forget());
     // Once you hang up, the server is told at once (so others stop seeing you sooner) and the room list refreshes.
+    voice.onJoined = (roomId) => unawaited(api.joinedVoice(roomId).catchError((Object _) {}));
     voice.onLeft = () => unawaited(api.leaveVoice().catchError((Object _) {}).then((_) => reloadGroup(quiet: true)));
     Avatars.instance.api = api;
   }
@@ -189,6 +190,7 @@ class AppState extends ChangeNotifier {
     group = null;
     _seen.clear();
     _opening = null;
+    _watchRun++;
     blocked = [];
     friends = Friends.empty();
     showFriends = false;
@@ -261,12 +263,39 @@ class AppState extends ChangeNotifier {
     unawaited(voice.warmUp(api, g.rooms.map((r) => r.id)));
     await _prefs.setString('lastGroup', g.id);
     _poll?.cancel();
-    var ticks = 0;
-    _poll = Timer.periodic(const Duration(seconds: 5), (_) {
-      unawaited(reloadGroup(quiet: true));
-      // The other groups' unread dots.
-      if (++ticks % 3 == 0) unawaited(refreshGroups().catchError((Object _) {}));
-    });
+    // The other groups' unread dots.
+    _poll = Timer.periodic(const Duration(seconds: 15), (_) => unawaited(refreshGroups().catchError((Object _) {})));
+    unawaited(_watchGroup(g.id));
+  }
+
+  int _watchRun = 0;
+
+  /// Keeps the open group up to date as things happen: the server answers as soon as someone joins or leaves voice
+  /// (or rooms and members change), and otherwise every 25 seconds, which also catches calls that ended by a crash.
+  Future<void> _watchGroup(String id) async {
+    final run = ++_watchRun;
+    var mark = '';
+    var failures = 0;
+    while (run == _watchRun && group?.id == id && signedIn) {
+      try {
+        final (fresh, next) = await api.groupWhenChanged(id, mark);
+        if (run != _watchRun || group?.id != id) return;
+        _applyGroup(id, fresh);
+        mark = next;
+        failures = 0;
+      } on ApiException catch (e) {
+        if (run != _watchRun || group?.id != id) return;
+        if (e.status == 404) {
+          _seen.remove(id);
+          group = null;
+          await refreshGroups(openFirst: true);
+          return;
+        }
+        // Offline or the server restarting: try again, a little later each time (up to 15 s).
+        failures++;
+        await Future<void>.delayed(Duration(seconds: min(15, 2 * failures)));
+      }
+    }
   }
 
   /// Loads the groups not opened yet in the background, one at a time, so the first switch to them is quick too.
@@ -287,6 +316,7 @@ class AppState extends ChangeNotifier {
 
   void closeGroup() {
     _opening = null;
+    _watchRun++;
     _poll?.cancel();
     group = null;
     closeChannel(notify: false);
@@ -374,20 +404,7 @@ class AppState extends ChangeNotifier {
     final id = group?.id;
     if (id == null) return;
     try {
-      final fresh = await api.group(id);
-      _seen[id] = fresh;
-      if (group?.id == id) group = fresh;
-      final open = chat;
-      // Only a channel of this server can have been deleted from it (DMs and group chats aren't in it).
-      if (open != null && open.isServer && group?.id == id) {
-        final channel = fresh.channels.where((c) => c.id == open.channelId).firstOrNull;
-        if (channel == null) {
-          closeChannel(notify: false);
-        } else {
-          open.channelName = channel.name;
-        }
-      }
-      notifyListeners();
+      _applyGroup(id, await api.group(id));
     } on ApiException catch (e) {
       if (e.status == 404) {
         _seen.remove(id);
@@ -397,6 +414,22 @@ class AppState extends ChangeNotifier {
         rethrow;
       }
     }
+  }
+
+  void _applyGroup(String id, Group fresh) {
+    _seen[id] = fresh;
+    if (group?.id == id) group = fresh;
+    final open = chat;
+    // Only a channel of this server can have been deleted from it (DMs and group chats aren't in it).
+    if (open != null && open.isServer && group?.id == id) {
+      final channel = fresh.channels.where((c) => c.id == open.channelId).firstOrNull;
+      if (channel == null) {
+        closeChannel(notify: false);
+      } else {
+        open.channelName = channel.name;
+      }
+    }
+    notifyListeners();
   }
 
   Future<void> createGroup(String name) async {
