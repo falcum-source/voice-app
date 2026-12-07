@@ -47,24 +47,37 @@ class _WideLayout extends StatelessWidget {
     return Scaffold(
       body: Row(
         children: [
-          GroupRail(state),
+          // The servers and the channels, with you at the bottom across both (so there's no empty corner beside you).
           SizedBox(
-            width: 264,
-            child: ColoredBox(
-              color: panelColor,
-              child: Column(
-                children: [
-                  Expanded(
-                    child: state.showFriends
-                        ? HomeSidebar(state)
-                        : group == null
-                        ? const SizedBox()
-                        : RoomsPanel(state, group),
+            width: 72 + 264,
+            child: Column(
+              children: [
+                Expanded(
+                  child: Row(
+                    children: [
+                      GroupRail(state),
+                      Expanded(
+                        child: ColoredBox(
+                          color: panelColor,
+                          child: Column(
+                            children: [
+                              Expanded(
+                                child: state.showFriends
+                                    ? HomeSidebar(state)
+                                    : group == null
+                                    ? const SizedBox()
+                                    : RoomsPanel(state, group),
+                              ),
+                              if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
-                  UserBar(state),
-                ],
-              ),
+                ),
+                UserBar(state),
+              ],
             ),
           ),
           Expanded(
