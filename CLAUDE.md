@@ -17,3 +17,16 @@
   `-f 'inputs[android]=false'`.
 - The test and live servers have separate data. A release puts the newest server live at once, and the installed
   apps use it: keep the server working with the apps already out there until the user releases a new app version.
+
+## See-through window (Windows app) — don't break it
+The user relies on it and it has broken before. When changing anything near it:
+- The glass is set only by `SetGlass` in `app/windows/runner/flutter_window.cpp` (from `lib/ui/glass_window_io.dart`).
+  `FlutterWindow::ReapplyGlass` puts it back whenever Windows may drop it (activate, show, theme/setting/display
+  change, DWM composition change). Keep that.
+- Nothing else may touch the window's accent policy (`SetWindowCompositionAttribute`), backdrop
+  (`DWMWA_SYSTEMBACKDROP_TYPE`) or `DwmExtendFrameIntoClientArea`. window_manager does all three: never call its
+  `setBackgroundColor`, `setTitleBarStyle`, `setAsFrameless`, `setHasShadow` or full screen after startup, and if one
+  is ever needed, call `ReapplyGlass` (re-send the glass from Dart) right after.
+- A new plugin with Windows code: check it doesn't set any of the above.
+- The default "Clear" style on Windows 11 is accent 4 with `extend` false; don't change those values or the tints in
+  `Appearance._apply` / `AppBackground` (theme.dart) without the user asking.
