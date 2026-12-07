@@ -12,7 +12,8 @@ import { pictureScanner } from './scanner.mjs';
 
 const env = process.env;
 // Kept outside the deployment folder by default, so a redeploy never wipes accounts and groups.
-const dataDir = env.DATA_DIR || join(homedir(), '.destinova');
+// `~/…` means the home folder (handy on hosts where you don't see the full path, e.g. DATA_DIR=~/.destinova-test).
+const dataDir = (env.DATA_DIR || join(homedir(), '.destinova')).replace(/^~(?=\/|$)/, homedir());
 const db = openDatabase(dataDir);
 startBackups(db, dataDir);
 // Loaded once the server is up, so /api/health says at once whether it works.
