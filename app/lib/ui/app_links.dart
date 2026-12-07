@@ -46,20 +46,26 @@ AppLink? startLink() {
   return appLinkOf('${address.origin}/${address.pathSegments.join('/')}', Api(address.origin));
 }
 
-/// Asks "Join …?" or "Add … as a friend?" for [link], and does it.
-Future<void> openAppLink(BuildContext context, AppState state, AppLink link) async {
+// Only one "Join …?" / "Add …?" at a time: pressing again while one is loading or open does nothing.
+bool _asking = false;
+
+/// Asks "Join …?" or "Add … as a friend?" for [link], and does it. [known] is what the link leads to when it's
+/// already loaded (an InviteInfo, or a (User, String?) for a friend link), so the question shows at once.
+Future<void> openAppLink(BuildContext context, AppState state, AppLink link, {Object? known}) async {
+  if (_asking) return;
+  _asking = true;
   try {
     if (link.invite) {
-      final info = await state.api.inviteInfo(link.code);
+      final info = known is InviteInfo ? known : await state.api.inviteInfo(link.code);
       if (!context.mounted) return;
-      if (info.joined) {
+      if (info.joined || state.groups.any((g) => g.id == info.groupId)) {
         await state.openGroup(info.groupId);
         return;
       }
       final go = await showAppDialog<bool>(context: context, builder: (_) => _AskDialog.invite(info));
       if (go == true) await state.joinGroup(info.code);
     } else {
-      final (user, friend) = await state.api.friendLinkInfo(link.code);
+      final (user, friend) = known is (User, String?) ? known : await state.api.friendLinkInfo(link.code);
       if (!context.mounted) return;
       if (friend == 'you') {
         showMessage(context, 'That’s your own friend link. Send it to people so they can add you.');
@@ -76,6 +82,8 @@ Future<void> openAppLink(BuildContext context, AppState state, AppLink link) asy
     }
   } catch (e) {
     if (context.mounted) showError(context, e);
+  } finally {
+    _asking = false;
   }
 }
 
@@ -192,55 +200,87 @@ class AppLinkCard extends StatefulWidget {
 }
 
 class _AppLinkCardState extends State<AppLinkCard> {
-  // Each card asks once, and remembers it while the app runs.
+  // Each link is looked up once, and remembered while the app runs.
   static final _seen = <String, Future<Object?>>{};
-  late Future<Object?> info = _load();
+  static const _gone = Object(); // the link doesn't work anymore
 
-  Future<Object?> _load() {
+  Object? data; // InviteInfo, (User, String?), _gone, or null while it first loads
+  bool busy = false;
+
+  String get _key => '${widget.link.invite}/${widget.link.code.toUpperCase()}';
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  // Keeps showing what it had while it looks again, so the card never vanishes and comes back.
+  Future<void> _load({bool fresh = false}) async {
+    final key = _key;
+    if (fresh) _seen.remove(key);
     final l = widget.link;
-    final key = '${l.invite}/${l.code.toUpperCase()}';
-    return _seen[key] ??= (l.invite ? widget.state.api.inviteInfo(l.code) : widget.state.api.friendLinkInfo(l.code))
+    final future = _seen[key] ??= (l.invite ? widget.state.api.inviteInfo(l.code) : widget.state.api.friendLinkInfo(l.code))
         .then<Object?>((v) => v)
-        .catchError((Object _) {
+        .catchError((Object e) {
           _seen.remove(key);
-          return null;
+          // Only a link that's really gone says so; a dropped connection keeps what was shown.
+          return e is ApiException && e.status == 404 ? _gone : null;
         });
+    final result = await future;
+    if (!mounted) return;
+    if (result != null || data == null) setState(() => data = result ?? _gone);
+  }
+
+  Future<void> _press() async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      await openAppLink(context, widget.state, widget.link, known: data);
+      // Joined or asked: look again so the button says what's next ("Open", "Request sent").
+      if (mounted) await _load(fresh: true);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder(
-    future: info,
-    builder: (context, snapshot) {
-      if (snapshot.connectionState != ConnectionState.done) return const SizedBox.shrink();
-      final data = snapshot.data;
-      final invite = widget.link.invite;
-      final Widget picture;
-      final String title;
-      final String text;
-      final String? action;
-      if (data is InviteInfo) {
-        picture = Avatar(data.name, size: 48, group: true);
-        title = data.name;
-        text = '${data.members} ${data.members == 1 ? 'member' : 'members'}';
-        action = data.joined ? 'Open' : 'Join';
-      } else if (data is (User, String?)) {
-        final (user, friend) = data;
-        picture = Avatar(user.username, size: 48);
-        title = user.username;
-        text = 'Wants to be friends';
-        action = switch (friend) {
-          'you' => null,
-          'friends' => null,
-          'outgoing' => null,
-          'incoming' => 'Accept',
-          _ => 'Add friend',
-        };
-      } else {
-        picture = const CircleAvatar(radius: 24, child: Icon(Icons.link_off));
-        title = invite ? 'Invite link expired' : 'Friend link expired';
-        text = 'Ask for a new one.';
-        action = null;
+  Widget build(BuildContext context) {
+    final data = this.data;
+    if (data == null) return const SizedBox.shrink();
+    final invite = widget.link.invite;
+    final Widget picture;
+    final String title;
+    final String text;
+    String? action;
+    String? done; // shown instead of a button once there's nothing left to do
+    if (data is InviteInfo) {
+      picture = Avatar(data.name, size: 48, group: true);
+      title = data.name;
+      text = '${data.members} ${data.members == 1 ? 'member' : 'members'}';
+      action = data.joined ? 'Open' : 'Join';
+    } else if (data is (User, String?)) {
+      final (user, friend) = data;
+      picture = Avatar(user.username, size: 48);
+      title = user.username;
+      text = friend == 'you' ? 'Your friend link' : 'Wants to be friends';
+      switch (friend) {
+        case 'you':
+          break;
+        case 'friends':
+          done = 'Friends';
+        case 'outgoing':
+          done = 'Request sent';
+        case 'incoming':
+          action = 'Accept';
+        default:
+          action = 'Add friend';
       }
+    } else {
+      picture = const CircleAvatar(radius: 24, child: Icon(Icons.link_off));
+      title = invite ? 'Invite link expired' : 'Friend link expired';
+      text = 'Ask for a new one.';
+    }
       return Padding(
         padding: const EdgeInsets.only(top: 6),
         child: Container(
@@ -273,15 +313,21 @@ class _AppLinkCardState extends State<AppLinkCard> {
                   if (action != null) ...[
                     const SizedBox(width: 12),
                     FilledButton(
-                      style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
-                      onPressed: () async {
-                        await openAppLink(context, widget.state, widget.link);
-                        // Joined or asked: the button says what's next.
-                        final l = widget.link;
-                        _seen.remove('${l.invite}/${l.code.toUpperCase()}');
-                        if (mounted) setState(() => info = _load());
-                      },
-                      child: Text(action),
+                      style: FilledButton.styleFrom(minimumSize: const Size(84, 40)),
+                      onPressed: busy ? null : _press,
+                      child: busy
+                          ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2.4))
+                          : Text(action),
+                    ),
+                  ] else if (done != null) ...[
+                    const SizedBox(width: 12),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.check_circle_rounded, size: 18, color: Color(0xFF3BA55C)),
+                        const SizedBox(width: 6),
+                        Text(done, style: const TextStyle(fontWeight: FontWeight.w700)),
+                      ],
                     ),
                   ],
                 ],
@@ -290,6 +336,5 @@ class _AppLinkCardState extends State<AppLinkCard> {
           ),
         ),
       );
-    },
-  );
+  }
 }

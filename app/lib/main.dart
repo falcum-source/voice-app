@@ -19,6 +19,7 @@ import 'ui/call_banner.dart';
 import 'ui/download_screen.dart';
 import 'ui/home_screen.dart';
 import 'ui/theme.dart';
+import 'ui/window_active.dart';
 import 'ui/window_frame.dart';
 
 Future<void> main() async {
@@ -52,6 +53,7 @@ Future<AppState> prepare() async {
 
 void launch(AppState state) {
   hangUpOnExit(state);
+  watchWindowActive();
   Appearance.instance.addListener(state.alerts.refreshTitle);
   final app = DestinovaApp(state);
   runApp(app);

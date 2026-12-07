@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../main.dart' show AppScope;
+import 'window_active.dart';
 
 Color _rgb(int rgb) => Color(0xFF000000 | rgb);
 
@@ -35,8 +36,11 @@ class _Slide extends GradientTransform {
   Matrix4 transform(Rect bounds, {TextDirection? textDirection}) => Matrix4.translationValues(shift * 2 * bounds.width, 0, 0);
 }
 
+/// Every sliding name moves along this one clock: one loop every 4 seconds.
+final _slideClock = SlowClock(const Duration(seconds: 4));
+
 /// [text] in a role's colours; plain (in [style]'s colour) with no role.
-class RoleName extends StatefulWidget {
+class RoleName extends StatelessWidget {
   const RoleName(this.text, {super.key, this.color, this.color2, this.animated = false, this.style, this.overflow});
 
   /// In the colours of [role] (the person's highest role), or plain without one.
@@ -53,63 +57,30 @@ class RoleName extends StatefulWidget {
   final TextOverflow? overflow;
 
   @override
-  State<RoleName> createState() => _RoleNameState();
-}
-
-class _RoleNameState extends State<RoleName> with SingleTickerProviderStateMixin {
-  AnimationController? _slide;
-
-  @override
-  void initState() {
-    super.initState();
-    _sync();
-  }
-
-  @override
-  void didUpdateWidget(RoleName old) {
-    super.didUpdateWidget(old);
-    _sync();
-  }
-
-  void _sync() {
-    final moving = widget.animated && widget.color2 != null;
-    if (moving && _slide == null) {
-      _slide = AnimationController(vsync: this, duration: const Duration(seconds: 4))..repeat();
-    } else if (!moving && _slide != null) {
-      _slide!.dispose();
-      _slide = null;
-    }
-  }
-
-  @override
-  void dispose() {
-    _slide?.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final color = widget.color;
-    final color2 = widget.color2;
+    final color = this.color;
+    final color2 = this.color2;
     if (color == null || color2 == null) {
       return Text(
-        widget.text,
-        overflow: widget.overflow,
-        style: color == null ? widget.style : (widget.style ?? const TextStyle()).copyWith(color: _rgb(color)),
+        text,
+        overflow: overflow,
+        style: color == null ? style : (style ?? const TextStyle()).copyWith(color: _rgb(color)),
       );
     }
     Widget paint(double shift) => ShaderMask(
       blendMode: BlendMode.srcIn,
       shaderCallback: (bounds) => roleGradient(color, color2, shift: shift).createShader(bounds),
       child: Text(
-        widget.text,
-        overflow: widget.overflow,
-        style: (widget.style ?? const TextStyle()).copyWith(color: Colors.white),
+        text,
+        overflow: overflow,
+        style: (style ?? const TextStyle()).copyWith(color: Colors.white),
       ),
     );
-    final slide = _slide;
-    if (slide == null) return paint(0);
-    return AnimatedBuilder(animation: slide, builder: (context, _) => paint(slide.value));
+    if (!animated) return paint(0);
+    // Its own layer, so only the name is drawn again as it slides, not everything around it.
+    return RepaintBoundary(
+      child: ListenableBuilder(listenable: _slideClock, builder: (context, _) => paint(_slideClock.value)),
+    );
   }
 }
 
