@@ -9,10 +9,9 @@
 ## Test site first, live when released
 - Every change goes to the test site first. The user (and their testers) try it there; the live site
   (destinovacall.com) and the live apps only change when the user says to release.
-- After each change, end your reply by asking: "Release this to the live site and apps?" If the user says yes,
-  start a release (live site, Android and Windows apps):
+- Don't ask whether to release: the user says so themselves when they're happy. Then start a release (live site,
+  Android and Windows apps):
   `gh api -X POST repos/falcum-source/voice-app/actions/workflows/build.yml/dispatches -f ref=main -f 'inputs[release]=true' -f 'inputs[apps]=true'`
-  If they carry on with something else instead, that means no: don't release, and ask again after the next change.
 - Test apps (they talk to the test server and update from it) are built with `-f 'inputs[apps]=true'` and without
   `release`, when the user asks for them.
 - The test and live servers have separate data. A release puts the newest server live at once, and the installed
