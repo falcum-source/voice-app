@@ -60,7 +60,7 @@ The iPhone build is checked on demand (Run workflow → "Also check the iPhone b
 ## Still to do before a public release
 
 - **Real name and icon:** "Partyline" is a placeholder, and the app id is `com.falcum.partyline`.
-- **Hosting:** the server needs a host that keeps the `DATA_DIR` database file between deploys.
+- **Hosting:** the server keeps its database and daily backups in `DATA_DIR`, which defaults to `~/.partyline`. That folder is outside the deploy folder, the same setup the dashboard uses on Hostinger.
 - **Store accounts:** Google Play ($25 once) and Apple Developer ($99/year). Apple builds come from GitHub's Mac machines and install through TestFlight.
 - **Android release key:** release builds are currently signed with a debug key, which is fine for testing but not for the Play Store.
 - **Legal pages:** a privacy policy and terms of use are needed for both stores.

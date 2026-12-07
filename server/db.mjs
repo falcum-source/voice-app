@@ -1,7 +1,7 @@
 // The app's own data: accounts, sign-in sessions, groups, voice rooms, blocks and reports.
 // Kept in one SQLite file (DATA_DIR/partyline.db) so the server needs no separate database.
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 export function openDatabase(dataDir) {
@@ -70,4 +70,22 @@ export function openDatabase(dataDir) {
     CREATE INDEX IF NOT EXISTS rooms_by_group ON rooms(group_id);
   `);
   return db;
+}
+
+// A full copy of the database every day in DATA_DIR/backups (the last 14 are kept).
+export function startBackups(db, dataDir) {
+  const folder = join(dataDir, 'backups');
+  mkdirSync(folder, { recursive: true });
+  const backUp = () => {
+    try {
+      const name = `partyline-${new Date().toISOString().slice(0, 10)}.sqlite`;
+      rmSync(join(folder, name), { force: true });
+      db.exec(`VACUUM INTO '${join(folder, name).replaceAll("'", "''")}'`);
+      for (const old of readdirSync(folder).filter(f => f.endsWith('.sqlite')).sort().slice(0, -14)) rmSync(join(folder, old));
+    } catch (error) {
+      console.error('Backup failed:', error.message);
+    }
+  };
+  setTimeout(backUp, 60e3).unref();
+  setInterval(backUp, 24 * 3600e3).unref();
 }
