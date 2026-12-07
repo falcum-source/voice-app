@@ -126,9 +126,11 @@ jobs:
 
   deploy-apps:
     # Android may be left out (see the "android" input): then the Android download already on the site stays.
+    # This run's site may have been replaced by a newer push's (GitHub cancels a waiting deploy when another queues):
+    # the apps still go out, onto that newer site.
     if: >-
-      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.apps && github.ref == 'refs/heads/main' &&
-      needs.deploy-site.result == 'success' && needs.windows.result == 'success' &&
+      always() && github.event_name == 'workflow_dispatch' && inputs.apps && github.ref == 'refs/heads/main' &&
+      (needs.deploy-site.result == 'success' || needs.deploy-site.result == 'cancelled') && needs.windows.result == 'success' &&
       (needs.android.result == 'success' || (needs.android.result == 'skipped' && !inputs.android))
     needs: [deploy-site, android, windows]
     runs-on: ubuntu-latest
