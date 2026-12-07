@@ -1,4 +1,5 @@
-# Builds every version of the app on each push, so they can be downloaded from the run's "Artifacts".
+# Builds the server and website on each push to main and publishes them; the Android and Windows apps are built only
+# when the workflow is started by hand with "apps" ticked. Builds can be downloaded from the run's "Artifacts".
 # The phone and PC apps talk to https://destinovacall.com unless the repository variable API_URL says otherwise
 # (Settings → Secrets and variables → Actions → Variables).
 name: Build
@@ -7,8 +8,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Pushes to main build and publish only the server and website. The phone and PC apps are built and published
+  # when this workflow is started by hand (or by Claude via the API) with "apps" ticked.
   workflow_dispatch:
     inputs:
+      apps:
+        description: Also build and publish the Android and Windows apps
+        type: boolean
+        default: false
       ios:
         description: Also check the iPhone build (uses macOS minutes, which count 10x)
         type: boolean
@@ -51,7 +58,7 @@ jobs:
   #   2. deploy-apps: once the Android and Windows builds finish, their downloads (and latest.json, which tells the
   #      Windows app to update) replace the old ones.
   deploy-site:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [server, web]
     runs-on: ubuntu-latest
     permissions: { contents: write }
@@ -82,7 +89,7 @@ jobs:
           git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" deploy
 
   deploy-apps:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && inputs.apps && github.ref == 'refs/heads/main'
     needs: [deploy-site, android, windows]
     runs-on: ubuntu-latest
     permissions: { contents: write }
@@ -112,6 +119,7 @@ jobs:
           git push origin deploy
 
   android:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.apps)
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: app } }
     steps:
@@ -126,6 +134,7 @@ jobs:
         with: { name: destinova-android, path: app/build/Destinova.apk }
 
   windows:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.apps)
     runs-on: windows-latest
     defaults: { run: { working-directory: app } }
     steps:
