@@ -15,7 +15,8 @@ const db = openDatabase(dataDir);
 startBackups(db, dataDir);
 const app = createApp({
   db,
-  liveKit: liveKit({ url: env.LIVEKIT_URL, apiKey: env.LIVEKIT_API_KEY, apiSecret: env.LIVEKIT_API_SECRET }),
+  // Trimmed: a stray space or line break pasted with a key makes LiveKit reject every pass.
+  liveKit: liveKit({ url: env.LIVEKIT_URL?.trim(), apiKey: env.LIVEKIT_API_KEY?.trim(), apiSecret: env.LIVEKIT_API_SECRET?.trim() }),
   // In the ready-to-run copy on the deploy branch the browser version sits next to the server, in ./web.
   webDir: env.WEB_DIR || [new URL('./web', import.meta.url), new URL('../app/build/web', import.meta.url)]
     .map(url => fileURLToPath(url)).find(dir => existsSync(dir)),

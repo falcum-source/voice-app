@@ -28,8 +28,24 @@ export function liveKit(config) {
     return response.json();
   }
 
+  let checked = { at: 0, result: null };
   return {
     ready,
+    // Whether LiveKit accepts our keys (checked at most once a minute): 'ok', 'not set up' or 'keys rejected'.
+    async status() {
+      if (!ready) return 'not set up';
+      if (Date.now() - checked.at < 60e3) return checked.result;
+      let result;
+      try {
+        const token = signToken(config, { grants: { roomList: true }, ttlSeconds: 60 });
+        const response = await fetch(`${apiBase}/twirp/livekit.RoomService/ListRooms`, {
+          method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(5000),
+        });
+        result = response.ok ? 'ok' : response.status === 401 ? 'keys rejected' : `LiveKit answered ${response.status}`;
+      } catch { result = 'LiveKit unreachable'; }
+      checked = { at: Date.now(), result };
+      return result;
+    },
     url: config.url,
     // Only needed to get in: LiveKit refreshes it while connected, so it can be short-lived. A removed member's
     // old pass stops working within minutes.

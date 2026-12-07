@@ -108,6 +108,10 @@ test('who is in voice comes from LiveKit', async t => {
   const detail = (await api('GET', `/api/groups/${group.id}`, { token: a.token })).body.group;
   assert.deepEqual(detail.rooms[0].inVoice, []);
   t.diagnostic('LiveKit accepted the server-signed tokens');
+  const health = await (await fetch(base + '/api/health')).json();
+  assert.equal(health.voice, 'ok');
+  const wrong = liveKit({ ...lkConfig, apiSecret: 'not-the-secret' });
+  assert.equal(await wrong.status(), 'keys rejected');
 });
 
 test('blocking, reporting, admin review and account deletion', async () => {

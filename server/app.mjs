@@ -324,7 +324,7 @@ export function createApp({ db, liveKit, webDir, adminEmails = [], trustProxy = 
   app.get('/api/admin/reports', auth, admin, route(() => ({ reports: q.openReports.all() })));
   app.post('/api/admin/reports/:reportId/resolve', auth, admin, route(req => { q.resolveReport.run(now(), req.params.reportId); }));
 
-  app.get('/api/health', (_req, res) => res.json({ ok: true, voice: liveKit.ready }));
+  app.get('/api/health', async (_req, res) => res.json({ ok: true, voice: await liveKit.status() }));
   app.use('/api', (_req, _res, next) => next(new ApiError(404, 'Not found.')));
 
   // ---------- The browser version ----------
