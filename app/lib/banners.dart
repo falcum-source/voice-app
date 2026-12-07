@@ -78,15 +78,28 @@ class Banners {
   }
 }
 
+/// The most a banner can be (moving ones go up as they are).
+const maxBannerBytes = 10 * 1024 * 1024;
+
+/// A GIF or a moving WebP: these go up as they are, so they keep moving.
+bool isMovingBanner(Uint8List bytes) => isGif(bytes) || _isAnimatedWebp(bytes);
+
+bool _isAnimatedWebp(Uint8List bytes) {
+  if (bytes.length < 30) return false;
+  if (String.fromCharCodes(bytes.sublist(0, 4)) != 'RIFF' || String.fromCharCodes(bytes.sublist(8, 12)) != 'WEBP') return false;
+  // An extended WebP (VP8X) says in its flags whether it moves.
+  return String.fromCharCodes(bytes.sublist(12, 16)) == 'VP8X' && bytes[20] & 0x02 != 0;
+}
+
 /// A banner's shape: three times as wide as it's tall.
 const bannerAspect = 3.0;
 
 /// Gets a chosen banner ready to upload: (bytes, type). GIFs stay as they are, so they keep moving (they're shown
 /// cropped to fit); anything else becomes a 960 x 320 PNG of [area] (see [widePicture]).
 Future<(Uint8List, String)> prepareBanner(Uint8List bytes, {Rect? area}) async {
-  if (isGif(bytes)) {
-    if (bytes.length > maxGifBytes) throw ApiException(413, 'That GIF is too big. Banners can be up to 5 MB.');
-    return (bytes, 'image/gif');
+  if (isMovingBanner(bytes)) {
+    if (bytes.length > maxBannerBytes) throw ApiException(413, 'That moving picture is too big. Banners can be up to 10 MB.');
+    return (bytes, isGif(bytes) ? 'image/gif' : 'image/webp');
   }
   try {
     return (await widePicture(bytes, area: area), 'image/png');

@@ -336,8 +336,8 @@ export function openDatabase(dataDir) {
     db.exec('ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0');
   }
   // Profile: a short "about me" (bio), a banner colour, and the app's settings that follow you to every device
-  // (settings: JSON, such as the accent colour).
-  for (const [column, type] of [['bio', 'TEXT'], ['banner_color', 'INTEGER'], ['settings', 'TEXT']]) {
+  // (settings: JSON, such as the accent colour), and the style of their profile card (card_style; NULL: the plain one).
+  for (const [column, type] of [['bio', 'TEXT'], ['banner_color', 'INTEGER'], ['settings', 'TEXT'], ['card_style', 'TEXT']]) {
     if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
   }
   // A banner picture across the top of a profile card (like profile pictures, kept apart from users).
