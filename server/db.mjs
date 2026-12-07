@@ -278,13 +278,22 @@ export function openDatabase(dataDir) {
   // Moderation: what a report is about (a message, and a copy of what it said and showed, so deleting it doesn't hide
   // it from the admins), whether a person or the picture check made it, and what the admins decided.
   const reportColumns = { message_id: 'TEXT', channel_id: 'TEXT', content: 'TEXT', evidence: 'BLOB', evidence_type: 'TEXT',
-    source: "TEXT NOT NULL DEFAULT 'user'", action: 'TEXT', note: 'TEXT', resolved_by: 'TEXT' };
+    source: "TEXT NOT NULL DEFAULT 'user'", action: 'TEXT', note: 'TEXT', resolved_by: 'TEXT', category: 'TEXT' };
   const userColumns = { suspended_until: 'INTEGER', suspended_reason: 'TEXT' };
   for (const [table, columns] of [['reports', reportColumns], ['users', userColumns]]) {
     const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name));
     for (const [name, type] of Object.entries(columns)) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   }
   db.exec('CREATE INDEX IF NOT EXISTS reports_by_target ON reports(target_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS messages_by_user ON messages(user_id, seq)'); // a reported person's log
+  // Screenshots the reporter added to a report (a few at most), kept with it.
+  db.exec(`CREATE TABLE IF NOT EXISTS report_pictures (
+    report_id TEXT NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+    n INTEGER NOT NULL,
+    image BLOB NOT NULL,
+    type TEXT NOT NULL,
+    PRIMARY KEY (report_id, n)
+  )`);
   // When someone accepted the terms of use and privacy policy (null: before they were asked, or an older app).
   for (const table of ['users', 'pending_signups']) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'terms_at')) {
@@ -315,6 +324,22 @@ export function openDatabase(dataDir) {
   for (const column of ['view_roles', 'send_roles']) {
     if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === column)) db.exec(`ALTER TABLE channels ADD COLUMN ${column} TEXT`);
   }
+  // A message sent on with "Forward": shown as forwarded, so it isn't taken for the sender's own words.
+  if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'forwarded')) {
+    db.exec('ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0');
+  }
+  // Profile: a short "about me" (bio), a banner colour, and the app's settings that follow you to every device
+  // (settings: JSON, such as the accent colour).
+  for (const [column, type] of [['bio', 'TEXT'], ['banner_color', 'INTEGER'], ['settings', 'TEXT']]) {
+    if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
+  }
+  // A banner picture across the top of a profile card (like profile pictures, kept apart from users).
+  db.exec(`CREATE TABLE IF NOT EXISTS banners (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    image BLOB NOT NULL,
+    type TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`);
   return db;
 }
 

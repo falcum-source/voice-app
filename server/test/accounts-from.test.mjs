@@ -1,4 +1,4 @@
-// The test site lets people sign in with their live account: the live site checks it, and the same account is made.
+// The test site lets the admins sign in with their live account: the live site checks it, and the same account is made.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
@@ -10,7 +10,7 @@ before(async () => {
   live = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000 }).listen(0);
   await new Promise(resolve => live.once('listening', resolve));
   liveBase = `http://127.0.0.1:${live.address().port}`;
-  testSite = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, accountsFrom: liveBase }).listen(0);
+  testSite = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, accountsFrom: liveBase, adminEmails: ['ana@example.com', 'ben@example.com'] }).listen(0);
   await new Promise(resolve => testSite.once('listening', resolve));
   testBase = `http://127.0.0.1:${testSite.address().port}`;
 });
@@ -24,7 +24,7 @@ async function api(base, method, path, { token, body } = {}) {
   return { status: response.status, body: await response.json() };
 }
 
-test('a live account can sign in on the test site, and only with the right password', async () => {
+test('an admin’s live account can sign in on the test site, and only with the right password', async () => {
   await api(liveBase, 'POST', '/api/signup', { body: { email: 'ana@example.com', username: 'ana', password: 'password123' } });
 
   assert.equal((await api(testBase, 'POST', '/api/login', { body: { login: 'ana', password: 'wrong-password' } })).status, 401);
@@ -44,4 +44,11 @@ test('a live account can sign in on the test site, and only with the right passw
   await api(testBase, 'POST', '/api/signup', { body: { email: 'other@example.com', username: 'ben', password: 'different123' } });
   assert.equal((await api(testBase, 'POST', '/api/login', { body: { login: 'ben', password: 'password123' } })).status, 401);
   assert.equal((await api(testBase, 'POST', '/api/login', { body: { login: 'ben@example.com', password: 'password123' } })).status, 409);
+});
+
+test('other live accounts don’t come over to the test site', async () => {
+  await api(liveBase, 'POST', '/api/signup', { body: { email: 'cleo@example.com', username: 'cleo', password: 'password123' } });
+  const answer = await api(testBase, 'POST', '/api/login', { body: { login: 'cleo', password: 'password123' } });
+  assert.equal(answer.status, 403);
+  assert.equal((await api(testBase, 'POST', '/api/signup', { body: { email: 'cleo@example.com', username: 'cleo', password: 'password123' } })).status, 200);
 });

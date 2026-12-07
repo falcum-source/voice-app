@@ -326,6 +326,8 @@ class ChannelChat extends ChangeNotifier {
     if (seen.isEmpty) return 'Sent';
     if (members > 2 && seen.length >= members - 1) return 'Seen by everyone';
     if (members == 2) return 'Seen';
+    // More than a few names don't fit under a message: a count instead.
+    if (seen.length > 3) return 'Seen by ${seen.length} people';
     return 'Seen by ${seen.join(', ')}';
   }
 

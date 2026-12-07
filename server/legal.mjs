@@ -76,8 +76,10 @@ encryption</td><td>Contract (b)</td></tr>
 <tr><td>Web addresses in messages (also in encrypted chats, when the app shows a link preview)</td><td>Our server fetches
 the page to show a link preview, so the website doesn't see your IP address. Previews are kept in memory for a few
 hours, not stored</td><td>Contract (b)</td></tr>
-<tr><td>Reports you make or that are made about you, with a copy of the reported message or picture, and any
-suspension of your account and its reason</td><td>Keeping the community safe, handling illegal content</td>
+<tr><td>Reports you make or that are made about you, with the reason chosen, a copy of the reported message or
+picture, any screenshots the reporter adds, and any suspension of your account and its reason. When someone is
+reported, our team can look at the reports about them and their recent messages in servers (not their end-to-end
+encrypted messages, which we cannot read)</td><td>Keeping the community safe, handling illegal content</td>
 <td>Legitimate interest (f) and legal obligation (c)</td></tr>
 <tr><td>Pictures that are not end-to-end encrypted (profile pictures, pictures in server channels)</td><td>Checked
 automatically when sent, on our own server, for sexual content: clearly sexual pictures are refused, borderline ones
@@ -180,7 +182,7 @@ automatically, and clearly sexual ones are refused. You can also report illegal 
 it is, and why you believe it is illegal. We handle reports carefully and without delay. If we remove content or
 restrict an account, we tell the person concerned why, unless the law forbids it, and they can contest the decision by
 replying to ${mail}; a person reviews it. Because direct messages are end-to-end encrypted, we can only see such messages
-if someone in the conversation sends them to us with a report.</p>
+if someone in the conversation sends them to us with a report (the message itself, or screenshots).</p>
 <p>Single point of contact for authorities and users under the EU Digital Services Act: ${mail} (in English).</p>
 
 <h2>5. Ending your account</h2>

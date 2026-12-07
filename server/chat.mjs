@@ -37,7 +37,7 @@ export function pictureType(bytes) {
   if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
 }
 
-export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {},
+export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {},
   keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {} }) {
   const q = {
     channels: db.prepare(`SELECT id, name, view_roles, send_roles FROM channels WHERE group_id = ?
@@ -66,7 +66,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     recentEmojis: db.prepare('SELECT emoji FROM recent_emojis WHERE user_id = ? ORDER BY used_at DESC LIMIT ?'),
     dropOldEmojis: db.prepare(`DELETE FROM recent_emojis WHERE user_id = ? AND emoji NOT IN
       (SELECT emoji FROM recent_emojis WHERE user_id = ? ORDER BY used_at DESC LIMIT 20)`),
-    insertMessage: db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
+    insertMessage: db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, enc, forwarded) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    memberNames: db.prepare('SELECT u.id, u.username FROM members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ?'),
     insertPicture: db.prepare('INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     pictureInfo: db.prepare('SELECT id, channel_id, user_id, width, height, attached, enc FROM pictures WHERE id = ?'),
     pictureFile: db.prepare('SELECT image, type, channel_id FROM pictures WHERE id = ?'),
@@ -201,6 +202,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       ...(row.picture_id && !row.deleted && (encrypted || !row.enc) && { picture: pictureShape(row.picture_id) }),
       reactions: row.deleted ? [] : reactions.get(row.id) ?? [],
       ...(row.kind && { kind: row.kind }),
+      ...(row.forwarded && !row.deleted && { forwarded: true }),
     }));
   }
 
@@ -256,6 +258,20 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   }
   // Channel names like Discord's: lower case, with dashes instead of spaces.
   const channelName = value => text(value, { max: 32, name: 'Channel name' }).toLowerCase().replace(/[\s#]+/g, '-').replace(/^-+|-+$/g, '') || fail(400, 'Choose a channel name.');
+
+  // Who a new server message pings: those it @names and whoever it replies to, if they can see the channel.
+  function pingedBy(channel, group, senderId, words, replyTo) {
+    const ids = new Set();
+    if (replyTo) {
+      const original = q.message.get(replyTo);
+      if (original) ids.add(original.user_id);
+    }
+    const named = new Set([...String(words ?? '').matchAll(/(?<![\w@])@([A-Za-z0-9_.]+)/g)]
+      .map(m => m[1].replace(/\.+$/, '').toLowerCase()));
+    if (named.size) for (const m of q.memberNames.all(group.id)) if (named.has(m.username.toLowerCase())) ids.add(m.id);
+    ids.delete(senderId);
+    return [...ids].filter(id => access(channel, group, id).view);
+  }
 
   // ---------- What the group page shows ----------
   // In a server, a new message only lights its channel up; one that @mentions you or replies to you is counted, like
@@ -405,7 +421,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       }
       const id = randomUUID();
       transaction(() => {
-        q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now(), picture?.id ?? null, enc);
+        q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now(), picture?.id ?? null, enc, req.body.forwarded === true ? 1 : 0);
         if (picture) q.attachPicture.run(picture.id);
         const { seq } = q.message.get(id);
         q.markRead.run(channel.id, req.user.id, seq, now());
@@ -416,6 +432,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       bump(channel.id);
       // DMs and group chats: everyone in it sees the new message (and its unread number) at once.
       if (group.kind !== 'server') onDmActivity(group.id, null);
+      // In a server, whoever it pings hears about it at once (their app shows the mention and plays its sound).
+      else onPing(pingedBy(channel, group, req.user.id, words, replyTo));
       return { message: shape([q.message.get(id)], req.user.id, readsEncrypted(req))[0] };
     }));
 
