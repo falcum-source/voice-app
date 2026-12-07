@@ -4,6 +4,7 @@ import '../api.dart';
 import '../audio_mode.dart';
 import '../state.dart';
 import 'dialogs.dart';
+import 'home_screen.dart' show MembersButton;
 import 'theme.dart';
 
 /// The room you're talking in: everyone as a tile that lights up when they speak, and the call controls.
@@ -32,6 +33,7 @@ class VoiceView extends StatelessWidget {
                 Text(voice.roomName ?? '', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
                 const Spacer(),
                 if (state.gameAudio && isPhone) const GameAudioChip(),
+                if (state.group != null && voice.groupId == state.group!.id) MembersButton(state),
               ],
             ),
           ),
@@ -290,6 +292,9 @@ class VoiceStatusCard extends StatelessWidget {
 class GameAudioChip extends StatelessWidget {
   const GameAudioChip({super.key});
   @override
-  Widget build(BuildContext context) =>
-      const Chip(avatar: Icon(Icons.sports_esports, size: 16), label: Text('Game audio on'), visualDensity: VisualDensity.compact);
+  Widget build(BuildContext context) => const Chip(
+    avatar: Icon(Icons.sports_esports, size: 16),
+    label: Text('Game audio on'),
+    visualDensity: VisualDensity.compact,
+  );
 }
