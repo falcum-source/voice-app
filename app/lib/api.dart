@@ -980,6 +980,13 @@ class Api {
 
   Future<Group> createGroup(String name) async =>
       Group.fromJson((await _send('POST', '/api/groups', {'name': name}))['group'] as Map<String, dynamic>);
+  /// Makes a server from a Discord server template link. Gives it, and what was brought over (roles, channels, rooms
+  /// and how many of each didn't fit, under 'skipped').
+  Future<(Group, Map<String, dynamic>)> importDiscordServer(String link) async {
+    final json = await _send('POST', '/api/groups/import-discord', {'link': link});
+    return (Group.fromJson(json['group'] as Map<String, dynamic>), (json['imported'] as Map?)?.cast<String, dynamic>() ?? {});
+  }
+
   Future<Group> joinGroup(String code) async =>
       Group.fromJson((await _send('POST', '/api/groups/join', {'code': code}))['group'] as Map<String, dynamic>);
   Future<void> renameGroup(String id, String name) => _send('PATCH', '/api/groups/$id', {'name': name});
