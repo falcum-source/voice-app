@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 import 'live.dart';
+import 'settings_sync.dart';
 import 'avatars.dart';
 import 'chat.dart';
 import 'voice.dart';
@@ -35,6 +36,7 @@ class AppState extends ChangeNotifier {
       }),
     );
     Avatars.instance.api = api;
+    settingsSync = SettingsSync(api);
   }
 
   static Future<AppState> load() async {
@@ -75,6 +77,7 @@ class AppState extends ChangeNotifier {
         final (user, admin) = await state.api.meAndAdmin();
         state.user = user;
         state.admin = admin;
+        unawaited(state.settingsSync.start()); // your look, from your account
         await unlocking;
         // On the website each page load is a new device (see _deviceId), so it has no call to clear: the app doesn't
         // wait for this (it asks the voice server about every room you're in, which can take a few seconds).
@@ -132,6 +135,7 @@ class AppState extends ChangeNotifier {
 
   final SharedPreferences _prefs;
   final Api api;
+  late final SettingsSync settingsSync;
   final voice = VoiceController();
   User? user;
 
@@ -247,6 +251,7 @@ class AppState extends ChangeNotifier {
     api.token = token;
     user = me;
     await _prefs.setString('token', token);
+    unawaited(settingsSync.start()); // your look, from your account
     await api.e2ee.start(password: password).catchError((Object _) {});
     admin = await api.isAdmin().catchError((Object _) => false);
     notifyListeners();
@@ -298,6 +303,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _forget() async {
+    settingsSync.stop();
     ChatCache.clear();
     api.e2ee.forget();
     admin = false;
