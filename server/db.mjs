@@ -369,6 +369,39 @@ export function openDatabase(dataDir) {
   // "Deleted user". Nobody can sign in as it (no password), find it (the space isn't allowed in usernames) or add it.
   db.prepare(`INSERT OR IGNORE INTO users (id, email, username, password, created_at, status)
     VALUES ('deleted', 'deleted-user@invalid', 'Deleted user', '', 0, 'offline')`).run();
+  // Tickets channels (kind 'tickets'): bug reports, feature requests and questions, numbered per channel, each with
+  // its replies. A reply with kind 'status' records a change of status (its text is the new status).
+  db.exec(`CREATE TABLE IF NOT EXISTS tickets (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    app_version TEXT,
+    platform TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS tickets_by_channel ON tickets (channel_id, updated_at)');
+  db.exec(`CREATE TABLE IF NOT EXISTS ticket_replies (
+    id TEXT PRIMARY KEY,
+    ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT,
+    text TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS ticket_replies_by_ticket ON ticket_replies (ticket_id, created_at)');
+  // Votes for tickets: one per person (most-voted first in the list).
+  db.exec(`CREATE TABLE IF NOT EXISTS ticket_votes (
+    ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (ticket_id, user_id)
+  )`);
   return db;
 }
 
