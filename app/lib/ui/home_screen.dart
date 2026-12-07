@@ -12,6 +12,7 @@ import 'chat_view.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'friends_view.dart';
+import 'server_settings.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
 import 'voice_view.dart';
@@ -80,6 +81,9 @@ class _WideLayout extends StatelessWidget {
   }
 }
 
+/// Phones (and narrow windows): the same as the PC layout, without the main area. The servers and Home down the left,
+/// then the open server's channels and rooms (or, for Home, Friends and your DMs). A chat, the friends page, the
+/// members and the call open full screen on top.
 class _PhoneLayout extends StatelessWidget {
   const _PhoneLayout(this.state);
   final AppState state;
@@ -88,64 +92,53 @@ class _PhoneLayout extends StatelessWidget {
   Widget build(BuildContext context) {
     final group = state.group;
     return Scaffold(
-      appBar: AppBar(
-        title: Text(group?.name ?? appName, style: const TextStyle(fontWeight: FontWeight.w700)),
-        actions: [
-          IconButton(
-            tooltip: 'Messages',
-            icon: Badge(
-              isLabelVisible: state.dmUnread > 0,
-              label: Text('${state.dmUnread}'),
-              child: const Icon(Icons.chat_bubble_outline_rounded),
-            ),
-            onPressed: () => openMessagesScreen(context, state),
-          ),
-          IconButton(
-            tooltip: 'Friends',
-            icon: Badge(
-              isLabelVisible: state.friends.incoming.isNotEmpty,
-              label: Text('${state.friends.incoming.length}'),
-              child: const Icon(Icons.person_add_alt_1_outlined),
-            ),
-            onPressed: () => openFriendsScreen(context, state),
-          ),
-          if (group != null)
-            IconButton(
-              tooltip: 'Members',
-              icon: const Icon(Icons.people_alt_outlined),
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(
-                  builder: (_) => Scaffold(
-                    appBar: AppBar(title: const Text('Members')),
-                    body: MembersView(state, group, showHeader: false),
-                  ),
+      backgroundColor: railColor,
+      body: SafeArea(
+        bottom: false,
+        child: Row(
+          children: [
+            GroupRail(state),
+            Expanded(
+              child: ColoredBox(
+                color: panelColor,
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: state.showFriends
+                          ? HomeSidebar(state)
+                          : group == null
+                          ? const NoGroupView()
+                          : RoomsPanel(state, group, onMembers: () => _openMembers(context, group)),
+                    ),
+                    if (state.voice.connected || state.voice.connecting)
+                      VoiceStatusCard(
+                        state,
+                        onOpen: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => VoiceScreen(state))),
+                      ),
+                    SafeArea(top: false, child: UserBar(state)),
+                  ],
                 ),
               ),
             ),
-          if (group != null) GroupMenu(state, group),
-        ],
-      ),
-      drawer: Drawer(
-        backgroundColor: railColor,
-        child: SafeArea(child: GroupList(state, onPicked: () => Navigator.pop(context))),
-      ),
-      body: group == null ? const NoGroupView() : RoomsPanel(state, group, showHeader: false),
-      bottomNavigationBar: SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (state.voice.connected || state.voice.connecting)
-              VoiceStatusCard(
-                state,
-                onOpen: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => VoiceScreen(state))),
-              ),
-            ColoredBox(color: panelColor, child: UserBar(state)),
           ],
         ),
       ),
     );
   }
+
+  void _openMembers(BuildContext context, Group group) => Navigator.push(
+    context,
+    MaterialPageRoute<void>(
+      builder: (_) => Scaffold(
+        appBar: AppBar(title: const Text('Members')),
+        body: ListenableBuilder(
+          listenable: state,
+          builder: (context, _) =>
+              state.group == null ? const SizedBox() : MembersView(state, state.group!, showHeader: false),
+        ),
+      ),
+    ),
+  );
 }
 
 /// The column of group icons on the far left (PC/tablet).
@@ -212,7 +205,9 @@ class GroupRail extends StatelessWidget {
                         clipBehavior: Clip.none,
                         children: [
                           Avatar(g.name, size: 48, group: true),
-                          if (state.voice.groupId == g.id)
+                          if (g.mentions > 0 && state.group?.id != g.id)
+                            Positioned(right: -4, bottom: -4, child: _MentionCount(g.mentions)),
+                          if (state.voice.groupId == g.id && (g.mentions == 0 || state.group?.id == g.id))
                             const Positioned(
                               right: -2,
                               bottom: -2,
@@ -342,7 +337,7 @@ class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
           SizeTransition(
             key: ValueKey(s.dm.id),
             sizeFactor: s.curve,
-            axisAlignment: -1,
+            alignment: Alignment.topCenter,
             child: FadeTransition(
               opacity: s.curve,
               child: ScaleTransition(
@@ -456,12 +451,19 @@ class GroupList extends StatelessWidget {
         ),
         for (final g in state.groups)
           ListTile(
-            leading: Badge(
-              isLabelVisible: g.unread && state.group?.id != g.id,
-              backgroundColor: Colors.white,
-              smallSize: 10,
-              child: Avatar(g.name, size: 40, group: true),
-            ),
+            leading: g.mentions > 0 && state.group?.id != g.id
+                ? Badge(
+                    label: Text(g.mentions > 99 ? '99+' : '${g.mentions}'),
+                    backgroundColor: danger,
+                    textColor: Colors.white,
+                    child: Avatar(g.name, size: 40, group: true),
+                  )
+                : Badge(
+                    isLabelVisible: g.unread && state.group?.id != g.id,
+                    backgroundColor: Colors.white,
+                    smallSize: 10,
+                    child: Avatar(g.name, size: 40, group: true),
+                  ),
             title: Text(g.name, style: TextStyle(fontWeight: g.unread ? FontWeight.w700 : null)),
             selected: state.group?.id == g.id,
             trailing: state.voice.groupId == g.id ? const Icon(Icons.volume_up, color: speakingGreen) : null,
@@ -491,10 +493,13 @@ class GroupList extends StatelessWidget {
 
 /// The group's text channels, then its voice rooms with the people in each.
 class RoomsPanel extends StatelessWidget {
-  const RoomsPanel(this.state, this.group, {super.key, this.showHeader = true});
+  const RoomsPanel(this.state, this.group, {super.key, this.showHeader = true, this.onMembers});
   final AppState state;
   final Group group;
   final bool showHeader;
+
+  /// On phones, where the members aren't shown beside the channels: opens them.
+  final VoidCallback? onMembers;
 
   @override
   Widget build(BuildContext context) {
@@ -518,6 +523,8 @@ class RoomsPanel extends StatelessWidget {
                     style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
                   ),
                 ),
+                if (onMembers != null)
+                  IconButton(tooltip: 'Members', icon: const Icon(Icons.people_alt_outlined), onPressed: onMembers),
                 GroupMenu(state, group),
               ],
             ),
@@ -600,52 +607,76 @@ class _ChannelTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final open = state.chat?.channelId == channel.id;
     final unread = open ? 0 : channel.unread;
+    // Like Discord: a new message just puts a dot beside the channel; one for you (an @mention or a reply) is counted.
+    final mentions = open ? 0 : channel.mentions;
     final bright = open || unread > 0;
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
-      child: Material(
-        color: open ? cardColor : Colors.transparent,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          if (unread > 0)
+            Positioned(
+              left: -7,
+              top: 0,
+              bottom: 0,
+              child: Center(
+                child: Container(
+                  width: 6,
+                  height: 6,
+                  decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+                ),
+              ),
+            ),
+          _tile(context, open, unread, mentions, bright),
+        ],
+      ),
+    );
+  }
+
+  Widget _tile(BuildContext context, bool open, int unread, int mentions, bool bright) {
+    return Material(
+      color: open ? cardColor : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
         borderRadius: BorderRadius.circular(8),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: () => openChannel(context, state, channel),
-          onLongPress: group.isOwner ? () => channelMenu(context, state, group, channel) : null,
-          onSecondaryTap: group.isOwner ? () => channelMenu(context, state, group, channel) : null,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            child: Row(
-              children: [
-                Icon(Icons.tag, size: 20, color: bright ? Colors.white : mutedText),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    channel.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontWeight: unread > 0 ? FontWeight.w800 : FontWeight.w600,
-                      color: bright ? Colors.white : mutedText,
-                    ),
+        onTap: () => openChannel(context, state, channel),
+        onLongPress: group.isOwner ? () => channelMenu(context, state, group, channel) : null,
+        onSecondaryTap: group.isOwner ? () => channelMenu(context, state, group, channel) : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: Row(
+            children: [
+              Icon(Icons.tag, size: 20, color: bright ? Colors.white : mutedText),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  channel.name,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontWeight: unread > 0 ? FontWeight.w800 : FontWeight.w600,
+                    color: bright ? Colors.white : mutedText,
                   ),
                 ),
-                if (unread > 0)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                    decoration: BoxDecoration(color: danger, borderRadius: BorderRadius.circular(10)),
-                    child: Text(
-                      unread > 99 ? '99+' : '$unread',
-                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white),
-                    ),
+              ),
+              if (mentions > 0)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  decoration: BoxDecoration(color: danger, borderRadius: BorderRadius.circular(10)),
+                  child: Text(
+                    mentions > 99 ? '99+' : '$mentions',
+                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white),
                   ),
-                if (group.isOwner)
-                  InkWell(
-                    onTap: () => channelMenu(context, state, group, channel),
-                    child: const Padding(
-                      padding: EdgeInsets.all(2),
-                      child: Icon(Icons.more_horiz, size: 18, color: mutedText),
-                    ),
+                ),
+              if (group.isOwner)
+                InkWell(
+                  onTap: () => channelMenu(context, state, group, channel),
+                  child: const Padding(
+                    padding: EdgeInsets.all(2),
+                    child: Icon(Icons.more_horiz, size: 18, color: mutedText),
                   ),
-              ],
-            ),
+                ),
+            ],
           ),
         ),
       ),
@@ -817,6 +848,8 @@ class GroupMenu extends StatelessWidget {
           switch (choice) {
             case 'invite':
               await showInvite(context, state, group);
+            case 'settings':
+              openServerSettings(context);
             case 'channel':
               await addChannel(context, state, group);
             case 'room':
@@ -854,6 +887,11 @@ class GroupMenu extends StatelessWidget {
           value: 'invite',
           child: ListTile(leading: Icon(Icons.person_add_alt), title: Text('Invite people')),
         ),
+        if (group.isOwner)
+          const PopupMenuItem(
+            value: 'settings',
+            child: ListTile(leading: Icon(Icons.settings_outlined), title: Text('Server settings')),
+          ),
         if (group.isOwner)
           const PopupMenuItem(
             value: 'channel',
@@ -1041,13 +1079,22 @@ class MembersView extends StatelessWidget {
             style: TextStyle(color: mutedText),
           ),
           const SizedBox(height: 16),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton.tonalIcon(
-              onPressed: () => showInvite(context, state, group),
-              icon: const Icon(Icons.person_add_alt),
-              label: const Text('Invite people'),
-            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: () => showInvite(context, state, group),
+                icon: const Icon(Icons.person_add_alt),
+                label: const Text('Invite people'),
+              ),
+              if (group.isOwner)
+                FilledButton.tonalIcon(
+                  onPressed: () => openServerSettings(context),
+                  icon: const Icon(Icons.settings_outlined),
+                  label: const Text('Server settings'),
+                ),
+            ],
           ),
           const SizedBox(height: 24),
         ],
@@ -1065,7 +1112,14 @@ class MembersView extends StatelessWidget {
               leading: Avatar(m.username),
               title: Row(
                 children: [
-                  Flexible(child: Text(m.username + (m.id == state.user?.id ? ' (you)' : ''), overflow: TextOverflow.ellipsis)),
+                  Flexible(
+                    child: Text(
+                      m.username + (m.id == state.user?.id ? ' (you)' : ''),
+                      overflow: TextOverflow.ellipsis,
+                      // In their highest role's colour.
+                      style: TextStyle(color: switch (group.colorOf(m.id)) { final c? => roleColor(c), _ => null }),
+                    ),
+                  ),
                   if (m.id == group.ownerId)
                     const Padding(
                       padding: EdgeInsets.only(left: 6),
@@ -1076,7 +1130,14 @@ class MembersView extends StatelessWidget {
                     ),
                 ],
               ),
-              subtitle: state.isBlocked(m.id) ? const Text('Blocked', style: TextStyle(color: danger)) : null,
+              subtitle: state.isBlocked(m.id)
+                  ? const Text('Blocked', style: TextStyle(color: danger))
+                  : group.rolesOf(m).isEmpty
+                  ? null
+                  : Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Wrap(spacing: 6, runSpacing: 4, children: [for (final r in group.rolesOf(m)) RoleChip(r)]),
+                    ),
               trailing: m.id == state.user?.id ? null : const Icon(Icons.more_vert),
               onTap: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
               onLongPress: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
@@ -1185,4 +1246,26 @@ class UserBar extends StatelessWidget {
     ),
     );
   }
+}
+
+/// The red count on a server's picture: messages there that @mention you or reply to you.
+class _MentionCount extends StatelessWidget {
+  const _MentionCount(this.count);
+  final int count;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    constraints: const BoxConstraints(minWidth: 20),
+    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+    decoration: BoxDecoration(
+      color: danger,
+      borderRadius: BorderRadius.circular(10),
+      border: Border.all(color: railColor, width: 3),
+    ),
+    child: Text(
+      count > 99 ? '99+' : '$count',
+      textAlign: TextAlign.center,
+      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white),
+    ),
+  );
 }

@@ -205,3 +205,49 @@ test('calling someone in a DM rings them until they answer, decline or the calle
   assert.equal((await api('POST', `/api/dms/${dm.id}/call/token`, { token: c.token })).status, 404);
   assert.ok((await api('GET', '/api/dms', { token: b.token })).body.dms[0].inCall);
 });
+
+test('server roles, automatic roles, and join and leave messages', async () => {
+  const owner = await signup('roleowner');
+  const joiner = await signup('rolejoiner');
+  const { group } = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Roles Place' } })).body;
+  const general = group.channels[0].id;
+  assert.ok(group.settings, 'the owner sees the settings');
+
+  // Roles: one given automatically to newcomers, one by hand.
+  let g = (await api('POST', `/api/groups/${group.id}/roles`, { token: owner.token, body: { name: 'Member', color: 0x57f287, auto: true } })).body.group;
+  g = (await api('POST', `/api/groups/${group.id}/roles`, { token: owner.token, body: { name: 'Mod', color: 0xed4245 } })).body.group;
+  const [member, mod] = g.roles;
+  assert.deepEqual(g.roles.map(r => [r.name, r.auto]), [['Member', true], ['Mod', false]]);
+  assert.equal((await api('POST', `/api/groups/${group.id}/roles`, { token: joiner.token, body: { name: 'Sneaky' } })).status, 404);
+
+  // Join and leave messages in #general.
+  await api('PATCH', `/api/groups/${group.id}/settings`, { token: owner.token,
+    body: { welcomeChannelId: general, welcomeText: 'Hi {user}, welcome to {server}', goodbyeChannelId: general } });
+
+  await api('POST', '/api/groups/join', { token: joiner.token, body: { code: group.inviteCode } });
+  g = (await api('GET', `/api/groups/${group.id}`, { token: joiner.token })).body.group;
+  assert.equal(g.settings, undefined, 'members don\'t see the settings');
+  assert.deepEqual(g.members.find(m => m.id === joiner.user.id).roleIds, [member.id], 'got the automatic role');
+
+  // The owner gives the Mod role too.
+  g = (await api('PUT', `/api/groups/${group.id}/members/${joiner.user.id}/roles`, { token: owner.token, body: { roleIds: [member.id, mod.id] } })).body.group;
+  assert.deepEqual(g.members.find(m => m.id === joiner.user.id).roleIds.sort(), [member.id, mod.id].sort());
+
+  await api('POST', `/api/groups/${group.id}/leave`, { token: joiner.token });
+  const messages = (await api('GET', `/api/channels/${general}/messages`, { token: owner.token })).body.messages;
+  assert.deepEqual(messages.map(m => [m.kind, m.text]), [
+    ['join', 'Hi rolejoiner, welcome to Roles Place'],
+    ['leave', 'rolejoiner left the server.'],
+  ]);
+
+  // Rejoining starts with only the automatic role again; deleting a role takes it off everyone.
+  await api('POST', '/api/groups/join', { token: joiner.token, body: { code: group.inviteCode } });
+  g = (await api('GET', `/api/groups/${group.id}`, { token: owner.token })).body.group;
+  assert.deepEqual(g.members.find(m => m.id === joiner.user.id).roleIds, [member.id]);
+  g = (await api('DELETE', `/api/roles/${member.id}`, { token: owner.token })).body.group;
+  assert.deepEqual(g.members.find(m => m.id === joiner.user.id).roleIds, []);
+
+  // Turning the join message off.
+  g = (await api('PATCH', `/api/groups/${group.id}/settings`, { token: owner.token, body: { welcomeChannelId: null } })).body.group;
+  assert.equal(g.settings.welcomeChannelId, null);
+});

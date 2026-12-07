@@ -339,7 +339,7 @@ class AppState extends ChangeNotifier {
   /// Opens one of the server's text channels.
   void openChannel(TextChannel channel) {
     if (chat?.channelId == channel.id) return;
-    chat?.dispose();
+    _leaveChat();
     chat = ChannelChat(api, channel.id, channelName: channel.name, myId: user!.id, myName: user!.username);
     showFriends = false;
     notifyListeners();
@@ -435,7 +435,7 @@ class AppState extends ChangeNotifier {
     // Opening it reads it: its count (and its picture under Home in the left bar) goes at once, not at the next poll.
     dms = [for (final d in dms) d.id == dm.id && d.unread > 0 ? d.read() : d];
     if (chat?.channelId != dm.channelId) {
-      chat?.dispose();
+      _leaveChat();
       chat = ChannelChat(
         api,
         dm.channelId,
@@ -475,8 +475,21 @@ class AppState extends ChangeNotifier {
     await loadDms();
   }
 
+  /// Closes the open chat. A server channel you were reading has nothing new for you anymore, so its dot and count
+  /// go at once, without waiting for the server's list to refresh.
+  void _leaveChat() {
+    final open = chat;
+    if (open == null) return;
+    open.dispose();
+    if (!open.isServer) return;
+    for (final g in {group, ..._seen.values}.nonNulls) {
+      final i = g.channels.indexWhere((c) => c.id == open.channelId);
+      if (i >= 0) g.channels[i] = TextChannel(g.channels[i].id, g.channels[i].name);
+    }
+  }
+
   void closeChannel({bool notify = true}) {
-    chat?.dispose();
+    _leaveChat();
     chat = null;
     if (notify) notifyListeners();
   }
@@ -496,6 +509,9 @@ class AppState extends ChangeNotifier {
       }
     }
   }
+
+  /// Shows a server as the server just sent it back after a change.
+  void setGroup(Group fresh) => _applyGroup(fresh.id, fresh);
 
   void _applyGroup(String id, Group fresh) {
     _seen[id] = fresh;

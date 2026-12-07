@@ -6,6 +6,7 @@ import '../api.dart';
 import '../state.dart';
 import 'chat_view.dart';
 import 'dialogs.dart';
+import 'home_screen.dart' show openFriendsScreen;
 import 'theme.dart';
 
 const _section = TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8);
@@ -52,7 +53,10 @@ class HomeSidebar extends StatelessWidget {
                 style: TextStyle(fontWeight: FontWeight.w600, color: onFriends ? Colors.white : mutedText),
               ),
               trailing: requests == 0 ? null : Badge(label: Text('$requests')),
-              onTap: state.openFriends,
+              onTap: () {
+                state.openFriends();
+                if (!_isWide(context)) openFriendsScreen(context, state);
+              },
             ),
           ),
         ),

@@ -65,6 +65,15 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
         AND m.deleted = 0 AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0)
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id) LIMIT 100)) AS n
       FROM channels c WHERE c.group_id = ?`),
+    // Unread messages that might be for you: naming @you, or replying to one of yours (checked exactly in `forMe`).
+    mentionsOf: db.prepare(`SELECT m.channel_id, m.text, r.user_id AS reply_user FROM messages m
+      JOIN channels c ON c.id = m.channel_id LEFT JOIN messages r ON r.id = m.reply_to
+      WHERE c.group_id = ? AND m.user_id != ? AND m.deleted = 0
+        AND m.seq > COALESCE((SELECT seq FROM channel_reads cr WHERE cr.channel_id = m.channel_id AND cr.user_id = ?), 0)
+        AND (r.user_id = ? OR m.text LIKE '%@' || ? || '%')
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
+      ORDER BY m.seq DESC LIMIT 500`),
+    usernameOf: db.prepare('SELECT username FROM users WHERE id = ?'),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
     firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
     last: db.prepare(`SELECT m.text, m.deleted, m.picture_id, m.created_at, m.user_id, u.username FROM messages m JOIN users u ON u.id = m.user_id
@@ -146,6 +155,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
       ...(row.reply_to && { replyTo: replyPreview(q.message.get(row.reply_to), viewerId) }),
       ...(row.picture_id && !row.deleted && { picture: pictureShape(row.picture_id) }),
       reactions: row.deleted ? [] : reactions.get(row.id) ?? [],
+      ...(row.kind && { kind: row.kind }),
     }));
   }
 
@@ -164,11 +174,31 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
   const channelName = value => text(value, { max: 32, name: 'Channel name' }).toLowerCase().replace(/[\s#]+/g, '-').replace(/^-+|-+$/g, '') || fail(400, 'Choose a channel name.');
 
   // ---------- What the group page shows ----------
+  // In a server, a new message only lights its channel up; one that @mentions you or replies to you is counted, like
+  // a notification. (In DMs and group chats every message is for you, so the unread count is shown.)
+  function mentionCounts(groupId, userId) {
+    const username = q.usernameOf.get(userId)?.username;
+    const counts = new Map();
+    if (!username) return counts;
+    const named = new RegExp(`(?<![\\w@])@${username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_]|\\.[A-Za-z0-9_])`, 'i');
+    for (const row of q.mentionsOf.all(groupId, userId, userId, userId, username, userId)) {
+      if (row.reply_user === userId || named.test(row.text)) counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
+    }
+    return counts;
+  }
   function channelsFor(groupId, userId) {
     const counts = new Map(q.unread.all(userId, userId, userId, groupId).map(row => [row.id, row.n]));
-    return q.channels.all(groupId).map(c => ({ ...c, unread: counts.get(c.id) ?? 0 }));
+    const mentions = mentionCounts(groupId, userId);
+    return q.channels.all(groupId).map(c => ({ ...c, unread: counts.get(c.id) ?? 0, mentions: mentions.get(c.id) ?? 0 }));
   }
-  const hasUnread = (groupId, userId) => q.unread.all(userId, userId, userId, groupId).some(row => row.n > 0);
+  // For the server list: whether anything is new, and how many messages are for you.
+  function unreadOf(groupId, userId) {
+    const unread = q.unread.all(userId, userId, userId, groupId).some(row => row.n > 0);
+    let mentions = 0;
+    if (unread) for (const n of mentionCounts(groupId, userId).values()) mentions += n;
+    return { unread, mentions };
+  }
+  const hasUnread = (groupId, userId) => unreadOf(groupId, userId).unread;
   const addFirstChannel = (groupId, name = 'general') => q.insertChannel.run(randomUUID(), groupId, name, now());
   const firstChannel = groupId => q.firstChannel.get(groupId)?.id ?? null;
   // The newest message in a channel, for the DM list.
@@ -350,5 +380,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
     }));
   }
 
-  return { routes, channelsFor, hasUnread, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
+  // A server's notice that someone joined or left ('join' / 'leave'), in one of its text channels.
+  function postNotice(channelId, userId, kind, words) {
+    const channel = channelId && q.channel.get(channelId);
+    if (!channel || !words) return;
+    db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, kind) VALUES (?, ?, ?, ?, NULL, ?, NULL, ?)')
+      .run(randomUUID(), channel.id, userId, words.slice(0, MAX_TEXT), now(), kind);
+    bump(channel.id);
+  }
+
+  return { routes, postNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
 }

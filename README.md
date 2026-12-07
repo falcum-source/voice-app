@@ -41,7 +41,7 @@ family chat:
   bar beside each message does the same.
 - **Reactions:** one per person, shown as a badge on the bubble's corner; tap it to see who reacted.
 - **Seen:** under your newest message it says Sent, then "Seen by …" (or "Seen by everyone").
-- **Typing:** "ana is typing" with bouncing dots. Unread channels are bold with a count, and servers get a dot.
+- **Typing:** "ana is typing" with bouncing dots. In a server, a new message just puts a dot beside its channel (and on the server); only messages that @mention you or reply to you get a red count. DMs and group chats count every new message.
 - **Replies, editing, deleting** for everyone (your own; owners can delete anyone's) or only for you. Blocked people's
   messages are hidden.
 - **Pictures:** the + beside the message box sends up to 10 at a time (the words go with the first). Big photos are
@@ -93,6 +93,10 @@ The iPhone build is checked on demand (Run workflow → "Also check the iPhone b
 ## Still to do before a public release
 
 - **Hosting:** the server keeps its database and daily backups in `DATA_DIR`, which defaults to `~/.destinova`. That folder is outside the deploy folder, the same setup the dashboard uses on Hostinger.
+- **Test site:** once the app is ready for real users, every change goes to an unlisted test site first
+  (`test.destinovacall.com`, a second Node.js website in Hostinger on its own `deploy-test` branch, with its own
+  `DATA_DIR` so test data never mixes with real accounts). The live site and the apps then only update when a tested
+  version is released, so users get one update per release instead of a restart every few minutes.
 - **Store accounts:** Google Play ($25 once) and Apple Developer ($99/year). Apple builds come from GitHub's Mac machines and install through TestFlight.
 - **Android release key:** release builds are currently signed with a debug key, which is fine for testing but not for the Play Store.
 - **Legal pages:** a privacy policy and terms of use are needed for both stores.

@@ -67,9 +67,13 @@ test('only pictures, and not huge ones', async () => {
   assert.equal(notImage.status, 400);
   assert.match((await notImage.json()).error, /PNG, JPEG, WebP or GIF/);
   assert.equal((await send('PUT', '/api/me/avatar', cy.token, Buffer.alloc(0))).status, 400);
-  const huge = Buffer.concat([png, Buffer.alloc(600 * 1024)]);
-  assert.equal((await send('PUT', '/api/me/avatar', cy.token, huge)).status, 413);
-  const hugeGif = Buffer.concat([gif, Buffer.alloc(3 * 1024 * 1024)]);
-  assert.equal((await send('PUT', '/api/me/avatar', cy.token, hugeGif, 'image/gif')).status, 413);
+  // Up to 5 MB.
+  const fourMb = Buffer.concat([gif, Buffer.alloc(4 * 1024 * 1024)]);
+  assert.equal((await send('PUT', '/api/me/avatar', cy.token, fourMb, 'image/gif')).status, 200);
+  assert.equal((await send('DELETE', '/api/me/avatar', cy.token)).status, 200);
+  const huge = Buffer.concat([png, Buffer.alloc(5 * 1024 * 1024)]);
+  const tooBig = await send('PUT', '/api/me/avatar', cy.token, huge);
+  assert.equal(tooBig.status, 413);
+  assert.match((await tooBig.json()).error, /up to 5 MB/);
   assert.equal((await send('GET', '/api/avatars/cy', cy.token)).status, 404);
 });

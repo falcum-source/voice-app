@@ -14,34 +14,86 @@ class ApiException implements Exception {
 }
 
 class User {
-  User(this.id, this.username, {this.email});
+  User(this.id, this.username, {this.email, this.roleIds = const []});
   final String id;
   final String username;
   final String? email;
-  factory User.fromJson(Map<String, dynamic> json) =>
-      User(json['id'] as String, json['username'] as String, email: json['email'] as String?);
+
+  /// In a server's member list: the roles they have there.
+  final List<String> roleIds;
+  factory User.fromJson(Map<String, dynamic> json) => User(
+    json['id'] as String,
+    json['username'] as String,
+    email: json['email'] as String?,
+    roleIds: [for (final r in json['roleIds'] as List? ?? []) r as String],
+  );
+}
+
+/// A server role: a name and a colour, given to members by the owner, or to everyone who joins when [auto].
+class Role {
+  Role(this.id, this.name, this.color, {this.auto = false});
+  final String id;
+  final String name;
+
+  /// 0xRRGGBB.
+  final int color;
+  final bool auto;
+  factory Role.fromJson(Map<String, dynamic> json) =>
+      Role(json['id'] as String, json['name'] as String, (json['color'] as num).toInt(), auto: json['auto'] == true);
+}
+
+/// What a server says when someone joins or leaves, and where (a text channel's id; null when it's off).
+/// `{user}` and `{server}` in the text are filled in with the person's and the server's names.
+class ServerSettings {
+  ServerSettings({this.welcomeChannelId, this.welcomeText = '', this.goodbyeChannelId, this.goodbyeText = ''});
+  final String? welcomeChannelId;
+  final String welcomeText;
+  final String? goodbyeChannelId;
+  final String goodbyeText;
+  factory ServerSettings.fromJson(Map<String, dynamic> json) => ServerSettings(
+    welcomeChannelId: json['welcomeChannelId'] as String?,
+    welcomeText: json['welcomeText'] as String? ?? '',
+    goodbyeChannelId: json['goodbyeChannelId'] as String?,
+    goodbyeText: json['goodbyeText'] as String? ?? '',
+  );
 }
 
 class GroupSummary {
-  GroupSummary(this.id, this.name, this.isOwner, {this.unread = false});
+  GroupSummary(this.id, this.name, this.isOwner, {this.unread = false, this.mentions = 0});
   final String id;
   final String name;
   final bool isOwner;
 
   /// Something new in one of its text channels.
   final bool unread;
-  factory GroupSummary.fromJson(Map<String, dynamic> json) =>
-      GroupSummary(json['id'] as String, json['name'] as String, json['isOwner'] == true, unread: json['unread'] == true);
+
+  /// Unread messages that @mention you or reply to you: the only ones a server counts.
+  final int mentions;
+  factory GroupSummary.fromJson(Map<String, dynamic> json) => GroupSummary(
+    json['id'] as String,
+    json['name'] as String,
+    json['isOwner'] == true,
+    unread: json['unread'] == true,
+    mentions: (json['mentions'] as num?)?.toInt() ?? 0,
+  );
 }
 
 /// A text channel in a group, with how many messages you haven't seen yet.
 class TextChannel {
-  TextChannel(this.id, this.name, {this.unread = 0});
+  TextChannel(this.id, this.name, {this.unread = 0, this.mentions = 0});
   final String id;
   final String name;
   final int unread;
-  factory TextChannel.fromJson(Map<String, dynamic> json) =>
-      TextChannel(json['id'] as String, json['name'] as String, unread: (json['unread'] as num?)?.toInt() ?? 0);
+
+  /// How many of the unread messages @mention you or reply to you.
+  final int mentions;
+
+  factory TextChannel.fromJson(Map<String, dynamic> json) => TextChannel(
+    json['id'] as String,
+    json['name'] as String,
+    unread: (json['unread'] as num?)?.toInt() ?? 0,
+    mentions: (json['mentions'] as num?)?.toInt() ?? 0,
+  );
 }
 
 class VoiceRoom {
@@ -64,7 +116,26 @@ class Group {
     required this.members,
     this.channels = const [],
     this.ownerId = '',
+    this.roles = const [],
+    this.settings,
   });
+
+  /// Highest first.
+  final List<Role> roles;
+
+  /// Only the owner gets these.
+  final ServerSettings? settings;
+
+  /// Someone's roles here, highest first.
+  List<Role> rolesOf(User member) => roles.where((r) => member.roleIds.contains(r.id)).toList();
+
+  /// The colour someone's name shows in: their highest role's, if they have one.
+  int? colorOf(String userId) {
+    final member = members.where((m) => m.id == userId).firstOrNull;
+    if (member == null) return null;
+    final top = rolesOf(member).firstOrNull;
+    return top?.color;
+  }
   final String id;
   final String name;
   final bool isOwner;
@@ -84,6 +155,8 @@ class Group {
     members: [for (final m in json['members'] as List) User.fromJson(m as Map<String, dynamic>)],
     channels: [for (final c in json['channels'] as List? ?? []) TextChannel.fromJson(c as Map<String, dynamic>)],
     ownerId: json['ownerId'] as String? ?? '',
+    roles: [for (final r in json['roles'] as List? ?? []) Role.fromJson(r as Map<String, dynamic>)],
+    settings: json['settings'] == null ? null : ServerSettings.fromJson(json['settings'] as Map<String, dynamic>),
   );
 }
 
@@ -134,7 +207,11 @@ class ChatMessage {
     this.failed = false,
     this.picture,
     this.outgoing,
+    this.kind,
   });
+
+  /// 'join' or 'leave' for a server's notice that someone joined or left; null for a normal message.
+  final String? kind;
   final String id;
 
   /// The order it was sent in; 0 while it's still sending.
@@ -174,6 +251,7 @@ class ChatMessage {
     replyTo: json['replyTo'] == null ? null : ReplyPreview.fromJson(json['replyTo'] as Map<String, dynamic>),
     reactions: [for (final r in json['reactions'] as List? ?? []) Reaction.fromJson(r as Map<String, dynamic>)],
     picture: json['picture'] == null ? null : ChatPicture.fromJson(json['picture'] as Map<String, dynamic>),
+    kind: json['kind'] as String?,
   );
 }
 
@@ -403,6 +481,24 @@ class Api {
   Future<Group> joinGroup(String code) async =>
       Group.fromJson((await _send('POST', '/api/groups/join', {'code': code}))['group'] as Map<String, dynamic>);
   Future<void> renameGroup(String id, String name) => _send('PATCH', '/api/groups/$id', {'name': name});
+
+  Future<Group> _groupFrom(Future<Map<String, dynamic>> request) async =>
+      Group.fromJson((await request)['group'] as Map<String, dynamic>);
+  Future<Group> createRole(String groupId, String name, int color, {bool auto = false}) =>
+      _groupFrom(_send('POST', '/api/groups/$groupId/roles', {'name': name, 'color': color, 'auto': auto}));
+  Future<Group> updateRole(String roleId, {String? name, int? color, bool? auto}) =>
+      _groupFrom(_send('PATCH', '/api/roles/$roleId', {'name': ?name, 'color': ?color, 'auto': ?auto}));
+  Future<Group> deleteRole(String roleId) => _groupFrom(_send('DELETE', '/api/roles/$roleId'));
+  Future<Group> setMemberRoles(String groupId, String userId, List<String> roleIds) =>
+      _groupFrom(_send('PUT', '/api/groups/$groupId/members/$userId/roles', {'roleIds': roleIds}));
+
+  /// Puts the roles in this order, highest first.
+  Future<Group> orderRoles(String groupId, List<String> roleIds) =>
+      _groupFrom(_send('PUT', '/api/groups/$groupId/roles/order', {'roleIds': roleIds}));
+
+  /// Changes the join and leave messages. Pass a channel id of '' to turn one off.
+  Future<Group> saveServerSettings(String groupId, Map<String, Object?> changes) =>
+      _groupFrom(_send('PATCH', '/api/groups/$groupId/settings', changes));
   Future<void> deleteGroup(String id) => _send('DELETE', '/api/groups/$id');
   Future<void> leaveGroup(String id) => _send('POST', '/api/groups/$id/leave');
   Future<String> newInviteCode(String id) async => (await _send('POST', '/api/groups/$id/invite'))['inviteCode'] as String;
@@ -579,8 +675,13 @@ class IncomingCall {
   final String fromName;
   factory IncomingCall.fromJson(Map<String, dynamic> json) {
     final from = json['from'] as Map<String, dynamic>;
-    return IncomingCall(json['chatId'] as String, json['title'] as String, json['isGroup'] == true, from['id'] as String,
-        from['username'] as String);
+    return IncomingCall(
+      json['chatId'] as String,
+      json['title'] as String,
+      json['isGroup'] == true,
+      from['id'] as String,
+      from['username'] as String,
+    );
   }
 }
 

@@ -170,6 +170,36 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'picture_id')) {
     db.exec('ALTER TABLE messages ADD COLUMN picture_id TEXT REFERENCES pictures(id) ON DELETE SET NULL');
   }
+  // Server roles: named and coloured, given to members by the owner (or automatically when someone joins).
+  db.exec(`CREATE TABLE IF NOT EXISTS roles (
+      id TEXT PRIMARY KEY,
+      group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      color INTEGER NOT NULL,
+      position INTEGER NOT NULL,
+      auto INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS member_roles (
+      role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+      group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      PRIMARY KEY (role_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS roles_by_group ON roles(group_id);
+    CREATE INDEX IF NOT EXISTS member_roles_by_group ON member_roles(group_id, user_id);
+    -- What a server says when someone joins or leaves, and in which text channel (none: off).
+    CREATE TABLE IF NOT EXISTS server_settings (
+      group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
+      welcome_channel_id TEXT REFERENCES channels(id) ON DELETE SET NULL,
+      welcome_text TEXT NOT NULL DEFAULT '',
+      goodbye_channel_id TEXT REFERENCES channels(id) ON DELETE SET NULL,
+      goodbye_text TEXT NOT NULL DEFAULT ''
+    )`);
+  // Join and leave notices are messages too, shown differently: kind 'join' or 'leave' (normal messages: NULL).
+  if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'kind')) {
+    db.exec('ALTER TABLE messages ADD COLUMN kind TEXT');
+  }
   // Groups made before text channels existed get a "general" channel.
   db.exec(`INSERT INTO channels (id, group_id, name, created_at)
     SELECT lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' ||

@@ -98,7 +98,12 @@ class Avatar extends StatelessWidget {
                       child: Builder(
                         builder: (context) {
                           Widget show(ImageProvider image) =>
-                              CircleAvatar(backgroundColor: color, backgroundImage: image, onBackgroundImageError: (_, _) {});
+                              CircleAvatar(
+                                // No colour behind a picture: it would show as a thin ring around its edge.
+                                backgroundColor: Colors.transparent,
+                                backgroundImage: image,
+                                onBackgroundImageError: (_, _) {},
+                              );
                           // A moving picture (GIF) only moves while [GifsPlay] says so; otherwise its first frame shows.
                           if (!isGif(picture) || GifsPlay.of(context)) return show(MemoryImage(picture));
                           final still = stillReady(picture);

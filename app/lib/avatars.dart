@@ -86,7 +86,7 @@ Future<Uint8List> stillOf(Uint8List gif) => _stilling[gif] ??= () async {
 }();
 
 /// GIFs up to this size are uploaded as they are, so they stay animated.
-const maxGifBytes = 2 * 1024 * 1024;
+const maxGifBytes = 5 * 1024 * 1024;
 
 bool isGif(Uint8List bytes) => bytes.length > 6 && const {'GIF87a', 'GIF89a'}.contains(String.fromCharCodes(bytes.sublist(0, 6)));
 
@@ -94,7 +94,7 @@ bool isGif(Uint8List bytes) => bytes.length > 6 && const {'GIF87a', 'GIF89a'}.co
 /// cropped to a circle like any picture); anything else becomes a small square PNG.
 Future<(Uint8List, String)> preparePicture(Uint8List bytes) async {
   if (isGif(bytes)) {
-    if (bytes.length > maxGifBytes) throw ApiException(413, 'That GIF is too big. GIFs can be up to 2 MB.');
+    if (bytes.length > maxGifBytes) throw ApiException(413, 'That GIF is too big. Profile pictures can be up to 5 MB.');
     return (bytes, 'image/gif');
   }
   try {
