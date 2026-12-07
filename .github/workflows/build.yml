@@ -145,6 +145,10 @@ jobs:
         with: { distribution: temurin, java-version: 21 }
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+      # The test app's purple icon (and title-bar logo), so it's easy to tell apart from the normal one.
+      - name: Make it the test app
+        if: env.TEST_APP == 'true'
+        run: cp -r test_app/android/res/. android/app/src/main/res/ && cp test_app/icon_rounded.png assets/icon/icon_rounded.png
       # Phones only (ARM): leaving out x86_64, which only emulators use, keeps the APK well under GitHub's 100 MB file limit.
       - run: flutter build apk --release --target-platform android-arm,android-arm64 --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
         # Read by android/app/build.gradle.kts: the test app gets its own app id and name.
@@ -161,11 +165,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
-      # The test app is named "Destinova Test", which also gives it its own settings folder (and sign-in).
-      - name: Name the test app
+      # The test app is named "Destinova Test", which also gives it its own settings folder (and sign-in), and has a
+      # purple icon, so it's easy to tell apart in the taskbar.
+      - name: Make it the test app
         if: env.TEST_APP == 'true'
         shell: pwsh
-        run: (Get-Content windows\runner\Runner.rc) -replace '"ProductName", "Destinova"', '"ProductName", "Destinova Test"' -replace '"FileDescription", "Destinova"', '"FileDescription", "Destinova Test"' | Set-Content windows\runner\Runner.rc
+        run: |
+          (Get-Content windows\runner\Runner.rc) -replace '"ProductName", "Destinova"', '"ProductName", "Destinova Test"' -replace '"FileDescription", "Destinova"', '"FileDescription", "Destinova Test"' | Set-Content windows\runner\Runner.rc
+          Copy-Item test_app\app_icon.ico windows\runner\resources\app_icon.ico -Force
+          Copy-Item test_app\icon_rounded.png assets\icon\icon_rounded.png -Force
       - run: flutter build windows --release --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
       # The Microsoft C++ runtime the app needs, so it also starts on PCs that don't have it installed.
       - name: Add the C++ runtime
