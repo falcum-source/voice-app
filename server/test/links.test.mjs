@@ -33,6 +33,12 @@ before(async () => {
         <meta name="twitter:card" content="summary_large_image">
         <meta property="og:image" content="/pic.png"><link rel="icon" href="/pic.png"></head><body>hi</body></html>`);
     }
+    if (req.url === '/logo') {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      return res.end(`<html><head><meta property="og:title" content="An app">
+        <meta property="og:image" content="/pic.png"><meta property="og:image:width" content="512">
+        <meta property="og:image:height" content="512"><meta name="twitter:card" content="summary"></head></html>`);
+    }
     if (req.url === '/moved') { res.statusCode = 302; res.setHeader('location', '/page'); return res.end(); }
     if (req.url === '/pic.png') { res.setHeader('content-type', 'image/png'); return res.end(PNG); }
     res.statusCode = 404; res.end();
@@ -83,4 +89,12 @@ test('cards are only for signed-in people, and never for addresses inside a priv
   // A picture address has to be one the server handed out.
   const r = await get(strict.base, '/api/links/image?u=' + encodeURIComponent('http://127.0.0.1/x.png') + '&s=forged', strictToken);
   assert.equal(r.status, 404);
+});
+
+test('a page asking for a small card, with a square logo, gets its picture small beside the words', async () => {
+  const r = await get(open.base, '/api/links/preview?url=' + encodeURIComponent(siteUrl + '/logo'), token);
+  const { preview } = await r.json();
+  assert.equal(preview.title, 'An app');
+  assert.ok(preview.image);
+  assert.equal(preview.large, false);
 });
