@@ -175,7 +175,7 @@ class _LinkCardState extends State<_LinkCard> {
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Flexible(child: words),
+                        Expanded(child: words), // the picture sits at the right edge
                         const SizedBox(width: 12),
                         SizedBox.square(
                           dimension: 76,
