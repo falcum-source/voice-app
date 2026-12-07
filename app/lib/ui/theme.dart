@@ -128,7 +128,7 @@ class Appearance extends ChangeNotifier {
     accentInk = accent.computeLuminance() > .35 ? Color.lerp(Colors.black, accent, .14)! : Colors.white;
     // In frosted glass, the panels are see-through so the glow behind the app shows through them.
     // In the glass looks every part is a dark tint over what's behind, as see-through as the slider says.
-    final see = (.86 - .74 * glassLevel).clamp(.06, .95); // the main area's tint: from nearly solid to nearly clear
+    final see = (.80 - .72 * glassLevel).clamp(.06, .95); // the main area's tint: from nearly solid to nearly clear
     Color tint(int rgb, double alpha) => Color(rgb).withValues(alpha: alpha.clamp(0, .96));
     railColor = glass ? tint(0xFF0B0C0F, see + .12) : const Color(0xFF111215);
     panelColor = glass ? tint(0xFF111216, see + .05) : const Color(0xFF151619);
@@ -150,9 +150,10 @@ class AppBackground extends StatelessWidget {
   Widget build(BuildContext context) {
     final look = Appearance.instance;
     if (!look.glassy) return child;
-    // See-through window: Windows paints the blurred desktop behind, so only a light tint and faint glows go on top.
+    // See-through window: Windows paints the blurred desktop behind. A black tint goes over it first, so a bright
+    // desktop doesn't make the app bright, then (with frosted glass on) faint glows.
     final clear = look.seeThrough && canSeeThrough;
-    final glow0 = clear ? (look.frosted ? .5 : 0.0) : 1.0; // how strong the glows are
+    final glow0 = clear ? (look.frosted ? .25 : 0.0) : 1.0; // how strong the glows are
     final hsl = HSLColor.fromColor(accent);
     Color hue(double shift, double alpha) =>
         hsl.withHue((hsl.hue + shift) % 360).withSaturation(min(1, hsl.saturation * .9)).toColor().withValues(alpha: alpha);
@@ -170,7 +171,7 @@ class AppBackground extends StatelessWidget {
           child: RepaintBoundary(
             child: Stack(
               children: [
-                Positioned.fill(child: ColoredBox(color: clear ? const Color(0x00000000) : const Color(0xFF07080A))),
+                Positioned.fill(child: ColoredBox(color: clear ? const Color(0x59000000) : const Color(0xFF07080A))),
                 glow(const Alignment(-1, -1.1), hue(0, .6 * glow0), 1.2),
                 glow(const Alignment(1.1, -.2), hue(55, .45 * glow0), 1),
                 glow(const Alignment(-.2, 1.2), hue(-50, .5 * glow0), 1.1),

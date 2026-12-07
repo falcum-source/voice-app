@@ -296,8 +296,8 @@ class AppearanceSettings extends StatelessWidget {
               secondary: const Icon(Icons.window_outlined),
               title: const Text('See-through window'),
               subtitle: Text(
-                'The app turns to glass: your desktop and the windows behind it show through, softly blurred. '
-                'Windows draws the blur itself, so the app doesn’t get any slower.\n$seeThroughKind',
+                'The app turns to dark glass: your desktop and the windows behind it show through, softly blurred. '
+                'Windows draws the blur itself, so the app doesn’t get any slower.',
               ),
               isThreeLine: true,
             ),
