@@ -432,6 +432,8 @@ class AppState extends ChangeNotifier {
   /// Opens a DM or group chat (in Home, next to Friends).
   void openDmChat(DmChat dm) {
     showFriends = true;
+    // Opening it reads it: its count (and its picture under Home in the left bar) goes at once, not at the next poll.
+    dms = [for (final d in dms) d.id == dm.id && d.unread > 0 ? d.read() : d];
     if (chat?.channelId != dm.channelId) {
       _leaveChat();
       chat = ChannelChat(
