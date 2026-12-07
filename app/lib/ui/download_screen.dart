@@ -8,53 +8,73 @@ import 'package:url_launcher/url_launcher.dart';
 import 'theme.dart';
 
 /// The thin bar along the top of the website: "Get Destinova …  [Download]  ✕".
-class DownloadBar extends StatelessWidget {
+class DownloadBar extends StatefulWidget {
   const DownloadBar({super.key, required this.onOpen, required this.onClose});
   final VoidCallback onOpen;
   final VoidCallback onClose;
+  @override
+  State<DownloadBar> createState() => _DownloadBarState();
+}
+
+class _DownloadBarState extends State<DownloadBar> {
+  // Its buttons can't take keyboard focus until the bar has been laid out once. The bar sits outside the pages'
+  // navigator, so when the page gets focus on load (before the first frame is laid out) Flutter would measure these
+  // buttons to pick the first one to focus, and log "RenderBox was not laid out".
+  bool laidOut = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => laidOut = true);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final narrow = MediaQuery.sizeOf(context).width < 520;
-    return Material(
-      color: cardColor,
-      child: SafeArea(
-        bottom: false,
-        child: SizedBox(
-          height: 44,
-          child: Row(
-            children: [
-              const SizedBox(width: 48), // balances the ✕ so the middle stays centred
-              Expanded(
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        narrow ? 'Get the Destinova app' : 'Get Destinova for Windows and Android',
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+    return ExcludeFocus(
+      excluding: !laidOut,
+      child: Material(
+        color: cardColor,
+        child: SafeArea(
+          bottom: false,
+          child: SizedBox(
+            height: 44,
+            child: Row(
+              children: [
+                const SizedBox(width: 48), // balances the ✕ so the middle stays centred
+                Expanded(
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          narrow ? 'Get the Destinova app' : 'Get Destinova for Windows and Android',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        minimumSize: const Size(0, 30),
+                      const SizedBox(width: 12),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          minimumSize: const Size(0, 30),
+                        ),
+                        onPressed: widget.onOpen,
+                        child: const Text('Download'),
                       ),
-                      onPressed: onOpen,
-                      child: const Text('Download'),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              IconButton(
-                tooltip: 'Close',
-                icon: const Icon(Icons.close, size: 20, color: mutedText),
-                onPressed: onClose,
-              ),
-            ],
+                IconButton(
+                  tooltip: 'Close',
+                  icon: const Icon(Icons.close, size: 20, color: mutedText),
+                  onPressed: widget.onClose,
+                ),
+              ],
+            ),
           ),
         ),
       ),
