@@ -51,6 +51,8 @@ const app = createApp({
   // Checks pictures for sexual content before they're shown (see scanner.mjs); only with SCAN_PICTURES=1.
   scanner,
   updateNotes: readUpdateNotes(),
+  // Everyone is put in this server (an invite code or link) for now; AUTO_JOIN_INVITE= (empty) turns it off.
+  autoJoinInvite: env.AUTO_JOIN_INVITE ?? 'DN4BPG92',
 });
 const port = Number(env.PORT) || 8080;
 app.listen(port, () => {

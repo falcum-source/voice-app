@@ -77,7 +77,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3 }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -572,6 +572,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (q.userByEmail.get(email) || q.userByName.get(username)) fail(409, 'That email or username was just taken.');
       const id = randomUUID();
       q.insertUser.run(id, email, username, hashed, now(), termsAt);
+      joinEveryoneServer(id, { welcome: true });
       return { token: startSession(id), user: publicUser(q.userById.get(id)) };
     }
     const code = newCode();
@@ -604,6 +605,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       q.insertUser.run(id, email, pending.username, pending.password, now(), pending.terms_at);
       q.dropPending.run(email, now());
     });
+    joinEveryoneServer(id, { welcome: true });
     return { token: startSession(id), user: publicUser(q.userById.get(id)) };
   }));
 
@@ -2150,6 +2152,32 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   });
   // The newest update's notes go into the updates channels that don't have them yet.
   chat.shareUpdate();
+
+  // ---------- Everyone in one server (for now) ----------
+  // With autoJoinInvite (AUTO_JOIN_INVITE, an invite code or link), everyone is put in that server: new accounts as
+  // they're made, and everyone already here once (the first time the server starts with that invite), without a
+  // welcome message each. Whoever leaves stays out; whoever is banned from it isn't put back.
+  function joinEveryoneServer(userId, { welcome = false } = {}) {
+    const code = autoJoinInvite && codeOf(autoJoinInvite);
+    const group = code && q.groupByCode.get(code);
+    if (!group || userId === 'deleted' || q.banned.get(group.id, userId)) return null;
+    if (!q.insertMember.run(group.id, userId, now()).changes) return null;
+    if (welcome) memberJoined(group, q.userById.get(userId));
+    else for (const r of rq.autoRoles.all(group.id)) rq.give.run(r.id, group.id, userId);
+    return group;
+  }
+  {
+    const code = autoJoinInvite && codeOf(autoJoinInvite);
+    const group = code && q.groupByCode.get(code);
+    if (group && !db.prepare('SELECT 1 FROM everyone_joined WHERE code = ?').get(code)) {
+      transaction(() => {
+        for (const { id } of db.prepare('SELECT id FROM users').all()) joinEveryoneServer(id);
+        db.prepare('INSERT INTO everyone_joined (code, at) VALUES (?, ?)').run(code, now());
+      });
+      syncPlatformRoles(group.id);
+      groupChanged(group.id);
+    }
+  }
 
   return app;
 }

@@ -1,0 +1,43 @@
+// AUTO_JOIN_INVITE: everyone already here is put in the server once, new accounts as they're made, and leaving sticks.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../app.mjs';
+import { openDatabase } from '../db.mjs';
+import { liveKit } from '../livekit.mjs';
+
+async function start(db, autoJoinInvite) {
+  const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000, autoJoinInvite }).listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const api = async (method, path, { token, body } = {}) => {
+    const response = await fetch(base + path, { method, headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) },
+      ...(body && { body: JSON.stringify(body) }) });
+    return { status: response.status, body: await response.json().catch(() => null) };
+  };
+  const person = async username => (await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } })).body;
+  const stop = () => { server.closeAllConnections(); server.close(); };
+  return { api, person, stop };
+}
+
+test('everyone is put in the invite’s server; leaving sticks', async () => {
+  const db = openDatabase(':memory:');
+  let s = await start(db, null);
+  const owner = await s.person('eowner');
+  const old = await s.person('eold');
+  const group = (await s.api('POST', '/api/groups', { token: owner.token, body: { name: 'Everyone' } })).body.group;
+  s.stop();
+
+  s = await start(db, `https://destinovacall.com/invite/${group.inviteCode}`);
+  const members = async () => (await s.api('GET', `/api/groups/${group.id}`, { token: owner.token })).body.group.members.map(m => m.user?.username ?? m.username).sort();
+  assert.deepEqual(await members(), ['eold', 'eowner']);
+  const fresh = await s.person('enew');
+  assert.deepEqual(await members(), ['enew', 'eold', 'eowner']);
+  await s.api('POST', `/api/groups/${group.id}/leave`, { token: old.token });
+  await s.api('POST', `/api/groups/${group.id}/leave`, { token: fresh.token });
+  s.stop();
+
+  // Starting again doesn't put back those who left.
+  s = await start(db, group.inviteCode);
+  assert.deepEqual(await members(), ['eowner']);
+  s.stop();
+});

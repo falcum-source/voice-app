@@ -382,6 +382,9 @@ export function openDatabase(dataDir) {
   // A role kept up to date automatically: everyone in the server who uses that app ('windows', 'android', 'browser').
   if (!db.prepare('PRAGMA table_info(roles)').all().some(c => c.name === 'platform')) db.exec('ALTER TABLE roles ADD COLUMN platform TEXT');
 
+  // Invites everyone already here was put in once (AUTO_JOIN_INVITE, see app.mjs), so leaving it sticks.
+  db.exec('CREATE TABLE IF NOT EXISTS everyone_joined (code TEXT PRIMARY KEY, at INTEGER NOT NULL)');
+
   // Stands in for people who deleted their account: their messages stay (as Discord's do), shown as from
   // "Deleted user". Nobody can sign in as it (no password), find it (the space isn't allowed in usernames) or add it.
   db.prepare(`INSERT OR IGNORE INTO users (id, email, username, password, created_at, status)
