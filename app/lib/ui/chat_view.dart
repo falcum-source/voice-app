@@ -1364,43 +1364,47 @@ class _Bubble extends StatelessWidget {
       final picture = m.hasPicture;
       final words = m.text.isNotEmpty || m.editedAt != null;
       const textPad = EdgeInsets.fromLTRB(12, 7, 12, 7);
-      body = Container(
-        padding: picture ? const EdgeInsets.all(3) : textPad,
-        decoration: BoxDecoration(
-          color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
-          borderRadius: const BorderRadius.all(r),
-          border: Border.all(color: mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
-          boxShadow: lifted ? const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))] : null,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (m.replyTo != null)
-              Padding(
-                padding: picture ? const EdgeInsets.fromLTRB(5, 5, 5, 0) : EdgeInsets.zero,
-                child: _ReplyQuote(m.replyTo!, mine: mine),
+      // A picture on its own (no words, no reply) shows bare, without a bubble around it.
+      final bare = picture && !words && m.replyTo == null;
+      body = bare
+          ? _PictureView(m, api: chat.api)
+          : Container(
+              padding: picture ? const EdgeInsets.all(3) : textPad,
+              decoration: BoxDecoration(
+                color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
+                borderRadius: const BorderRadius.all(r),
+                border: Border.all(color: mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
+                boxShadow: lifted ? const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))] : null,
               ),
-            if (picture) _PictureView(m, api: chat.api),
-            if (words)
-              Padding(
-                padding: picture ? textPad.copyWith(top: 6) : EdgeInsets.zero,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (m.text.isNotEmpty) _LinkText(m.text, color: ink),
-                    if (m.editedAt != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text('edited', style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (m.replyTo != null)
+                    Padding(
+                      padding: picture ? const EdgeInsets.fromLTRB(5, 5, 5, 0) : EdgeInsets.zero,
+                      child: _ReplyQuote(m.replyTo!, mine: mine),
+                    ),
+                  if (picture) _PictureView(m, api: chat.api),
+                  if (words)
+                    Padding(
+                      padding: picture ? textPad.copyWith(top: 6) : EdgeInsets.zero,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (m.text.isNotEmpty) _LinkText(m.text, color: ink),
+                          if (m.editedAt != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text('edited', style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
+                            ),
+                        ],
                       ),
-                  ],
-                ),
+                    ),
+                ],
               ),
-          ],
-        ),
-      );
+            );
     }
     if (m.pending) body = Opacity(opacity: .6, child: body);
 
@@ -1998,8 +2002,8 @@ class _PictureViewState extends State<_PictureView> {
     final height = (m.outgoing?.height ?? m.picture!.height).toDouble();
     return LayoutBuilder(
       builder: (context, constraints) {
-        final most = math.min(constraints.maxWidth, 320.0);
-        final scale = math.min(1.0, math.min(most / width, 340 / height));
+        final most = math.min(constraints.maxWidth, 240.0);
+        final scale = math.min(1.0, math.min(most / width, 240 / height));
         final size = Size(math.max(width * scale, 90), math.max(height * scale, 60));
         return ClipRRect(
           borderRadius: BorderRadius.circular(9),
