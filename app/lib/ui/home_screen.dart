@@ -2178,7 +2178,8 @@ class MembersView extends StatelessWidget {
                     Flexible(
                       // In their highest role's colours.
                       child: MemberName(
-                        m.username + (m.id == state.user?.id ? ' (you)' : ''),
+                        m.username,
+                        suffix: m.id == state.user?.id ? ' (you)' : '',
                         group: group,
                         userId: m.id,
                         overflow: TextOverflow.ellipsis,

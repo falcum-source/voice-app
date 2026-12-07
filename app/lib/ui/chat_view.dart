@@ -644,6 +644,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   static final _typedMention = RegExp(r'(?:^|\s)@([A-Za-z0-9_.]*)$');
 
+  /// Whether someone's display name or username starts with what's typed after the @.
+  static bool _starts(User p, String typed) =>
+      p.handle.toLowerCase().startsWith(typed) || p.name.toLowerCase().startsWith(typed);
+
   /// Looks for an @ being typed just before the cursor, and lists who it could be. The most likely come first: whoever
   /// is typing right now, then whoever sent a message here most recently, then everyone else by name.
   void _findMention() {
@@ -673,7 +677,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     int order(User a, User b) {
       final starts =
-          (b.name.toLowerCase().startsWith(typed) ? 1 : 0) - (a.name.toLowerCase().startsWith(typed) ? 1 : 0);
+          (_starts(b, typed) ? 1 : 0) - (_starts(a, typed) ? 1 : 0);
       if (starts != 0) return starts;
       final recent = (rank[a.username.toLowerCase()] ?? 1 << 30).compareTo(rank[b.username.toLowerCase()] ?? 1 << 30);
       return recent != 0 ? recent : a.name.toLowerCase().compareTo(b.name.toLowerCase());
@@ -685,7 +689,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         : const <Role>[];
     suggestions = [
       ...roles,
-      ...(_people.where((p) => p.name.toLowerCase().contains(typed)).toList()..sort(order)),
+      ...(_people
+          .where((p) => p.handle.toLowerCase().contains(typed) || p.name.toLowerCase().contains(typed))
+          .toList()
+        ..sort(order)),
     ].take(6).toList();
     if (picked >= suggestions.length) picked = 0;
   }
@@ -971,7 +978,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   Group? get _group => chat.isServer ? widget.state.group : null;
 
   void _accept(Object suggestion) => switch (suggestion) {
-    User person => _mention(person.name),
+    User person => _mention(person.handle),
     Role role => _mention(role.name),
     CustomEmoji emoji => _putEmoji(emoji),
     _NamedEmoji emoji => _putStandard(emoji.emoji),
@@ -2578,7 +2585,7 @@ class _Bubble extends StatelessWidget {
     final mentionsMe =
         !mine &&
         !m.deleted &&
-        (_mentions(m.text, shownName(chat.myName)) || myPlatformRoles.any((r) => _mentions(m.text, r.name)));
+        (_mentions(m.text, handleName(chat.myName)) || myPlatformRoles.any((r) => _mentions(m.text, r.name)));
     const ink = Colors.white;
     const r = Radius.circular(14);
 

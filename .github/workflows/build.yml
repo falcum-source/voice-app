@@ -33,7 +33,11 @@ on:
         type: boolean
         default: true
       ios:
-        description: Also check the iPhone build (uses macOS minutes, which count 10x). A release always builds it, and uploads it to App Store Connect once the Apple keys are set
+        description: Also build the iPhone app (uses macOS minutes, which count 10x), releases too (off by default while it doesn't work yet). Uploaded to App Store Connect once the Apple keys are set
+        type: boolean
+        default: false
+      apple_silicon:
+        description: Build the iPhone app on GitHub's Apple Silicon Macs (faster, but often too busy to start) instead of the Intel ones
         type: boolean
         default: false
 
@@ -372,11 +376,12 @@ jobs:
           git push origin "v$APP_VERSION"
 
   ios:
-    # A release builds the iPhone app too, and "ios" builds a test one (talks to the test server, says TEST BUILD).
+    # Only when "ios" is ticked: with a release, the live iPhone app; without, a test one (test server, TEST BUILD).
     # With the Apple keys set, either is uploaded to App Store Connect (TestFlight); without them it's only checked.
-    if: github.event_name == 'workflow_dispatch' && (inputs.ios || inputs.release)
-    # GitHub's Intel Macs: the Apple Silicon ones were often too busy to take the job at all.
-    runs-on: macos-15-intel
+    if: github.event_name == 'workflow_dispatch' && inputs.ios
+    # GitHub's Intel Macs by default: the Apple Silicon ones were often too busy to take the job at all ("apple_silicon"
+    # tries them anyway).
+    runs-on: ${{ inputs.apple_silicon && 'macos-latest' || 'macos-15-intel' }}
     # A build that hangs stops here instead of using up Mac minutes (which count 10x) for hours.
     timeout-minutes: 120
     defaults: { run: { working-directory: app } }
@@ -413,6 +418,19 @@ jobs:
       # App Store Connect, where it shows in TestFlight after Apple's processing (about 15 minutes). From there it
       # can be sent to the App Store for review. In three steps, each with its full output as it goes, so a slow
       # build shows where it is (in the run's page on GitHub: click the job, then the step).
+      # Keeps the native build (CocoaPods downloads such as LiveKit's WebRTC, and the compiled plugins) between runs:
+      # only what changed is built again. A new run saves a fresh copy; the newest one is used.
+      - uses: actions/cache@v4
+        if: ${{ env.ASC_KEY_ID != '' }}
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            app/ios/Pods
+            ~/ios-build
+          key: ios-build-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            ios-build-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-
+            ios-build-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}-
       - name: Prepare the iPhone project
         if: ${{ env.ASC_KEY_ID != '' }}
         run: |
@@ -421,15 +439,18 @@ jobs:
           flutter build ios --release --config-only --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} \
             --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} \
             --dart-define=TEST_APP=${{ env.TEST_APP }}
+      # Faster: no code index (only Xcode's editor uses it), and test builds skip the crash symbol files (dSYM);
+      # releases keep them so their crash reports can be read.
       - name: Build and sign the app (the long part)
         if: ${{ env.ASC_KEY_ID != '' }}
         run: |
           set -euo pipefail
           key="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
           xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -destination 'generic/platform=iOS' \
-            -archivePath "$RUNNER_TEMP/Runner.xcarchive" archive \
+            -archivePath "$RUNNER_TEMP/Runner.xcarchive" archive -derivedDataPath ~/ios-build \
             -allowProvisioningUpdates -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Development"
+            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Development" \
+            COMPILER_INDEX_STORE_ENABLE=NO $([ "$TEST_APP" = true ] && echo DEBUG_INFORMATION_FORMAT=dwarf)
       - name: Upload to App Store Connect
         if: ${{ env.ASC_KEY_ID != '' }}
         run: |

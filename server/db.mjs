@@ -167,6 +167,10 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'status')) {
     db.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'online'");
   }
+  // The name people see, chosen freely (spaces, capitals, emoji); null shows the name part of the username instead.
+  if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'display_name')) {
+    db.exec('ALTER TABLE users ADD COLUMN display_name TEXT');
+  }
   // Your personal "add me as a friend" link (…/add/<code>), made the first time you ask for it.
   if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'friend_code')) {
     db.exec('ALTER TABLE users ADD COLUMN friend_code TEXT');
