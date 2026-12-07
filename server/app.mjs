@@ -79,6 +79,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '32kb' }));
+  // Express 5 leaves req.body undefined when a request has no JSON body; the routes read fields from it, so a request
+  // without one gets their usual 400 instead of crashing into a 500. (Picture uploads still get their raw bytes.)
+  app.use((req, _res, next) => { req.body ??= {}; next(); });
 
   // The browser version is served from the same address, so it needs no CORS. Desktop and phone apps
   // aren't browsers, so they aren't affected by CORS either.
@@ -487,8 +490,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (q.userByEmail.get(email)) fail(409, 'There is already an account with that email. Sign in, or reset your password.');
     if (q.userByName.get(username) || q.pendingByName.get(username, email, now())) fail(409, 'That username is taken.');
     if (!mail.ready) {
+      const hashed = await hashPassword(password);
+      // Checked again: the same name or email may have signed up while the password was being hashed (a double tap).
+      if (q.userByEmail.get(email) || q.userByName.get(username)) fail(409, 'That email or username was just taken.');
       const id = randomUUID();
-      q.insertUser.run(id, email, username, await hashPassword(password), now(), termsAt);
+      q.insertUser.run(id, email, username, hashed, now(), termsAt);
       return { token: startSession(id), user: publicUser(q.userById.get(id)) };
     }
     const code = newCode();
@@ -803,6 +809,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const target = req.params.userId;
     if (target === req.user.id) fail(400, 'You can’t remove yourself.');
     const removed = q.userById.get(target);
+    if (!removed) fail(404, 'That person isn’t in this server.');
     if (q.member.get(group.id, target)) mustOutrank(group, req, target, ban ? 'ban' : 'kick');
     else if (!ban || target === group.owner_id) fail(404, 'That person isn’t in this server.');
     const left = transaction(() => {
@@ -1040,7 +1047,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // The owner removes someone; anyone can remove themselves (leave). The last one out deletes the chat, and an owner
   // who leaves hands it to whoever has been in it longest.
-  app.delete('/api/dms/:chatId/members/:userId', auth, route(req => {
+  app.delete('/api/dms/:chatId/members/:userId', auth, route(async req => {
     const group = groupChat(req);
     const target = req.params.userId;
     if (target !== req.user.id && group.owner_id !== req.user.id) fail(403, 'Only the group chat’s owner can remove people.');
@@ -1051,6 +1058,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       else if (target === group.owner_id) q.setOwner.run(q.handOverTo.get(group.id).user_id, group.id);
     });
     chat.changed(chat.firstChannel(group.id));
+    // Someone removed (or who left) is out of the chat's call too, so they can't keep listening in.
+    await liveKit.removeParticipant(callRoom(group.id), target);
   }));
 
   // ---------- End-to-end encryption (DMs and group chats) ----------

@@ -27,7 +27,9 @@ export const MAX_PICTURE_BYTES = 6 * 1024 * 1024;
 // LOCKED_TEXT instead, as they couldn't show them anyway.
 export const LOCKED_TEXT = '🔒 Encrypted message. Update Destinova to read it.';
 const MAX_CIPHER = 12000; // 2000 characters of up to 4 bytes, scrambled, in base64
-export const isCipher = value => typeof value === 'string' && value.length >= 40 && value.length <= MAX_CIPHER && /^[A-Za-z0-9+/]+={0,2}$/.test(value);
+// Whole groups of 4 only: the apps' base64 decoder throws on anything else, which broke the chat (and DM list) for everyone in it.
+export const isCipher = value => typeof value === 'string' && value.length >= 40 && value.length <= MAX_CIPHER && value.length % 4 === 0 &&
+  /^[A-Za-z0-9+/]+={0,2}$/.test(value);
 export const readsEncrypted = req => req.get('x-e2ee') === '1';
 
 export function pictureType(bytes) {
