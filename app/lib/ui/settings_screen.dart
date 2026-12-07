@@ -303,10 +303,17 @@ class AppearanceSettings extends StatelessWidget {
               title: const Text('See-through window'),
               subtitle: Text(
                 'The app turns to dark glass: your desktop and the windows behind it show through, softly blurred. '
-                'Windows draws the blur itself, so the app doesn’t get any slower.',
+                'Windows draws the blur itself, so the app doesn’t get any slower. On Windows 11 the glass turns '
+                'solid while another window is in front.',
               ),
               isThreeLine: true,
             ),
+          if (canSeeThrough && look.seeThrough)
+            if (seeThroughProblem() case final problem?)
+              ListTile(
+                leading: const Icon(Icons.info_outline, color: danger),
+                title: Text(problem, style: const TextStyle(fontSize: 13)),
+              ),
           if (look.glassy)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),

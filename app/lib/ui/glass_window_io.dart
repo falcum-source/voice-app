@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_acrylic/flutter_acrylic.dart' as acrylic;
+import 'package:win32_registry/win32_registry.dart';
 import 'package:window_manager/window_manager.dart';
 
 /// Whether this app can make its window see-through (the Windows app only).
@@ -43,4 +44,26 @@ Future<void> setSeeThrough(bool on) async {
   } catch (e) {
     debugPrint('See-through window: $e');
   }
+}
+
+/// Why Windows won't show the glass on this PC, in words, or null when nothing stops it. Windows draws its glass
+/// solid grey when "Transparency effects" are off (also turned off by energy saver).
+String? seeThroughProblem() {
+  if (!canSeeThrough) return null;
+  try {
+    final key = RegistryKey.openCurrentUser();
+    try {
+      final on = key.getInt(
+        'EnableTransparency',
+        path: r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize',
+      );
+      if (on != 0) return null;
+    } finally {
+      key.close();
+    }
+  } catch (_) {
+    return null;
+  }
+  return 'Windows’ transparency effects are off, so Windows shows the glass as plain grey. Turn them on in '
+      'Windows Settings → Personalization → Colors → Transparency effects (energy saver also turns them off).';
 }
