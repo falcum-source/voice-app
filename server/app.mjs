@@ -350,9 +350,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     roles: db.prepare('SELECT * FROM roles WHERE group_id = ? ORDER BY position, created_at'),
     role: db.prepare('SELECT * FROM roles WHERE id = ?'),
     roleCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS top FROM roles WHERE group_id = ?'),
-    insertRole: db.prepare(`INSERT INTO roles (id, group_id, name, color, position, auto, created_at, permissions)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
-    updateRole: db.prepare('UPDATE roles SET name = ?, color = ?, auto = ?, permissions = ? WHERE id = ?'),
+    insertRole: db.prepare(`INSERT INTO roles (id, group_id, name, color, position, auto, created_at, permissions, color2, animated)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    updateRole: db.prepare('UPDATE roles SET name = ?, color = ?, auto = ?, permissions = ?, color2 = ?, animated = ? WHERE id = ?'),
     take: db.prepare('DELETE FROM member_roles WHERE role_id = ? AND user_id = ?'),
     bans: db.prepare('SELECT u.id, u.username FROM bans b JOIN users u ON u.id = b.user_id WHERE b.group_id = ? ORDER BY u.username COLLATE NOCASE'),
     unban: db.prepare('DELETE FROM bans WHERE group_id = ? AND user_id = ?'),
@@ -368,7 +368,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       welcome_text = excluded.welcome_text, goodbye_channel_id = excluded.goodbye_channel_id, goodbye_text = excluded.goodbye_text`),
     channelOf: db.prepare('SELECT id FROM channels WHERE id = ? AND group_id = ?'),
   };
-  const roleJson = r => ({ id: r.id, name: r.name, color: r.color, auto: r.auto === 1, permissions: permsOf(r) });
+  const roleJson = r => ({ id: r.id, name: r.name, color: r.color, auto: r.auto === 1, permissions: permsOf(r),
+    ...(r.color2 != null && { color2: r.color2, animated: r.animated === 1 }) });
+  // A gradient's second colour: null (or leaving it out) for one colour.
+  const secondColor = value => value == null ? null : roleColor(value);
   const defaultWelcome = 'Welcome {user} to {server}!';
   const defaultGoodbye = '{user} left the server.';
   function settingsJson(groupId) {
@@ -864,7 +867,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const perms = cleanPerms(req.body.permissions);
     mustHavePerms(group, req, perms);
     rq.insertRole.run(randomUUID(), group.id, text(req.body.name, { max: 32, name: 'Role name' }), roleColor(req.body.color), top + 1,
-      req.body.auto ? 1 : 0, now(), perms.join(','));
+      req.body.auto ? 1 : 0, now(), perms.join(','), secondColor(req.body.color2), req.body.animated ? 1 : 0);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -883,6 +886,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       req.body.color == null ? role.color : roleColor(req.body.color),
       req.body.auto == null ? role.auto : req.body.auto ? 1 : 0,
       perms.join(','),
+      // Left out (as older apps do): kept. null: back to one colour.
+      req.body.color2 === undefined ? role.color2 : secondColor(req.body.color2),
+      req.body.animated == null ? role.animated : req.body.animated ? 1 : 0,
       role.id,
     );
     groupChanged(group.id);

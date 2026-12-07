@@ -12,6 +12,7 @@ import 'chat_view.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'friends_view.dart';
+import 'role_name.dart';
 import 'server_settings.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
@@ -1263,11 +1264,11 @@ class MembersView extends StatelessWidget {
               title: Row(
                 children: [
                   Flexible(
-                    child: Text(
+                    // In their highest role's colours.
+                    child: RoleName.of(
                       m.username + (m.id == state.user?.id ? ' (you)' : ''),
+                      group.topRoleOf(m.id),
                       overflow: TextOverflow.ellipsis,
-                      // In their highest role's colour.
-                      style: TextStyle(color: switch (group.colorOf(m.id)) { final c? => roleColor(c), _ => null }),
                     ),
                   ),
                   if (m.id == group.ownerId)

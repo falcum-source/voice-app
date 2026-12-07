@@ -23,6 +23,7 @@ import 'dms_view.dart';
 import 'emoji_picker.dart';
 import 'link_card.dart';
 import 'home_screen.dart' show MembersButton;
+import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'theme.dart';
 
@@ -1295,10 +1296,14 @@ class _MessageRowState extends State<_MessageRow> {
                   child: GestureDetector(
                     onTap: () => _profile(context, User(m.userId, m.username)),
                     onSecondaryTap: () => _profile(context, User(m.userId, m.username)),
-                    child: Text(
-                      m.username,
-                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: nameColor(m.username)),
-                    ),
+                    // In a server: in their highest role's colours (or their own colour without a role).
+                    child: switch (widget.chat.isServer ? widget.state.group?.topRoleOf(m.userId) : null) {
+                      final role? => RoleName.of(m.username, role, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                      null => Text(
+                        m.username,
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: nameColor(m.username)),
+                      ),
+                    },
                   ),
                 ),
               Row(

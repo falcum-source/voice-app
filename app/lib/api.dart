@@ -36,12 +36,16 @@ class User {
 
 /// A server role: a name and a colour, given to members by the owner, or to everyone who joins when [auto].
 class Role {
-  Role(this.id, this.name, this.color, {this.auto = false, this.permissions = const []});
+  Role(this.id, this.name, this.color, {this.auto = false, this.permissions = const [], this.color2, this.animated = false});
   final String id;
   final String name;
 
   /// 0xRRGGBB.
   final int color;
+
+  /// With this, names show as a gradient from [color] to it; [animated] makes the gradient slowly slide along.
+  final int? color2;
+  final bool animated;
   final bool auto;
 
   /// What it lets its members do (see [ServerPermission]).
@@ -52,6 +56,8 @@ class Role {
     (json['color'] as num).toInt(),
     auto: json['auto'] == true,
     permissions: [for (final p in json['permissions'] as List? ?? []) p as String],
+    color2: (json['color2'] as num?)?.toInt(),
+    animated: json['animated'] == true,
   );
 }
 
@@ -194,11 +200,12 @@ class Group {
   List<Role> rolesOf(User member) => roles.where((r) => member.roleIds.contains(r.id)).toList();
 
   /// The colour someone's name shows in: their highest role's, if they have one.
-  int? colorOf(String userId) {
+  int? colorOf(String userId) => topRoleOf(userId)?.color;
+
+  /// Someone's highest role, whose colours their name shows in; null with none.
+  Role? topRoleOf(String userId) {
     final member = members.where((m) => m.id == userId).firstOrNull;
-    if (member == null) return null;
-    final top = rolesOf(member).firstOrNull;
-    return top?.color;
+    return member == null ? null : rolesOf(member).firstOrNull;
   }
 
   final String id;
@@ -561,12 +568,43 @@ class Api {
 
   Future<Group> _groupFrom(Future<Map<String, dynamic>> request) async =>
       Group.fromJson((await request)['group'] as Map<String, dynamic>);
-  Future<Group> createRole(String groupId, String name, int color, {bool auto = false, List<String> permissions = const []}) =>
-      _groupFrom(
-        _send('POST', '/api/groups/$groupId/roles', {'name': name, 'color': color, 'auto': auto, 'permissions': permissions}),
-      );
-  Future<Group> updateRole(String roleId, {String? name, int? color, bool? auto, List<String>? permissions}) => _groupFrom(
-    _send('PATCH', '/api/roles/$roleId', {'name': ?name, 'color': ?color, 'auto': ?auto, 'permissions': ?permissions}),
+  Future<Group> createRole(
+    String groupId,
+    String name,
+    int color, {
+    bool auto = false,
+    List<String> permissions = const [],
+    int? color2,
+    bool animated = false,
+  }) => _groupFrom(
+    _send('POST', '/api/groups/$groupId/roles', {
+      'name': name,
+      'color': color,
+      'auto': auto,
+      'permissions': permissions,
+      'color2': color2,
+      'animated': animated,
+    }),
+  );
+
+  /// Changes a role. Its gradient is always sent: [color2] null makes it one colour.
+  Future<Group> updateRole(
+    String roleId, {
+    String? name,
+    int? color,
+    bool? auto,
+    List<String>? permissions,
+    required int? color2,
+    bool animated = false,
+  }) => _groupFrom(
+    _send('PATCH', '/api/roles/$roleId', {
+      'name': ?name,
+      'color': ?color,
+      'auto': ?auto,
+      'permissions': ?permissions,
+      'color2': color2,
+      'animated': animated,
+    }),
   );
   Future<Group> deleteRole(String roleId) => _groupFrom(_send('DELETE', '/api/roles/$roleId'));
   Future<Group> setMemberRoles(String groupId, String userId, List<String> roleIds) =>
