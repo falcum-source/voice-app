@@ -308,6 +308,7 @@ class AppState extends ChangeNotifier {
     incomingCalls = [];
     blocked = [];
     friends = Friends.empty();
+    _statuses.clear();
     recentEmojis = defaultEmojis;
     showFriends = false;
     Avatars.instance.clear();
@@ -499,6 +500,7 @@ class AppState extends ChangeNotifier {
       if (signedIn) unawaited(loadDms().catchError((Object _) {}));
     });
     dms = await api.dms();
+    _noteStatuses([for (final d in dms) ...d.members]);
     final open = chat;
     if (open != null && !open.isServer) {
       final dm = dms.where((d) => d.channelId == open.channelId).firstOrNull;
@@ -532,7 +534,11 @@ class AppState extends ChangeNotifier {
         mark = next;
         failures = 0;
         notifyListeners();
-        if (changed) unawaited(loadDms().catchError((Object _) {}));
+        if (changed) {
+          // Someone's status may have changed too: the friends list catches up with the DMs at once.
+          unawaited(loadDms().catchError((Object _) {}));
+          unawaited(loadFriends().catchError((Object _) {}));
+        }
       } on ApiException {
         if (run != _callsRun) return;
         failures++;
@@ -754,8 +760,21 @@ class AppState extends ChangeNotifier {
       if (signedIn) unawaited(loadFriends().catchError((Object _) {}));
     });
     friends = await api.friends();
+    _noteStatuses(friends.friends);
     notifyListeners();
   }
+
+  // The newest status seen for each person, from whichever list was loaded last (DMs or friends), so both lists
+  // show the same dot instead of each its own older copy.
+  final _statuses = <String, String>{};
+  void _noteStatuses(Iterable<User> users) {
+    for (final u in users) {
+      if (u.status case final status?) _statuses[u.id] = status;
+    }
+  }
+
+  /// [user]'s status: the newest one seen anywhere.
+  String? statusOf(User user) => _statuses[user.id] ?? user.status;
 
   /// Home: Friends and your DMs. Opens the Friends page (closing any open chat).
   void openFriends() {
