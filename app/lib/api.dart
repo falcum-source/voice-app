@@ -927,8 +927,12 @@ class ChannelPage {
     required this.members,
     this.chatId,
     this.raw,
+    this.readSeq,
   });
   final String name;
+
+  /// How far you had read in it (0: nothing yet); null from a server from before it said.
+  final int? readSeq;
 
   /// The DM's or group chat's id (null for a server's channel).
   final String? chatId;
@@ -960,6 +964,7 @@ class ChannelPage {
         ? null
         : (json['channel'] as Map<String, dynamic>)['groupId'] as String?,
     raw: json,
+    readSeq: (json['readSeq'] as num?)?.toInt(),
   );
 }
 

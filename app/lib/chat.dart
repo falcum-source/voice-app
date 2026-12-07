@@ -65,6 +65,30 @@ class ChannelChat extends ChangeNotifier {
   /// False while the chat isn't on screen (app in the background), so arriving messages stay unread.
   bool visible = true;
 
+  /// How far you had read when the chat opened (null until the server's first page says, or from a server too old to
+  /// say). The chat is marked read as soon as it shows, so this is kept from before that: the "New messages" line
+  /// stays above the first message you hadn't seen for as long as the chat is open.
+  int? openedReadSeq;
+
+  /// The newest message when the chat opened: ones arriving while you're in the chat aren't counted as new.
+  int _openedNewestSeq = 0;
+
+  bool _unseen(ChatMessage m) =>
+      openedReadSeq != null && m.seq > openedReadSeq! && m.seq <= _openedNewestSeq && !m.mine && !m.deleted;
+
+  /// The unread messages loaded so far (your own never count).
+  int get unreadCount => messages.where(_unseen).length;
+
+  /// Whether every unread message is loaded, so [firstUnread] is really the first (else older pages are needed).
+  bool get unreadAllLoaded {
+    if (!more) return true;
+    final oldest = messages.where((m) => m.seq > 0).firstOrNull;
+    return oldest != null && openedReadSeq != null && oldest.seq <= openedReadSeq! + 1;
+  }
+
+  /// The first message you hadn't read when the chat opened, once it's loaded; null when there was none.
+  ChatMessage? get firstUnread => unreadAllLoaded ? messages.where(_unseen).firstOrNull : null;
+
   String? _mark;
   bool _closed = false;
   int _readSent = 0;
@@ -131,6 +155,12 @@ class ChannelChat extends ChangeNotifier {
     // change.
     _mark = fromCache ? null : page.mark;
     if (!fromCache && page.raw != null) ChatCache.write(channelId, page.raw!);
+    // The first page from the server (not the one kept on the device, which may be out of date) says how far you had
+    // read; taken before markRead below moves it on.
+    if (!fromCache && openedReadSeq == null && page.readSeq != null) {
+      openedReadSeq = page.readSeq;
+      _openedNewestSeq = page.messages.lastOrNull?.seq ?? 0;
+    }
     reads = page.reads;
     typing = page.typing;
     members = page.members;
@@ -187,6 +217,22 @@ class ChannelChat extends ChangeNotifier {
       loadingOlder = false;
       notifyListeners();
     }
+  }
+
+  /// Loads older pages until the first unread message is there ([pages] at most, so a channel never read before
+  /// doesn't load its whole history). True once it's loaded.
+  Future<bool> loadUnread({int pages = 20}) async {
+    for (var i = 0; i < pages && !unreadAllLoaded && !_closed; i++) {
+      // Another load (from scrolling) is already going: wait for it rather than asking twice.
+      while (loadingOlder && !_closed) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      if (unreadAllLoaded) break;
+      final before = messages.length;
+      await loadOlder();
+      if (messages.length == before && _olderFailed != null) return false;
+    }
+    return unreadAllLoaded;
   }
 
   /// Shows the message at once as "sending", then swaps in the saved one.
