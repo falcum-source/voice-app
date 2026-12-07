@@ -59,6 +59,8 @@ class _AuthScreenState extends State<AuthScreen> {
   });
 
   Future<void> submit() async {
+    // Enter in a field submits too, also while the button is greyed out: don't send twice.
+    if (busy) return;
     final state = AppScope.of(context);
     if (state.server.isEmpty) {
       setState(() => error = 'Set the server address first (tap “Server” below).');
