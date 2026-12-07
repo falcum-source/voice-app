@@ -1166,7 +1166,7 @@ class _MessageRowState extends State<_MessageRow> {
                 showWhenUnlinked: false,
                 targetAnchor: Alignment.topRight,
                 followerAnchor: Alignment.bottomRight,
-                offset: Offset(mine ? 0 : 36, 8),
+                offset: Offset(mine ? 0 : 36, 4),
                 child: tools,
               ),
             ),
@@ -1299,8 +1299,8 @@ class _ToolButton extends StatelessWidget {
       borderRadius: BorderRadius.circular(6),
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.all(4),
-        child: Icon(icon, size: 15, color: Colors.white70),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+        child: Icon(icon, size: 17, color: Colors.white70),
       ),
     ),
   );
