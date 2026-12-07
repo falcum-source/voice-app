@@ -13,7 +13,7 @@ bool get hasCustomTitleBar => !kIsWeb && defaultTargetPlatform == TargetPlatform
 Future<void> setUpWindow() async {
   if (!hasCustomTitleBar) return;
   await windowManager.ensureInitialized();
-  const options = WindowOptions(
+  final options = WindowOptions(
     title: appName,
     titleBarStyle: TitleBarStyle.hidden,
     minimumSize: Size(380, 520),

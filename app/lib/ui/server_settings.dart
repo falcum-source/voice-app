@@ -10,7 +10,7 @@ import '../state.dart';
 import 'dialogs.dart';
 import 'theme.dart';
 
-const _pageColor = railColor;
+Color get _pageColor => railColor;
 const _cardColor = Color(0xFF1B1C21);
 
 /// The colours a role can have.
@@ -58,8 +58,8 @@ class ServerSettingsScreen extends StatelessWidget {
                   for (final (i, role) in group.roles.indexed)
                     _RoleRow(state, group, role, canMoveUp: i > 0, canMoveDown: i < group.roles.length - 1),
                   ListTile(
-                    leading: const Icon(Icons.add, color: accent),
-                    title: const Text('Create a role', style: TextStyle(color: accent, fontWeight: FontWeight.w600)),
+                    leading: Icon(Icons.add, color: accent),
+                    title: Text('Create a role', style: TextStyle(color: accent, fontWeight: FontWeight.w600)),
                     subtitle: group.roles.isEmpty
                         ? const Text('Give people roles to show who’s who. Names show in their highest role’s colour.')
                         : null,
@@ -217,7 +217,7 @@ Future<RoleChoice?> editRole(BuildContext context, {Role? role}) {
   final name = TextEditingController(text: role?.name ?? '');
   var color = role?.color ?? roleColors[3];
   var auto = role?.auto ?? false;
-  return showDialog<RoleChoice>(
+  return showAppDialog<RoleChoice>(
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (context, setState) {

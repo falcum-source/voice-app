@@ -1,22 +1,158 @@
+import 'dart:async';
+import 'dart:math';
+import 'dart:ui' show ImageFilter;
+
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../avatars.dart';
 
 /// The app's name as people see it.
 const appName = 'Destinova';
 
-// The same colours as the dashboard's default look: lime green on near-black greys.
-const accent = Color(0xFFC9F569);
-const accentInk = Color(0xFF182509); // text and icons on the green
+// The app's colours: an accent (lime green unless you pick another in Settings → Appearance) on near-black greys.
+// They change when you change your appearance (see [Appearance]), so they're variables, not constants.
+const defaultAccent = Color(0xFFC9F569);
+Color accent = defaultAccent;
+Color accentInk = const Color(0xFF182509); // text and icons on the accent
 const speakingGreen = Color(0xFFC9F569);
 const danger = Color(0xFFF0475A);
-const railColor = Color(0xFF111215);
-const panelColor = Color(0xFF151619);
-const surfaceColor = Color(0xFF191B20);
-const cardColor = Color(0xFF22281C);
+Color railColor = const Color(0xFF111215);
+Color panelColor = const Color(0xFF151619);
+Color surfaceColor = const Color(0xFF191B20);
+Color cardColor = const Color(0xFF22281C); // the accent mixed into the greys: selected things, chips
 const mutedText = Color(0xFFB6BBC5);
-const dialogColor = Color(0xFF1E2026); // dialogs, menus and sheets
+Color dialogColor = const Color(0xFF1E2026); // dialogs, menus and sheets
 const lineColor = Color(0x14FFFFFF); // thin borders around them
+
+/// The colours people can pick as the app's accent.
+const accentChoices = <(String, Color)>[
+  ('Lime', defaultAccent),
+  ('Mint', Color(0xFF6EE7B7)),
+  ('Teal', Color(0xFF5EEAD4)),
+  ('Sky', Color(0xFF7DD3FC)),
+  ('Blue', Color(0xFF8AA8FF)),
+  ('Violet', Color(0xFFC4B5FD)),
+  ('Pink', Color(0xFFF9A8D4)),
+  ('Red', Color(0xFFFF8A8A)),
+  ('Orange', Color(0xFFFDBA74)),
+  ('Yellow', Color(0xFFFDE68A)),
+];
+
+/// How the app looks: its accent colour, how big its text is, and the frosted glass look. Kept on this device.
+class Appearance extends ChangeNotifier {
+  Appearance._();
+  static final instance = Appearance._();
+
+  Color accentColor = defaultAccent;
+  double textScale = 1;
+  bool frosted = false;
+  SharedPreferences? _prefs;
+
+  static const minTextScale = .8;
+  static const maxTextScale = 1.4;
+
+  Future<void> load() async {
+    final prefs = _prefs = await SharedPreferences.getInstance();
+    accentColor = Color(prefs.getInt('appearance.accent') ?? defaultAccent.toARGB32());
+    textScale = (prefs.getDouble('appearance.textScale') ?? 1).clamp(minTextScale, maxTextScale);
+    frosted = prefs.getBool('appearance.frosted') ?? false;
+    _apply();
+  }
+
+  void setAccent(Color color) {
+    accentColor = color;
+    unawaited(_prefs?.setInt('appearance.accent', color.toARGB32()));
+    _changed();
+  }
+
+  void setTextScale(double scale) {
+    textScale = scale.clamp(minTextScale, maxTextScale);
+    unawaited(_prefs?.setDouble('appearance.textScale', textScale));
+    _changed();
+  }
+
+  void setFrosted(bool on) {
+    frosted = on;
+    unawaited(_prefs?.setBool('appearance.frosted', on));
+    _changed();
+  }
+
+  void reset() {
+    accentColor = defaultAccent;
+    textScale = 1;
+    frosted = false;
+    for (final key in ['appearance.accent', 'appearance.textScale', 'appearance.frosted']) {
+      unawaited(_prefs?.remove(key));
+    }
+    _changed();
+  }
+
+  void _changed() {
+    _apply();
+    notifyListeners();
+  }
+
+  // Sets the colour variables above from the choices.
+  void _apply() {
+    accent = accentColor;
+    // Dark text on light accents, white on dark ones; tinted with the accent so it doesn't look grey.
+    accentInk = accent.computeLuminance() > .35 ? Color.lerp(Colors.black, accent, .14)! : Colors.white;
+    // In frosted glass, the panels are see-through so the glow behind the app shows through them.
+    railColor = frosted ? const Color(0x8C0B0C0F) : const Color(0xFF111215);
+    panelColor = frosted ? const Color(0x66121317) : const Color(0xFF151619);
+    surfaceColor = frosted ? const Color(0x4D181A1F) : const Color(0xFF191B20);
+    dialogColor = frosted ? const Color(0xA61E2026) : const Color(0xFF1E2026);
+    cardColor = Color.alphaBlend(accent.withValues(alpha: .1), const Color(0xFF1C1E22));
+    if (frosted) cardColor = cardColor.withValues(alpha: .8);
+  }
+}
+
+/// Behind the whole app in frosted glass: soft glows in the accent colour (and colours next to it) on near-black,
+/// which show through the see-through panels. Plain near-black otherwise.
+class AppBackground extends StatelessWidget {
+  const AppBackground({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!Appearance.instance.frosted) return child;
+    final hsl = HSLColor.fromColor(accent);
+    Color hue(double shift, double alpha) =>
+        hsl.withHue((hsl.hue + shift) % 360).withSaturation(min(1, hsl.saturation * .9)).toColor().withValues(alpha: alpha);
+    Widget glow(Alignment at, Color color, double radius) => Positioned.fill(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: RadialGradient(center: at, radius: radius, colors: [color, color.withValues(alpha: 0)]),
+        ),
+      ),
+    );
+    return Stack(
+      children: [
+        const Positioned.fill(child: ColoredBox(color: Color(0xFF07080A))),
+        glow(const Alignment(-1, -1.1), hue(0, .6), 1.2),
+        glow(const Alignment(1.1, -.2), hue(55, .45), 1),
+        glow(const Alignment(-.2, 1.2), hue(-50, .5), 1.1),
+        Positioned.fill(child: RepaintBoundary(child: child)),
+      ],
+    );
+  }
+}
+
+/// [showDialog], with what's behind the dialog blurred in frosted glass.
+Future<T?> showAppDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool barrierDismissible = true,
+  Color? barrierColor,
+}) => showDialog<T>(
+  context: context,
+  barrierDismissible: barrierDismissible,
+  barrierColor: barrierColor ?? (Appearance.instance.frosted ? Colors.black.withValues(alpha: .3) : null),
+  builder: (context) => Appearance.instance.frosted
+      ? BackdropFilter(filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14), child: builder(context))
+      : builder(context),
+);
 
 ThemeData buildTheme() {
   final scheme = ColorScheme.fromSeed(seedColor: accent, brightness: Brightness.dark).copyWith(
@@ -39,7 +175,7 @@ ThemeData buildTheme() {
     scaffoldBackgroundColor: surfaceColor,
     canvasColor: panelColor,
     dividerColor: Colors.white10,
-    appBarTheme: const AppBarTheme(backgroundColor: panelColor, elevation: 0, centerTitle: false),
+    appBarTheme: AppBarTheme(backgroundColor: panelColor, elevation: 0, centerTitle: false),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: railColor,
@@ -63,8 +199,8 @@ ThemeData buildTheme() {
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: const BorderSide(color: lineColor)),
     ),
-    bottomSheetTheme: const BottomSheetThemeData(backgroundColor: dialogColor, surfaceTintColor: Colors.transparent),
-        snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
+    bottomSheetTheme: BottomSheetThemeData(backgroundColor: dialogColor, surfaceTintColor: Colors.transparent),
+    snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
   );
 }
 

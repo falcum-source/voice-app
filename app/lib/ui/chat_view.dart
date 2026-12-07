@@ -458,7 +458,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           if (c.id != chat.channelId)
             (c.id, '#${c.name}  ·  ${state.group!.name}', const CircleAvatar(radius: 17, child: Icon(Icons.tag, size: 18))),
     ];
-    final to = await showDialog<(String, String)>(
+    final to = await showAppDialog<(String, String)>(
       context: context,
       builder: (context) => SimpleDialog(
         title: const Text('Forward to…'),
@@ -493,7 +493,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   Future<void> _delete(ChatMessage message, bool canDeleteForAll) async {
     final everyoneLabel = message.mine ? 'Delete for everyone' : 'Delete for everyone (owner)';
-    final choice = await showDialog<String>(
+    final choice = await showAppDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Delete this message?'),
@@ -804,7 +804,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                               children: [
                                 Text(
                                   banner.title,
-                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: accent),
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: accent),
                                 ),
                                 Text(
                                   banner.text,
@@ -866,7 +866,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                         ),
                         focusedBorder: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(22),
-                          borderSide: const BorderSide(color: accent),
+                          borderSide: BorderSide(color: accent),
                         ),
                       ),
                     ),
@@ -974,7 +974,7 @@ class _ChannelStart extends StatelessWidget {
     final (Widget picture, String title, String line) = switch (chat.kind) {
       'dm' => (Avatar(name, size: 64), name, 'This is the beginning of your direct messages with $name.'),
       'group' => (
-        const CircleAvatar(
+        CircleAvatar(
           radius: 32,
           backgroundColor: cardColor,
           child: Icon(Icons.group_rounded, size: 34, color: accent),
@@ -983,7 +983,7 @@ class _ChannelStart extends StatelessWidget {
         'Welcome to the beginning of this group chat.',
       ),
       _ => (
-        const CircleAvatar(
+        CircleAvatar(
           radius: 30,
           backgroundColor: cardColor,
           child: Icon(Icons.tag, size: 34, color: accent),
@@ -1485,7 +1485,7 @@ class _ReplyQuote extends StatelessWidget {
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: .05),
         borderRadius: BorderRadius.circular(6),
-        border: const Border(left: BorderSide(color: accent, width: 3)),
+        border: Border(left: BorderSide(color: accent, width: 3)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1955,7 +1955,7 @@ class _EmojiButton extends StatelessWidget {
     height: 42,
     child: MenuAnchor(
       style: MenuStyle(
-        backgroundColor: const WidgetStatePropertyAll(panelColor),
+        backgroundColor: WidgetStatePropertyAll(panelColor),
         shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
         padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
       ),
@@ -2067,7 +2067,7 @@ class _PictureViewState extends State<_PictureView> {
 
 /// The picture over everything, as big as fits; pinch or scroll to zoom. Tap outside it, or ✕, to close.
 void _showPicture(BuildContext context, Uint8List bytes) {
-  showDialog<void>(
+  showAppDialog<void>(
     context: context,
     barrierColor: Colors.black.withValues(alpha: .92),
     builder: (context) => Stack(

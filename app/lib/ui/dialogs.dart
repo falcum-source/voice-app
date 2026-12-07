@@ -17,7 +17,7 @@ Future<String?> askText(
   bool allowEmpty = false,
 }) {
   final field = TextEditingController(text: initial);
-  return showDialog<String>(
+  return showAppDialog<String>(
     context: context,
     builder: (context) {
       void done() {
@@ -46,7 +46,7 @@ Future<String?> askText(
 }
 
 Future<bool> confirm(BuildContext context, {required String title, required String message, required String action}) async {
-  final sure = await showDialog<bool>(
+  final sure = await showAppDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
       title: Text(title),

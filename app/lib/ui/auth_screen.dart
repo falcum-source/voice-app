@@ -92,7 +92,7 @@ class _AuthScreenState extends State<AuthScreen> {
   Future<void> editServer() async {
     final state = AppScope.of(context);
     final field = TextEditingController(text: state.server);
-    final address = await showDialog<String>(
+    final address = await showAppDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Server'),
