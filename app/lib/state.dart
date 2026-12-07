@@ -339,7 +339,7 @@ class AppState extends ChangeNotifier {
   /// Opens one of the server's text channels.
   void openChannel(TextChannel channel) {
     if (chat?.channelId == channel.id) return;
-    chat?.dispose();
+    _leaveChat();
     chat = ChannelChat(api, channel.id, channelName: channel.name, myId: user!.id, myName: user!.username);
     showFriends = false;
     notifyListeners();
@@ -433,7 +433,7 @@ class AppState extends ChangeNotifier {
   void openDmChat(DmChat dm) {
     showFriends = true;
     if (chat?.channelId != dm.channelId) {
-      chat?.dispose();
+      _leaveChat();
       chat = ChannelChat(
         api,
         dm.channelId,
@@ -473,8 +473,21 @@ class AppState extends ChangeNotifier {
     await loadDms();
   }
 
+  /// Closes the open chat. A server channel you were reading has nothing new for you anymore, so its dot and count
+  /// go at once, without waiting for the server's list to refresh.
+  void _leaveChat() {
+    final open = chat;
+    if (open == null) return;
+    open.dispose();
+    if (!open.isServer) return;
+    for (final g in {group, ..._seen.values}.nonNulls) {
+      final i = g.channels.indexWhere((c) => c.id == open.channelId);
+      if (i >= 0) g.channels[i] = TextChannel(g.channels[i].id, g.channels[i].name);
+    }
+  }
+
   void closeChannel({bool notify = true}) {
-    chat?.dispose();
+    _leaveChat();
     chat = null;
     if (notify) notifyListeners();
   }

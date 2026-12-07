@@ -421,7 +421,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   // ---------- Servers ----------
   app.get('/api/groups', auth, route(req => ({
     groups: q.groupsOf.all(req.user.id).map(g => ({ id: g.id, name: g.name, isOwner: g.owner_id === req.user.id,
-      unread: chat.hasUnread(g.id, req.user.id) })),
+      ...chat.unreadOf(g.id, req.user.id) })),
   })));
 
   app.post('/api/groups', auth, route(async req => {
