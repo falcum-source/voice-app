@@ -176,6 +176,22 @@ jobs:
       - name: Make it the test app
         if: env.TEST_APP == 'true'
         run: cp -r test_app/android/res/. android/app/src/main/res/ && cp test_app/icon_rounded.png assets/icon/icon_rounded.png
+      # The permanent signing key (secrets ANDROID_KEYSTORE, the .jks file in base64, and ANDROID_KEYSTORE_PASSWORD).
+      # Android only installs an update over the app when it's signed with the same key, so a published APK must
+      # never go out without it. Pull requests build with the debug key instead (their APKs aren't published).
+      - name: Signing key
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE" ] || [ -z "$PASSWORD" ]; then
+            echo "::error::Secrets ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD are missing (Settings → Secrets and variables → Actions)."
+            exit 1
+          fi
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/destinova-release.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/destinova-release.jks" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
       # Phones only (ARM): leaving out x86_64, which only emulators use, keeps the APK well under GitHub's 100 MB file limit.
       - run: flutter build apk --release --target-platform android-arm,android-arm64 --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
         # Read by android/app/build.gradle.kts: the test app gets its own app id and name.

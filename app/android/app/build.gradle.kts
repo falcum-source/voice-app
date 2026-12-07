@@ -49,11 +49,27 @@ android {
         }
     }
 
+    // Every published APK must be signed with the same permanent key: Android only installs an update over the
+    // app when the signatures match. The GitHub build passes it in (secrets ANDROID_KEYSTORE and
+    // ANDROID_KEYSTORE_PASSWORD, see .github/workflows/build.yml). Without it (your own computer, pull requests)
+    // the build falls back to the debug key, whose APKs can't update a published app.
+    val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH").orEmpty()
+    val keystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD").orEmpty()
+    val hasReleaseKey = keystorePath.isNotEmpty() && keystorePassword.isNotEmpty()
+    signingConfigs {
+        if (hasReleaseKey) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = "destinova"
+                keyPassword = keystorePassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (hasReleaseKey) "release" else "debug")
         }
     }
 }
