@@ -136,3 +136,10 @@ test('blocking, reporting, admin review and account deletion', async () => {
   assert.equal((await api('GET', '/api/me', { token: them.token })).status, 401);
   assert.equal((await api('POST', '/api/login', { body: { login: 'troll', password: 'password123' } })).status, 401);
 });
+
+test('an app that opens clears a call it left behind on the same device', async () => {
+  const a = await signup('ghost');
+  assert.equal((await api('POST', '/api/voice/leave', { token: a.token, body: {} })).status, 400);
+  assert.equal((await api('POST', '/api/voice/leave', { token: a.token, body: { device: 'abcdefgh12345678' } })).status, 200);
+  assert.equal((await api('POST', '/api/voice/leave', { body: { device: 'abcdefgh12345678' } })).status, 401);
+});

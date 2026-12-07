@@ -5,9 +5,10 @@ import { createHmac } from 'node:crypto';
 
 const b64 = value => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url');
 
-export function signToken({ apiKey, apiSecret }, { identity, name, grants, ttlSeconds = 6 * 3600 }) {
+export function signToken({ apiKey, apiSecret }, { identity, name, metadata, grants, ttlSeconds = 6 * 3600 }) {
   const now = Math.floor(Date.now() / 1000);
-  const body = { iss: apiKey, nbf: now - 10, exp: now + ttlSeconds, ...(identity && { sub: identity, jti: identity + ':' + now }), ...(name && { name }), video: grants };
+  const body = { iss: apiKey, nbf: now - 10, exp: now + ttlSeconds, ...(identity && { sub: identity, jti: identity + ':' + now }), ...(name && { name }),
+    ...(metadata && { metadata }), video: grants };
   const unsigned = b64({ alg: 'HS256', typ: 'JWT' }) + '.' + b64(body);
   return unsigned + '.' + createHmac('sha256', apiSecret).update(unsigned).digest('base64url');
 }
@@ -49,8 +50,9 @@ export function liveKit(config) {
     url: config.url,
     // Only needed to get in: LiveKit refreshes it while connected, so it can be short-lived. A removed member's
     // old pass stops working within minutes.
-    joinToken: (room, identity, name) => signToken(config, {
-      identity, name, ttlSeconds: 15 * 60,
+    // The device id goes in the participant's metadata, so a copy of you left behind by a closed app can be found.
+    joinToken: (room, identity, name, device) => signToken(config, {
+      identity, name, ttlSeconds: 15 * 60, ...(device && { metadata: JSON.stringify({ device }) }),
       grants: { room, roomJoin: true, canPublish: true, canSubscribe: true, canPublishData: true },
     }),
     // Who is in a room right now: identities (our user ids) only.
@@ -65,6 +67,19 @@ export function liveKit(config) {
     async removeAll(room) {
       if (!ready) return;
       await call('DeleteRoom', { room }, { room, roomCreate: true }).catch(() => {});
+    },
+    // Removes you from a room if you're there from this device: an app that was closed or crashed can leave a copy
+    // of you behind for a while, and the app clears it when it opens again.
+    async removeDevice(room, identity, device) {
+      if (!ready) return;
+      try {
+        const result = await call('ListParticipants', { room }, { room, roomAdmin: true });
+        const stale = (result?.participants ?? []).filter(p => {
+          if (p.identity !== identity) return false;
+          try { return JSON.parse(p.metadata || '{}').device === device; } catch { return false; }
+        });
+        if (stale.length) await this.removeParticipant(room, identity);
+      } catch {}
     },
     async removeParticipant(room, identity) {
       if (!ready) return;

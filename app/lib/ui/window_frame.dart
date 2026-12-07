@@ -25,6 +25,30 @@ Future<void> setUpWindow() async {
   });
 }
 
+/// Closing the Windows window waits for [beforeClose] (hanging up voice) before the app quits.
+Future<void> runBeforeWindowCloses(Future<void> Function() beforeClose) async {
+  if (!hasCustomTitleBar) return;
+  await windowManager.setPreventClose(true);
+  windowManager.addListener(_CloseGuard(beforeClose));
+}
+
+class _CloseGuard with WindowListener {
+  _CloseGuard(this.beforeClose);
+  final Future<void> Function() beforeClose;
+  bool closing = false;
+
+  @override
+  Future<void> onWindowClose() async {
+    if (closing) return;
+    closing = true;
+    await windowManager.hide();
+    try {
+      await beforeClose().timeout(const Duration(seconds: 4));
+    } catch (_) {}
+    await windowManager.destroy();
+  }
+}
+
 /// Puts the title bar above [child] on Windows; elsewhere returns [child] unchanged.
 class WindowFrame extends StatelessWidget {
   const WindowFrame({super.key, required this.child});
