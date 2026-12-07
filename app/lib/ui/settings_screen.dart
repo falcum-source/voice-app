@@ -1,7 +1,6 @@
 // Settings, split up like the dashboard's: a short list of sections, each opening its own page.
 import 'dart:math';
 
-import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -21,18 +20,13 @@ class SettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final state = AppScope.of(context);
     void open(Widget page) => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
     return _Page(
       title: 'Settings',
       children: [
         _Section('Account settings', [
-          _NavRow(
-            leading: Avatar(state.user?.username ?? '', size: 28),
-            title: 'Your account',
-            onTap: () => open(const AccountSettings()),
-          ),
-          _NavRow(icon: Icons.graphic_eq, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
+          _NavRow(icon: Icons.person_outline, title: 'Your account', onTap: () => open(const AccountSettings())),
+          _NavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
           _NavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
         ]),
         const SizedBox(height: 8),
@@ -268,16 +262,15 @@ class _Section extends StatelessWidget {
 
 /// A row that opens another settings page.
 class _NavRow extends StatelessWidget {
-  const _NavRow({this.icon, this.leading, required this.title, required this.onTap});
-  final IconData? icon;
-  final Widget? leading;
+  const _NavRow({required this.icon, required this.title, required this.onTap});
+  final IconData icon;
   final String title;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) => ListTile(
     minTileHeight: 60,
-    leading: SizedBox(width: 28, child: Center(child: leading ?? Icon(icon))),
+    leading: Icon(icon),
     title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
     trailing: const Icon(Icons.chevron_right, color: mutedText),
     onTap: onTap,
@@ -298,7 +291,8 @@ class _ProfileState extends State<_Profile> {
     final state = AppScope.of(context);
     final XFile? file;
     try {
-      file = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1024, maxHeight: 1024);
+      // No size limits here: the picker would turn a GIF into a still picture. preparePicture shrinks the rest.
+      file = await ImagePicker().pickImage(source: ImageSource.gallery);
     } catch (_) {
       if (mounted) showError(context, 'Couldn’t open your pictures. Check that the app is allowed to see them.');
       return;
@@ -306,13 +300,8 @@ class _ProfileState extends State<_Profile> {
     if (file == null) return;
     setState(() => busy = true);
     try {
-      final Uint8List png;
-      try {
-        png = await squarePicture(await file.readAsBytes());
-      } catch (_) {
-        throw ApiException(0, 'That file isn’t a picture the app can read. Try a JPEG or PNG.');
-      }
-      await state.setPicture(png);
+      final (bytes, type) = await preparePicture(await file.readAsBytes());
+      await state.setPicture(bytes, type: type);
       if (mounted) showMessage(context, 'Profile picture updated.');
     } catch (e) {
       if (mounted) showError(context, e);

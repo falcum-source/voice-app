@@ -298,11 +298,26 @@ class Api {
     return response.bodyBytes;
   }
 
-  /// Someone's profile picture, or null if they haven't set one.
-  Future<Uint8List?> avatar(String username) => _bytes('GET', '/api/avatars/${Uri.encodeComponent(username)}');
+  /// Someone's profile picture: (bytes or null if they have none, its version). Given the [version] you already
+  /// have, returns null when it hasn't changed, without downloading it again.
+  Future<(Uint8List?, String?)?> avatar(String username, {String? version}) async {
+    final uri = Uri.parse('${baseUrl.replaceAll(RegExp(r'/$'), '')}/api/avatars/${Uri.encodeComponent(username)}');
+    late http.Response response;
+    try {
+      response = await http
+          .get(uri, headers: {if (token != null) 'authorization': 'Bearer $token', 'if-none-match': ?version})
+          .timeout(const Duration(seconds: 30));
+    } catch (_) {
+      throw ApiException(0, 'Can’t reach the server. Check your connection.');
+    }
+    if (response.statusCode == 304) return null;
+    if (response.statusCode == 404) return (null, null);
+    if (response.statusCode >= 400) throw ApiException(response.statusCode, 'Couldn’t load the picture.');
+    return (response.bodyBytes, response.headers['etag']);
+  }
 
-  /// Sets your profile picture (a small square PNG, see squarePicture).
-  Future<void> setAvatar(Uint8List png) => _bytes('PUT', '/api/me/avatar', body: png, type: 'image/png');
+  /// Sets your profile picture: a small square PNG (see squarePicture), or a GIF as it is.
+  Future<void> setAvatar(Uint8List bytes, String type) => _bytes('PUT', '/api/me/avatar', body: bytes, type: type);
   Future<void> removeAvatar() => _bytes('DELETE', '/api/me/avatar');
 
   /// Starts a sign-up. Returns the account straight away when the server has no email set up; otherwise null,
@@ -345,6 +360,7 @@ class Api {
     final json = await _send('GET', '/api/groups/$id?mark=${Uri.encodeQueryComponent(mark)}', null, const Duration(seconds: 40));
     return (Group.fromJson(json['group'] as Map<String, dynamic>), json['mark'] as String? ?? '');
   }
+
   Future<Group> createGroup(String name) async =>
       Group.fromJson((await _send('POST', '/api/groups', {'name': name}))['group'] as Map<String, dynamic>);
   Future<Group> joinGroup(String code) async =>
