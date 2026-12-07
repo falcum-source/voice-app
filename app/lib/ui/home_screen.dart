@@ -176,6 +176,18 @@ class GroupRail extends StatelessWidget {
               ),
             ),
           ),
+          // Unread DMs and group chats, like Discord: their picture under Home; a tap opens the conversation, and
+          // once it's open (so read) it leaves this list.
+          for (final dm in state.dms.where((d) => d.unread > 0 && d.channelId != state.chat?.channelId))
+            _RailItem(
+              selected: false,
+              tooltip: dm.title,
+              onTap: () => openDm(context, state, dm),
+              child: Badge(
+                label: Text('${dm.unread}'),
+                child: DmAvatar(dm, myId: state.user?.id ?? '', size: 48),
+              ),
+            ),
           const Padding(padding: EdgeInsets.fromLTRB(20, 0, 20, 8), child: Divider(height: 1)),
           for (final g in state.groups)
             Padding(
