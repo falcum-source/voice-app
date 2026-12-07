@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
 let live, testSite, liveBase, testBase;
@@ -32,7 +32,7 @@ test('an admin’s live account can sign in on the test site, and only with the 
 
   const first = await api(testBase, 'POST', '/api/login', { body: { login: 'ana', password: 'password123' } });
   assert.equal(first.status, 200);
-  assert.equal(first.body.user.username, 'ana');
+  assert.equal(shownName(first.body.user.username), 'ana');
   const me = await api(testBase, 'GET', '/api/me', { token: first.body.token });
   assert.equal(me.body.user.email, 'ana@example.com');
 
@@ -43,7 +43,12 @@ test('an admin’s live account can sign in on the test site, and only with the 
   await api(liveBase, 'POST', '/api/signup', { body: { email: 'ben@example.com', username: 'ben', password: 'password123' } });
   await api(testBase, 'POST', '/api/signup', { body: { email: 'other@example.com', username: 'ben', password: 'different123' } });
   assert.equal((await api(testBase, 'POST', '/api/login', { body: { login: 'ben', password: 'password123' } })).status, 401);
-  assert.equal((await api(testBase, 'POST', '/api/login', { body: { login: 'ben@example.com', password: 'password123' } })).status, 409);
+  // Names don't have to be unique: the live Ben comes over as another ben, with his own # number.
+  const liveBen = await api(testBase, 'POST', '/api/login', { body: { login: 'ben@example.com', password: 'password123' } });
+  assert.equal(liveBen.status, 200);
+  assert.equal(shownName(liveBen.body.user.username), 'ben');
+  assert.equal((await api(testBase, 'POST', '/api/login', { body: { login: liveBen.body.user.username, password: 'password123' } })).status, 200);
+  assert.equal((await api(testBase, 'POST', '/api/login', { body: { login: 'ben', password: 'password123' } })).status, 401);
 });
 
 test('other live accounts don’t come over to the test site', async () => {

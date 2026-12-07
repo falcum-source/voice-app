@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
 let server, base;
@@ -32,7 +32,7 @@ test('apps send crash reports, signed in or not, and only admins read them', asy
   assert.equal(reports.length, 2);
   assert.equal(reports[0].reason, 'ANR');
   assert.equal(reports[0].username, null);
-  assert.equal(reports[1].username, 'tester');
+  assert.equal(shownName(reports[1].username), 'tester');
   assert.equal(reports[1].device, 'Pixel 8');
   assert.equal(reports[1].trace.length, 20000);
   assert.equal(reports[1].crashedAt, new Date(1765000000000).toISOString());

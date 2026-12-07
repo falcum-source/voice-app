@@ -407,7 +407,7 @@ class _MuteSettings extends StatelessWidget {
     try {
       await state.api.unmuteMember(group.id, user.id);
       await state.reloadGroup();
-      if (context.mounted) showMessage(context, '${user.username} can write and talk again');
+      if (context.mounted) showMessage(context, '${user.name} can write and talk again');
     } catch (e) {
       if (context.mounted) showError(context, e);
     }
@@ -432,7 +432,7 @@ class _MuteSettings extends StatelessWidget {
             for (final u in muted)
               ListTile(
                 leading: Avatar(u.username, size: 36),
-                title: Text(u.username, style: const TextStyle(fontWeight: FontWeight.w600)),
+                title: Text(u.name, style: const TextStyle(fontWeight: FontWeight.w600)),
                 subtitle: Text('Until ${_until(u.mutedUntil!)}'),
                 trailing: TextButton(
                   // Only people below you in the roles, as the server allows.
@@ -479,7 +479,7 @@ class _BanSettingsState extends State<_BanSettings> {
   Future<void> _unban(AppState state, Group group, User user) async {
     if (!await confirm(
       context,
-      title: 'Unban ${user.username}?',
+      title: 'Unban ${user.name}?',
       message: 'They can join ${group.name} again with an invite code.',
       action: 'Unban',
     )) {
@@ -518,7 +518,7 @@ class _BanSettingsState extends State<_BanSettings> {
           for (final u in bans!)
             ListTile(
               leading: Avatar(u.username, size: 36),
-              title: Text(u.username, style: const TextStyle(fontWeight: FontWeight.w600)),
+              title: Text(u.name, style: const TextStyle(fontWeight: FontWeight.w600)),
               trailing: TextButton(onPressed: () => _unban(state, group, u), child: const Text('Unban')),
             ),
       ]),
@@ -1345,7 +1345,7 @@ class _MemberRow extends StatelessWidget {
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
-                  child: Text('${member.username}’s roles', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                  child: Text('${member.name}’s roles', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
                 ),
                 Flexible(
                   child: ListView(

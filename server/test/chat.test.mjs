@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
 let server, base;
@@ -22,7 +22,7 @@ async function api(method, path, { token, body } = {}) {
 }
 async function person(username) {
   const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
-  return { token: body.token, id: body.user.id, username };
+  return { token: body.token, id: body.user.id, username: body.user.username };
 }
 
 test('channels, messages, replies, reactions, seen, typing, edit and delete', async () => {
@@ -62,13 +62,13 @@ test('channels, messages, replies, reactions, seen, typing, edit and delete', as
   assert.deepEqual(woke.messages.map(m => m.text), ['hello   squad', 'yo']);
   assert.equal(woke.messages[1].replyTo.text, 'hello   squad');
   // Sending also counts as reading, so Ben has seen Ana's message.
-  assert.deepEqual(woke.reads.map(r => [r.username, r.seq]), [['ben', reply.seq]]);
+  assert.deepEqual(woke.reads.map(r => [shownName(r.username), r.seq]), [['ben', reply.seq]]);
   benGroup = (await api('GET', `/api/groups/${group.id}`, { token: ben.token })).body.group;
   assert.equal(benGroup.channels.find(c => c.id === general).unread, 0);
 
   // Typing shows for the others, not yourself, and stops when told.
   await api('POST', `/api/channels/${general}/typing`, { token: ben.token, body: { typing: true } });
-  assert.deepEqual((await api('GET', `/api/channels/${general}/messages`, { token: ana.token })).body.typing, ['ben']);
+  assert.deepEqual((await api('GET', `/api/channels/${general}/messages`, { token: ana.token })).body.typing.map(shownName), ['ben']);
   assert.deepEqual((await api('GET', `/api/channels/${general}/messages`, { token: ben.token })).body.typing, []);
   await api('POST', `/api/channels/${general}/typing`, { token: ben.token, body: { typing: false } });
   assert.deepEqual((await api('GET', `/api/channels/${general}/messages`, { token: ana.token })).body.typing, []);
@@ -79,7 +79,7 @@ test('channels, messages, replies, reactions, seen, typing, edit and delete', as
   await api('POST', `/api/messages/${first.id}/react`, { token: ana.token, body: { emoji: '❤️' } });
   await api('POST', `/api/messages/${first.id}/react`, { token: ben.token, body: { emoji: '😂' } });
   let page = (await api('GET', `/api/channels/${general}/messages`, { token: ana.token })).body;
-  assert.deepEqual(page.messages[0].reactions, [{ emoji: '❤️', users: ['ana'], mine: true }, { emoji: '😂', users: ['ben'], mine: false }]);
+  assert.deepEqual(page.messages[0].reactions.map(r => ({ ...r, users: r.users.map(shownName) })), [{ emoji: '❤️', users: ['ana'], mine: true }, { emoji: '😂', users: ['ben'], mine: false }]);
   await api('POST', `/api/messages/${first.id}/react`, { token: ben.token, body: { emoji: '😂' } });
   page = (await api('GET', `/api/channels/${general}/messages`, { token: ana.token })).body;
   assert.deepEqual(page.messages[0].reactions.map(r => r.emoji), ['❤️']);
@@ -196,7 +196,7 @@ test('channel types: announcements and rules take messages from moderators only;
   await api('DELETE', `/api/groups/${group.id}/members/${cy.id}?ban=1`, { token: ana.token });
   const lines = (await api('GET', `/api/channels/${log}/messages`, { token: ben.token })).body.messages;
   assert.ok(lines.every(m => m.kind === 'audit'));
-  assert.deepEqual(lines.map(m => `${m.username} ${m.text}`), [
+  assert.deepEqual(lines.map(m => `${shownName(m.username)} ${m.text}`), [
     'ann2 made the audit log #mod-log', 'ann2 made the announcement channel #news', 'ann2 made the rules channel #rules',
     'ann2 made the role Mod', 'ann2 gave the role Mod to ben2', 'ben2 deleted a message by cy2 in #general: “rude”',
     `ben2 deleted their own message in #general: “${('wrong channel, sorry ' + 'x'.repeat(200)).slice(0, 150)}…”`, 'ann2 banned cy2',

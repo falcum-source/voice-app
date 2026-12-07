@@ -1,4 +1,4 @@
-// Friends: add people by username, answer requests, and add friends straight into your servers.
+// Friends: add people by their name and # number (ana#4821), answer requests, and add friends straight into your servers.
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -86,8 +86,9 @@ class _FriendsViewState extends State<FriendsView> {
                         autocorrect: false,
                         textInputAction: TextInputAction.send,
                         decoration: const InputDecoration(
-                          labelText: 'Their username',
-                          prefixIcon: Icon(Icons.alternate_email),
+                          labelText: 'Their name and number',
+                          hintText: 'ana#4821',
+                          prefixIcon: Icon(Icons.tag),
                         ),
                         onSubmitted: (_) => send(),
                       ),
@@ -102,6 +103,33 @@ class _FriendsViewState extends State<FriendsView> {
                   ],
                 ),
                 const SizedBox(height: 12),
+                // What people type to add you: always shown, with a copy button.
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text.rich(
+                        TextSpan(
+                          children: [
+                            const TextSpan(text: 'You’re '),
+                            TextSpan(text: me, style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white)),
+                            const TextSpan(text: ' — friends add you with that.'),
+                          ],
+                        ),
+                        style: const TextStyle(color: mutedText, fontSize: 13),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Copy $me',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.copy, size: 16, color: mutedText),
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: me));
+                        showMessage(context, 'Copied $me');
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
                 // Closed until wanted: most of the time people add friends by name.
                 InkWell(
                   borderRadius: BorderRadius.circular(8),
@@ -127,26 +155,6 @@ class _FriendsViewState extends State<FriendsView> {
                   ),
                   const SizedBox(height: 10),
                   _FriendLink(state),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          'Your username: $me — share it so friends can add you.',
-                          style: const TextStyle(color: mutedText, fontSize: 13),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Copy your username',
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(Icons.copy, size: 16, color: mutedText),
-                        onPressed: () {
-                          Clipboard.setData(ClipboardData(text: me));
-                          showMessage(context, 'Username copied');
-                        },
-                      ),
-                    ],
-                  ),
                 ],
               ],
             ),
@@ -169,7 +177,7 @@ class _FriendsViewState extends State<FriendsView> {
                       icon: Icon(Icons.check, color: accent),
                       onPressed: () => run(() async {
                         await state.acceptFriend(u.id);
-                        if (context.mounted) showMessage(context, 'You and ${u.username} are now friends');
+                        if (context.mounted) showMessage(context, 'You and ${u.name} are now friends');
                       }),
                     ),
                     const SizedBox(width: 6),
@@ -201,13 +209,13 @@ class _FriendsViewState extends State<FriendsView> {
           if (f.friends.isEmpty)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 12, horizontal: 4),
-              child: Text('No friends yet. Add someone by their username above.', style: TextStyle(color: mutedText)),
+              child: Text('No friends yet. Add someone by their name and number above.', style: TextStyle(color: mutedText)),
             ),
           for (final u in f.friends)
             ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 4),
               leading: Avatar(u.username, status: state.statusOf(u), statusRing: surfaceColor),
-              title: Text(u.username),
+              title: Text(u.name),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -247,13 +255,13 @@ class _FriendsViewState extends State<FriendsView> {
 /// Picks one of your servers and adds the friend to it.
 Future<void> addToGroup(BuildContext context, AppState state, User friend) async {
   if (state.groups.isEmpty) {
-    showMessage(context, 'Create a server first (the + button), then add ${friend.username} to it.');
+    showMessage(context, 'Create a server first (the + button), then add ${friend.name} to it.');
     return;
   }
   final groupId = await showAppDialog<String>(
     context: context,
     builder: (context) => SimpleDialog(
-      title: Text('Add ${friend.username} to…'),
+      title: Text('Add ${friend.name} to…'),
       children: [
         for (final g in state.groups)
           SimpleDialogOption(
@@ -268,7 +276,7 @@ Future<void> addToGroup(BuildContext context, AppState state, User friend) async
   final name = state.groups.where((g) => g.id == groupId).firstOrNull?.name;
   try {
     await state.addFriendToGroup(groupId, friend.id);
-    if (context.mounted) showMessage(context, '${friend.username} was added to ${name ?? 'the server'}');
+    if (context.mounted) showMessage(context, '${friend.name} was added to ${name ?? 'the server'}');
   } catch (e) {
     if (context.mounted) showError(context, e);
   }
@@ -283,7 +291,7 @@ Future<void> friendMenu(BuildContext context, AppState state, User friend) async
         children: [
           ListTile(
             leading: Avatar(friend.username),
-            title: Text(friend.username, style: const TextStyle(fontWeight: FontWeight.w700)),
+            title: Text(friend.name, style: const TextStyle(fontWeight: FontWeight.w700)),
           ),
           const Divider(height: 1),
           ListTile(
@@ -314,7 +322,7 @@ Future<void> friendMenu(BuildContext context, AppState state, User friend) async
       case 'remove':
         if (await confirm(
           context,
-          title: 'Remove ${friend.username}?',
+          title: 'Remove ${friend.name}?',
           message: 'You can send a new request later.',
           action: 'Remove',
         )) {
@@ -323,7 +331,7 @@ Future<void> friendMenu(BuildContext context, AppState state, User friend) async
       case 'block':
         if (await confirm(
           context,
-          title: 'Block ${friend.username}?',
+          title: 'Block ${friend.name}?',
           message: 'You won’t hear them in voice and they can’t send you requests.',
           action: 'Block',
         )) {

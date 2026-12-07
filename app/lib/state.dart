@@ -443,6 +443,19 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// A new name for you. Your picture moves with you (it's looked up by your username, which changes with it).
+  Future<void> setName(String name) async {
+    final before = user;
+    if (before == null) return;
+    final now = await api.setName(name);
+    if (now.username != before.username) {
+      Avatars.instance.put(now.username, Avatars.instance.of(before.username).value);
+    }
+    user = User(now.id, now.username, email: now.email ?? before.email, status: before.status);
+    _save();
+    notifyListeners();
+  }
+
   /// Your status: 'online', 'dnd' (do not disturb) or 'offline' (you look offline to everyone else).
   Future<void> setStatus(String status) async {
     final before = user;

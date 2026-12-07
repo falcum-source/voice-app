@@ -23,7 +23,7 @@ async function api(method, path, { token, body } = {}) {
 }
 async function person(username) {
   const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
-  return { token: body.token, id: body.user.id, username };
+  return { token: body.token, id: body.user.id, username: body.user.username };
 }
 async function serverWith(owner, ...others) {
   const group = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Commands' } })).body.group;

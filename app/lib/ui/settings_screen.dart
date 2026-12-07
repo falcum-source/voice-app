@@ -4,7 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:image_picker/image_picker.dart';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
-import 'package:flutter/services.dart' show MaxLengthEnforcement;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, MaxLengthEnforcement;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -542,7 +542,7 @@ class _Preview extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(name, style: TextStyle(fontWeight: FontWeight.w700, color: accent)),
+                    Text(shownName(name), style: TextStyle(fontWeight: FontWeight.w700, color: accent)),
                     const SizedBox(height: 2),
                     const Text('Anyone up for a game tonight? Jump in voice when you’re on!'),
                   ],
@@ -658,7 +658,7 @@ class SafetySettings extends StatelessWidget {
           for (final person in state.blocked)
             ListTile(
               leading: Avatar(person.username, size: 32),
-              title: Text(person.username),
+              title: Text(person.name),
               trailing: TextButton(
                 onPressed: () => state.setBlocked(person.id, false).catchError((Object e) {
                   if (context.mounted) showError(context, e);
@@ -1060,6 +1060,10 @@ class _ProfileState extends State<_Profile> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            const Text('NAME', style: _label),
+            const SizedBox(height: 8),
+            const _NameEditor(),
+            const SizedBox(height: 24),
             // A live preview of your profile card: the banner, your picture on it, your name and bio as you type it.
             const Text('PREVIEW', style: _label),
             const SizedBox(height: 8),
@@ -1243,7 +1247,7 @@ class _ProfileState extends State<_Profile> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+                Text(shownName(name), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
                 // Always here, so the page doesn't jump as you start typing (the real card leaves it out when empty).
                 ...[
                   const SizedBox(height: 12),
@@ -1268,6 +1272,94 @@ class _ProfileState extends State<_Profile> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Your name (what everyone sees, it doesn't have to be unique) and, under it, your name with its # and 4 numbers:
+/// what people type to add you as a friend.
+class _NameEditor extends StatefulWidget {
+  const _NameEditor();
+
+  @override
+  State<_NameEditor> createState() => _NameEditorState();
+}
+
+class _NameEditorState extends State<_NameEditor> {
+  late final name = TextEditingController(text: AppScope.of(context).user?.name ?? '');
+  bool saving = false;
+
+  @override
+  void dispose() {
+    name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final state = AppScope.of(context);
+    if (saving || name.text.trim() == state.user?.name) return;
+    setState(() => saving = true);
+    try {
+      await state.setName(name.text);
+      if (!mounted) return;
+      name.text = state.user?.name ?? name.text;
+      showMessage(context, 'Name saved.');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final user = AppScope.of(context).user;
+    final handle = user?.username ?? '';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: name,
+                autocorrect: false,
+                maxLength: 24,
+                decoration: const InputDecoration(labelText: 'Your name', counterText: ''),
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => _save(),
+              ),
+            ),
+            const SizedBox(width: 10),
+            FilledButton(
+              onPressed: saving || name.text.trim().isEmpty || name.text.trim() == user?.name ? null : _save,
+              child: saving
+                  ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Text('Save'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Friends add you with $handle. Only your name shows in chats.',
+                style: const TextStyle(color: mutedText, fontSize: 13),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Copy $handle',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.copy, size: 16, color: mutedText),
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: handle));
+                showMessage(context, 'Copied $handle');
+              },
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

@@ -25,13 +25,13 @@ async function api(method, path, { token, body, raw } = {}) {
 }
 async function person(username) {
   const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
-  return { token: body.token, id: body.user.id, username };
+  return { token: body.token, id: body.user.id, username: body.user.username };
 }
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
 test('bio, banner colour and banner picture show on the card', async () => {
   const [ana, ben] = [await person('pana'), await person('pben')];
-  await api('POST', '/api/friends', { token: ana.token, body: { username: 'pben' } });
+  await api('POST', '/api/friends', { token: ana.token, body: { username: ben.username } });
   assert.equal((await api('PUT', '/api/me/profile', { token: ana.token, body: { bio: 'x'.repeat(191) } })).status, 400);
   const saved = await api('PUT', '/api/me/profile', { token: ana.token, body: { bio: '  Hi there  ', bannerColor: 0xFF336699 } });
   assert.deepEqual(saved.body.profile, { bio: 'Hi there', bannerColor: 0xFF336699 });

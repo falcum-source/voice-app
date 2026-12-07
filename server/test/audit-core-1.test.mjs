@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 
 // A stand-in for LiveKit that remembers who it was asked to remove.
 const removed = [];
@@ -55,7 +55,7 @@ test('banning someone who does not exist is a 404, and banning a real non-member
   assert.equal((await api('DELETE', `/api/groups/${group.id}/members/no-such-user?ban=1`, { token: owner.token })).status, 404);
   assert.equal((await api('DELETE', `/api/groups/${group.id}/members/${other.user.id}?ban=1`, { token: owner.token })).status, 200);
   const bans = await api('GET', `/api/groups/${group.id}/bans`, { token: owner.token });
-  assert.deepEqual(bans.body.bans.map(b => b.username), ['banother']);
+  assert.deepEqual(bans.body.bans.map(b => shownName(b.username)), ['banother']);
   const join = await api('POST', '/api/groups/join', { token: other.token, body: { code: group.inviteCode } });
   assert.equal(join.status, 403);
 });

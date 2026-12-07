@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
 async function start(db, autoJoinInvite) {
@@ -28,7 +28,7 @@ test('everyone is put in the invite’s server; leaving sticks', async () => {
   s.stop();
 
   s = await start(db, `https://destinovacall.com/invite/${group.inviteCode}`);
-  const members = async () => (await s.api('GET', `/api/groups/${group.id}`, { token: owner.token })).body.group.members.map(m => m.user?.username ?? m.username).sort();
+  const members = async () => (await s.api('GET', `/api/groups/${group.id}`, { token: owner.token })).body.group.members.map(m => shownName(m.user?.username ?? m.username)).sort();
   assert.deepEqual(await members(), ['eold', 'eowner']);
   const fresh = await s.person('enew');
   assert.deepEqual(await members(), ['enew', 'eold', 'eowner']);

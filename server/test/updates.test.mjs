@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
 async function start(db, updateNotes) {
@@ -34,7 +34,7 @@ test('an update is posted once in every updates channel, and a new update after 
   const posts = async () => (await s.api('GET', `/api/channels/${channel}/messages`, { token: ben.token })).body.messages.filter(m => m.kind === 'update');
 
   // A new updates channel gets the newest notes at once; only moderators can write in it.
-  assert.deepEqual((await posts()).map(m => [m.username, m.text]), [['updana', 'Destinova 0.1.300\n\n## Added\n- Tickets']]);
+  assert.deepEqual((await posts()).map(m => [shownName(m.username), m.text]), [['updana', 'Destinova 0.1.300\n\n## Added\n- Tickets']]);
   assert.equal((await s.api('POST', `/api/channels/${channel}/messages`, { token: ben.token, body: { text: 'hi' } })).status, 403);
   // Nobody is asked yet; following counts an unread update once, and reading it clears it.
   const channelOf = async () => (await s.api('GET', `/api/groups/${group.id}`, { token: ben.token })).body.group.channels.find(c => c.id === channel);

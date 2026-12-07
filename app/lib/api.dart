@@ -24,6 +24,9 @@ class User {
   final String username;
   final String? email;
 
+  /// What people see ([username] without its #tag).
+  String get name => shownName(username);
+
   /// 'online', 'dnd' (do not disturb) or 'offline'; null where the server doesn't say. For you, the one you chose.
   final String? status;
   User withStatus(String status) =>
@@ -54,6 +57,10 @@ class User {
     if (mutedUntil != null) 'mutedUntil': mutedUntil!.millisecondsSinceEpoch,
   };
 }
+
+/// The name people see: a username without the # and 4 numbers people add you by ("ana" for "ana#4821").
+String shownName(String username) => username.replaceAll(_tag, '');
+final _tag = RegExp(r'#\d{4}\b');
 
 /// A server role: a name and a colour, given to members by the owner, or to everyone who joins when [auto].
 class Role {
@@ -881,6 +888,11 @@ class Api {
   }
 
   Future<void> saveSettings(Map<String, dynamic> settings) => _send('PUT', '/api/me/settings', {'settings': settings});
+
+  /// A new name (what people see). Gives you as you are now: the #tag stays unless someone else has the new name
+  /// with it.
+  Future<User> setName(String name) async =>
+      User.fromJson((await _send('PUT', '/api/me/name', {'name': name.trim()}))['user'] as Map<String, dynamic>);
 
   Future<ProfileLook> setProfile({required String bio, int? bannerColor}) async => ProfileLook.fromJson(
     (await _send('PUT', '/api/me/profile', {'bio': bio, 'bannerColor': bannerColor}))['profile']

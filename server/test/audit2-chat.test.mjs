@@ -4,7 +4,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 import { HIDDEN_TEXT } from '../chat.mjs';
 import { liveEntries } from '../live.mjs';
@@ -26,7 +26,7 @@ async function api(method, path, { token, body } = {}) {
 }
 async function person(username) {
   const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
-  return { token: body.token, id: body.user.id, username };
+  return { token: body.token, id: body.user.id, username: body.user.username };
 }
 async function server3(owner, ...others) {
   const group = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Audit' } })).body.group;
@@ -48,7 +48,7 @@ test('a reply doesn’t quote a message from someone you blocked, or one you del
   const blocked = await quoteFor(ana);
   assert.equal(blocked.text, HIDDEN_TEXT);
   assert.equal(blocked.id, secret.id);
-  assert.equal(typeof blocked.username, 'string');
+  assert.equal(shownName(typeof blocked.username), 'string');
   assert.equal(blocked.deleted, undefined);
   assert.equal((await quoteFor(ben)).text, 'the secret'); // others still see it
   await api('DELETE', `/api/blocks/${cy.id}`, { token: ana.token });
@@ -65,13 +65,13 @@ test('“is typing” leaves out people you blocked (in a DM, either way)', asyn
   await api('POST', `/api/blocks/${ben.id}`, { token: ana.token });
   await api('POST', `/api/channels/${channel}/typing`, { token: ben.token, body: { typing: true } });
   assert.deepEqual((await page(channel, ana)).typing, []);
-  assert.deepEqual((await page(channel, cy)).typing, ['tben']);
+  assert.deepEqual((await page(channel, cy)).typing.map(shownName), ['tben']);
 
   // A DM: someone who blocked you doesn't show you typing either.
   await api('DELETE', `/api/blocks/${ben.id}`, { token: ana.token });
   const dm = (await api('POST', '/api/dms', { token: ana.token, body: { userIds: [ben.id] } })).body.dm;
   await api('POST', `/api/channels/${dm.channelId}/typing`, { token: ana.token, body: { typing: true } });
-  assert.deepEqual((await page(dm.channelId, ben)).typing, ['tana']);
+  assert.deepEqual((await page(dm.channelId, ben)).typing.map(shownName), ['tana']);
   await api('POST', `/api/blocks/${ben.id}`, { token: ana.token });
   assert.deepEqual((await page(dm.channelId, ben)).typing, []);
 });

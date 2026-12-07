@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
 let server, base;
@@ -22,7 +22,7 @@ async function api(method, path, { token, body } = {}) {
 }
 async function person(username) {
   const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
-  return { token: body.token, id: body.user.id, username };
+  return { token: body.token, id: body.user.id, username: body.user.username };
 }
 
 test('opening tickets, adding to them, voting, and the most voted first', async () => {
@@ -57,7 +57,7 @@ test('opening tickets, adding to them, voting, and the most voted first', async 
   assert.equal((await api('POST', `/api/tickets/${idea.id}/replies`, { token: eve.token, body: { text: 'me' } })).status, 404);
   const detail = (await api('GET', `/api/tickets/${idea.id}`, { token: ana.token })).body;
   assert.equal(detail.ticket.body, 'Steps: open it.');
-  assert.deepEqual(detail.replies.map(r => [r.author.username, r.text]), [['tben', 'And a black theme too']]);
+  assert.deepEqual(detail.replies.map(r => [shownName(r.author.username), r.text]), [['tben', 'And a black theme too']]);
   assert.equal(detail.canManage, true);
   assert.equal((await api('GET', `/api/tickets/${bug.id}`, { token: ben.token })).body.ticket.body, 'It crashes.\n\nEvery time.');
 

@@ -95,7 +95,7 @@ class VoiceView extends StatelessWidget {
                                         const SizedBox(height: 6),
                                         if (m.sharing) ...[const LiveBadge(small: true), const SizedBox(height: 2)],
                                         Text(
-                                          m.name,
+                                          shownName(m.name),
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
                                             fontSize: 12,
@@ -746,7 +746,7 @@ class DmCallPanel extends StatelessWidget {
                                   ),
                                   const SizedBox(height: 6),
                                   Text(
-                                    p.name,
+                                    shownName(p.name),
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       fontSize: 12,
@@ -789,7 +789,7 @@ class DmCallPanel extends StatelessWidget {
                     else
                       Text(
                         people.length == 1
-                            ? '${people.first.name} is in a call'
+                            ? '${shownName(people.first.name)} is in a call'
                             : '${people.length} people are in a call',
                         style: const TextStyle(color: mutedText),
                       ),

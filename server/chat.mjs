@@ -7,6 +7,7 @@
 // someone reading or typing) or 25 seconds pass. The marks are kept in memory, so this suits one running server.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { liveEntries } from './live.mjs';
+import { shownName } from './db.mjs';
 
 export const reactionEmojis = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
 // One emoji, as people see it: a picture character with its skin tone, variation and joined parts (👍🏽, ❤️, 👨‍👩‍👧),
@@ -347,7 +348,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     }
     const named = new Set([...String(words ?? '').matchAll(/(?<![\w@])@([A-Za-z0-9_.]+)/g)]
       .map(m => m[1].replace(/\.+$/, '').toLowerCase()));
-    if (named.size) for (const m of q.memberNames.all(group.id)) if (named.has(m.username.toLowerCase())) ids.add(m.id);
+    if (named.size) for (const m of q.memberNames.all(group.id)) if (named.has(shownName(m.username).toLowerCase())) ids.add(m.id);
     ids.delete(senderId);
     // Someone who blocked the sender isn't pinged by them (their messages are hidden from them anyway).
     return [...ids].filter(id => access(channel, group, id).view && !q.blocked.get(id, senderId));
@@ -358,7 +359,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // a notification. (In DMs and group chats every message is for you, so the unread count is shown.)
   // With `tags`, also how many of them @name you (the rest only reply to you), for the app's notification choices.
   function mentionCounts(groupId, userId, visible = new Set(visibleChannels(groupId, userId).map(c => c.id)), tags = null) {
-    const username = q.usernameOf.get(userId)?.username;
+    const username = shownName(q.usernameOf.get(userId)?.username);
     const counts = new Map();
     if (!username) return counts;
     const named = new RegExp(`(?<![\\w@])@${username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_]|\\.[A-Za-z0-9_])`, 'i');
@@ -634,7 +635,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         // Every message deleted in a server shows in its audit log, with what it said (cut short) and its picture,
         // which only the audit log's readers (moderators) can still see.
         if (group.kind === 'server' && !message.kind) {
-          const whose = message.user_id === req.user.id ? 'their own message' : `a message by ${q.usernameOf.get(message.user_id)?.username ?? 'someone'}`;
+          const whose = message.user_id === req.user.id ? 'their own message' : `a message by ${shownName(q.usernameOf.get(message.user_id)?.username ?? 'someone')}`;
           audit(group.id, req.user.id, `deleted ${whose} in #${channel.name}${quoteOf(message)}`, { picture: message.picture_id });
         }
         erase(message);

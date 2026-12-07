@@ -446,7 +446,39 @@ export function openDatabase(dataDir) {
       at INTEGER NOT NULL,
       platform TEXT
     )`);
+  // Everyone's name ends in # and 4 digits (ana#4821): the name is what people see, and the whole thing is how they're
+  // added as a friend, so names don't have to be unique. Accounts from before get theirs here. The two accounts with
+  // an .invalid email (Deleted user, the app review account) keep a plain name.
+  const untagged = db.prepare("SELECT id, username FROM users WHERE instr(username, '#') = 0 AND id != 'deleted' AND email NOT LIKE '%.invalid'").all();
+  if (untagged.length) {
+    const retag = db.prepare('UPDATE users SET username = ? WHERE id = ?');
+    db.exec('BEGIN');
+    try {
+      for (const user of untagged) retag.run(handleFor(db, user.username), user.id);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
   return db;
+}
+
+// The name part of a username (what's shown everywhere): "ana" for "ana#4821".
+export const shownName = username => String(username ?? '').replace(/#\d{4}$/, '');
+
+// A free username for `name`: name#tag, keeping `keepTag` when nobody else has name#keepTag, else 4 random digits.
+// Returns null when all 9999 are taken.
+export function handleFor(db, name, keepTag = null, selfId = '') {
+  const taken = db.prepare('SELECT 1 FROM users WHERE username = ? AND id != ?');
+  const free = tag => !taken.get(`${name}#${tag}`, selfId);
+  if (keepTag && free(keepTag)) return `${name}#${keepTag}`;
+  const tagOf = n => String(n).padStart(4, '0');
+  for (let i = 0; i < 40; i++) {
+    const tag = tagOf(1 + Math.floor(Math.random() * 9999));
+    if (free(tag)) return `${name}#${tag}`;
+  }
+  const used = new Set(db.prepare('SELECT username FROM users WHERE username LIKE ? ESCAPE \'\\\'')
+    .all(name.replace(/[\\%_]/g, '\\$&') + '#____').map(u => u.username.slice(-4)));
+  for (let n = 1; n <= 9999; n++) if (!used.has(tagOf(n))) return `${name}#${tagOf(n)}`;
+  return null;
 }
 
 // A full copy of the database every day in DATA_DIR/backups (the last 14 are kept).

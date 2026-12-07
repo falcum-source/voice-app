@@ -128,7 +128,7 @@ class DmTile extends StatelessWidget {
         : '${dm.lastMine
               ? 'You: '
               : dm.isGroup
-              ? '${dm.lastFrom}: '
+              ? '${shownName(dm.lastFrom ?? '')}: '
               : ''}${plainMarkdown(dm.lastText!)}';
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
@@ -282,7 +282,7 @@ Future<void> newMessage(BuildContext context, AppState state) async {
                         contentPadding: EdgeInsets.zero,
                         value: picked.contains(f.id),
                         secondary: Avatar(f.username, size: 32),
-                        title: Text(f.username),
+                        title: Text(f.name),
                         onChanged: (on) => setLocal(() {
                           if (on == true && picked.length < 9) {
                             picked.add(f.id);
@@ -365,7 +365,7 @@ Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) asyn
             for (final m in dm.members)
               ListTile(
                 leading: Avatar(m.username, size: 34),
-                title: Text(m.username + (m.id == me ? ' (you)' : '')),
+                title: Text(m.name + (m.id == me ? ' (you)' : '')),
                 trailing: m.id == dm.ownerId ? Icon(Icons.star_rounded, color: accent, size: 18) : null,
                 onTap: m.id == me ? null : () => Navigator.pop(context, m),
               ),
@@ -399,7 +399,7 @@ Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) asyn
               for (final f in candidates)
                 SimpleDialogOption(
                   onPressed: () => Navigator.pop(context, f),
-                  child: ListTile(leading: Avatar(f.username, size: 32), title: Text(f.username)),
+                  child: ListTile(leading: Avatar(f.username, size: 32), title: Text(f.name)),
                 ),
             ],
           ),
@@ -407,7 +407,7 @@ Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) asyn
         if (pick == null) return;
         await state.api.addToDm(dm.id, pick.id);
         await state.loadDms();
-        if (context.mounted) showMessage(context, '${pick.username} was added');
+        if (context.mounted) showMessage(context, '${pick.name} was added');
       case 'rename':
         final name = await askText(
           context,

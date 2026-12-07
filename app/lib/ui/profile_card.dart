@@ -2,6 +2,7 @@
 // their picture on their banner (a picture or colour they chose), their name and bio, when they joined, the servers
 // and friends you share, and what you can do: message them, add them as a friend, block or report them. A server's
 // owner can also remove or ban them from that server, and a group chat's owner can remove them from it.
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
@@ -83,7 +84,7 @@ class _Action extends _After {
 }
 
 Future<void> _act(BuildContext context, AppState state, User person, String action, {Group? server, DmChat? groupChat}) async {
-  final name = person.username;
+  final name = person.name;
   switch (action) {
     case 'unfriend':
       if (await confirm(context, title: 'Remove $name?', message: 'You can send a new request later.', action: 'Remove')) {
@@ -198,7 +199,7 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
 Future<void> moveToRoom(BuildContext context, AppState state, Group server, User person, VoiceRoom to) async {
   await state.api.moveMember(server.id, person.id, to.id);
   if (state.group?.id == server.id) await state.reloadGroup(quiet: true);
-  if (context.mounted) showMessage(context, '${person.username} was moved to ${to.name}');
+  if (context.mounted) showMessage(context, '${person.name} was moved to ${to.name}');
 }
 
 /// Whether you can move [personId] to another of [server]'s voice rooms: they're in one, there's another, you have
@@ -304,10 +305,26 @@ class _ProfileCardState extends State<_ProfileCard> {
                   Row(
                     children: [
                       Flexible(
-                        child: Text(
-                          person.username,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+                        // The name, then the # and numbers people add them by (dimmer; tap to copy).
+                        child: GestureDetector(
+                          onTap: () {
+                            Clipboard.setData(ClipboardData(text: person.username));
+                            showMessage(context, 'Copied ${person.username}');
+                          },
+                          child: Text.rich(
+                            TextSpan(
+                              text: person.name,
+                              children: [
+                                if (person.username != person.name)
+                                  TextSpan(
+                                    text: person.username.substring(person.name.length),
+                                    style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600),
+                                  ),
+                              ],
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+                          ),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -376,7 +393,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                             dense: true,
                             contentPadding: EdgeInsets.zero,
                             leading: Avatar(f.username, size: 32),
-                            title: Text(f.username, overflow: TextOverflow.ellipsis),
+                            title: Text(f.name, overflow: TextOverflow.ellipsis),
                             onTap: () => Navigator.pop(context, _OpenProfile(f)),
                           ),
                       ]),
@@ -399,7 +416,7 @@ class _ProfileCardState extends State<_ProfileCard> {
   );
 
   Widget _buttons(Profile p) {
-    final name = widget.person.username;
+    final name = widget.person.name;
     final Widget friendButton = switch (p.friend) {
       'friends' => OutlinedButton.icon(
         onPressed: busy ? null : () => Navigator.pop(context, _Action('unfriend')),

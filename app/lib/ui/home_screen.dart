@@ -1240,7 +1240,7 @@ class _RoomTile extends StatelessWidget {
               children: [
                 Avatar(p.name, size: 22),
                 const SizedBox(width: 8),
-                Text(p.name, style: const TextStyle(fontSize: 14, color: Colors.white)),
+                Text(shownName(p.name), style: const TextStyle(fontSize: 14, color: Colors.white)),
               ],
             ),
           ),
@@ -1315,7 +1315,7 @@ class _RoomTile extends StatelessWidget {
                   Expanded(
                     child: state.isBlocked(p.id)
                         ? Text(
-                            p.name,
+                            shownName(p.name),
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
                               fontSize: 14,
@@ -1978,7 +1978,7 @@ class UserBar extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              name,
+                              shownName(name),
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(fontWeight: FontWeight.w700),
                             ),

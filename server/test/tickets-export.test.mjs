@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
 const KEY = 'k'.repeat(32);
@@ -43,8 +43,8 @@ test('the tickets can be read with the key, and only with it', async () => {
   const { tickets } = (await api('GET', '/api/admin/tickets', { token: KEY })).body;
   assert.equal(tickets.length, 1);
   const [t] = tickets;
-  assert.deepEqual([t.server, t.channel, t.number, t.kind, t.status, t.title, t.body, t.author, t.appVersion, t.platform],
+  assert.deepEqual([t.server, t.channel, t.number, t.kind, t.status, t.title, t.body, shownName(t.author), t.appVersion, t.platform],
     ['Bugs', 'tickets', 1, 'bug', 'open', 'Sound cuts out', 'In voice, after a minute.', 'txana', '0.1.1-test.229', 'windows']);
-  assert.deepEqual(t.replies.map(r => [r.author, r.text]), [['txana', 'Still happens.']]);
+  assert.deepEqual(t.replies.map(r => [shownName(r.author), r.text]), [['txana', 'Still happens.']]);
   assert.equal((await api('GET', '/api/admin/tickets?status=done', { token: KEY })).body.tickets.length, 0);
 });

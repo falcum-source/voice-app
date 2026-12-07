@@ -633,10 +633,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     int order(User a, User b) {
       final starts =
-          (b.username.toLowerCase().startsWith(typed) ? 1 : 0) - (a.username.toLowerCase().startsWith(typed) ? 1 : 0);
+          (b.name.toLowerCase().startsWith(typed) ? 1 : 0) - (a.name.toLowerCase().startsWith(typed) ? 1 : 0);
       if (starts != 0) return starts;
       final recent = (rank[a.username.toLowerCase()] ?? 1 << 30).compareTo(rank[b.username.toLowerCase()] ?? 1 << 30);
-      return recent != 0 ? recent : a.username.toLowerCase().compareTo(b.username.toLowerCase());
+      return recent != 0 ? recent : a.name.toLowerCase().compareTo(b.name.toLowerCase());
     }
 
     // A site admin can also @mention the platform roles (only theirs ping anyone).
@@ -645,7 +645,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         : const <Role>[];
     suggestions = [
       ...roles,
-      ...(_people.where((p) => p.username.toLowerCase().contains(typed)).toList()..sort(order)),
+      ...(_people.where((p) => p.name.toLowerCase().contains(typed)).toList()..sort(order)),
     ].take(6).toList();
     if (picked >= suggestions.length) picked = 0;
   }
@@ -873,7 +873,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (command.name == 'unban') {
         // Banned people aren't members: they're looked up in the server's bans.
         final banned = (await api.bans(group.id))
-            .where((u) => u.username.toLowerCase() == name.toLowerCase())
+            .where((u) => u.username.toLowerCase() == name.toLowerCase() || u.name.toLowerCase() == name.toLowerCase())
             .firstOrNull;
         if (banned == null) throw '$name isn’t banned from ${group.name}.';
         final left = await api.unban(group.id, banned.id);
@@ -886,7 +886,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         }
         return true;
       }
-      final who = group.members.where((m) => m.username.toLowerCase() == name.toLowerCase()).firstOrNull;
+      final who = (group.members.where((m) => m.username.toLowerCase() == name.toLowerCase()).firstOrNull ??
+          group.members.where((m) => m.name.toLowerCase() == name.toLowerCase()).firstOrNull);
       if (who == null) throw 'There’s nobody called $name in this server.';
       if (who.id == chat.myId) throw 'You can’t ${command.name} yourself.';
       if (!group.outranks(chat.myId, who.id)) {
@@ -896,20 +897,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       switch (command.name) {
         case 'kick':
           await api.removeMember(group.id, who.id);
-          done = 'Kicked ${who.username}.';
+          done = 'Kicked ${who.name}.';
         case 'ban':
           await api.removeMember(group.id, who.id, ban: true);
-          done = 'Banned ${who.username}.';
+          done = 'Banned ${who.name}.';
         case 'mute':
           final minutes = args.length > 1 ? _minutesIn(args[1]) : 10;
           if (minutes == null) throw 'Say how long, like 10m, 2h or 1d (up to 28 days).';
           final until = await api.muteMember(group.id, who.id, minutes);
           final today = DateUtils.isSameDay(until, DateTime.now());
-          done = 'Muted ${who.username} until ${today ? '' : '${until.day}/${until.month} '}${_clock(until)}.';
+          done = 'Muted ${who.name} until ${today ? '' : '${until.day}/${until.month} '}${_clock(until)}.';
         case 'unmute':
-          if (!who.muted) throw '${who.username} isn’t muted.';
+          if (!who.muted) throw '${who.name} isn’t muted.';
           await api.unmuteMember(group.id, who.id);
-          done = '${who.username} can write and talk again.';
+          done = '${who.name} can write and talk again.';
         default:
           return false;
       }
@@ -925,7 +926,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   Group? get _group => chat.isServer ? widget.state.group : null;
 
   void _accept(Object suggestion) => switch (suggestion) {
-    User person => _mention(person.username),
+    User person => _mention(person.name),
     Role role => _mention(role.name),
     CustomEmoji emoji => _putEmoji(emoji),
     _NamedEmoji emoji => _putStandard(emoji.emoji),
@@ -1084,7 +1085,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     final failed = await draft.sendScreenshots(api, reportId);
     if (!mounted) return;
-    final person = message.username;
+    final person = shownName(message.username);
     if (await confirm(
           context,
           title: 'Report sent',
@@ -1164,7 +1165,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             for (final r in message.reactions)
               ListTile(
                 leading: EmojiGlyph(r.emoji, size: 26, group: _group),
-                title: Text(r.users.join(', ')),
+                title: Text(r.users.map(shownName).join(', ')),
                 subtitle: r.mine ? const Text('Tap to take yours off', style: TextStyle(color: mutedText)) : null,
                 onTap: r.mine
                     ? () {
@@ -1588,7 +1589,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         : replyTo != null
         ? (
             icon: Icons.reply,
-            title: 'Replying to ${replyTo!.mine ? 'yourself' : replyTo!.username}',
+            title: 'Replying to ${replyTo!.mine ? 'yourself' : shownName(replyTo!.username)}',
             text: replyTo!.text,
           )
         : null;
@@ -1942,7 +1943,7 @@ class _AuditLine extends StatelessWidget {
                   TextSpan(
                     children: [
                       TextSpan(
-                        text: message.username,
+                        text: shownName(message.username),
                         style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white),
                       ),
                       TextSpan(text: ' ${message.text}'),
@@ -2008,7 +2009,7 @@ class _CallNotice extends StatelessWidget {
                 TextSpan(
                   children: [
                     TextSpan(
-                      text: message.mine ? 'You' : message.username,
+                      text: message.mine ? 'You' : shownName(message.username),
                       style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
                     ),
                     TextSpan(text: ' ${message.text}'),
@@ -2478,7 +2479,7 @@ class _Bubble extends StatelessWidget {
     final mentionsMe =
         !mine &&
         !m.deleted &&
-        (_mentions(m.text, chat.myName) || myPlatformRoles.any((r) => _mentions(m.text, r.name)));
+        (_mentions(m.text, shownName(chat.myName)) || myPlatformRoles.any((r) => _mentions(m.text, r.name)));
     const ink = Colors.white;
     const r = Radius.circular(14);
 
@@ -2922,8 +2923,8 @@ class _TypingRowState extends State<_TypingRow> with SingleTickerProviderStateMi
     final names = widget.names;
     final label = switch (names.length) {
       0 => '',
-      1 => '${names[0]} is typing',
-      2 => '${names[0]} and ${names[1]} are typing',
+      1 => '${shownName(names[0])} is typing',
+      2 => '${shownName(names[0])} and ${shownName(names[1])} are typing',
       _ => 'Several people are typing',
     };
     return AnimatedSize(
@@ -3685,7 +3686,7 @@ class _ForwardDialogState extends State<_ForwardDialog> {
       for (final friend in newFriends)
         ListTile(
           leading: Avatar(friend.username, size: 34),
-          title: Text(friend.username, overflow: TextOverflow.ellipsis),
+          title: Text(friend.name, overflow: TextOverflow.ellipsis),
           onTap: () async {
             try {
               final dm = await widget.state.api.startDm([friend.id]);

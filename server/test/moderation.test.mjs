@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 import { verdictOf } from '../scanner.mjs';
 
@@ -30,7 +30,7 @@ async function api(method, path, { token, body } = {}) {
 }
 async function person(username) {
   const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
-  return { token: body.token, id: body.user.id, username };
+  return { token: body.token, id: body.user.id, username: body.user.username };
 }
 const upload = (path, token, bytes) => fetch(base + path, {
   method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'image/png' }, body: bytes,
@@ -60,7 +60,7 @@ test('reports, decisions and suspensions', async () => {
   let queue = (await api('GET', '/api/admin/reports', { token: mod.token })).body.reports;
   assert.equal(queue.length, 1);
   assert.equal(queue[0].content, 'something awful');
-  assert.equal(queue[0].target.username, 'troll');
+  assert.equal(shownName(queue[0].target.username), 'troll');
   assert.equal(queue[0].where.name, 'Squad');
   assert.equal(queue[0].messageThere, true);
   assert.equal((await api('GET', '/api/admin/reports', { token: ana.token })).status, 403);
@@ -108,13 +108,13 @@ test('pictures: clearly sexual ones refused, borderline ones reported; encrypted
 
   const admin = await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } });
   const queue = (await api('GET', '/api/admin/reports', { token: admin.body.token })).body.reports.filter(r => r.source === 'auto');
-  assert.deepEqual(queue.map(r => [r.target.username, r.hasPicture]).sort(), [['ben', false], ['ben', true], ['cy', false]]);
+  assert.deepEqual(queue.map(r => [shownName(r.target.username), r.hasPicture]).sort(), [['ben', false], ['ben', true], ['cy', false]]);
   const kept = queue.find(r => r.hasPicture);
   const evidence = await fetch(`${base}/api/admin/reports/${kept.id}/picture`, { headers: { authorization: 'Bearer ' + admin.body.token } });
   assert.ok(Buffer.from(await evidence.arrayBuffer()).equals(picture(2)));
 
   // An encrypted DM: the server can't read it, so the report carries what the reporter's app showed.
-  await api('POST', '/api/friends', { token: ben.token, body: { username: 'cy' } });
+  await api('POST', '/api/friends', { token: ben.token, body: { username: cy.username } });
   await api('POST', `/api/friends/${ben.id}/accept`, { token: cy.token });
   const dm = (await api('POST', '/api/dms', { token: ben.token, body: { userIds: [cy.id] } })).body.dm;
   const b64 = n => Buffer.alloc(n, 3).toString('base64');
@@ -173,7 +173,7 @@ test('reports say why from a list, carry the reporter’s screenshots, and admin
   // The person's log: their account, the reports about them, their servers and recent messages there.
   assert.equal((await api('GET', `/api/admin/users/${eve.id}/log`, { token: dee.token })).status, 403);
   const log = (await api('GET', `/api/admin/users/${eve.id}/log`, { token: mod })).body;
-  assert.equal(log.user.username, 'eve');
+  assert.equal(shownName(log.user.username), 'eve');
   assert.equal(log.reports.length, 3);
   assert.deepEqual(log.servers.map(s => s.name), ['Hangout']);
   assert.deepEqual(log.messages.map(m => m.text), ['you are all idiots', 'hi all']);
@@ -197,6 +197,6 @@ test('admins see how many people signed up and are online', async () => {
   assert.deepEqual(stats.body.voice, { people: 0, rooms: 0 });
   assert.equal(stats.body.signupsPerDay.length, 30);
   assert.equal(stats.body.signupsPerDay.at(-1).count, total);
-  assert.equal(stats.body.newest[0].username, 'newcomer');
+  assert.equal(shownName(stats.body.newest[0].username), 'newcomer');
   assert.equal((await api('GET', '/api/admin/stats', { token: someone.token })).status, 403);
 });

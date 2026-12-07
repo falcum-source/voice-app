@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
 let server, base;
@@ -22,17 +22,19 @@ async function api(method, path, { token, body } = {}) {
 }
 async function person(username) {
   const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
-  return { token: body.token, id: body.user.id, username };
+  return { token: body.token, id: body.user.id, username: body.user.username };
 }
-const names = list => list.map(u => u.username);
+const names = list => list.map(u => shownName(u.username));
 
 test('request, accept, add to a group, unfriend', async () => {
   const [ana, ben, cy] = [await person('ana'), await person('ben'), await person('cy')];
 
-  assert.equal((await api('POST', '/api/friends', { token: ana.token, body: { username: 'nobody' } })).status, 404);
-  assert.equal((await api('POST', '/api/friends', { token: ana.token, body: { username: 'ana' } })).status, 400);
+  assert.equal((await api('POST', '/api/friends', { token: ana.token, body: { username: 'nobody#1234' } })).status, 404);
+  assert.equal((await api('POST', '/api/friends', { token: ana.token, body: { username: ana.username } })).status, 400);
+  // Only the name isn't enough: the # number is needed.
+  assert.equal((await api('POST', '/api/friends', { token: ana.token, body: { username: 'ben' } })).status, 400);
 
-  const sent = await api('POST', '/api/friends', { token: ana.token, body: { username: 'BEN' } });
+  const sent = await api('POST', '/api/friends', { token: ana.token, body: { username: ben.username.toUpperCase() } });
   assert.equal(sent.status, 200);
   assert.deepEqual(names(sent.body.outgoing), ['ben']);
   assert.deepEqual(names((await api('GET', '/api/friends', { token: ben.token })).body.incoming), ['ana']);
@@ -46,8 +48,8 @@ test('request, accept, add to a group, unfriend', async () => {
   assert.deepEqual(anaList.outgoing, []);
 
   // Asking someone who already asked you makes you friends at once.
-  await api('POST', '/api/friends', { token: cy.token, body: { username: 'ana' } });
-  const mutual = await api('POST', '/api/friends', { token: ana.token, body: { username: 'cy' } });
+  await api('POST', '/api/friends', { token: cy.token, body: { username: ana.username } });
+  const mutual = await api('POST', '/api/friends', { token: ana.token, body: { username: cy.username } });
   assert.match(mutual.body.message, /now friends/);
   assert.deepEqual(names(mutual.body.friends), ['ben', 'cy']);
 
@@ -71,18 +73,18 @@ test('request, accept, add to a group, unfriend', async () => {
 
 test('declining, cancelling and blocking', async () => {
   const [dee, eli] = [await person('dee'), await person('eli')];
-  await api('POST', '/api/friends', { token: dee.token, body: { username: 'eli' } });
+  await api('POST', '/api/friends', { token: dee.token, body: { username: eli.username } });
   await api('DELETE', `/api/friends/${dee.id}`, { token: eli.token });
   assert.deepEqual((await api('GET', '/api/friends', { token: dee.token })).body.outgoing, [], 'declined');
 
   // Blocking ends a friendship, and the blocked person's requests never arrive.
-  await api('POST', '/api/friends', { token: dee.token, body: { username: 'eli' } });
+  await api('POST', '/api/friends', { token: dee.token, body: { username: eli.username } });
   await api('POST', `/api/friends/${dee.id}/accept`, { token: eli.token });
   await api('POST', `/api/blocks/${dee.id}`, { token: eli.token });
   assert.deepEqual((await api('GET', '/api/friends', { token: dee.token })).body.friends, []);
-  const again = await api('POST', '/api/friends', { token: dee.token, body: { username: 'eli' } });
+  const again = await api('POST', '/api/friends', { token: dee.token, body: { username: eli.username } });
   assert.equal(again.status, 200);
   assert.deepEqual((await api('GET', '/api/friends', { token: eli.token })).body.incoming, []);
   // And Eli has to unblock before asking Dee.
-  assert.equal((await api('POST', '/api/friends', { token: eli.token, body: { username: 'dee' } })).status, 400);
+  assert.equal((await api('POST', '/api/friends', { token: eli.token, body: { username: dee.username } })).status, 400);
 });

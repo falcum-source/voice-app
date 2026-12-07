@@ -323,7 +323,7 @@ class ChannelChat extends ChangeNotifier {
     if (message.failed) return null;
     final seen = [
       for (final r in reads)
-        if (r.seq >= message.seq) r.username,
+        if (r.seq >= message.seq) shownName(r.username),
     ];
     if (seen.isEmpty) return 'Sent';
     if (members > 2 && seen.length >= members - 1) return 'Seen by everyone';

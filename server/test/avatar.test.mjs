@@ -18,7 +18,8 @@ async function person(username) {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ email: `${username}@example.com`, username, password: 'password123' }),
   });
-  return { token: (await response.json()).token, username };
+  const body = await response.json();
+  return { token: body.token, username: body.user.username };
 }
 const send = (method, path, token, body, type = 'image/png') =>
   fetch(base + path, { method, headers: { authorization: 'Bearer ' + token, 'content-type': type }, body });
@@ -30,35 +31,36 @@ const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('
 test('set, view, replace and remove a profile picture', async () => {
   const [ana, ben] = [await person('ana'), await person('ben')];
 
-  assert.equal((await send('GET', '/api/avatars/ana', ben.token)).status, 404);
-  assert.equal((await fetch(base + '/api/avatars/ana')).status, 401);
+  const anaPath = '/api/avatars/' + encodeURIComponent(ana.username);
+  assert.equal((await send('GET', anaPath, ben.token)).status, 404);
+  assert.equal((await fetch(base + anaPath)).status, 401);
 
   assert.equal((await send('PUT', '/api/me/avatar', ana.token, png)).status, 200);
-  const seen = await send('GET', '/api/avatars/ANA', ben.token);
+  const seen = await send('GET', '/api/avatars/' + encodeURIComponent(ana.username.toUpperCase()), ben.token);
   assert.equal(seen.status, 200);
   assert.equal(seen.headers.get('content-type'), 'image/png');
   assert.deepEqual(Buffer.from(await seen.arrayBuffer()), png);
 
   assert.equal((await send('PUT', '/api/me/avatar', ana.token, jpeg, 'image/jpeg')).status, 200);
-  const replaced = await send('GET', '/api/avatars/ana', ana.token);
+  const replaced = await send('GET', anaPath, ana.token);
   assert.equal(replaced.headers.get('content-type'), 'image/jpeg');
   assert.deepEqual(Buffer.from(await replaced.arrayBuffer()), jpeg);
 
   // GIFs are kept as they are, so they stay animated, and may be bigger than still pictures.
   const bigGif = Buffer.concat([gif, Buffer.alloc(1024 * 1024)]);
   assert.equal((await send('PUT', '/api/me/avatar', ana.token, bigGif, 'image/gif')).status, 200);
-  const animated = await send('GET', '/api/avatars/ana', ben.token);
+  const animated = await send('GET', anaPath, ben.token);
   assert.equal(animated.headers.get('content-type'), 'image/gif');
   assert.deepEqual(Buffer.from(await animated.arrayBuffer()), bigGif);
 
   // Checking again with the ETag gets "not modified".
   const etag = animated.headers.get('etag');
   assert.ok(etag);
-  const again = await fetch(base + '/api/avatars/ana', { headers: { authorization: 'Bearer ' + ben.token, 'if-none-match': etag } });
+  const again = await fetch(base + anaPath, { headers: { authorization: 'Bearer ' + ben.token, 'if-none-match': etag } });
   assert.equal(again.status, 304);
 
   assert.equal((await send('DELETE', '/api/me/avatar', ana.token)).status, 200);
-  assert.equal((await send('GET', '/api/avatars/ana', ben.token)).status, 404);
+  assert.equal((await send('GET', anaPath, ben.token)).status, 404);
 });
 
 test('only pictures, and not huge ones', async () => {
@@ -75,5 +77,5 @@ test('only pictures, and not huge ones', async () => {
   const tooBig = await send('PUT', '/api/me/avatar', cy.token, huge);
   assert.equal(tooBig.status, 413);
   assert.match((await tooBig.json()).error, /up to 5 MB/);
-  assert.equal((await send('GET', '/api/avatars/cy', cy.token)).status, 404);
+  assert.equal((await send('GET', '/api/avatars/' + encodeURIComponent(cy.username), cy.token)).status, 404);
 });
