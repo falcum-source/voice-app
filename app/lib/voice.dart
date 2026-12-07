@@ -69,6 +69,9 @@ class VoiceController extends ChangeNotifier {
   /// Called once you've hung up (the app tells the server, so others see you gone sooner).
   VoidCallback? onLeft;
 
+  /// Called once you're connected to a room (the app tells the server, so others see you there at once).
+  void Function(String roomId)? onJoined;
+
   // The room you just left and when: your name is hidden there at once, before the server catches up.
   String? _leftRoom;
   DateTime? _leftAt;
@@ -225,6 +228,7 @@ class VoiceController extends ChangeNotifier {
       // You're in: show it now, and finish the rest without making you wait.
       connecting = false;
       notifyListeners();
+      onJoined?.call(roomId);
       if (kIsWeb) await room.startAudio();
       _applyListening();
       _levelTimer = Timer.periodic(const Duration(milliseconds: 150), (_) => unawaited(_measureLevels()));
