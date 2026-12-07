@@ -247,7 +247,7 @@ Future<void> newMessage(BuildContext context, AppState state) async {
   }
   final picked = <String>{};
   final name = TextEditingController();
-  final go = await showDialog<bool>(
+  final go = await showAppDialog<bool>(
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (context, setLocal) => AlertDialog(
@@ -357,7 +357,7 @@ Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) asyn
               ListTile(
                 leading: Avatar(m.username, size: 34),
                 title: Text(m.username + (m.id == me ? ' (you)' : '')),
-                trailing: m.id == dm.ownerId ? const Icon(Icons.star_rounded, color: accent, size: 18) : null,
+                trailing: m.id == dm.ownerId ? Icon(Icons.star_rounded, color: accent, size: 18) : null,
                 onTap: m.id == me ? null : () => Navigator.pop(context, m),
               ),
             const Divider(height: 1),
@@ -382,7 +382,7 @@ Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) asyn
           showMessage(context, 'All your friends are in this group chat already.');
           return;
         }
-        final pick = await showDialog<User>(
+        final pick = await showAppDialog<User>(
           context: context,
           builder: (context) => SimpleDialog(
             title: Text('Add to ${dm.title}'),

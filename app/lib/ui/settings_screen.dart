@@ -14,8 +14,8 @@ import '../updater.dart';
 import 'dialogs.dart';
 import 'theme.dart';
 
-const _pageColor = railColor;
-const _cardColor = Color(0xFF1B1C21);
+Color get _pageColor => railColor;
+Color get _cardColor => Appearance.instance.frosted ? const Color(0x8C1B1C21) : const Color(0xFF1B1C21);
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -23,13 +23,16 @@ class SettingsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     void open(Widget page) => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
-    return _Page(
+    return SettingsPage(
       title: 'Settings',
       children: [
-        _Section('Account settings', [
-          _NavRow(icon: Icons.person_outline, title: 'Your account', onTap: () => open(const AccountSettings())),
-          _NavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
-          _NavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
+        SettingsSection('Account settings', [
+          SettingsNavRow(icon: Icons.person_outline, title: 'Your account', onTap: () => open(const AccountSettings())),
+          SettingsNavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
+          SettingsNavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
+        ]),
+        SettingsSection('App settings', [
+          SettingsNavRow(icon: Icons.palette_outlined, title: 'Appearance', onTap: () => open(const AppearanceSettings())),
         ]),
         const SizedBox(height: 8),
         Center(
@@ -50,11 +53,11 @@ class AccountSettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-    return _Page(
+    return SettingsPage(
       title: 'Your account',
       children: [
-        const _Section('Profile', [_Profile()]),
-        _Section('Sign-in', [
+        const SettingsSection('Profile', [_Profile()]),
+        SettingsSection('Sign-in', [
           ListTile(leading: const Icon(Icons.mail_outline), title: const Text('Email'), subtitle: Text(state.user?.email ?? '')),
           if (state.canChangeServer)
             ListTile(leading: const Icon(Icons.dns_outlined), title: const Text('Server'), subtitle: Text(state.server)),
@@ -67,7 +70,7 @@ class AccountSettings extends StatelessWidget {
             },
           ),
         ]),
-        _Section('Danger zone', [
+        SettingsSection('Danger zone', [
           ListTile(
             leading: const Icon(Icons.delete_forever_outlined, color: danger),
             title: const Text('Delete account', style: TextStyle(color: danger)),
@@ -115,12 +118,12 @@ class VoiceSettings extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     final processing = state.voice.processing;
-    return _Page(
+    return SettingsPage(
       title: 'Voice & audio',
       children: [
         // Game audio mode only does anything in the phone apps, so the PC app and website don't show it.
         if (isPhone)
-          _Section('Your game', [
+          SettingsSection('Your game', [
             SwitchListTile(
               value: state.gameAudio,
               onChanged: (on) async {
@@ -139,8 +142,9 @@ class VoiceSettings extends StatelessWidget {
             ),
           ]),
         // Phones switch by themselves (headphones, Bluetooth, speaker), so only PCs and browsers choose.
-        if (!isPhone) _Section('Devices', [_DeviceTile(input: true, state: state), _DeviceTile(input: false, state: state)]),
-        _Section('Microphone', [
+        if (!isPhone)
+          SettingsSection('Devices', [_DeviceTile(input: true, state: state), _DeviceTile(input: false, state: state)]),
+        SettingsSection('Microphone', [
           SwitchListTile(
             value: processing.noiseSuppression,
             onChanged: (on) => state.setMicProcessing(processing.copyWith(noiseSuppression: on)),
@@ -164,6 +168,166 @@ class VoiceSettings extends StatelessWidget {
           ),
         ]),
       ],
+    );
+  }
+}
+
+/// The accent colour, text size and frosted glass look. Changes show at once, everywhere in the app.
+class AppearanceSettings extends StatelessWidget {
+  const AppearanceSettings({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final look = Appearance.instance;
+    return SettingsPage(
+      title: 'Appearance',
+      children: [
+        SettingsSection('Preview', [const _Preview()]),
+        SettingsSection('Accent colour', [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                for (final (name, color) in accentChoices)
+                  _Swatch(name: name, color: color, selected: look.accentColor == color, onTap: () => look.setAccent(color)),
+              ],
+            ),
+          ),
+        ]),
+        SettingsSection('Text size', [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            child: Row(
+              children: [
+                const Text('A', style: TextStyle(fontSize: 13, color: mutedText)),
+                Expanded(
+                  child: Slider(
+                    value: look.textScale,
+                    min: Appearance.minTextScale,
+                    max: Appearance.maxTextScale,
+                    divisions: 12,
+                    label: '${(look.textScale * 100).round()}%',
+                    onChanged: look.setTextScale,
+                  ),
+                ),
+                const Text('A', style: TextStyle(fontSize: 22, color: mutedText)),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+            child: Row(
+              children: [
+                Text('${(look.textScale * 100).round()}%', style: const TextStyle(color: mutedText)),
+                const Spacer(),
+                if (look.textScale != 1)
+                  TextButton(onPressed: () => look.setTextScale(1), child: const Text('Back to normal')),
+              ],
+            ),
+          ),
+        ]),
+        SettingsSection('Effects', [
+          SwitchListTile(
+            value: look.frosted,
+            onChanged: look.setFrosted,
+            secondary: const Icon(Icons.blur_on),
+            title: const Text('Frosted glass'),
+            subtitle: const Text(
+              'See-through panels with a soft glow of your accent colour behind them, and a blur behind popups. '
+              'Uses a bit more graphics power.',
+            ),
+            isThreeLine: true,
+          ),
+        ]),
+        Center(
+          child: TextButton.icon(
+            onPressed: look.reset,
+            icon: const Icon(Icons.restart_alt),
+            label: const Text('Reset appearance'),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// A round colour to pick, with a tick when it's the one in use.
+class _Swatch extends StatelessWidget {
+  const _Swatch({required this.name, required this.color, required this.selected, required this.onTap});
+  final String name;
+  final Color color;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: name,
+    child: InkWell(
+      onTap: onTap,
+      customBorder: const CircleBorder(),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        width: 44,
+        height: 44,
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: selected ? Colors.white : Colors.transparent, width: 2),
+        ),
+        child: DecoratedBox(
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          child: selected
+              ? Icon(Icons.check_rounded, size: 20, color: Color.lerp(Colors.black, color, .14))
+              : null,
+        ),
+      ),
+    ),
+  );
+}
+
+/// A pretend chat message, to see the colour and text size before leaving the page.
+class _Preview extends StatelessWidget {
+  const _Preview();
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    final name = state.user?.username ?? 'You';
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Avatar(name, size: 40),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(name, style: TextStyle(fontWeight: FontWeight.w700, color: accent)),
+                    const SizedBox(height: 2),
+                    const Text('Anyone up for a game tonight? Jump in voice when you’re on!'),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton(onPressed: () {}, child: const Text('Join voice')),
+              FilledButton.tonal(onPressed: () {}, child: const Text('Invite people')),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -247,10 +411,10 @@ class SafetySettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-    return _Page(
+    return SettingsPage(
       title: 'Privacy & safety',
       children: [
-        _Section('Blocked people', [
+        SettingsSection('Blocked people', [
           if (state.blocked.isEmpty)
             const ListTile(
               leading: Icon(Icons.block),
@@ -275,10 +439,13 @@ class SafetySettings extends StatelessWidget {
 }
 
 /// A settings page: a title bar, then its sections in a centred column, kept up to date with the app's state.
-class _Page extends StatelessWidget {
-  const _Page({required this.title, required this.children});
+/// A settings page: its title in the bar, and its sections down the middle. [builder], when given, makes them afresh
+/// whenever the app's state changes.
+class SettingsPage extends StatelessWidget {
+  const SettingsPage({super.key, required this.title, this.children = const [], this.builder});
   final String title;
   final List<Widget> children;
+  final List<Widget> Function()? builder;
 
   @override
   Widget build(BuildContext context) {
@@ -291,7 +458,7 @@ class _Page extends StatelessWidget {
           listenable: state,
           builder: (context, _) => ListView(
             padding: EdgeInsets.symmetric(horizontal: max(16, (box.maxWidth - 720) / 2), vertical: 16),
-            children: children,
+            children: builder?.call() ?? children,
           ),
         ),
       ),
@@ -300,8 +467,8 @@ class _Page extends StatelessWidget {
 }
 
 /// A heading and a rounded card holding [children], with lines between them.
-class _Section extends StatelessWidget {
-  const _Section(this.title, this.children);
+class SettingsSection extends StatelessWidget {
+  const SettingsSection(this.title, this.children, {super.key});
   final String title;
   final List<Widget> children;
 
@@ -337,8 +504,8 @@ class _Section extends StatelessWidget {
 }
 
 /// A row that opens another settings page.
-class _NavRow extends StatelessWidget {
-  const _NavRow({required this.icon, required this.title, required this.onTap});
+class SettingsNavRow extends StatelessWidget {
+  const SettingsNavRow({super.key, required this.icon, required this.title, required this.onTap});
   final IconData icon;
   final String title;
   final VoidCallback onTap;
@@ -422,7 +589,7 @@ class _ProfileState extends State<_Profile> {
                             child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator(strokeWidth: 3)),
                           )
                         : GifsPlay(playing: true, child: Avatar(name, size: 88)),
-                    const Positioned(
+                    Positioned(
                       right: 0,
                       bottom: 0,
                       child: CircleAvatar(

@@ -131,7 +131,7 @@ class _FriendsViewState extends State<FriendsView> {
                   children: [
                     IconButton.filledTonal(
                       tooltip: 'Accept',
-                      icon: const Icon(Icons.check, color: accent),
+                      icon: Icon(Icons.check, color: accent),
                       onPressed: () => run(() async {
                         await state.acceptFriend(u.id);
                         if (context.mounted) showMessage(context, 'You and ${u.username} are now friends');
@@ -208,7 +208,7 @@ Future<void> addToGroup(BuildContext context, AppState state, User friend) async
     showMessage(context, 'Create a server first (the + button), then add ${friend.username} to it.');
     return;
   }
-  final groupId = await showDialog<String>(
+  final groupId = await showAppDialog<String>(
     context: context,
     builder: (context) => SimpleDialog(
       title: Text('Add ${friend.username} to…'),

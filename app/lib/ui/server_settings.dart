@@ -1,17 +1,13 @@
 // A server's settings, for its owner: its name, roles (made, coloured, ordered, given to people, or given to everyone
 // who joins), and the messages posted when someone joins or leaves.
-import 'dart:math';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../main.dart';
 import '../state.dart';
 import 'dialogs.dart';
+import 'settings_screen.dart';
 import 'theme.dart';
-
-const _pageColor = railColor;
-const _cardColor = Color(0xFF1B1C21);
 
 /// The colours a role can have.
 const roleColors = [
@@ -24,82 +20,79 @@ Color roleColor(int rgb) => Color(0xFF000000 | rgb);
 void openServerSettings(BuildContext context) =>
     Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const ServerSettingsScreen()));
 
+/// Server settings look like your own Settings: a short list of sections, each opening its own page.
 class ServerSettingsScreen extends StatelessWidget {
   const ServerSettingsScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final state = AppScope.of(context);
-    return Scaffold(
-      backgroundColor: _pageColor,
-      appBar: AppBar(title: const Text('Server settings'), backgroundColor: _pageColor),
-      body: LayoutBuilder(
-        builder: (context, box) => ListenableBuilder(
-          listenable: state,
-          builder: (context, _) {
-            final group = state.group;
-            if (group == null || !group.isOwner) {
-              return const Center(child: Text('Only the server’s owner can change its settings.', style: TextStyle(color: mutedText)));
-            }
-            final settings = group.settings ?? ServerSettings();
-            return ListView(
-              padding: EdgeInsets.symmetric(horizontal: max(16, (box.maxWidth - 720) / 2), vertical: 16),
-              children: [
-                _Section('Overview', [
-                  ListTile(
-                    leading: const Icon(Icons.dns_outlined),
-                    title: const Text('Server name'),
-                    subtitle: Text(group.name),
-                    trailing: const Icon(Icons.edit_outlined, color: mutedText),
-                    onTap: () => _rename(context, state, group),
-                  ),
-                ]),
-                _Section('Roles', [
-                  for (final (i, role) in group.roles.indexed)
-                    _RoleRow(state, group, role, canMoveUp: i > 0, canMoveDown: i < group.roles.length - 1),
-                  ListTile(
-                    leading: const Icon(Icons.add, color: accent),
-                    title: const Text('Create a role', style: TextStyle(color: accent, fontWeight: FontWeight.w600)),
-                    subtitle: group.roles.isEmpty
-                        ? const Text('Give people roles to show who’s who. Names show in their highest role’s colour.')
-                        : null,
-                    onTap: () => _createRole(context, state, group),
-                  ),
-                ]),
-                _Section('Members — tap someone to give them roles', [
-                  for (final m in group.members) _MemberRow(state, group, m),
-                ]),
-                _Section('When someone joins', [
-                  _NoticeSetting(
-                    key: ValueKey('join-${group.id}'),
-                    state: state,
-                    group: group,
-                    channelId: settings.welcomeChannelId,
-                    text: settings.welcomeText,
-                    channelKey: 'welcomeChannelId',
-                    textKey: 'welcomeText',
-                    label: 'Post a welcome message',
-                  ),
-                ]),
-                _Section('When someone leaves', [
-                  _NoticeSetting(
-                    key: ValueKey('leave-${group.id}'),
-                    state: state,
-                    group: group,
-                    channelId: settings.goodbyeChannelId,
-                    text: settings.goodbyeText,
-                    channelKey: 'goodbyeChannelId',
-                    textKey: 'goodbyeText',
-                    label: 'Post a goodbye message',
-                  ),
-                ]),
-              ],
-            );
-          },
-        ),
-      ),
+    void open(Widget page) => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
+    return _OwnerPage(
+      title: 'Server settings',
+      sections: (state, group) => [
+        SettingsSection(group.name, [
+          SettingsNavRow(icon: Icons.dns_outlined, title: 'Overview', onTap: () => open(const _OverviewSettings())),
+          SettingsNavRow(icon: Icons.sell_outlined, title: 'Roles', onTap: () => open(const _RoleSettings())),
+          SettingsNavRow(icon: Icons.people_alt_outlined, title: 'Members', onTap: () => open(const _MemberSettings())),
+          SettingsNavRow(
+            icon: Icons.waving_hand_outlined,
+            title: 'Welcome & goodbye',
+            onTap: () => open(const _NoticeSettings()),
+          ),
+        ]),
+      ],
     );
   }
+}
+
+/// A server settings page; only the server's owner sees its settings.
+class _OwnerPage extends StatelessWidget {
+  const _OwnerPage({required this.title, required this.sections});
+  final String title;
+  final List<Widget> Function(AppState state, Group group) sections;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    return SettingsPage(
+      title: title,
+      builder: () {
+        final group = state.group;
+        if (group == null || !group.isOwner) {
+          return const [
+            Padding(
+              padding: EdgeInsets.all(32),
+              child: Center(
+                child: Text('Only the server’s owner can change its settings.', style: TextStyle(color: mutedText)),
+              ),
+            ),
+          ];
+        }
+        return sections(state, group);
+      },
+    );
+  }
+}
+
+/// The server's name.
+class _OverviewSettings extends StatelessWidget {
+  const _OverviewSettings();
+
+  @override
+  Widget build(BuildContext context) => _OwnerPage(
+    title: 'Overview',
+    sections: (state, group) => [
+      SettingsSection('Server', [
+        ListTile(
+          leading: const Icon(Icons.dns_outlined),
+          title: const Text('Server name'),
+          subtitle: Text(group.name),
+          trailing: const Icon(Icons.edit_outlined, color: mutedText),
+          onTap: () => _rename(context, state, group),
+        ),
+      ]),
+    ],
+  );
 
   Future<void> _rename(BuildContext context, AppState state, Group group) async {
     final name = await askText(context, title: 'Rename server', label: 'Server name', initial: group.name, action: 'Save');
@@ -112,6 +105,30 @@ class ServerSettingsScreen extends StatelessWidget {
       if (context.mounted) showError(context, e);
     }
   }
+}
+
+/// Making, colouring, ordering and deleting roles.
+class _RoleSettings extends StatelessWidget {
+  const _RoleSettings();
+
+  @override
+  Widget build(BuildContext context) => _OwnerPage(
+    title: 'Roles',
+    sections: (state, group) => [
+      SettingsSection('Roles — ${group.roles.length}', [
+        for (final (i, role) in group.roles.indexed)
+          _RoleRow(state, group, role, canMoveUp: i > 0, canMoveDown: i < group.roles.length - 1),
+        ListTile(
+          leading: Icon(Icons.add, color: accent),
+          title: Text('Create a role', style: TextStyle(color: accent, fontWeight: FontWeight.w600)),
+          subtitle: group.roles.isEmpty
+              ? const Text('Give people roles to show who’s who. Names show in their highest role’s colour.')
+              : null,
+          onTap: () => _createRole(context, state, group),
+        ),
+      ]),
+    ],
+  );
 
   Future<void> _createRole(BuildContext context, AppState state, Group group) async {
     final made = await editRole(context);
@@ -122,6 +139,60 @@ class ServerSettingsScreen extends StatelessWidget {
       if (context.mounted) showError(context, e);
     }
   }
+}
+
+/// Everyone in the server, and their roles.
+class _MemberSettings extends StatelessWidget {
+  const _MemberSettings();
+
+  @override
+  Widget build(BuildContext context) => _OwnerPage(
+    title: 'Members',
+    sections: (state, group) => [
+      SettingsSection('Members — ${group.members.length} · tap someone to give them roles', [
+        for (final m in group.members) _MemberRow(state, group, m),
+      ]),
+    ],
+  );
+}
+
+/// The messages posted when someone joins or leaves.
+class _NoticeSettings extends StatelessWidget {
+  const _NoticeSettings();
+
+  @override
+  Widget build(BuildContext context) => _OwnerPage(
+    title: 'Welcome & goodbye',
+    sections: (state, group) {
+      final settings = group.settings ?? ServerSettings();
+      return [
+        SettingsSection('When someone joins', [
+          _NoticeSetting(
+            key: ValueKey('join-${group.id}'),
+            state: state,
+            group: group,
+            channelId: settings.welcomeChannelId,
+            text: settings.welcomeText,
+            channelKey: 'welcomeChannelId',
+            textKey: 'welcomeText',
+            label: 'Post a welcome message',
+          ),
+        ]),
+        SettingsSection('When someone leaves', [
+          _NoticeSetting(
+            key: ValueKey('leave-${group.id}'),
+            state: state,
+            group: group,
+            channelId: settings.goodbyeChannelId,
+            text: settings.goodbyeText,
+            channelKey: 'goodbyeChannelId',
+            textKey: 'goodbyeText',
+            label: 'Post a goodbye message',
+          ),
+        ]),
+      ];
+    },
+  );
 }
 
 /// A role in the list: its colour, name, whether it's automatic, and a menu to edit, move or delete it.
@@ -217,7 +288,7 @@ Future<RoleChoice?> editRole(BuildContext context, {Role? role}) {
   final name = TextEditingController(text: role?.name ?? '');
   var color = role?.color ?? roleColors[3];
   var auto = role?.auto ?? false;
-  return showDialog<RoleChoice>(
+  return showAppDialog<RoleChoice>(
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (context, setState) {
@@ -513,38 +584,4 @@ class _NoticeSettingState extends State<_NoticeSetting> {
       ),
     );
   }
-}
-
-/// A heading and a rounded card holding [children], with lines between them.
-class _Section extends StatelessWidget {
-  const _Section(this.title, this.children);
-  final String title;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 20),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-          child: Text(title, style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600, fontSize: 13)),
-        ),
-        Material(
-          color: _cardColor,
-          clipBehavior: Clip.antiAlias,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: const BorderSide(color: Colors.white10),
-          ),
-          child: Column(
-            children: [
-              for (final (i, child) in children.indexed) ...[if (i > 0) const Divider(height: 1, indent: 56), child],
-            ],
-          ),
-        ),
-      ],
-    ),
-  );
 }
