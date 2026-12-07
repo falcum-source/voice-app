@@ -1,7 +1,6 @@
 // Friends: add people by their name and # number (ana#4821), answer requests, and add friends straight into your servers.
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
@@ -60,7 +59,6 @@ class _FriendsViewState extends State<FriendsView> {
   Widget build(BuildContext context) {
     final state = widget.state;
     final f = state.friends;
-    final me = state.user?.username ?? '';
     return RefreshIndicator(
       onRefresh: state.loadFriends,
       child: ListView(
@@ -103,31 +101,9 @@ class _FriendsViewState extends State<FriendsView> {
                   ],
                 ),
                 const SizedBox(height: 12),
-                // What people type to add you: always shown, with a copy button.
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text.rich(
-                        TextSpan(
-                          children: [
-                            const TextSpan(text: 'You’re '),
-                            TextSpan(text: me, style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white)),
-                            const TextSpan(text: ' — friends add you with that.'),
-                          ],
-                        ),
-                        style: const TextStyle(color: mutedText, fontSize: 13),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Copy $me',
-                      visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.copy, size: 16, color: mutedText),
-                      onPressed: () {
-                        Clipboard.setData(ClipboardData(text: me));
-                        showMessage(context, 'Copied $me');
-                      },
-                    ),
-                  ],
+                const Text(
+                  'Your # number is on your profile card (tap your picture).',
+                  style: TextStyle(color: mutedText, fontSize: 13),
                 ),
                 const SizedBox(height: 4),
                 // Closed until wanted: most of the time people add friends by name.
@@ -167,7 +143,7 @@ class _FriendsViewState extends State<FriendsView> {
               ListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                 leading: Avatar(u.username),
-                title: Text(u.username),
+                title: Text(u.name),
                 subtitle: const Text('Wants to be friends', style: TextStyle(color: mutedText)),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -198,7 +174,7 @@ class _FriendsViewState extends State<FriendsView> {
               ListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                 leading: Avatar(u.username),
-                title: Text(u.username),
+                title: Text(u.name),
                 subtitle: const Text('Waiting for them to accept', style: TextStyle(color: mutedText)),
                 trailing: TextButton(onPressed: () => run(() => state.removeFriend(u.id)), child: const Text('Cancel')),
               ),
