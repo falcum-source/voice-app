@@ -77,8 +77,9 @@ database only see scrambled bytes. Server text channels and voice are not.
   leaked or stolen database and the host, not against a server that has itself been taken over.
 
 **Privacy and the law** (`server/legal.mjs`): the privacy policy (`/privacy`) and terms of use (`/terms`) are pages on
-the website, linked from sign-up, sign-in and Settings → Privacy & safety. Fill in who runs the service in `.env`
-(`LEGAL_NAME`, `LEGAL_ADDRESS`, `LEGAL_EMAIL`); until then the pages show what's missing in red. Sign-up records when
+the website, linked from sign-up, sign-in and Settings → Privacy & safety. Set `LEGAL_EMAIL` in `.env` (a mailbox on
+the site's domain, such as privacy@destinovacall.com, not a personal one); until then the pages show it missing in red.
+`LEGAL_NAME` (a business or project name; "Destinova" when empty) and `LEGAL_ADDRESS` are optional. Sign-up records when
 the terms were accepted, and Settings → Privacy & safety → Download your data gives everything the server has about
 you as a JSON file (GDPR right of access).
 
@@ -131,6 +132,6 @@ The iPhone build is checked on demand (Run workflow → "Also check the iPhone b
   version is released, so users get one update per release instead of a restart every few minutes.
 - **Store accounts:** Google Play ($25 once) and Apple Developer ($99/year). Apple builds come from GitHub's Mac machines and install through TestFlight.
 - **Android release key:** release builds are currently signed with a debug key, which is fine for testing but not for the Play Store.
-- **Legal pages:** done (`/privacy`, `/terms`), once `LEGAL_NAME`, `LEGAL_ADDRESS` and `LEGAL_EMAIL` are set. Have them
+- **Legal pages:** done (`/privacy`, `/terms`), once `LEGAL_EMAIL` is set. Have them
   checked by someone who knows the law where you live before a public release.
 - **Password reset:** this needs an email-sending service.
