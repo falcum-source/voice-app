@@ -1,0 +1,62 @@
+// The Windows app's reach outside its window (see windows/runner/desktop.cpp): the unread number on its taskbar
+// button, flashing it, push to talk heard even while a game has the keyboard, and the microphone's level in Windows.
+// Everywhere else these do nothing.
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+class Desktop {
+  Desktop._();
+
+  static const _channel = MethodChannel('destinova/desktop');
+
+  /// Whether this is the Windows app, which has all of this.
+  static bool get available => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+
+  static void Function(bool down)? _onPushToTalk;
+
+  static Future<T?> _call<T>(String method, [Map<String, Object?>? args]) async {
+    if (!available) return null;
+    try {
+      return await _channel.invokeMethod<T>(method, args);
+    } catch (e) {
+      debugPrint('Desktop $method: $e');
+      return null;
+    }
+  }
+
+  /// Shows [count] in a red dot on the taskbar button (none for 0).
+  static Future<void> badge(int count) => _call('badge', {'count': count});
+
+  /// Flashes the taskbar button until the window is opened (not while it's in front).
+  static Future<void> flash() => _call('flash');
+
+  /// Whether the window is in front (null where that can't be told).
+  static Future<bool?> focused() => _call<bool>('focused');
+
+  /// Listens for [key] (a Windows key code; 0 for none) anywhere in Windows: [onChange] hears it go down and up.
+  static Future<void> setPushToTalkKey(int key, void Function(bool down)? onChange) async {
+    if (!available) return;
+    _onPushToTalk = onChange;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'pushToTalk') _onPushToTalk?.call(call.arguments == true);
+    });
+    await _call('pushToTalkKey', {'key': key});
+  }
+
+  /// Waits for the next key or mouse button pressed (Escape cancels): its code and name.
+  static Future<(int, String)?> captureKey() async {
+    final got = await _call<Map<Object?, Object?>>('captureKey');
+    final key = (got?['key'] as num?)?.toInt() ?? 0;
+    if (key == 0) return null;
+    return (key, got?['name'] as String? ?? 'Key $key');
+  }
+
+  /// The level of the microphone named [name] in Windows (the default one if none has that name), 0 to 1.
+  static Future<double?> micLevel(String? name) async {
+    final level = await _call<double>('micLevel', {'name': name ?? ''});
+    return level == null || level < 0 ? null : level;
+  }
+
+  static Future<bool> setMicLevel(String? name, double level) async =>
+      await _call<bool>('setMicLevel', {'name': name ?? '', 'level': level}) ?? false;
+}

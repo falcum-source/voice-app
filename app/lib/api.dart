@@ -353,7 +353,11 @@ class ChatMessage {
     this.picture,
     this.outgoing,
     this.kind,
+    this.forwarded = false,
   });
+
+  /// Sent on with "Forward" from another chat: shown as forwarded, so it isn't taken for the sender's own words.
+  final bool forwarded;
 
   /// 'join' or 'leave' for a server's notice that someone joined or left; null for a normal message.
   final String? kind;
@@ -397,6 +401,7 @@ class ChatMessage {
     reactions: [for (final r in json['reactions'] as List? ?? []) Reaction.fromJson(r as Map<String, dynamic>)],
     picture: json['picture'] == null ? null : ChatPicture.fromJson(json['picture'] as Map<String, dynamic>),
     kind: json['kind'] as String?,
+    forwarded: json['forwarded'] == true,
   );
 }
 
@@ -609,6 +614,26 @@ class Api {
   /// Sets your profile picture: a small square PNG (see squarePicture), or a GIF as it is.
   Future<void> setAvatar(Uint8List bytes, String type) => _bytes('PUT', '/api/me/avatar', body: bytes, type: type);
   Future<void> removeAvatar() => _bytes('DELETE', '/api/me/avatar');
+
+  /// Your bio and banner, and the settings that follow your account to every device.
+  Future<(ProfileLook, Map<String, dynamic>)> myProfileAndSettings() async {
+    final json = await _send('GET', '/api/me');
+    return (
+      ProfileLook.fromJson(json['profile'] as Map<String, dynamic>? ?? const {}),
+      (json['settings'] as Map<String, dynamic>?) ?? <String, dynamic>{},
+    );
+  }
+
+  Future<void> saveSettings(Map<String, dynamic> settings) => _send('PUT', '/api/me/settings', {'settings': settings});
+
+  Future<ProfileLook> setProfile({required String bio, int? bannerColor}) async => ProfileLook.fromJson(
+    (await _send('PUT', '/api/me/profile', {'bio': bio, 'bannerColor': bannerColor}))['profile'] as Map<String, dynamic>,
+  );
+  Future<void> setBanner(Uint8List bytes, String type) => _bytes('PUT', '/api/me/banner', body: bytes, type: type);
+  Future<void> removeBanner() => _bytes('DELETE', '/api/me/banner');
+
+  /// Someone's banner picture ([version] from their [ProfileLook], so a new one isn't served from the cache).
+  Future<Uint8List?> banner(String userId, String version) => _bytes('GET', '/api/banners/$userId?v=$version');
   Future<void> setStatus(String status) => _send('PUT', '/api/me/status', {'status': status});
 
   /// Starts a sign-up. Returns the account straight away when the server has no email set up; otherwise null,
@@ -810,11 +835,15 @@ class Api {
   /// seconds), and the mark to wait on next.
   Future<(List<IncomingCall>, String)> incomingCalls(String mark) async {
     final json = await _send('GET', '/api/calls?mark=${Uri.encodeQueryComponent(mark)}', null, const Duration(seconds: 40));
+    lastPings = json['pings'] as String?;
     return (
       [for (final c in json['calls'] as List) IncomingCall.fromJson(c as Map<String, dynamic>)],
       json['mark'] as String? ?? '',
     );
   }
+
+  /// From the last [incomingCalls]: changes each time someone pings you in a server.
+  String? lastPings;
 
   /// Tells the server you're now in a room's voice, so the others see you at once.
   Future<void> joinedVoice(String roomId) => _send('POST', '/api/rooms/$roomId/joined');
@@ -947,7 +976,13 @@ class Api {
     return key == null ? null : (chatId, key);
   }
 
-  Future<ChatMessage> sendMessage(String channelId, String text, {String? replyTo, String? pictureId}) async {
+  Future<ChatMessage> sendMessage(
+    String channelId,
+    String text, {
+    String? replyTo,
+    String? pictureId,
+    bool forwarded = false,
+  }) async {
     final lock = await _lockFor(channelId);
     final json = await _send('POST', '/api/channels/$channelId/messages', {
       if (lock == null)
@@ -958,6 +993,7 @@ class Api {
       },
       'replyTo': ?replyTo,
       'pictureId': ?pictureId,
+      if (forwarded) 'forwarded': true,
     });
     final message = json['message'] as Map<String, dynamic>;
     final chatId = e2ee.chatOf(channelId);
@@ -1063,9 +1099,23 @@ class MyReport {
   );
 }
 
+/// How someone's profile card looks: their bio, banner colour, and banner picture (its version; null without one).
+class ProfileLook {
+  const ProfileLook({this.bio = '', this.bannerColor, this.banner});
+  final String bio;
+  final int? bannerColor;
+  final String? banner;
+  factory ProfileLook.fromJson(Map<String, dynamic> json) => ProfileLook(
+    bio: json['bio'] as String? ?? '',
+    bannerColor: (json['bannerColor'] as num?)?.toInt(),
+    banner: json['banner'] as String?,
+  );
+}
+
 /// Someone's profile card: who they are, what you share, and how you're connected.
 class Profile {
   Profile({
+    required this.look,
     required this.user,
     required this.joinedAt,
     required this.mutualServers,
@@ -1074,6 +1124,7 @@ class Profile {
     required this.blocked,
   });
   final User user;
+  final ProfileLook look;
   final DateTime joinedAt;
   final List<GroupSummary> mutualServers;
   final List<User> mutualFriends;
@@ -1085,6 +1136,7 @@ class Profile {
     final user = json['user'] as Map<String, dynamic>;
     return Profile(
       user: User.fromJson(user),
+      look: ProfileLook.fromJson(user),
       joinedAt: DateTime.fromMillisecondsSinceEpoch((user['joinedAt'] as num).toInt()),
       mutualServers: [for (final g in json['mutualServers'] as List) GroupSummary(g['id'] as String, g['name'] as String, false)],
       mutualFriends: [for (final u in json['mutualFriends'] as List) User.fromJson(u as Map<String, dynamic>)],

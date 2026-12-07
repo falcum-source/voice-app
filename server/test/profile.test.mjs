@@ -1,0 +1,74 @@
+// Bio, banner and settings that follow you; forwarded messages; pings waking the person pinged.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../app.mjs';
+import { openDatabase } from '../db.mjs';
+import { liveKit } from '../livekit.mjs';
+
+let server, base;
+before(async () => {
+  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000 }).listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => { server.closeAllConnections(); server.close(); });
+
+async function api(method, path, { token, body, raw } = {}) {
+  const response = await fetch(base + path, {
+    method, headers: { 'content-type': raw ? 'application/octet-stream' : 'application/json', ...(token && { authorization: 'Bearer ' + token }) },
+    ...(body && { body: JSON.stringify(body) }), ...(raw && { body: raw }),
+  });
+  const text = await response.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch {}
+  return { status: response.status, body: json };
+}
+async function person(username) {
+  const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
+  return { token: body.token, id: body.user.id, username };
+}
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+test('bio, banner colour and banner picture show on the card', async () => {
+  const [ana, ben] = [await person('pana'), await person('pben')];
+  await api('POST', '/api/friends', { token: ana.token, body: { username: 'pben' } });
+  assert.equal((await api('PUT', '/api/me/profile', { token: ana.token, body: { bio: 'x'.repeat(191) } })).status, 400);
+  const saved = await api('PUT', '/api/me/profile', { token: ana.token, body: { bio: '  Hi there  ', bannerColor: 0xFF336699 } });
+  assert.deepEqual(saved.body.profile, { bio: 'Hi there', bannerColor: 0xFF336699 });
+  const withBanner = await api('PUT', '/api/me/banner', { token: ana.token, raw: png });
+  assert.equal(withBanner.status, 200);
+  assert.ok(withBanner.body.profile.banner);
+  const card = (await api('GET', `/api/users/${ana.id}`, { token: ben.token })).body.user;
+  assert.equal(card.bio, 'Hi there');
+  assert.equal(card.bannerColor, 0xFF336699);
+  assert.equal(card.banner, withBanner.body.profile.banner);
+  assert.equal((await fetch(`${base}/api/banners/${ana.id}`, { headers: { authorization: 'Bearer ' + ben.token } })).status, 200);
+  await api('DELETE', '/api/me/banner', { token: ana.token });
+  assert.equal((await api('GET', `/api/users/${ana.id}`, { token: ben.token })).body.user.banner, undefined);
+  assert.equal((await api('GET', '/api/me', { token: ana.token })).body.profile.bio, 'Hi there');
+});
+
+test('settings follow the account', async () => {
+  const ana = await person('sana');
+  assert.deepEqual((await api('GET', '/api/me', { token: ana.token })).body.settings, {});
+  assert.equal((await api('PUT', '/api/me/settings', { token: ana.token, body: { settings: [] } })).status, 400);
+  await api('PUT', '/api/me/settings', { token: ana.token, body: { settings: { accent: 123, textScale: 1.2 } } });
+  assert.deepEqual((await api('GET', '/api/me', { token: ana.token })).body.settings, { accent: 123, textScale: 1.2 });
+});
+
+test('forwarded messages say so, and pings wake whoever is pinged', async () => {
+  const [ana, ben, cy] = [await person('fana'), await person('fben'), await person('fcy')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Fwd' } })).body.group;
+  for (const who of [ben, cy]) await api('POST', '/api/groups/join', { token: who.token, body: { code: group.inviteCode } });
+  const channel = (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels[0].id;
+  const sent = await api('POST', `/api/channels/${channel}/messages`, { token: ana.token, body: { text: 'look', forwarded: true } });
+  assert.equal(sent.body.message.forwarded, true);
+  const plain = await api('POST', `/api/channels/${channel}/messages`, { token: ana.token, body: { text: 'mine' } });
+  assert.equal(plain.body.message.forwarded, undefined);
+  const before = { ben: (await api('GET', '/api/calls', { token: ben.token })).body, cy: (await api('GET', '/api/calls', { token: cy.token })).body };
+  await api('POST', `/api/channels/${channel}/messages`, { token: ana.token, body: { text: 'hey @FBen.' } });
+  const after = { ben: (await api('GET', '/api/calls', { token: ben.token })).body, cy: (await api('GET', '/api/calls', { token: cy.token })).body };
+  assert.notEqual(after.ben.pings, before.ben.pings);
+  assert.equal(after.cy.pings, before.cy.pings);
+  assert.notEqual(after.ben.mark, before.ben.mark);
+});
