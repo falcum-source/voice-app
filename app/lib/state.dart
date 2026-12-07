@@ -886,7 +886,7 @@ class AppState extends ChangeNotifier {
     if (!open.isServer) return;
     for (final g in {group, ..._seen.values}.nonNulls) {
       final i = g.channels.indexWhere((c) => c.id == open.channelId);
-      if (i >= 0) g.channels[i] = TextChannel(g.channels[i].id, g.channels[i].name);
+      if (i >= 0) g.channels[i] = g.channels[i].read();
     }
   }
 

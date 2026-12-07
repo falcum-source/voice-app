@@ -390,6 +390,17 @@ class TextChannel {
   /// An updates channel: whether you get a notification for each update (null: not asked yet).
   final bool? follow;
 
+  /// The same channel with nothing unread (you've just read it). Everything else stays as it was.
+  TextChannel read() => TextChannel(
+    id,
+    name,
+    canSend: canSend,
+    viewRoles: viewRoles,
+    sendRoles: sendRoles,
+    kind: kind,
+    follow: follow,
+  );
+
   factory TextChannel.fromJson(Map<String, dynamic> json) => TextChannel(
     json['id'] as String,
     json['name'] as String,
