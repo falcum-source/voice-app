@@ -72,7 +72,8 @@ jobs:
       - run: flutter analyze
       # --wasm: browsers that can run it (current Chrome, Edge, Firefox, Safari 18.2+ on iPhone and Mac) get the
       # WebAssembly build, which is much smoother, especially on iPhones; the rest get the JavaScript one.
-      - run: flutter build web --release --wasm
+      # APP_VERSION: the website says which version it is (Settings), like the apps.
+      - run: flutter build web --release --wasm --dart-define=APP_VERSION=${{ env.APP_VERSION }}
       - uses: actions/upload-artifact@v4
         with: { name: destinova-web, path: app/build/web }
 

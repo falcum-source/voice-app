@@ -15,15 +15,21 @@ String _style = 'clear';
 const _glass = MethodChannel('destinova/glass'); // in windows/runner/flutter_window.cpp
 bool _energySaver = false; // Windows' energy saver was on when the glass was last set (it turns transparency off)
 
-/// The glass styles this PC can choose from, as (id, name, description). The first is the default.
+/// The glass styles this PC can choose from, as (id, name, description). The first is the default: Windows acrylic
+/// where Windows has it (Windows 11 22H2 and later), else Clear.
 List<(String, String, String)> get glassStyles => [
-  if (canSeeThrough)
-    ('clear', 'Clear', 'The windows and desktop behind the app show through, lightly blurred. The slider sets how much.'),
   if (canSeeThrough && _build >= 22523)
-    ('acrylic', 'Windows acrylic', 'Windows 11\u2019s own frosted glass, as the Start menu has: heavily blurred and milky.'),
+    ('acrylic', 'Windows acrylic', 'Windows 11\u2019s own frosted glass, as the Start menu has: heavily blurred and milky. '
+        'It turns solid grey while another window is in front.'),
+  if (canSeeThrough)
+    ('clear', 'Clear', 'The windows and desktop behind the app show through, lightly blurred, even while another window '
+        'is in front. The slider sets how much.'),
   if (canSeeThrough && _build >= 22000)
     ('wallpaper', 'Wallpaper only', 'Only your desktop wallpaper shows through, not the windows behind. Lighter on your PC.'),
 ];
+
+/// The glass style used until one is chosen.
+String get defaultGlassStyle => glassStyles.isEmpty ? 'clear' : glassStyles.first.$1;
 
 /// Whether [style] is drawn by Windows' own milky layer (acrylic or Mica), which the app can only darken.
 bool isMilkyGlass(String style) => style != 'clear';

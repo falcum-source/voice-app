@@ -1,7 +1,7 @@
 // Settings, split up like the dashboard's: a short list of sections, each opening its own page.
 import 'dart:math';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:image_picker/image_picker.dart';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:flutter/services.dart' show MaxLengthEnforcement;
@@ -62,9 +62,10 @@ class SettingsScreen extends StatelessWidget {
           ),
         ]),
         const SizedBox(height: 8),
+        // Which build this is, to tell us when something's wrong (selectable, to copy).
         Center(
-          child: Text(
-            '$appName version ${appVersion.isEmpty ? 'dev' : appVersion}',
+          child: SelectableText(
+            '$appName ${appVersion.isEmpty ? 'dev' : appVersion} · ${kIsWeb ? 'website' : isAndroid ? 'Android' : isIOS ? 'iPhone' : defaultTargetPlatform.name}',
             style: const TextStyle(color: mutedText, fontSize: 12),
           ),
         ),
@@ -390,6 +391,17 @@ class AppearanceSettings extends StatelessWidget {
                     glassStyles.firstWhere((s) => s.$1 == look.glassStyle, orElse: () => glassStyles.first).$3,
                     style: const TextStyle(fontSize: 13, color: mutedText),
                   ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Glass grey or not showing? Try these:\n'
+                    '\u2022 Turn on Windows Settings \u2192 Personalization \u2192 Colors \u2192 Transparency effects.\n'
+                    '\u2022 Turn off energy saver (Windows Settings \u2192 System \u2192 Power & battery): it turns '
+                    'transparency off.\n'
+                    '\u2022 Windows acrylic goes grey while another window is in front. Pick Clear to keep it see-through.\n'
+                    '\u2022 Turn See-through window off and on again, or restart the app.\n'
+                    '\u2022 Remote desktop, some graphics drivers and high-contrast themes also turn Windows\u2019 glass off.',
+                    style: TextStyle(fontSize: 12, color: mutedText, height: 1.4),
+                  ),
                 ],
               ),
             ),
@@ -415,6 +427,34 @@ class AppearanceSettings extends StatelessWidget {
                         child: Slider(value: look.glassLevel, divisions: 20, onChanged: look.setGlassLevel),
                       ),
                       const Text('Clear', style: TextStyle(fontSize: 12, color: mutedText)),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          // See-through window: an extra dark tint over what shows through, for a darker app.
+          if (canSeeThrough && look.seeThrough)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.brightness_4_outlined, size: 22),
+                      const SizedBox(width: 16),
+                      const Expanded(child: Text('Darker tint', style: TextStyle(fontSize: 16))),
+                      Text('${(look.glassDarkness * 100).round()}%', style: const TextStyle(color: mutedText)),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      const SizedBox(width: 38),
+                      const Text('None', style: TextStyle(fontSize: 12, color: mutedText)),
+                      Expanded(
+                        child: Slider(value: look.glassDarkness, divisions: 20, onChanged: look.setGlassDarkness),
+                      ),
+                      const Text('Dark', style: TextStyle(fontSize: 12, color: mutedText)),
                     ],
                   ),
                 ],

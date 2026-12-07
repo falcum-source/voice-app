@@ -143,7 +143,7 @@ class _TitleBarState extends State<_TitleBar> with WindowListener {
                       'Destinova',
                       style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white70, letterSpacing: .3),
                     ),
-                    // The test app says so, and which version it is, so it's never mistaken for the normal one.
+                    // The test app says so, so it's never mistaken for the normal one.
                     if (isTestApp) ...[
                       const SizedBox(width: 8),
                       Container(
@@ -154,15 +154,27 @@ class _TitleBarState extends State<_TitleBar> with WindowListener {
                           style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: Color(0xFF1E1236), letterSpacing: .6),
                         ),
                       ),
-                      // Which test build this is, so it's always clear which one is being tried.
-                      if (appVersion.isNotEmpty) ...[
+                    ],
+                    // Which version this is, so testers can always say which one they're on. The test app has it next
+                    // to TEST BUILD; the normal app in a label of the same shape.
+                    if (appVersion.isNotEmpty)
+                      if (isTestApp) ...[
                         const SizedBox(width: 7),
                         const Text(
                           appVersion,
                           style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white54, letterSpacing: .3),
                         ),
+                      ] else ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(color: Colors.white12, borderRadius: BorderRadius.circular(4)),
+                          child: const Text(
+                            'VERSION $appVersion',
+                            style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: Colors.white70, letterSpacing: .6),
+                          ),
+                        ),
                       ],
-                    ],
                   ],
                 ),
               ),

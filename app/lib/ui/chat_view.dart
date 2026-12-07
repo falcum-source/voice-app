@@ -1195,6 +1195,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
+                // Mentions, emojis and commands being typed: a small box floating over the newest messages, lined up
+                // with the message box (past the + and emoji buttons), so the chat itself doesn't move.
+                if (suggestions.isNotEmpty && chat.error != 'This channel was deleted.')
+                  Positioned(
+                    left: 112,
+                    right: 12,
+                    bottom: 0,
+                    child: Align(alignment: Alignment.bottomLeft, child: _suggestionList()),
+                  ),
               ],
             ),
           ),
@@ -1282,13 +1291,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   Widget _suggestionList() => Container(
-    margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+    margin: const EdgeInsets.only(bottom: 6),
     constraints: const BoxConstraints(maxWidth: 380),
     padding: const EdgeInsets.symmetric(vertical: 4),
+    clipBehavior: Clip.antiAlias,
     decoration: BoxDecoration(
-      color: surfaceColor,
+      // Solid even with see-through glass: it sits over messages.
+      color: Color.alphaBlend(surfaceColor, const Color(0xFF16181C)),
       borderRadius: BorderRadius.circular(12),
       border: Border.all(color: _theirBorder),
+      boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 12, offset: Offset(0, 4))],
     ),
     child: Column(
       mainAxisSize: MainAxisSize.min,
@@ -1469,7 +1481,6 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (suggestions.isNotEmpty) Align(alignment: Alignment.centerLeft, child: _suggestionList()),
             if (attached.isNotEmpty || preparing) _attachedStrip(),
             AnimatedSize(
               duration: const Duration(milliseconds: 160),

@@ -4,6 +4,9 @@ bool get canSeeThrough => false;
 /// The glass styles this PC can choose from (none here).
 List<(String, String, String)> get glassStyles => const [];
 
+/// The glass style used until one is chosen.
+String get defaultGlassStyle => 'clear';
+
 /// Whether [style] is drawn by Windows' own milky layer.
 bool isMilkyGlass(String style) => false;
 
