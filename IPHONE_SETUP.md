@@ -29,7 +29,7 @@ email).
 3. Choose **App IDs** → Continue → **App** → Continue.
 4. Fill in:
    - **Description:** `Destinova`
-   - **Bundle ID:** choose **Explicit** and type exactly: `com.falcum.destinova`
+   - **Bundle ID:** choose **Explicit** and type exactly: `com.destinovacall.app`
 5. Leave all capabilities unticked. Click **Continue**, then **Register**.
 
 ## Step 4: Create the app in App Store Connect
@@ -40,7 +40,7 @@ email).
    - **Platforms:** iOS
    - **Name:** `Destinova` (if it says the name is taken, try `Destinova Call` or `Destinova Chat`)
    - **Primary language:** English (or your own)
-   - **Bundle ID:** pick `Destinova - com.falcum.destinova` from the list
+   - **Bundle ID:** pick `Destinova - com.destinovacall.app` from the list
    - **SKU:** `destinova-ios` (only you see this)
    - **User access:** Full Access
 4. Click **Create**.
