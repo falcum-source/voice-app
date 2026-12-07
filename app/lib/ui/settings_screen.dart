@@ -432,6 +432,34 @@ class AppearanceSettings extends StatelessWidget {
                 ],
               ),
             ),
+          // See-through window: an extra dark tint over what shows through, for a darker app.
+          if (canSeeThrough && look.seeThrough)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.brightness_4_outlined, size: 22),
+                      const SizedBox(width: 16),
+                      const Expanded(child: Text('Darker tint', style: TextStyle(fontSize: 16))),
+                      Text('${(look.glassDarkness * 100).round()}%', style: const TextStyle(color: mutedText)),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      const SizedBox(width: 38),
+                      const Text('None', style: TextStyle(fontSize: 12, color: mutedText)),
+                      Expanded(
+                        child: Slider(value: look.glassDarkness, divisions: 20, onChanged: look.setGlassDarkness),
+                      ),
+                      const Text('Dark', style: TextStyle(fontSize: 12, color: mutedText)),
+                    ],
+                  ),
+                ],
+              ),
+            ),
           SwitchListTile(
             value: look.frosted,
             onChanged: look.setFrosted,
