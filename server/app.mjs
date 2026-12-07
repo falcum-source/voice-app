@@ -1,10 +1,12 @@
-// The app's API: accounts, groups with invite codes, friends, voice rooms, voice access tokens, blocking and reporting.
+// The app's API: accounts, groups with invite codes, friends, voice rooms and text channels, voice access tokens,
+// blocking and reporting.
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
 import express from 'express';
 import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
+import { createChat } from './chat.mjs';
 
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
@@ -45,10 +47,10 @@ const text = (value, { min = 1, max, name }) => {
 };
 
 // A few attempts a minute per address for sign-in and sign-up, so passwords can't be guessed quickly.
-function limiter(limit, windowMs) {
+function limiter(limit, windowMs, keyOf = req => req.ip) {
   const hits = new Map();
   return (req, _res, next) => {
-    const key = req.ip;
+    const key = keyOf(req);
     const t = now();
     const recent = (hits.get(key) ?? []).filter(at => t - at < windowMs);
     if (recent.length >= limit) return next(new ApiError(429, 'Too many attempts. Wait a minute and try again.'));
@@ -59,7 +61,7 @@ function limiter(limit, windowMs) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminEmails = [], trustProxy = false, attemptsPerMinute = 10 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminEmails = [], trustProxy = false, attemptsPerMinute = 10, messagesPer10s = 20 }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -174,6 +176,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     next();
   }
 
+  const chat = createChat({ db, fail, text, now, transaction, memberGroup: (...a) => memberGroup(...a), ownedGroup: (...a) => ownedGroup(...a) });
+
   function memberGroup(req, groupId = req.params.groupId) {
     const group = q.group.get(groupId);
     if (!group || !q.member.get(group.id, req.user.id)) fail(404, 'That group was not found.');
@@ -193,7 +197,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
       inVoice: (await liveKit.participants(voiceRoom(room.id))).filter(id => names.has(id)).map(id => ({ id, username: names.get(id) })),
     })));
     const isOwner = group.owner_id === viewerId;
-    return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.invite_code, rooms, members };
+    return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.invite_code, rooms, members,
+      channels: chat.channelsFor(group.id, viewerId) };
   }
 
   // ---------- Accounts ----------
@@ -319,7 +324,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
 
   // ---------- Groups ----------
   app.get('/api/groups', auth, route(req => ({
-    groups: q.groupsOf.all(req.user.id).map(g => ({ id: g.id, name: g.name, isOwner: g.owner_id === req.user.id })),
+    groups: q.groupsOf.all(req.user.id).map(g => ({ id: g.id, name: g.name, isOwner: g.owner_id === req.user.id,
+      unread: chat.hasUnread(g.id, req.user.id) })),
   })));
 
   app.post('/api/groups', auth, route(async req => {
@@ -330,6 +336,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
       q.insertGroup.run(id, name, req.user.id, inviteCode(), now());
       q.insertMember.run(id, req.user.id, now());
       q.insertRoom.run(randomUUID(), id, 'Lobby', now());
+      chat.addFirstChannel(id);
     });
     return { group: await groupDetail(q.group.get(id), req.user.id) };
   }));
@@ -474,6 +481,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     if (!liveKit.ready) fail(503, 'Voice is not set up on this server yet.');
     return { url: liveKit.url, token: liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username), room: room.name };
   }));
+
+  // ---------- Text channels ----------
+  chat.routes(app, { auth, route, sendLimit: limiter(messagesPer10s, 10e3, req => req.user.id) });
 
   // ---------- Safety: blocking and reporting ----------
   app.get('/api/blocks', auth, route(req => ({ blocked: q.blocks.all(req.user.id) })));

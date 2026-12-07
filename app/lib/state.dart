@@ -1,10 +1,12 @@
-// What the app knows: who's signed in, their groups, the open group, friends, settings, and who they've blocked.
+// What the app knows: who's signed in, their groups, the open group and text channel, friends, settings, and who
+// they've blocked.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+import 'chat.dart';
 import 'voice.dart';
 
 /// The server the phone and PC apps talk to. A different one can be set when building:
@@ -49,6 +51,9 @@ class AppState extends ChangeNotifier {
   Group? group;
   List<User> blocked = [];
   Friends friends = Friends.empty();
+
+  /// The text channel that's open, if any.
+  ChannelChat? chat;
 
   /// True while the Friends page is open instead of a group (PC/tablet layout).
   bool showFriends = false;
@@ -112,6 +117,7 @@ class AppState extends ChangeNotifier {
     _poll?.cancel();
     _friendsPoll?.cancel();
     _friendsPoll = null;
+    closeChannel(notify: false);
     api.token = null;
     user = null;
     groups = [];
@@ -146,7 +152,10 @@ class AppState extends ChangeNotifier {
   Future<void> refreshGroups({bool openFirst = false}) async {
     groups = await api.groups();
     final last = _prefs.getString('lastGroup');
-    if (group != null && !groups.any((g) => g.id == group!.id)) group = null;
+    if (group != null && !groups.any((g) => g.id == group!.id)) {
+      group = null;
+      closeChannel(notify: false);
+    }
     notifyListeners();
     if (openFirst && group == null && groups.isNotEmpty) {
       await openGroup(groups.firstWhere((g) => g.id == last, orElse: () => groups.first).id);
@@ -154,19 +163,43 @@ class AppState extends ChangeNotifier {
   }
 
   /// Opens a group and keeps who's-in-voice fresh every few seconds while it's open.
+  /// Opens a group and keeps who's-in-voice and unread channels fresh every few seconds while it's open.
   Future<void> openGroup(String id) async {
-    group = await api.group(id);
+    final fresh = await api.group(id);
+    if (group?.id != id) closeChannel(notify: false);
+    group = fresh;
     showFriends = false;
     await _prefs.setString('lastGroup', id);
     notifyListeners();
     _poll?.cancel();
-    _poll = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(reloadGroup(quiet: true)));
+    var ticks = 0;
+    _poll = Timer.periodic(const Duration(seconds: 5), (_) {
+      unawaited(reloadGroup(quiet: true));
+      // The other groups' unread dots.
+      if (++ticks % 3 == 0) unawaited(refreshGroups().catchError((Object _) {}));
+    });
   }
 
   void closeGroup() {
     _poll?.cancel();
     group = null;
+    closeChannel(notify: false);
     notifyListeners();
+  }
+
+  /// Opens one of the group's text channels.
+  void openChannel(TextChannel channel) {
+    if (chat?.channelId == channel.id) return;
+    chat?.dispose();
+    chat = ChannelChat(api, channel.id, channelName: channel.name, myId: user!.id, myName: user!.username);
+    showFriends = false;
+    notifyListeners();
+  }
+
+  void closeChannel({bool notify = true}) {
+    chat?.dispose();
+    chat = null;
+    if (notify) notifyListeners();
   }
 
   Future<void> reloadGroup({bool quiet = false}) async {
@@ -175,6 +208,15 @@ class AppState extends ChangeNotifier {
     try {
       final fresh = await api.group(id);
       if (group?.id == id) group = fresh;
+      final open = chat;
+      if (open != null && group?.id == id) {
+        final channel = fresh.channels.where((c) => c.id == open.channelId).firstOrNull;
+        if (channel == null) {
+          closeChannel(notify: false);
+        } else {
+          open.channelName = channel.name;
+        }
+      }
       notifyListeners();
     } on ApiException catch (e) {
       if (e.status == 404) {
@@ -206,12 +248,14 @@ class AppState extends ChangeNotifier {
       await api.leaveGroup(g.id);
     }
     group = null;
+    closeChannel(notify: false);
     await refreshGroups(openFirst: true);
   }
 
   Future<void> joinVoice(VoiceRoom room) async {
     final g = group;
     if (g == null) return;
+    closeChannel(notify: false);
     await voice.join(api, groupId: g.id, roomId: room.id, roomName: room.name, gameAudio: gameAudio);
     unawaited(reloadGroup(quiet: true));
   }
@@ -245,6 +289,7 @@ class AppState extends ChangeNotifier {
 
   void openFriends() {
     showFriends = true;
+    closeChannel(notify: false);
     notifyListeners();
     unawaited(loadFriends().catchError((Object _) {}));
   }

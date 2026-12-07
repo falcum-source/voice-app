@@ -1,0 +1,1369 @@
+// A text channel, texted like the dashboard's family chat (iMessage style): your messages on the right in green,
+// everyone else's on the left with their picture, replies, reactions as a small badge on the bubble's corner, "Seen by"
+// under your newest message, and who is typing.
+// Press and hold a message on a phone (or right-click it on a computer): the chat dims and blurs, the message lifts
+// out, the reactions spring up above it and its actions (Reply, Copy, Edit, Delete) below.
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../api.dart';
+import '../chat.dart';
+import '../state.dart';
+import 'dialogs.dart';
+import 'theme.dart';
+
+const _theirBubble = Color(0xFF2A2D34);
+const _spring = Cubic(.2, 1.25, .35, 1);
+const _runGap = Duration(minutes: 5);
+const _timeGap = Duration(minutes: 30);
+
+/// A phone or tablet (also in a phone's browser): Enter makes a new line there instead of sending.
+bool get _touchDevice => defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+
+/// On a phone: the channel as its own page. Leaving it closes the channel.
+class ChatScreen extends StatelessWidget {
+  const ChatScreen(this.state, this.chat, {super.key});
+  final AppState state;
+  final ChannelChat chat;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      onPopInvokedWithResult: (popped, _) {
+        if (popped && state.chat == chat) state.closeChannel();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          titleSpacing: 0,
+          title: ListenableBuilder(listenable: chat, builder: (context, _) => _ChannelTitle(chat.channelName)),
+        ),
+        body: ChatView(state, chat, showHeader: false),
+      ),
+    );
+  }
+}
+
+class _ChannelTitle extends StatelessWidget {
+  const _ChannelTitle(this.name);
+  final String name;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      const Icon(Icons.tag, color: mutedText, size: 22),
+      const SizedBox(width: 6),
+      Flexible(
+        child: Text(
+          name,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+        ),
+      ),
+    ],
+  );
+}
+
+class ChatView extends StatefulWidget {
+  const ChatView(this.state, this.chat, {super.key, this.showHeader = true});
+  final AppState state;
+  final ChannelChat chat;
+  final bool showHeader;
+
+  @override
+  State<ChatView> createState() => _ChatViewState();
+}
+
+class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
+  final scroll = ScrollController();
+  final input = TextEditingController();
+  final focus = FocusNode();
+  ChatMessage? replyTo;
+  ChatMessage? editing;
+
+  /// The message lifted out by holding it: its place in the chat stays empty meanwhile.
+  String? heldId;
+  bool showJump = false;
+
+  ChannelChat get chat => widget.chat;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    scroll.addListener(_scrolled);
+    input.addListener(() => setState(() {}));
+    focus.onKeyEvent = _key;
+  }
+
+  @override
+  void didUpdateWidget(ChatView old) {
+    super.didUpdateWidget(old);
+    if (old.chat != widget.chat) {
+      replyTo = null;
+      editing = null;
+      input.clear();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    scroll.dispose();
+    input.dispose();
+    focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
+    chat.visible = lifecycle == AppLifecycleState.resumed;
+    if (chat.visible) chat.markRead();
+  }
+
+  void _scrolled() {
+    // The list runs from the bottom: the top (older messages) is the far end.
+    if (scroll.position.pixels > scroll.position.maxScrollExtent - 600) unawaited(chat.loadOlder());
+    final jump = scroll.position.pixels > 400;
+    if (jump != showJump) setState(() => showJump = jump);
+  }
+
+  KeyEventResult _key(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event.logicalKey == LogicalKeyboardKey.escape && (editing != null || replyTo != null)) {
+      _cancelCompose();
+      return KeyEventResult.handled;
+    }
+    final enter = event.logicalKey == LogicalKeyboardKey.enter || event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (enter && !_touchDevice && !HardwareKeyboard.instance.isShiftPressed) {
+      unawaited(_submit());
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _cancelCompose() {
+    setState(() {
+      if (editing != null) input.clear();
+      editing = null;
+      replyTo = null;
+    });
+  }
+
+  Future<void> _submit() async {
+    final words = input.text.trim();
+    if (words.isEmpty) return;
+    final editingNow = editing;
+    final answering = replyTo;
+    input.clear();
+    setState(() {
+      editing = null;
+      replyTo = null;
+    });
+    if (editingNow != null) {
+      try {
+        await chat.edit(editingNow, words);
+      } catch (e) {
+        if (mounted) showError(context, e);
+      }
+      return;
+    }
+    chat.typingChanged(false);
+    if (scroll.hasClients && scroll.offset > 0) {
+      unawaited(scroll.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut));
+    }
+    await chat.send(words, replyTo: answering);
+  }
+
+  // ---------- Holding a message ----------
+  Future<void> _hold(ChatMessage message, GlobalKey bubbleKey) async {
+    if (message.pending || message.failed || heldId != null) return;
+    final box = bubbleKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.attached) return;
+    final rect = box.localToGlobal(Offset.zero) & box.size;
+    unawaited(HapticFeedback.mediumImpact());
+    final group = widget.state.group;
+    final canDeleteForAll = message.mine || (group?.isOwner ?? false);
+    final actions = <_HoldAction>[
+      if (!message.deleted) _HoldAction.reply,
+      if (message.text.isNotEmpty) _HoldAction.copy,
+      if (message.mine && !message.deleted) _HoldAction.edit,
+      _HoldAction.delete,
+    ];
+    setState(() => heldId = message.id);
+    final picked = await Navigator.of(context).push<Object>(
+      PageRouteBuilder<Object>(
+        opaque: false,
+        barrierDismissible: false,
+        transitionDuration: const Duration(milliseconds: 380),
+        reverseTransitionDuration: const Duration(milliseconds: 220),
+        pageBuilder: (context, animation, _) => _HoldLayer(
+          animation: animation,
+          rect: rect,
+          mine: message.mine,
+          reactions: message.deleted ? null : message.myReaction ?? '',
+          actions: actions,
+          bubble: _Bubble(message, chat: chat, lifted: true),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(() => heldId = null);
+    try {
+      switch (picked) {
+        case String emoji:
+          await chat.react(message, emoji);
+        case _HoldAction.reply:
+          setState(() {
+            editing = null;
+            replyTo = message;
+          });
+          focus.requestFocus();
+        case _HoldAction.copy:
+          await Clipboard.setData(ClipboardData(text: message.text));
+          if (mounted) showMessage(context, 'Copied');
+        case _HoldAction.edit:
+          setState(() {
+            replyTo = null;
+            editing = message;
+            input.text = message.text;
+            input.selection = TextSelection.collapsed(offset: input.text.length);
+          });
+          focus.requestFocus();
+        case _HoldAction.delete:
+          await _delete(message, canDeleteForAll);
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _delete(ChatMessage message, bool canDeleteForAll) async {
+    final everyoneLabel = message.mine ? 'Delete for everyone' : 'Delete for everyone (owner)';
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete this message?'),
+        content: Text(
+          canDeleteForAll && !message.deleted
+              ? 'Delete it for everyone in #${chat.channelName}, or only remove it for you. This can’t be undone.'
+              : 'It goes away for you; the others in the channel still see it.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(context, 'me'), child: const Text('Delete for me')),
+          if (canDeleteForAll && !message.deleted)
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: danger),
+              onPressed: () => Navigator.pop(context, 'everyone'),
+              child: Text(everyoneLabel),
+            ),
+        ],
+      ),
+    );
+    if (choice == null) return;
+    await chat.delete(message, forEveryone: choice == 'everyone');
+    if (replyTo?.id == message.id) setState(() => replyTo = null);
+    if (editing?.id == message.id) _cancelCompose();
+  }
+
+  void _showReactions(ChatMessage message) {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          children: [
+            for (final r in message.reactions)
+              ListTile(
+                leading: Text(r.emoji, style: const TextStyle(fontSize: 26)),
+                title: Text(r.users.join(', ')),
+                subtitle: r.mine ? const Text('Tap to take yours off', style: TextStyle(color: mutedText)) : null,
+                onTap: r.mine
+                    ? () {
+                        Navigator.pop(context);
+                        chat.react(message, r.emoji).catchError((Object e) {
+                          if (mounted) showError(this.context, e);
+                        });
+                      }
+                    : null,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: chat,
+      builder: (context, _) => Column(
+        children: [
+          if (widget.showHeader)
+            Container(
+              height: 56,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              decoration: const BoxDecoration(
+                border: Border(bottom: BorderSide(color: Colors.black26)),
+              ),
+              child: Row(children: [Expanded(child: _ChannelTitle(chat.channelName))]),
+            ),
+          if (chat.error != null)
+            Container(
+              width: double.infinity,
+              color: chat.error == 'Reconnecting…' ? cardColor : danger.withValues(alpha: .25),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              child: Text(chat.error!, style: const TextStyle(fontSize: 13)),
+            ),
+          Expanded(
+            child: Stack(
+              children: [
+                if (!chat.loaded) const Center(child: CircularProgressIndicator()) else _messageList(),
+                Positioned(
+                  right: 16,
+                  bottom: 12,
+                  child: AnimatedScale(
+                    scale: showJump ? 1 : 0,
+                    duration: const Duration(milliseconds: 200),
+                    curve: _spring,
+                    child: FloatingActionButton.small(
+                      tooltip: 'Newest messages',
+                      backgroundColor: cardColor,
+                      foregroundColor: accent,
+                      onPressed: () => scroll.animateTo(0, duration: const Duration(milliseconds: 300), curve: Curves.easeOut),
+                      child: const Icon(Icons.keyboard_arrow_down),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (chat.error != 'This channel was deleted.') _composer(),
+        ],
+      ),
+    );
+  }
+
+  Widget _messageList() {
+    final messages = chat.messages;
+    final myNewest = messages.where((m) => m.mine && !m.deleted).lastOrNull;
+    // Built from the bottom (newest) up.
+    final rows = <Widget>[];
+    for (var i = messages.length - 1; i >= 0; i--) {
+      final m = messages[i];
+      final prev = i > 0 ? messages[i - 1] : null;
+      final next = i < messages.length - 1 ? messages[i + 1] : null;
+      bool joined(ChatMessage? a, ChatMessage? b) =>
+          a != null && b != null && a.userId == b.userId && b.at.difference(a.at) < _runGap && _sameDay(a.at, b.at);
+      final startsRun = !joined(prev, m);
+      final endsRun = !joined(m, next);
+      rows.add(
+        _MessageRow(
+          key: ValueKey(m.id),
+          message: m,
+          chat: chat,
+          state: widget.state,
+          startsRun: startsRun,
+          endsRun: endsRun,
+          hidden: heldId == m.id,
+          receipt: identical(m, myNewest) || m.failed ? chat.receiptFor(m) : null,
+          onHold: _hold,
+          onReply: () {
+            setState(() {
+              editing = null;
+              replyTo = m;
+            });
+            focus.requestFocus();
+          },
+          onReactions: () => _showReactions(m),
+        ),
+      );
+      if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
+    }
+    if (chat.more || chat.loadingOlder) {
+      rows.add(
+        const Padding(
+          padding: EdgeInsets.all(16),
+          child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+        ),
+      );
+    } else {
+      rows.add(_ChannelStart(chat.channelName));
+    }
+    return ListView.builder(
+      controller: scroll,
+      reverse: true,
+      padding: const EdgeInsets.only(top: 8, bottom: 4),
+      itemCount: rows.length + 1,
+      itemBuilder: (context, index) => index == 0 ? _TypingRow(chat.typing) : rows[index - 1],
+    );
+  }
+
+  Widget _composer() {
+    final banner = editing != null
+        ? (icon: Icons.edit_outlined, title: 'Editing message', text: editing!.text)
+        : replyTo != null
+        ? (icon: Icons.reply, title: 'Replying to ${replyTo!.mine ? 'yourself' : replyTo!.username}', text: replyTo!.text)
+        : null;
+    final canSend = input.text.trim().isNotEmpty;
+    return Container(
+      color: panelColor,
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedSize(
+              duration: const Duration(milliseconds: 160),
+              child: banner == null
+                  ? const SizedBox(width: double.infinity)
+                  : Container(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 4, 0),
+                      child: Row(
+                        children: [
+                          Icon(banner.icon, size: 18, color: accent),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  banner.title,
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: accent),
+                                ),
+                                Text(
+                                  banner.text,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 13, color: mutedText),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Cancel',
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(Icons.close, size: 18),
+                            onPressed: _cancelCompose,
+                          ),
+                        ],
+                      ),
+                    ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 8, 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: input,
+                      focusNode: focus,
+                      minLines: 1,
+                      maxLines: 6,
+                      maxLength: 2000,
+                      buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
+                      textCapitalization: TextCapitalization.sentences,
+                      keyboardType: TextInputType.multiline,
+                      onChanged: (value) => chat.typingChanged(value.trim().isNotEmpty),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: 'Message #${chat.channelName}',
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(22), borderSide: BorderSide.none),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  AnimatedScale(
+                    scale: canSend ? 1 : .85,
+                    duration: const Duration(milliseconds: 180),
+                    curve: _spring,
+                    child: IconButton.filled(
+                      tooltip: editing != null ? 'Save' : 'Send',
+                      onPressed: canSend ? _submit : null,
+                      icon: Icon(editing != null ? Icons.check : Icons.arrow_upward_rounded),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+bool _sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
+String _two(int n) => n.toString().padLeft(2, '0');
+String _clock(DateTime t) => '${_two(t.hour)}:${_two(t.minute)}';
+const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+String _when(DateTime t) {
+  final now = DateTime.now();
+  if (_sameDay(t, now)) return 'Today ${_clock(t)}';
+  if (_sameDay(t, now.subtract(const Duration(days: 1)))) return 'Yesterday ${_clock(t)}';
+  if (now.difference(t).inDays < 6) return '${_weekdays[t.weekday - 1]} ${_clock(t)}';
+  return '${t.day} ${_months[t.month - 1]}${t.year == now.year ? '' : ' ${t.year}'}, ${_clock(t)}';
+}
+
+/// The time, centred between messages, where there was a long gap (as in iMessage).
+class _TimeLine extends StatelessWidget {
+  const _TimeLine(this.at);
+  final DateTime at;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 14, bottom: 6),
+    child: Center(
+      child: Text(
+        _when(at),
+        style: const TextStyle(fontSize: 12, color: mutedText, fontWeight: FontWeight.w600),
+      ),
+    ),
+  );
+}
+
+class _ChannelStart extends StatelessWidget {
+  const _ChannelStart(this.name);
+  final String name;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 32, 20, 12),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const CircleAvatar(
+          radius: 30,
+          backgroundColor: cardColor,
+          child: Icon(Icons.tag, size: 34, color: accent),
+        ),
+        const SizedBox(height: 12),
+        Text('Welcome to #$name', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+        const SizedBox(height: 4),
+        const Text('This is the start of the channel.', style: TextStyle(color: mutedText)),
+      ],
+    ),
+  );
+}
+
+/// One message with everything around it: the sender's name and picture, the bubble, its reactions, the hover bar
+/// (with a mouse), and "Seen by" under your newest one.
+class _MessageRow extends StatefulWidget {
+  const _MessageRow({
+    super.key,
+    required this.message,
+    required this.chat,
+    required this.state,
+    required this.startsRun,
+    required this.endsRun,
+    required this.hidden,
+    required this.receipt,
+    required this.onHold,
+    required this.onReply,
+    required this.onReactions,
+  });
+  final ChatMessage message;
+  final ChannelChat chat;
+  final AppState state;
+  final bool startsRun;
+  final bool endsRun;
+  final bool hidden;
+  final String? receipt;
+  final Future<void> Function(ChatMessage, GlobalKey) onHold;
+  final VoidCallback onReply;
+  final VoidCallback onReactions;
+
+  @override
+  State<_MessageRow> createState() => _MessageRowState();
+}
+
+class _MessageRowState extends State<_MessageRow> {
+  final bubbleKey = GlobalKey();
+  bool hovering = false;
+  bool pressing = false;
+  Timer? squeeze;
+
+  @override
+  void dispose() {
+    squeeze?.cancel();
+    super.dispose();
+  }
+
+  void _press(bool down) {
+    squeeze?.cancel();
+    if (down) {
+      squeeze = Timer(const Duration(milliseconds: 120), () {
+        if (mounted) setState(() => pressing = true);
+      });
+    } else if (pressing) {
+      setState(() => pressing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = widget.message;
+    final mine = m.mine;
+    final width = MediaQuery.sizeOf(context).width;
+    final maxBubble = math.min(width * (width < 600 ? .76 : .6), 560.0);
+    final canHold = !m.pending && !m.failed;
+
+    final bubble = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onLongPressDown: canHold ? (_) => _press(true) : null,
+      onLongPressCancel: () => _press(false),
+      onLongPressStart: canHold
+          ? (_) {
+              _press(false);
+              widget.onHold(m, bubbleKey);
+            }
+          : null,
+      onLongPressEnd: (_) => _press(false),
+      onSecondaryTapUp: canHold ? (_) => widget.onHold(m, bubbleKey) : null,
+      onTap: m.failed ? () => _failedMenu(context) : null,
+      child: AnimatedScale(
+        scale: pressing ? .95 : 1,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOut,
+        child: Opacity(
+          opacity: widget.hidden ? 0 : 1,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxBubble),
+            child: _Bubble(
+              m,
+              chat: widget.chat,
+              key: bubbleKey,
+              tailMine: mine && widget.endsRun,
+              tailTheirs: !mine && widget.endsRun,
+              onReactions: widget.onReactions,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // With a mouse, a small bar of quick actions appears beside the message.
+    final tools = AnimatedOpacity(
+      opacity: hovering && canHold && !widget.hidden ? 1 : 0,
+      duration: const Duration(milliseconds: 120),
+      child: IgnorePointer(
+        ignoring: !hovering,
+        child: Container(
+          decoration: BoxDecoration(
+            color: panelColor,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: Colors.white10),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!m.deleted) _ToolButton(Icons.add_reaction_outlined, 'React', () => widget.onHold(m, bubbleKey)),
+              if (!m.deleted) _ToolButton(Icons.reply, 'Reply', widget.onReply),
+              _ToolButton(Icons.more_horiz, 'More', () => widget.onHold(m, bubbleKey)),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    final avatar = SizedBox(
+      width: 34,
+      child: !mine && widget.endsRun
+          ? GestureDetector(
+              onTap: () => personMenu(context, widget.state, User(m.userId, m.username)),
+              child: Avatar(m.username, size: 30),
+            )
+          : null,
+    );
+
+    return MouseRegion(
+      onEnter: (_) => setState(() => hovering = true),
+      onExit: (_) => setState(() => hovering = false),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(10, widget.startsRun ? 8 : 2, 10, widget.endsRun ? 2 : 0),
+        child: Column(
+          crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          children: [
+            if (!mine && widget.startsRun)
+              Padding(
+                padding: const EdgeInsets.only(left: 48, bottom: 3),
+                child: GestureDetector(
+                  onTap: () => personMenu(context, widget.state, User(m.userId, m.username)),
+                  child: Text(
+                    m.username,
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: nameColor(m.username)),
+                  ),
+                ),
+              ),
+            Row(
+              mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                if (!mine) ...[avatar, const SizedBox(width: 6)],
+                if (mine) ...[tools, const SizedBox(width: 6)],
+                Flexible(child: bubble),
+                if (!mine) ...[const SizedBox(width: 6), tools],
+              ],
+            ),
+            if (widget.receipt != null || m.failed)
+              Padding(
+                padding: const EdgeInsets.only(top: 3, right: 4),
+                child: m.failed
+                    ? GestureDetector(
+                        onTap: () => _failedMenu(context),
+                        child: const Text(
+                          'Not sent. Tap to try again',
+                          style: TextStyle(fontSize: 11.5, color: danger, fontWeight: FontWeight.w600),
+                        ),
+                      )
+                    : AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 200),
+                        child: Text(
+                          widget.receipt!,
+                          key: ValueKey(widget.receipt),
+                          style: const TextStyle(fontSize: 11.5, color: mutedText, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _failedMenu(BuildContext context) async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.refresh),
+              title: const Text('Try again'),
+              onTap: () => Navigator.pop(context, 'retry'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: danger),
+              title: const Text('Delete', style: TextStyle(color: danger)),
+              onTap: () => Navigator.pop(context, 'discard'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == 'retry') unawaited(widget.chat.retry(widget.message));
+    if (choice == 'discard') widget.chat.discard(widget.message);
+  }
+}
+
+class _ToolButton extends StatelessWidget {
+  const _ToolButton(this.icon, this.tooltip, this.onTap);
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: tooltip,
+    child: InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(6),
+        child: Icon(icon, size: 18, color: mutedText),
+      ),
+    ),
+  );
+}
+
+/// Each person's name in their own colour (the same every time).
+Color nameColor(String name) {
+  final hue = (name.toLowerCase().codeUnits.fold(7, (a, b) => (a * 31 + b) & 0xffffff) % 360).toDouble();
+  return HSLColor.fromAHSL(1, hue, .7, .72).toColor();
+}
+
+// The analyzer doesn't know Unicode property classes, but Dart's RegExp does (unicode: true).
+final _emojiOnly = RegExp(
+  // ignore: valid_regexps
+  r'^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|[\u{1F1E6}-\u{1F1FF}]|\u200d|\ufe0f|\u20e3|\s)+$',
+  unicode: true,
+);
+
+/// How many emoji a message of nothing but emoji has (0 when it holds anything else).
+int _emojiCount(String text) {
+  if (text.isEmpty || !_emojiOnly.hasMatch(text) || RegExp(r'^[\d#*\s]+$').hasMatch(text)) return 0;
+  return text.characters.where((c) => c.trim().isNotEmpty).length;
+}
+
+/// The bubble: the reply it answers, the words (links can be opened), and the reactions badge on its top corner.
+class _Bubble extends StatelessWidget {
+  const _Bubble(
+    this.message, {
+    super.key,
+    required this.chat,
+    this.tailMine = false,
+    this.tailTheirs = false,
+    this.lifted = false,
+    this.onReactions,
+  });
+  final ChatMessage message;
+  final ChannelChat chat;
+  final bool tailMine;
+  final bool tailTheirs;
+  final bool lifted;
+  final VoidCallback? onReactions;
+
+  @override
+  Widget build(BuildContext context) {
+    final m = message;
+    final mine = m.mine;
+    final emoji = m.deleted ? 0 : _emojiCount(m.text);
+    final big = emoji > 0 && emoji <= 4 && m.replyTo == null;
+    final ink = mine ? accentInk : Colors.white;
+    const r = Radius.circular(18);
+    const small = Radius.circular(5);
+
+    Widget body;
+    if (m.deleted) {
+      body = Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        decoration: BoxDecoration(
+          borderRadius: const BorderRadius.all(r),
+          border: Border.all(color: Colors.white24),
+        ),
+        child: const Text(
+          'Message deleted',
+          style: TextStyle(color: mutedText, fontStyle: FontStyle.italic),
+        ),
+      );
+    } else if (big) {
+      body = Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Text(m.text, style: TextStyle(fontSize: emoji == 1 ? 48 : 38, height: 1.15)),
+      );
+    } else {
+      body = Container(
+        padding: const EdgeInsets.fromLTRB(14, 8, 14, 9),
+        decoration: BoxDecoration(
+          color: mine ? accent : _theirBubble,
+          borderRadius: BorderRadius.only(
+            topLeft: r,
+            topRight: r,
+            bottomLeft: tailTheirs ? small : r,
+            bottomRight: tailMine ? small : r,
+          ),
+          boxShadow: lifted ? const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))] : null,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (m.replyTo != null) _ReplyQuote(m.replyTo!, mine: mine),
+            _LinkText(m.text, color: ink),
+            if (m.editedAt != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text('edited', style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
+              ),
+          ],
+        ),
+      );
+    }
+    if (m.pending) body = Opacity(opacity: .6, child: body);
+
+    if (m.reactions.isEmpty) return body;
+    // Reactions sit as a small badge on the bubble's top corner (on the side facing the middle), as in iMessage.
+    final shown = [for (final r in m.reactions) r.emoji];
+    final count = m.reactions.fold(0, (n, r) => n + r.users.length);
+    final badge = GestureDetector(
+      onTap: onReactions,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        decoration: BoxDecoration(
+          color: m.reactions.any((r) => r.mine) ? const Color(0xFF3A4A22) : const Color(0xFF33363E),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: surfaceColor, width: 2),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(shown.take(3).join(), style: const TextStyle(fontSize: 14)),
+            if (count > 1)
+              Padding(
+                padding: const EdgeInsets.only(left: 3),
+                child: Text(
+                  '$count',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: mutedText),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Padding(
+            padding: EdgeInsets.only(left: mine ? 8 : 0, right: mine ? 0 : 8),
+            child: body,
+          ),
+          Positioned(
+            top: -18,
+            left: mine ? -4 : null,
+            right: mine ? null : -4,
+            child: TweenAnimationBuilder<double>(
+              key: ValueKey(shown.join() + count.toString()),
+              tween: Tween(begin: 0, end: 1),
+              duration: const Duration(milliseconds: 360),
+              curve: _spring,
+              builder: (context, scale, child) => Transform.scale(scale: scale, child: child),
+              child: badge,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The message a reply answers: who wrote it and its first line, inside the reply's bubble.
+class _ReplyQuote extends StatelessWidget {
+  const _ReplyQuote(this.reply, {required this.mine});
+  final ReplyPreview reply;
+  final bool mine;
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = mine ? accentInk : Colors.white;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+      decoration: BoxDecoration(
+        color: (mine ? Colors.black : Colors.white).withValues(alpha: .08),
+        borderRadius: BorderRadius.circular(8),
+        border: Border(left: BorderSide(color: mine ? accentInk.withValues(alpha: .5) : accent, width: 3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            reply.username == null ? 'Reply' : (reply.mine ? 'You' : reply.username!),
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ink.withValues(alpha: .85)),
+          ),
+          Text(
+            reply.deleted ? 'Message deleted' : reply.text,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 13, color: ink.withValues(alpha: .7), fontStyle: reply.deleted ? FontStyle.italic : null),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Words with web addresses that open when tapped.
+class _LinkText extends StatefulWidget {
+  const _LinkText(this.text, {required this.color});
+  final String text;
+  final Color color;
+
+  @override
+  State<_LinkText> createState() => _LinkTextState();
+}
+
+class _LinkTextState extends State<_LinkText> {
+  static final _links = RegExp(r'https?://[^\s<>"]+[^\s<>".,;:!?)\]]', caseSensitive: false);
+  final _taps = <TapGestureRecognizer>[];
+
+  @override
+  void dispose() {
+    for (final t in _taps) {
+      t.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    for (final t in _taps) {
+      t.dispose();
+    }
+    _taps.clear();
+    final style = TextStyle(color: widget.color, fontSize: 15.5, height: 1.3);
+    final spans = <InlineSpan>[];
+    var at = 0;
+    for (final match in _links.allMatches(widget.text)) {
+      if (match.start > at) spans.add(TextSpan(text: widget.text.substring(at, match.start)));
+      final url = match[0]!;
+      final tap = TapGestureRecognizer()..onTap = () => launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      _taps.add(tap);
+      spans.add(
+        TextSpan(
+          text: url,
+          recognizer: tap,
+          style: const TextStyle(decoration: TextDecoration.underline),
+        ),
+      );
+      at = match.end;
+    }
+    if (at < widget.text.length) spans.add(TextSpan(text: widget.text.substring(at)));
+    return Text.rich(TextSpan(style: style, children: spans));
+  }
+}
+
+/// "ana is typing" with three bouncing dots, at the bottom of the chat.
+class _TypingRow extends StatefulWidget {
+  const _TypingRow(this.names);
+  final List<String> names;
+
+  @override
+  State<_TypingRow> createState() => _TypingRowState();
+}
+
+class _TypingRowState extends State<_TypingRow> with SingleTickerProviderStateMixin {
+  late final dots = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100))..repeat();
+
+  @override
+  void dispose() {
+    dots.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final names = widget.names;
+    final label = switch (names.length) {
+      0 => '',
+      1 => '${names[0]} is typing',
+      2 => '${names[0]} and ${names[1]} are typing',
+      _ => 'Several people are typing',
+    };
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 200),
+      alignment: Alignment.bottomLeft,
+      child: names.isEmpty
+          ? const SizedBox(width: double.infinity)
+          : Padding(
+              padding: const EdgeInsets.fromLTRB(50, 6, 12, 4),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(color: _theirBubble, borderRadius: BorderRadius.circular(16)),
+                    child: AnimatedBuilder(
+                      animation: dots,
+                      builder: (context, _) => Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i < 3; i++)
+                            Transform.translate(
+                              offset: Offset(0, -3 * math.max(0, math.sin((dots.value * 2 * math.pi) - i * .9))),
+                              child: Container(
+                                width: 7,
+                                height: 7,
+                                margin: const EdgeInsets.symmetric(horizontal: 2),
+                                decoration: const BoxDecoration(color: mutedText, shape: BoxShape.circle),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      label,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, color: mutedText),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+// ---------- The held message ----------
+enum _HoldAction {
+  reply('Reply', Icons.reply),
+  copy('Copy', Icons.copy_rounded),
+  edit('Edit', Icons.edit_outlined),
+  delete('Delete', Icons.delete_outline);
+
+  const _HoldAction(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
+/// Over everything while a message is held: the dimmed, blurred chat; the message where it was; the reactions above
+/// it and the actions below (above, near the bottom of the screen). Pops with an emoji or a [_HoldAction].
+class _HoldLayer extends StatelessWidget {
+  const _HoldLayer({
+    required this.animation,
+    required this.rect,
+    required this.mine,
+    required this.reactions,
+    required this.actions,
+    required this.bubble,
+  });
+  final Animation<double> animation;
+  final Rect rect;
+  final bool mine;
+
+  /// Your current reaction ('' for none); null when the message can't be reacted to.
+  final String? reactions;
+  final List<_HoldAction> actions;
+  final Widget bubble;
+
+  static const _barHeight = 52.0;
+  static const _itemHeight = 46.0;
+  static const _menuWidth = 210.0;
+  static const _gap = 10.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final screen = MediaQuery.sizeOf(context);
+    final padding = MediaQuery.paddingOf(context);
+    final top0 = padding.top + 12, bottom0 = screen.height - padding.bottom - 12;
+    final barH = reactions == null ? 0.0 : _barHeight + _gap;
+    final menuH = actions.length * _itemHeight + 12 + _gap;
+    final h = rect.height;
+
+    // As on an iPhone: the message stays where it was, with the reactions above and the menu below; near the bottom
+    // the menu goes above instead. Only when neither fits does it move (shrinking a very tall one).
+    var scale = 1.0, bubbleTop = rect.top, menuAbove = false;
+    double barTop, menuTop;
+    if (rect.top - barH >= top0 && rect.top + h + menuH <= bottom0) {
+      barTop = rect.top - barH;
+      menuTop = rect.top + h + _gap;
+    } else if (rect.top - barH - menuH >= top0 && rect.top + h <= bottom0) {
+      menuAbove = true;
+      barTop = rect.top - barH;
+      menuTop = barTop - menuH;
+    } else {
+      scale = math.min(1, (bottom0 - top0 - barH - menuH) / h);
+      final total = barH + h * scale + menuH;
+      barTop = math.min(math.max(rect.top - barH, top0), bottom0 - total);
+      bubbleTop = barTop + barH;
+      menuTop = bubbleTop + h * scale + _gap;
+    }
+    final width = rect.width * scale;
+    final left = mine ? rect.right - width : rect.left;
+    double side(double w) => mine
+        ? math.max(12, math.min(left + width - w, screen.width - 12 - w))
+        : math.min(screen.width - 12 - w, math.max(12, left));
+
+    final pop = CurvedAnimation(parent: animation, curve: const Cubic(.25, .9, .3, 1), reverseCurve: Curves.easeIn);
+    final springy = CurvedAnimation(
+      parent: animation,
+      curve: const Interval(.1, 1, curve: _spring),
+      reverseCurve: Curves.easeIn,
+    );
+    final barWidth = reactionEmojis.length * 44.0 + 12;
+
+    return Material(
+      type: MaterialType.transparency,
+      child: Stack(
+        children: [
+          // The chat behind, dimmed and blurred. A tap here puts the message back.
+          Positioned.fill(
+            child: GestureDetector(
+              onTap: () => Navigator.pop(context),
+              child: AnimatedBuilder(
+                animation: animation,
+                builder: (context, _) => BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 10 * animation.value, sigmaY: 10 * animation.value),
+                  child: ColoredBox(color: Colors.black.withValues(alpha: .45 * animation.value)),
+                ),
+              ),
+            ),
+          ),
+          // The message, lifting out with a small pop from where it was.
+          // A hair wider than it was, so its words never wrap differently.
+          Positioned(
+            left: mine ? left - 1 : left,
+            top: bubbleTop,
+            width: rect.width + 1,
+            child: AnimatedBuilder(
+              animation: pop,
+              builder: (context, child) {
+                final t = pop.value;
+                final lift = 1 + .04 * math.sin(math.pi * t.clamp(0, 1));
+                return Transform.translate(
+                  offset: Offset((rect.left - left) * (1 - t), (rect.top - bubbleTop) * (1 - t)),
+                  child: Transform.scale(
+                    scale: (scale + (1 - scale) * (1 - t)) * lift,
+                    alignment: Alignment.topLeft,
+                    child: child,
+                  ),
+                );
+              },
+              child: IgnorePointer(
+                child: Align(alignment: mine ? Alignment.topRight : Alignment.topLeft, child: bubble),
+              ),
+            ),
+          ),
+          if (reactions != null)
+            Positioned(
+              left: side(barWidth),
+              top: barTop,
+              child: ScaleTransition(
+                scale: springy,
+                alignment: mine ? Alignment.bottomRight : Alignment.bottomLeft,
+                child: FadeTransition(
+                  opacity: animation,
+                  child: Container(
+                    height: _barHeight,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF2B2E36),
+                      borderRadius: BorderRadius.circular(26),
+                      boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 18, offset: Offset(0, 6))],
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var i = 0; i < reactionEmojis.length; i++)
+                          _ReactionChoice(
+                            emoji: reactionEmojis[i],
+                            picked: reactionEmojis[i] == reactions,
+                            animation: CurvedAnimation(
+                              parent: animation,
+                              curve: Interval(math.min(.2 + i * .07, .6), 1, curve: _spring),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          Positioned(
+            left: side(_menuWidth),
+            top: menuTop,
+            width: _menuWidth,
+            child: ScaleTransition(
+              scale: springy,
+              alignment: Alignment(mine ? 1 : -1, menuAbove ? 1 : -1),
+              child: FadeTransition(
+                opacity: animation,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2B2E36),
+                    borderRadius: BorderRadius.circular(14),
+                    boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 18, offset: Offset(0, 6))],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final a in actions)
+                        InkWell(
+                          onTap: () => Navigator.pop(context, a),
+                          child: SizedBox(
+                            height: _itemHeight,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 16),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      a.label,
+                                      style: TextStyle(fontSize: 15.5, color: a == _HoldAction.delete ? danger : Colors.white),
+                                    ),
+                                  ),
+                                  Icon(a.icon, size: 20, color: a == _HoldAction.delete ? danger : Colors.white70),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One emoji in the reactions bar: springs in, and gives a little bounce when picked.
+class _ReactionChoice extends StatefulWidget {
+  const _ReactionChoice({required this.emoji, required this.picked, required this.animation});
+  final String emoji;
+  final bool picked;
+  final Animation<double> animation;
+
+  @override
+  State<_ReactionChoice> createState() => _ReactionChoiceState();
+}
+
+class _ReactionChoiceState extends State<_ReactionChoice> with SingleTickerProviderStateMixin {
+  late final bounce = AnimationController(vsync: this, duration: const Duration(milliseconds: 260));
+  bool chosen = false;
+
+  @override
+  void dispose() {
+    bounce.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pick() async {
+    if (chosen) return;
+    setState(() => chosen = true);
+    unawaited(HapticFeedback.selectionClick());
+    await bounce.forward();
+    if (mounted) Navigator.pop(context, widget.emoji);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final picked = widget.picked != chosen;
+    return ScaleTransition(
+      scale: widget.animation,
+      child: AnimatedBuilder(
+        animation: bounce,
+        builder: (context, child) => Transform.scale(scale: 1 + .45 * math.sin(math.pi * bounce.value), child: child),
+        child: Tooltip(
+          message: widget.picked ? 'Take it off' : 'React ${widget.emoji}',
+          child: InkResponse(
+            onTap: _pick,
+            radius: 22,
+            child: Container(
+              width: 40,
+              height: 40,
+              margin: const EdgeInsets.symmetric(horizontal: 2),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: picked ? accent.withValues(alpha: .28) : Colors.transparent,
+              ),
+              child: Text(widget.emoji, style: const TextStyle(fontSize: 26)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

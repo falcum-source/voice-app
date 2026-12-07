@@ -1,4 +1,4 @@
-// The app's own data: accounts, sign-in sessions, groups, voice rooms, friends, blocks and reports.
+// The app's own data: accounts, sign-in sessions, groups, voice rooms, text channels and messages, friends, blocks and reports.
 // Kept in one SQLite file (DATA_DIR/destinova.db) so the server needs no separate database.
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
@@ -94,10 +94,59 @@ export function openDatabase(dataDir) {
       created_at INTEGER NOT NULL,
       PRIMARY KEY (user_id, friend_id)
     );
+    -- Text channels: each group has its own, next to its voice rooms.
+    CREATE TABLE IF NOT EXISTS channels (
+      id TEXT PRIMARY KEY,
+      group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    -- Messages in a text channel, numbered in the order they were sent (seq). One deleted for everyone keeps its row,
+    -- emptied, so replies to it can say "Message deleted".
+    CREATE TABLE IF NOT EXISTS messages (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT NOT NULL UNIQUE,
+      channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      text TEXT NOT NULL,
+      reply_to TEXT REFERENCES messages(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL,
+      edited_at INTEGER,
+      deleted INTEGER NOT NULL DEFAULT 0
+    );
+    -- One reaction per person per message, like iMessage.
+    CREATE TABLE IF NOT EXISTS reactions (
+      message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      emoji TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (message_id, user_id)
+    );
+    -- How far each person has read in each channel (the seq of the newest message they've seen).
+    CREATE TABLE IF NOT EXISTS channel_reads (
+      channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      seq INTEGER NOT NULL,
+      at INTEGER NOT NULL,
+      PRIMARY KEY (channel_id, user_id)
+    );
+    -- Messages someone deleted only for themselves.
+    CREATE TABLE IF NOT EXISTS hidden_messages (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      PRIMARY KEY (user_id, message_id)
+    );
+    CREATE INDEX IF NOT EXISTS channels_by_group ON channels(group_id);
+    CREATE INDEX IF NOT EXISTS messages_by_channel ON messages(channel_id, seq);
     CREATE INDEX IF NOT EXISTS friend_requests_to ON friend_requests(to_id);
     CREATE INDEX IF NOT EXISTS members_by_user ON members(user_id);
     CREATE INDEX IF NOT EXISTS rooms_by_group ON rooms(group_id);
   `);
+  // Groups made before text channels existed get a "general" channel.
+  db.exec(`INSERT INTO channels (id, group_id, name, created_at)
+    SELECT lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' ||
+      substr('89ab', 1 + abs(random()) % 4, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))), g.id, 'general', g.created_at
+    FROM groups g WHERE NOT EXISTS (SELECT 1 FROM channels c WHERE c.group_id = g.id)`);
   return db;
 }
 

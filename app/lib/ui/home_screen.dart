@@ -1,5 +1,6 @@
-// The main screen. On a PC or tablet: groups on the left, the group's voice rooms next to them, and the voice room
-// (or the member list) filling the rest, like Discord. On a phone: the rooms list, with a voice bar along the bottom.
+// The main screen. On a PC or tablet: groups on the left, the group's text channels and voice rooms next to them, and
+// the open channel, voice room (or the member list) filling the rest, like Discord. On a phone: the channels and rooms
+// list, with a voice bar along the bottom; a channel opens as its own page.
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -7,6 +8,7 @@ import '../api.dart';
 import '../audio_mode.dart';
 import '../main.dart';
 import '../state.dart';
+import 'chat_view.dart';
 import 'dialogs.dart';
 import 'friends_view.dart';
 import 'settings_screen.dart';
@@ -65,6 +67,8 @@ class _WideLayout extends StatelessWidget {
                 ? FriendsView(state)
                 : group == null
                 ? const NoGroupView()
+                : state.chat != null
+                ? ChatView(state, state.chat!, key: ValueKey(state.chat!.channelId))
                 : inThisGroup
                 ? VoiceView(state)
                 : MembersView(state, group),
@@ -175,10 +179,15 @@ class GroupRail extends StatelessWidget {
                   }),
                   child: Row(
                     children: [
+                      // Like Discord: a tall marker for the open group, a dot for one with unread messages.
                       AnimatedContainer(
                         duration: const Duration(milliseconds: 150),
                         width: 4,
-                        height: state.group?.id == g.id && !state.showFriends ? 36 : 0,
+                        height: state.group?.id == g.id && !state.showFriends
+                            ? 36
+                            : g.unread
+                            ? 8
+                            : 0,
                         decoration: const BoxDecoration(
                           color: Colors.white,
                           borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
@@ -346,8 +355,13 @@ class GroupList extends StatelessWidget {
         ),
         for (final g in state.groups)
           ListTile(
-            leading: Avatar(g.name, size: 40),
-            title: Text(g.name),
+            leading: Badge(
+              isLabelVisible: g.unread && state.group?.id != g.id,
+              backgroundColor: Colors.white,
+              smallSize: 10,
+              child: Avatar(g.name, size: 40),
+            ),
+            title: Text(g.name, style: TextStyle(fontWeight: g.unread ? FontWeight.w700 : null)),
             selected: state.group?.id == g.id,
             trailing: state.voice.groupId == g.id ? const Icon(Icons.volume_up, color: speakingGreen) : null,
             onTap: () {
@@ -374,7 +388,7 @@ class GroupList extends StatelessWidget {
   }
 }
 
-/// The group's voice rooms, each with the people in it.
+/// The group's text channels, then its voice rooms with the people in each.
 class RoomsPanel extends StatelessWidget {
   const RoomsPanel(this.state, this.group, {super.key, this.showHeader = true});
   final AppState state;
@@ -419,6 +433,28 @@ class RoomsPanel extends StatelessWidget {
                     children: [
                       const Expanded(
                         child: Text(
+                          'TEXT CHANNELS',
+                          style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
+                        ),
+                      ),
+                      if (group.isOwner)
+                        IconButton(
+                          tooltip: 'Add a text channel',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.add, size: 18, color: mutedText),
+                          onPressed: () => addChannel(context, state, group),
+                        ),
+                    ],
+                  ),
+                ),
+                for (final channel in group.channels) _ChannelTile(state, group, channel),
+                const SizedBox(height: 16),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 0, 6),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
                           'VOICE ROOMS',
                           style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
                         ),
@@ -452,6 +488,129 @@ class RoomsPanel extends StatelessWidget {
   }
 }
 
+/// A text channel: # and its name, in bold with a count while it has messages you haven't seen.
+class _ChannelTile extends StatelessWidget {
+  const _ChannelTile(this.state, this.group, this.channel);
+  final AppState state;
+  final Group group;
+  final TextChannel channel;
+
+  @override
+  Widget build(BuildContext context) {
+    final open = state.chat?.channelId == channel.id;
+    final unread = open ? 0 : channel.unread;
+    final bright = open || unread > 0;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: Material(
+        color: open ? cardColor : Colors.transparent,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => openChannel(context, state, channel),
+          onLongPress: group.isOwner ? () => channelMenu(context, state, group, channel) : null,
+          onSecondaryTap: group.isOwner ? () => channelMenu(context, state, group, channel) : null,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            child: Row(
+              children: [
+                Icon(Icons.tag, size: 20, color: bright ? Colors.white : mutedText),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    channel.name,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontWeight: unread > 0 ? FontWeight.w800 : FontWeight.w600,
+                      color: bright ? Colors.white : mutedText,
+                    ),
+                  ),
+                ),
+                if (unread > 0)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                    decoration: BoxDecoration(color: danger, borderRadius: BorderRadius.circular(10)),
+                    child: Text(
+                      unread > 99 ? '99+' : '$unread',
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white),
+                    ),
+                  ),
+                if (group.isOwner)
+                  InkWell(
+                    onTap: () => channelMenu(context, state, group, channel),
+                    child: const Padding(
+                      padding: EdgeInsets.all(2),
+                      child: Icon(Icons.more_horiz, size: 18, color: mutedText),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Opens a channel: beside the list on a PC or tablet, as its own page on a phone.
+void openChannel(BuildContext context, AppState state, TextChannel channel) {
+  state.openChannel(channel);
+  if (MediaQuery.sizeOf(context).width < 820) {
+    Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+  }
+}
+
+Future<void> addChannel(BuildContext context, AppState state, Group group) async {
+  final name = await askText(context, title: 'New text channel', label: 'Channel name', action: 'Create');
+  if (name == null) return;
+  try {
+    await state.api.addChannel(group.id, name);
+    await state.reloadGroup();
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}
+
+Future<void> channelMenu(BuildContext context, AppState state, Group group, TextChannel channel) async {
+  final choice = await showModalBottomSheet<String>(
+    context: context,
+    builder: (context) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: const Icon(Icons.edit_outlined),
+            title: const Text('Rename channel'),
+            onTap: () => Navigator.pop(context, 'rename'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.delete_outline, color: danger),
+            title: const Text('Delete channel', style: TextStyle(color: danger)),
+            onTap: () => Navigator.pop(context, 'delete'),
+          ),
+        ],
+      ),
+    ),
+  );
+  if (!context.mounted || choice == null) return;
+  try {
+    if (choice == 'rename') {
+      final name = await askText(context, title: 'Rename channel', label: 'Channel name', initial: channel.name, action: 'Save');
+      if (name != null) await state.api.renameChannel(channel.id, name);
+    } else if (await confirm(
+      context,
+      title: 'Delete #${channel.name}?',
+      message: 'Its messages are deleted for everyone.',
+      action: 'Delete',
+    )) {
+      await state.api.deleteChannel(channel.id);
+    }
+    await state.reloadGroup();
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}
+
 class _RoomTile extends StatelessWidget {
   const _RoomTile(this.state, this.group, this.room, {required this.current});
   final AppState state;
@@ -474,8 +633,9 @@ class _RoomTile extends StatelessWidget {
           borderRadius: BorderRadius.circular(8),
           child: InkWell(
             borderRadius: BorderRadius.circular(8),
+            // Your own room shows the call again (on a PC, when a text channel was open instead).
             onTap: current
-                ? null
+                ? state.closeChannel
                 : () => state.joinVoice(room).then((_) {
                     if (context.mounted && voice.error != null) showError(context, voice.error!);
                   }),
@@ -551,6 +711,8 @@ class GroupMenu extends StatelessWidget {
           switch (choice) {
             case 'invite':
               await showInvite(context, state, group);
+            case 'channel':
+              await addChannel(context, state, group);
             case 'room':
               await addRoom(context, state, group);
             case 'rename':
@@ -571,7 +733,7 @@ class GroupMenu extends StatelessWidget {
                 context,
                 title: group.isOwner ? 'Delete ${group.name}?' : 'Leave ${group.name}?',
                 message: group.isOwner
-                    ? 'The group and its rooms are deleted for everyone.'
+                    ? 'The group, its channels and its rooms are deleted for everyone.'
                     : 'You can come back with an invite code.',
                 action: group.isOwner ? 'Delete' : 'Leave',
               );
@@ -586,6 +748,11 @@ class GroupMenu extends StatelessWidget {
           value: 'invite',
           child: ListTile(leading: Icon(Icons.person_add_alt), title: Text('Invite people')),
         ),
+        if (group.isOwner)
+          const PopupMenuItem(
+            value: 'channel',
+            child: ListTile(leading: Icon(Icons.tag), title: Text('Add a text channel')),
+          ),
         if (group.isOwner)
           const PopupMenuItem(
             value: 'room',
@@ -763,7 +930,10 @@ class MembersView extends StatelessWidget {
         if (showHeader) ...[
           Text(group.name, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
           const SizedBox(height: 4),
-          const Text('Pick a voice room on the left to join. Your game audio keeps playing.', style: TextStyle(color: mutedText)),
+          const Text(
+            'Pick a text channel to chat, or a voice room to join. Your game audio keeps playing.',
+            style: TextStyle(color: mutedText),
+          ),
           const SizedBox(height: 16),
           Align(
             alignment: Alignment.centerLeft,

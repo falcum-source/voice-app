@@ -1,0 +1,273 @@
+// Text channels: each group has some next to its voice rooms, and the same texting as the dashboard's family chat.
+// Replies, one reaction per person (❤️ 👍 😂 😮 😢 🙏), "Seen by" under your newest message, who is typing, editing,
+// and deleting for everyone or only for you.
+//
+// New messages show at once without asking every few seconds: a request for a channel's messages can name the mark
+// of what it already shows, and the server holds it until something in that channel changes (a message, a reaction,
+// someone reading or typing) or 25 seconds pass. The marks are kept in memory, so this suits one running server.
+import { randomBytes, randomUUID } from 'node:crypto';
+
+export const reactionEmojis = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
+const MAX_CHANNELS = 30;
+const PAGE = 50;
+const MAX_TEXT = 2000;
+const TYPING_MS = 6000;
+const WAIT_MS = 25000;
+
+export function createChat({ db, fail, text, now, transaction, memberGroup, ownedGroup }) {
+  const q = {
+    channels: db.prepare('SELECT id, name FROM channels WHERE group_id = ? ORDER BY created_at, id'),
+    channel: db.prepare('SELECT * FROM channels WHERE id = ?'),
+    channelCount: db.prepare('SELECT COUNT(*) AS n FROM channels WHERE group_id = ?'),
+    insertChannel: db.prepare('INSERT INTO channels (id, group_id, name, created_at) VALUES (?, ?, ?, ?)'),
+    renameChannel: db.prepare('UPDATE channels SET name = ? WHERE id = ?'),
+    deleteChannel: db.prepare('DELETE FROM channels WHERE id = ?'),
+    // Messages from people you blocked and ones you deleted for yourself are left out.
+    page: db.prepare(`SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id
+      WHERE m.channel_id = ? AND m.seq < ?
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
+        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
+      ORDER BY m.seq DESC LIMIT ?`),
+    message: db.prepare('SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?'),
+    insertMessage: db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    editMessage: db.prepare('UPDATE messages SET text = ?, edited_at = ? WHERE id = ?'),
+    eraseMessage: db.prepare("UPDATE messages SET text = '', deleted = 1, edited_at = NULL WHERE id = ?"),
+    hide: db.prepare('INSERT OR IGNORE INTO hidden_messages (user_id, message_id) VALUES (?, ?)'),
+    reactionsOn: db.prepare(`SELECT r.message_id, r.user_id, r.emoji, u.username FROM reactions r JOIN users u ON u.id = r.user_id
+      WHERE r.message_id IN (SELECT value FROM json_each(?)) ORDER BY r.created_at`),
+    react: db.prepare(`INSERT INTO reactions (message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(message_id, user_id) DO UPDATE SET emoji = excluded.emoji, created_at = excluded.created_at`),
+    unreact: db.prepare('DELETE FROM reactions WHERE message_id = ? AND user_id = ?'),
+    dropReactions: db.prepare('DELETE FROM reactions WHERE message_id = ?'),
+    latestSeq: db.prepare('SELECT MAX(seq) AS seq FROM messages WHERE channel_id = ?'),
+    reads: db.prepare(`SELECT r.user_id, r.seq, r.at, u.username FROM channel_reads r JOIN users u ON u.id = r.user_id
+      JOIN members m ON m.user_id = r.user_id AND m.group_id = ? WHERE r.channel_id = ?`),
+    markRead: db.prepare(`INSERT INTO channel_reads (channel_id, user_id, seq, at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(channel_id, user_id) DO UPDATE SET seq = MAX(seq, excluded.seq), at = excluded.at WHERE excluded.seq > seq`),
+    readSeq: db.prepare('SELECT seq FROM channel_reads WHERE channel_id = ? AND user_id = ?'),
+    // Unread: messages by others after the newest one you've seen (not deleted, not from someone you blocked).
+    unread: db.prepare(`SELECT c.id, (SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND m.user_id != ?
+        AND m.deleted = 0 AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0)
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id) LIMIT 100)) AS n
+      FROM channels c WHERE c.group_id = ?`),
+    memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
+  };
+
+  // ---------- Live marks: what each open channel waits on ----------
+  const bootId = randomBytes(4).toString('hex');
+  const live = new Map(); // channel id → { version, waiters, typing: Map(user id → { name, until, timer }) }
+  const liveOf = id => {
+    let entry = live.get(id);
+    if (!entry) live.set(id, entry = { version: 0, waiters: new Set(), typing: new Map() });
+    return entry;
+  };
+  const markOf = id => `${bootId}.${live.get(id)?.version ?? 0}`;
+  function bump(id) {
+    const entry = liveOf(id);
+    entry.version++;
+    for (const wake of entry.waiters) wake();
+    entry.waiters.clear();
+  }
+  // Waits until the channel's mark is not `mark` anymore (or WAIT_MS pass, or the request goes away).
+  function waitForChange(id, mark, req, ms = WAIT_MS) {
+    if (!mark || mark !== markOf(id)) return Promise.resolve();
+    return new Promise(resolve => {
+      const entry = liveOf(id);
+      const done = () => { clearTimeout(timer); entry.waiters.delete(done); req.off('close', done); resolve(); };
+      const timer = setTimeout(done, ms);
+      entry.waiters.add(done);
+      req.once('close', done);
+    });
+  }
+  function setTyping(channelId, user, typing) {
+    const entry = liveOf(channelId);
+    const was = entry.typing.get(user.id);
+    clearTimeout(was?.timer);
+    if (!typing) {
+      entry.typing.delete(user.id);
+      if (was) bump(channelId);
+      return;
+    }
+    const timer = setTimeout(() => { entry.typing.delete(user.id); bump(channelId); }, TYPING_MS);
+    timer.unref?.();
+    entry.typing.set(user.id, { name: user.username, until: now() + TYPING_MS, timer });
+    if (!was) bump(channelId);
+  }
+
+  // ---------- Shapes sent to the app ----------
+  const replyPreview = (row, viewerId) => {
+    if (!row) return { deleted: true };
+    if (row.deleted) return { id: row.id, username: row.username, deleted: true };
+    return { id: row.id, userId: row.user_id, username: row.username, text: row.text.slice(0, 200), mine: row.user_id === viewerId };
+  };
+  function shape(rows, viewerId) {
+    const reactions = new Map();
+    for (const r of q.reactionsOn.all(JSON.stringify(rows.map(row => row.id)))) {
+      const list = reactions.get(r.message_id) ?? [];
+      let group = list.find(g => g.emoji === r.emoji);
+      if (!group) list.push(group = { emoji: r.emoji, users: [], mine: false });
+      group.users.push(r.username);
+      if (r.user_id === viewerId) group.mine = true;
+      reactions.set(r.message_id, list);
+    }
+    return rows.map(row => ({
+      id: row.id, seq: row.seq, userId: row.user_id, username: row.username, mine: row.user_id === viewerId,
+      text: row.deleted ? '' : row.text, at: row.created_at,
+      ...(row.edited_at && { editedAt: row.edited_at }),
+      ...(row.deleted && { deleted: true }),
+      ...(row.reply_to && { replyTo: replyPreview(q.message.get(row.reply_to), viewerId) }),
+      reactions: row.deleted ? [] : reactions.get(row.id) ?? [],
+    }));
+  }
+
+  function channelFor(req, id = req.params.channelId) {
+    const channel = q.channel.get(id);
+    if (!channel) fail(404, 'That channel was not found.');
+    return { channel, group: memberGroup(req, channel.group_id) };
+  }
+  function messageFor(req) {
+    const message = q.message.get(req.params.messageId);
+    if (!message) fail(404, 'That message is gone.');
+    const { channel, group } = channelFor(req, message.channel_id);
+    return { message, channel, group };
+  }
+  // Channel names like Discord's: lower case, with dashes instead of spaces.
+  const channelName = value => text(value, { max: 32, name: 'Channel name' }).toLowerCase().replace(/[\s#]+/g, '-').replace(/^-+|-+$/g, '') || fail(400, 'Choose a channel name.');
+
+  // ---------- What the group page shows ----------
+  function channelsFor(groupId, userId) {
+    const counts = new Map(q.unread.all(userId, userId, userId, groupId).map(row => [row.id, row.n]));
+    return q.channels.all(groupId).map(c => ({ ...c, unread: counts.get(c.id) ?? 0 }));
+  }
+  const hasUnread = (groupId, userId) => q.unread.all(userId, userId, userId, groupId).some(row => row.n > 0);
+  const addFirstChannel = groupId => q.insertChannel.run(randomUUID(), groupId, 'general', now());
+
+  // ---------- Routes ----------
+  function routes(app, { auth, route, sendLimit }) {
+    app.post('/api/groups/:groupId/channels', auth, route(req => {
+      const group = ownedGroup(req);
+      if (q.channelCount.get(group.id).n >= MAX_CHANNELS) fail(400, `A group can have up to ${MAX_CHANNELS} text channels.`);
+      const id = randomUUID();
+      q.insertChannel.run(id, group.id, channelName(req.body.name), now());
+      return { channel: { id, name: q.channel.get(id).name } };
+    }));
+
+    app.patch('/api/channels/:channelId', auth, route(req => {
+      const { channel, group } = channelFor(req);
+      ownedGroup(req, group.id);
+      q.renameChannel.run(channelName(req.body.name), channel.id);
+      bump(channel.id);
+    }));
+
+    app.delete('/api/channels/:channelId', auth, route(req => {
+      const { channel, group } = channelFor(req);
+      ownedGroup(req, group.id);
+      if (q.channelCount.get(group.id).n <= 1) fail(400, 'A group needs at least one text channel.');
+      q.deleteChannel.run(channel.id);
+      bump(channel.id);
+      live.delete(channel.id);
+    }));
+
+    // The newest page of messages (or the page before `before`), who has read how far, and who is typing.
+    // With `mark`, waits until something has changed since then.
+    app.get('/api/channels/:channelId/messages', auth, route(async (req, res) => {
+      const { channel, group } = channelFor(req);
+      await waitForChange(channel.id, String(req.query.mark ?? ''), req);
+      if (res.destroyed) return;
+      const before = Number(req.query.before) || Number.MAX_SAFE_INTEGER;
+      const rows = q.page.all(channel.id, before, req.user.id, req.user.id, PAGE + 1);
+      const more = rows.length > PAGE;
+      const page = rows.slice(0, PAGE).reverse();
+      const typing = [...(live.get(channel.id)?.typing ?? new Map())]
+        .filter(([id, t]) => id !== req.user.id && t.until > now()).map(([, t]) => t.name);
+      return {
+        channel: { id: channel.id, name: channel.name, groupId: group.id },
+        messages: shape(page, req.user.id), more, mark: markOf(channel.id), typing,
+        reads: q.reads.all(group.id, channel.id).filter(r => r.user_id !== req.user.id)
+          .map(r => ({ userId: r.user_id, username: r.username, seq: r.seq, at: r.at })),
+        members: q.memberCount.get(group.id).n,
+      };
+    }));
+
+    app.post('/api/channels/:channelId/messages', auth, sendLimit, route(req => {
+      const { channel } = channelFor(req);
+      const words = String(req.body.text ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
+      if (!words) fail(400, 'Write a message first.');
+      if (words.length > MAX_TEXT) fail(400, `Messages can be up to ${MAX_TEXT} characters.`);
+      let replyTo = null;
+      if (req.body.replyTo) {
+        const original = q.message.get(String(req.body.replyTo));
+        if (!original || original.channel_id !== channel.id) fail(404, 'The message you replied to is gone.');
+        replyTo = original.id;
+      }
+      const id = randomUUID();
+      transaction(() => {
+        q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now());
+        const { seq } = q.message.get(id);
+        q.markRead.run(channel.id, req.user.id, seq, now());
+      });
+      setTyping(channel.id, req.user, false);
+      bump(channel.id);
+      return { message: shape([q.message.get(id)], req.user.id)[0] };
+    }));
+
+    // You have seen the channel up to message `seq` (the newest one when left out).
+    app.post('/api/channels/:channelId/read', auth, route(req => {
+      const { channel } = channelFor(req);
+      const latest = q.latestSeq.get(channel.id).seq ?? 0;
+      const seq = Math.min(Number(req.body?.seq) || latest, latest);
+      const before = q.readSeq.get(channel.id, req.user.id)?.seq ?? 0;
+      if (seq > before) {
+        q.markRead.run(channel.id, req.user.id, seq, now());
+        bump(channel.id);
+      }
+    }));
+
+    app.post('/api/channels/:channelId/typing', auth, route(req => {
+      const { channel } = channelFor(req);
+      setTyping(channel.id, req.user, Boolean(req.body?.typing));
+    }));
+
+    // Edit your own message.
+    app.patch('/api/messages/:messageId', auth, route(req => {
+      const { message } = messageFor(req);
+      if (message.user_id !== req.user.id) fail(403, 'You can only edit your own messages.');
+      if (message.deleted) fail(400, 'That message was deleted.');
+      const words = String(req.body.text ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
+      if (!words) fail(400, 'Write something, or delete the message instead.');
+      if (words.length > MAX_TEXT) fail(400, `Messages can be up to ${MAX_TEXT} characters.`);
+      if (words !== message.text) q.editMessage.run(words, now(), message.id);
+      bump(message.channel_id);
+      return { message: shape([q.message.get(message.id)], req.user.id)[0] };
+    }));
+
+    // Delete for everyone (your own messages; the group owner can do it to anyone's) or only for you.
+    app.delete('/api/messages/:messageId', auth, route(req => {
+      const { message, group } = messageFor(req);
+      const everyone = req.query.for !== 'me';
+      if (everyone) {
+        if (message.user_id !== req.user.id && group.owner_id !== req.user.id) fail(403, 'You can only delete your own messages for everyone.');
+        transaction(() => { q.eraseMessage.run(message.id); q.dropReactions.run(message.id); });
+      } else {
+        q.hide.run(req.user.id, message.id);
+      }
+      bump(message.channel_id);
+      return { deleted: true, forEveryone: everyone };
+    }));
+
+    // React with one of the six emoji; the same one again (or an empty one) takes yours off.
+    app.post('/api/messages/:messageId/react', auth, route(req => {
+      const { message } = messageFor(req);
+      if (message.deleted) fail(400, 'That message was deleted.');
+      const emoji = String(req.body?.emoji ?? '');
+      if (emoji && !reactionEmojis.includes(emoji)) fail(400, 'Choose one of the reactions.');
+      const current = q.reactionsOn.all(JSON.stringify([message.id])).find(r => r.user_id === req.user.id)?.emoji;
+      const adding = Boolean(emoji) && current !== emoji;
+      if (adding) q.react.run(message.id, req.user.id, emoji, now()); else q.unreact.run(message.id, req.user.id);
+      bump(message.channel_id);
+      return { reacted: adding ? emoji : null };
+    }));
+  }
+
+  return { routes, channelsFor, hasUnread, addFirstChannel, reactionEmojis };
+}

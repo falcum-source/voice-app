@@ -1,4 +1,4 @@
-// Talks to the Destinova server: accounts, groups, friends, rooms and voice passes.
+// Talks to the Destinova server: accounts, groups, friends, voice rooms, text channels and voice passes.
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -22,12 +22,25 @@ class User {
 }
 
 class GroupSummary {
-  GroupSummary(this.id, this.name, this.isOwner);
+  GroupSummary(this.id, this.name, this.isOwner, {this.unread = false});
   final String id;
   final String name;
   final bool isOwner;
+
+  /// Something new in one of its text channels.
+  final bool unread;
   factory GroupSummary.fromJson(Map<String, dynamic> json) =>
-      GroupSummary(json['id'] as String, json['name'] as String, json['isOwner'] == true);
+      GroupSummary(json['id'] as String, json['name'] as String, json['isOwner'] == true, unread: json['unread'] == true);
+}
+
+/// A text channel in a group, with how many messages you haven't seen yet.
+class TextChannel {
+  TextChannel(this.id, this.name, {this.unread = 0});
+  final String id;
+  final String name;
+  final int unread;
+  factory TextChannel.fromJson(Map<String, dynamic> json) =>
+      TextChannel(json['id'] as String, json['name'] as String, unread: (json['unread'] as num?)?.toInt() ?? 0);
 }
 
 class VoiceRoom {
@@ -48,6 +61,7 @@ class Group {
     required this.inviteCode,
     required this.rooms,
     required this.members,
+    this.channels = const [],
   });
   final String id;
   final String name;
@@ -55,6 +69,7 @@ class Group {
   final String inviteCode;
   final List<VoiceRoom> rooms;
   final List<User> members;
+  final List<TextChannel> channels;
   factory Group.fromJson(Map<String, dynamic> json) => Group(
     id: json['id'] as String,
     name: json['name'] as String,
@@ -62,6 +77,127 @@ class Group {
     inviteCode: json['inviteCode'] as String,
     rooms: [for (final r in json['rooms'] as List) VoiceRoom.fromJson(r as Map<String, dynamic>)],
     members: [for (final m in json['members'] as List) User.fromJson(m as Map<String, dynamic>)],
+    channels: [for (final c in json['channels'] as List? ?? []) TextChannel.fromJson(c as Map<String, dynamic>)],
+  );
+}
+
+/// The message a reply answers, shown small above the reply.
+class ReplyPreview {
+  ReplyPreview({this.id, this.username, this.text = '', this.deleted = false, this.mine = false});
+  final String? id;
+  final String? username;
+  final String text;
+  final bool deleted;
+  final bool mine;
+  factory ReplyPreview.fromJson(Map<String, dynamic> json) => ReplyPreview(
+    id: json['id'] as String?,
+    username: json['username'] as String?,
+    text: json['text'] as String? ?? '',
+    deleted: json['deleted'] == true,
+    mine: json['mine'] == true,
+  );
+}
+
+/// Everyone who reacted with one emoji.
+class Reaction {
+  Reaction(this.emoji, this.users, {this.mine = false});
+  final String emoji;
+  final List<String> users;
+  final bool mine;
+  factory Reaction.fromJson(Map<String, dynamic> json) =>
+      Reaction(json['emoji'] as String, [for (final u in json['users'] as List) u as String], mine: json['mine'] == true);
+}
+
+/// The reactions anyone can pick, the same as the dashboard's.
+const reactionEmojis = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
+
+class ChatMessage {
+  ChatMessage({
+    required this.id,
+    required this.seq,
+    required this.userId,
+    required this.username,
+    required this.mine,
+    required this.text,
+    required this.at,
+    this.editedAt,
+    this.deleted = false,
+    this.replyTo,
+    this.reactions = const [],
+    this.pending = false,
+    this.failed = false,
+  });
+  final String id;
+
+  /// The order it was sent in; 0 while it's still sending.
+  final int seq;
+  final String userId;
+  final String username;
+  final bool mine;
+  String text;
+  final DateTime at;
+  DateTime? editedAt;
+  bool deleted;
+  final ReplyPreview? replyTo;
+  List<Reaction> reactions;
+  bool pending;
+  bool failed;
+
+  String? get myReaction => reactions.where((r) => r.mine).firstOrNull?.emoji;
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
+    id: json['id'] as String,
+    seq: (json['seq'] as num).toInt(),
+    userId: json['userId'] as String,
+    username: json['username'] as String,
+    mine: json['mine'] == true,
+    text: json['text'] as String? ?? '',
+    at: DateTime.fromMillisecondsSinceEpoch((json['at'] as num).toInt()),
+    editedAt: json['editedAt'] == null ? null : DateTime.fromMillisecondsSinceEpoch((json['editedAt'] as num).toInt()),
+    deleted: json['deleted'] == true,
+    replyTo: json['replyTo'] == null ? null : ReplyPreview.fromJson(json['replyTo'] as Map<String, dynamic>),
+    reactions: [for (final r in json['reactions'] as List? ?? []) Reaction.fromJson(r as Map<String, dynamic>)],
+  );
+}
+
+/// How far someone else has read in a channel.
+class ReadMark {
+  ReadMark(this.userId, this.username, this.seq);
+  final String userId;
+  final String username;
+  final int seq;
+}
+
+/// One page of a channel: its messages (oldest first), whether older ones exist, who has read how far, who is typing,
+/// and the mark to wait on for the next change.
+class ChannelPage {
+  ChannelPage({
+    required this.name,
+    required this.messages,
+    required this.more,
+    required this.mark,
+    required this.typing,
+    required this.reads,
+    required this.members,
+  });
+  final String name;
+  final List<ChatMessage> messages;
+  final bool more;
+  final String mark;
+  final List<String> typing;
+  final List<ReadMark> reads;
+  final int members;
+  factory ChannelPage.fromJson(Map<String, dynamic> json) => ChannelPage(
+    name: (json['channel'] as Map<String, dynamic>)['name'] as String,
+    messages: [for (final m in json['messages'] as List) ChatMessage.fromJson(m as Map<String, dynamic>)],
+    more: json['more'] == true,
+    mark: json['mark'] as String? ?? '',
+    typing: [for (final t in json['typing'] as List? ?? []) t as String],
+    reads: [
+      for (final r in json['reads'] as List? ?? [])
+        ReadMark(r['userId'] as String, r['username'] as String, (r['seq'] as num).toInt()),
+    ],
+    members: (json['members'] as num?)?.toInt() ?? 0,
   );
 }
 
@@ -97,7 +233,12 @@ class Api {
   /// Called when the server says the sign-in is no longer valid.
   VoidCallback? onSignedOut;
 
-  Future<Map<String, dynamic>> _send(String method, String path, [Map<String, dynamic>? body]) async {
+  Future<Map<String, dynamic>> _send(
+    String method,
+    String path, [
+    Map<String, dynamic>? body,
+    Duration timeout = const Duration(seconds: 15),
+  ]) async {
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
     final request = http.Request(method, uri)
       ..headers['content-type'] = 'application/json'
@@ -105,7 +246,7 @@ class Api {
     if (body != null) request.body = jsonEncode(body);
     late http.Response response;
     try {
-      response = await http.Response.fromStream(await request.send().timeout(const Duration(seconds: 15)));
+      response = await http.Response.fromStream(await request.send().timeout(timeout));
     } catch (_) {
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
     }
@@ -194,4 +335,34 @@ class Api {
   Future<void> unblock(String userId) => _send('DELETE', '/api/blocks/$userId');
   Future<void> report(String userId, String reason, {String? groupId}) =>
       _send('POST', '/api/reports', {'userId': userId, 'reason': reason, 'groupId': ?groupId});
+
+  // ---------- Text channels ----------
+  Future<void> addChannel(String groupId, String name) => _send('POST', '/api/groups/$groupId/channels', {'name': name});
+  Future<void> renameChannel(String channelId, String name) => _send('PATCH', '/api/channels/$channelId', {'name': name});
+  Future<void> deleteChannel(String channelId) => _send('DELETE', '/api/channels/$channelId');
+
+  /// The newest messages, or the ones before [before]. With [mark], the server holds the answer until something in
+  /// the channel changes (or about 25 seconds pass), so new messages show at once.
+  Future<ChannelPage> messages(String channelId, {int? before, String? mark}) async {
+    final query = [if (before != null) 'before=$before', if (mark != null) 'mark=${Uri.encodeQueryComponent(mark)}'].join('&');
+    return ChannelPage.fromJson(
+      await _send(
+        'GET',
+        '/api/channels/$channelId/messages${query.isEmpty ? '' : '?$query'}',
+        null,
+        Duration(seconds: mark != null ? 45 : 15),
+      ),
+    );
+  }
+
+  Future<ChatMessage> sendMessage(String channelId, String text, {String? replyTo}) async => ChatMessage.fromJson(
+    (await _send('POST', '/api/channels/$channelId/messages', {'text': text, 'replyTo': ?replyTo}))['message']
+        as Map<String, dynamic>,
+  );
+  Future<void> markRead(String channelId, int seq) => _send('POST', '/api/channels/$channelId/read', {'seq': seq});
+  Future<void> setTyping(String channelId, bool typing) => _send('POST', '/api/channels/$channelId/typing', {'typing': typing});
+  Future<void> editMessage(String messageId, String text) => _send('PATCH', '/api/messages/$messageId', {'text': text});
+  Future<void> deleteMessage(String messageId, {bool forEveryone = true}) =>
+      _send('DELETE', '/api/messages/$messageId${forEveryone ? '' : '?for=me'}');
+  Future<void> react(String messageId, String emoji) => _send('POST', '/api/messages/$messageId/react', {'emoji': emoji});
 }

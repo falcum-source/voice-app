@@ -1,0 +1,262 @@
+// An open text channel: its messages, kept live by asking the server to hold each request until something changes.
+// Sending, reacting, editing and deleting show at once and are saved behind; a failure puts things back.
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import 'api.dart';
+
+class ChannelChat extends ChangeNotifier {
+  ChannelChat(this.api, this.channelId, {required this.channelName, required this.myId, required this.myName}) {
+    unawaited(_follow());
+  }
+
+  final Api api;
+  final String channelId;
+  String channelName;
+  final String myId;
+  final String myName;
+
+  List<ChatMessage> messages = [];
+  List<ReadMark> reads = [];
+  List<String> typing = [];
+  int members = 0;
+  bool more = false;
+  bool loaded = false;
+  bool loadingOlder = false;
+  String? error;
+
+  /// False while the chat isn't on screen (app in the background), so arriving messages stay unread.
+  bool visible = true;
+
+  String? _mark;
+  bool _closed = false;
+  int _readSent = 0;
+  DateTime _typingSent = DateTime.fromMillisecondsSinceEpoch(0);
+  int _tempIds = 0;
+
+  /// Keeps asking for the next change for as long as the channel is open.
+  Future<void> _follow() async {
+    var failures = 0;
+    while (!_closed) {
+      try {
+        final page = await api.messages(channelId, mark: _mark);
+        if (_closed) return;
+        _apply(page);
+        failures = 0;
+        error = null;
+      } on ApiException catch (e) {
+        if (_closed) return;
+        if (e.status == 404) {
+          error = 'This channel was deleted.';
+          notifyListeners();
+          return;
+        }
+        failures++;
+        if (failures > 1 && loaded) {
+          error = 'Reconnecting…';
+          notifyListeners();
+        }
+        await Future<void>.delayed(Duration(seconds: failures < 3 ? 2 : 5));
+      }
+    }
+  }
+
+  void _apply(ChannelPage page) {
+    channelName = page.name;
+    _mark = page.mark;
+    reads = page.reads;
+    typing = page.typing;
+    members = page.members;
+    // The newest page replaces what it covers; older pages already loaded above it stay.
+    final oldest = page.messages.isEmpty ? null : page.messages.first.seq;
+    final kept = !loaded
+        ? <ChatMessage>[]
+        : [
+            for (final m in messages)
+              if (oldest != null && m.seq > 0 && m.seq < oldest) m,
+          ];
+    final pending = [
+      for (final m in messages)
+        if (m.seq == 0) m,
+    ];
+    messages = [...kept, ...page.messages, ...pending];
+    if (!loaded) more = page.more;
+    loaded = true;
+    notifyListeners();
+    markRead();
+  }
+
+  /// Tells the server you've seen the newest message, when the chat is in view.
+  void markRead() {
+    if (!visible || _closed) return;
+    final newest = messages.where((m) => m.seq > 0).lastOrNull?.seq ?? 0;
+    if (newest <= _readSent) return;
+    _readSent = newest;
+    unawaited(api.markRead(channelId, newest).catchError((Object _) {}));
+  }
+
+  Future<void> loadOlder() async {
+    if (loadingOlder || !more || !loaded) return;
+    final first = messages.where((m) => m.seq > 0).firstOrNull;
+    if (first == null) return;
+    loadingOlder = true;
+    notifyListeners();
+    try {
+      final page = await api.messages(channelId, before: first.seq);
+      final have = messages.map((m) => m.id).toSet();
+      messages = [...page.messages.where((m) => !have.contains(m.id)), ...messages];
+      more = page.more;
+    } catch (_) {
+      // Tried again on the next scroll.
+    } finally {
+      loadingOlder = false;
+      notifyListeners();
+    }
+  }
+
+  /// Shows the message at once as "sending", then swaps in the saved one.
+  Future<void> send(String text, {ChatMessage? replyTo}) async {
+    final words = text.trim();
+    if (words.isEmpty) return;
+    final temp = ChatMessage(
+      id: 'pending-${_tempIds++}',
+      seq: 0,
+      userId: myId,
+      username: myName,
+      mine: true,
+      text: words,
+      at: DateTime.now(),
+      replyTo: replyTo == null
+          ? null
+          : ReplyPreview(id: replyTo.id, username: replyTo.username, text: replyTo.text, mine: replyTo.mine),
+      pending: true,
+    );
+    messages = [...messages, temp];
+    notifyListeners();
+    await _deliver(temp, replyTo?.id);
+  }
+
+  Future<void> retry(ChatMessage failed) async {
+    failed
+      ..failed = false
+      ..pending = true;
+    notifyListeners();
+    await _deliver(failed, failed.replyTo?.id);
+  }
+
+  Future<void> _deliver(ChatMessage temp, String? replyId) async {
+    _typingSent = DateTime.fromMillisecondsSinceEpoch(0);
+    try {
+      final saved = await api.sendMessage(channelId, temp.text, replyTo: replyId);
+      final arrived = messages.any((m) => m.id == saved.id);
+      messages = [
+        for (final m in messages)
+          if (m.id == temp.id) ...[if (!arrived) saved] else m,
+      ];
+      // Still-sending ones stay at the bottom.
+      messages.sort((a, b) => a.seq == 0 || b.seq == 0 ? (a.seq == 0 ? 1 : 0) - (b.seq == 0 ? 1 : 0) : a.seq.compareTo(b.seq));
+      _readSent = saved.seq > _readSent ? saved.seq : _readSent;
+    } catch (_) {
+      temp
+        ..pending = false
+        ..failed = true;
+    }
+    notifyListeners();
+  }
+
+  void discard(ChatMessage failed) {
+    messages = [...messages]..remove(failed);
+    notifyListeners();
+  }
+
+  /// Tells the others you're typing, at most every few seconds; [typing] false when the box is cleared.
+  void typingChanged(bool typingNow) {
+    final since = DateTime.now().difference(_typingSent);
+    if (typingNow && since < const Duration(seconds: 3)) return;
+    if (!typingNow && _typingSent.millisecondsSinceEpoch == 0) return;
+    _typingSent = typingNow ? DateTime.now() : DateTime.fromMillisecondsSinceEpoch(0);
+    unawaited(api.setTyping(channelId, typingNow).catchError((Object _) {}));
+  }
+
+  /// One reaction each: picking the one you already have takes it off.
+  Future<void> react(ChatMessage message, String emoji) async {
+    final before = message.reactions;
+    final taking = message.myReaction == emoji;
+    final next = <Reaction>[];
+    for (final r in message.reactions) {
+      final users = r.mine ? (r.users.toList()..remove(myName)) : r.users;
+      if (users.isNotEmpty) next.add(Reaction(r.emoji, users));
+    }
+    if (!taking) {
+      final i = next.indexWhere((r) => r.emoji == emoji);
+      if (i >= 0) {
+        next[i] = Reaction(emoji, [...next[i].users, myName], mine: true);
+      } else {
+        next.add(Reaction(emoji, [myName], mine: true));
+      }
+    }
+    message.reactions = next;
+    notifyListeners();
+    try {
+      await api.react(message.id, taking ? '' : emoji);
+    } catch (e) {
+      message.reactions = before;
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  Future<void> edit(ChatMessage message, String text) async {
+    final before = (message.text, message.editedAt);
+    final words = text.trim();
+    if (words.isEmpty || words == message.text) return;
+    message
+      ..text = words
+      ..editedAt = DateTime.now();
+    notifyListeners();
+    try {
+      await api.editMessage(message.id, words);
+    } catch (e) {
+      message
+        ..text = before.$1
+        ..editedAt = before.$2;
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  Future<void> delete(ChatMessage message, {required bool forEveryone}) async {
+    await api.deleteMessage(message.id, forEveryone: forEveryone);
+    if (forEveryone) {
+      message
+        ..deleted = true
+        ..text = ''
+        ..reactions = [];
+    } else {
+      messages = [...messages]..remove(message);
+    }
+    notifyListeners();
+  }
+
+  /// Under your newest message: who has seen it.
+  String? receiptFor(ChatMessage message) {
+    if (message.pending) return 'Sending…';
+    if (message.failed) return null;
+    final seen = [
+      for (final r in reads)
+        if (r.seq >= message.seq) r.username,
+    ];
+    if (seen.isEmpty) return 'Sent';
+    if (members > 2 && seen.length >= members - 1) return 'Seen by everyone';
+    if (members == 2) return 'Seen';
+    return 'Seen by ${seen.join(', ')}';
+  }
+
+  @override
+  void dispose() {
+    _closed = true;
+    if (_typingSent.millisecondsSinceEpoch != 0) unawaited(api.setTyping(channelId, false).catchError((Object _) {}));
+    super.dispose();
+  }
+}
