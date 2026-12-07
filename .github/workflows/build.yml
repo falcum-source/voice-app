@@ -39,8 +39,10 @@ on:
 
 # Build minutes are limited: a push replaced by a newer one within minutes stops building (each build publishes the
 # whole of main, so only the newest matters). Runs started by hand (app builds, releases) are never stopped.
+# Releases wait for each other: each counts the release tags when it starts, so two at once took the same number and
+# the older code could go out last.
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || format('{0}-{1}', github.event_name, github.ref) }}
+  group: ${{ github.event_name == 'workflow_dispatch' && (inputs.release && 'release' || format('dispatch-{0}', github.run_id)) || format('{0}-{1}', github.event_name, github.ref) }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 env:
