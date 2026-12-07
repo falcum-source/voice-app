@@ -51,6 +51,7 @@ class Appearance extends ChangeNotifier {
   double textScale = 1;
   bool frosted = false;
   bool seeThrough = false; // the Windows app's window shows what's behind it (see glass_window.dart)
+  double glassLevel = .5; // how see-through the glass is: 0 nearly solid, 1 nearly clear
   SharedPreferences? _prefs;
 
   /// Whether the panels are see-through: frosted glass, or the see-through window.
@@ -64,6 +65,7 @@ class Appearance extends ChangeNotifier {
     accentColor = Color(prefs.getInt('appearance.accent') ?? defaultAccent.toARGB32());
     textScale = (prefs.getDouble('appearance.textScale') ?? 1).clamp(minTextScale, maxTextScale);
     frosted = prefs.getBool('appearance.frosted') ?? false;
+    glassLevel = (prefs.getDouble('appearance.glassLevel') ?? .5).clamp(0, 1);
     seeThrough = canSeeThrough && (prefs.getBool('appearance.seeThrough') ?? false);
     _apply();
     if (seeThrough) unawaited(setSeeThrough(true));
@@ -94,13 +96,20 @@ class Appearance extends ChangeNotifier {
     _changed();
   }
 
+  void setGlassLevel(double level) {
+    glassLevel = level.clamp(0, 1);
+    unawaited(_prefs?.setDouble('appearance.glassLevel', glassLevel));
+    _changed();
+  }
+
   void reset() {
+    glassLevel = .5;
     if (seeThrough) unawaited(setSeeThrough(false));
     seeThrough = false;
     accentColor = defaultAccent;
     textScale = 1;
     frosted = false;
-    for (final key in ['appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough']) {
+    for (final key in ['appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel']) {
       unawaited(_prefs?.remove(key));
     }
     _changed();
@@ -118,16 +127,16 @@ class Appearance extends ChangeNotifier {
     // Dark text on light accents, white on dark ones; tinted with the accent so it doesn't look grey.
     accentInk = accent.computeLuminance() > .35 ? Color.lerp(Colors.black, accent, .14)! : Colors.white;
     // In frosted glass, the panels are see-through so the glow behind the app shows through them.
-    // The see-through window is lighter still: Windows already tints its glass dark, and every layer the app puts
-    // on top hides more of what's behind.
-    final clear = seeThrough && canSeeThrough;
-    railColor = clear ? const Color(0x400B0C0F) : glass ? const Color(0x8C0B0C0F) : const Color(0xFF111215);
-    panelColor = clear ? const Color(0x26121317) : glass ? const Color(0x66121317) : const Color(0xFF151619);
-    surfaceColor = clear ? const Color(0x0D181A1F) : glass ? const Color(0x4D181A1F) : const Color(0xFF191B20);
+    // In the glass looks every part is a dark tint over what's behind, as see-through as the slider says.
+    final see = (.86 - .74 * glassLevel).clamp(.06, .95); // the main area's tint: from nearly solid to nearly clear
+    Color tint(int rgb, double alpha) => Color(rgb).withValues(alpha: alpha.clamp(0, .96));
+    railColor = glass ? tint(0xFF0B0C0F, see + .12) : const Color(0xFF111215);
+    panelColor = glass ? tint(0xFF111216, see + .05) : const Color(0xFF151619);
+    surfaceColor = glass ? tint(0xFF16181C, see) : const Color(0xFF191B20);
     // Dialogs and menus stay nearly solid, so what's behind doesn't show through their words.
     dialogColor = glass ? const Color(0xF21E2026) : const Color(0xFF1E2026);
     cardColor = Color.alphaBlend(accent.withValues(alpha: .1), const Color(0xFF1C1E22));
-    if (glass) cardColor = cardColor.withValues(alpha: clear ? .55 : .8);
+    if (glass) cardColor = cardColor.withValues(alpha: (see + .2).clamp(.3, .9));
   }
 }
 
@@ -465,4 +474,35 @@ class _FadeTransitions extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) => FadeTransition(opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut), child: child);
+}
+
+/// One pane of glass in the glass looks: rounded, with a thin light edge and a faint sheen along its top, like light
+/// catching it. It doesn't blur anything itself (Windows, or the still background, does), so it costs nothing.
+class GlassPanel extends StatelessWidget {
+  const GlassPanel({super.key, required this.child, this.color});
+  final Widget child;
+  final Color? color; // its tint, if the parts inside don't paint their own
+
+  static final _radius = BorderRadius.circular(14);
+
+  @override
+  Widget build(BuildContext context) {
+    final base = color ?? Colors.transparent;
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: _radius,
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color.alphaBlend(Colors.white.withValues(alpha: .05), base), base],
+          stops: const [0, .3],
+        ),
+      ),
+      foregroundDecoration: BoxDecoration(
+        borderRadius: _radius,
+        border: Border.all(color: Colors.white.withValues(alpha: .1)),
+      ),
+      child: ClipRRect(borderRadius: _radius, child: child),
+    );
+  }
 }
