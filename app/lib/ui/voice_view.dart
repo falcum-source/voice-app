@@ -7,9 +7,10 @@ import '../audio_mode.dart';
 import '../state.dart';
 import '../track_volume.dart' show maxPersonVolume;
 import '../voice.dart' show VoiceController;
-import 'dialogs.dart';
 import 'chat_view.dart' show ChatScreen;
+import 'dialogs.dart';
 import 'home_screen.dart' show MembersButton;
+import 'role_name.dart';
 import 'theme.dart';
 
 /// The room you're talking in: everyone as a tile that lights up when they speak, and the call controls.
@@ -58,6 +59,9 @@ class VoiceView extends StatelessWidget {
                       for (final m in members)
                         _MemberTile(
                           name: m.name,
+                          id: m.id,
+                          // A server's room: names in their role's colours, with its icon.
+                          group: !voice.dmCall && state.group?.id == voice.groupId ? state.group : null,
                           speaking: m.speaking,
                           muted: m.muted,
                           blocked: state.isBlocked(m.id),
@@ -112,6 +116,8 @@ class VoiceView extends StatelessWidget {
 class _MemberTile extends StatelessWidget {
   const _MemberTile({
     required this.name,
+    required this.id,
+    this.group,
     required this.speaking,
     required this.muted,
     required this.blocked,
@@ -119,6 +125,8 @@ class _MemberTile extends StatelessWidget {
     this.onMenu,
   });
   final String name;
+  final String id;
+  final Group? group;
   final bool speaking;
   final bool muted;
   final bool blocked;
@@ -150,8 +158,10 @@ class _MemberTile extends StatelessWidget {
                     child: Avatar(name, size: 64, speaking: speaking),
                   ),
                   const SizedBox(height: 10),
-                  Text(
+                  MemberName(
                     name,
+                    group: group,
+                    userId: id,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),

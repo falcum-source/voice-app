@@ -859,7 +859,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     Avatar(person.username, size: 28),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: Text(person.username, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: MemberName(
+                          person.username,
+                          group: chat.isServer ? widget.state.group : null,
+                          userId: person.id,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
                     ),
                     if (chat.typing.contains(person.username))
                       const Text('typing…', style: TextStyle(fontSize: 12, color: mutedText)),
@@ -1420,13 +1429,13 @@ class _MessageRowState extends State<_MessageRow> {
                     onTap: () => _profile(context, User(m.userId, m.username)),
                     onSecondaryTapDown: (d) => _menu(context, User(m.userId, m.username), d.globalPosition),
                     // In a server: in their highest role's colours (or their own colour without a role).
-                    child: switch (widget.chat.isServer ? widget.state.group?.topRoleOf(m.userId) : null) {
-                      final role? => RoleName.of(m.username, role, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
-                      null => Text(
-                        m.username,
-                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: nameColor(m.username)),
-                      ),
-                    },
+                    child: MemberName(
+                      m.username,
+                      group: widget.chat.isServer ? widget.state.group : null,
+                      userId: m.userId,
+                      fallback: nameColor(m.username),
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    ),
                   ),
                 ),
               Row(
@@ -1615,7 +1624,7 @@ class _Bubble extends StatelessWidget {
                   if (m.replyTo != null)
                     Padding(
                       padding: picture ? const EdgeInsets.fromLTRB(5, 5, 5, 0) : EdgeInsets.zero,
-                      child: _ReplyQuote(m.replyTo!, mine: mine),
+                      child: _ReplyQuote(m.replyTo!, mine: mine, group: chat.isServer ? AppScope.of(context).group : null),
                     ),
                   if (picture) _PictureView(m, api: chat.api),
                   if (words)
@@ -1700,9 +1709,12 @@ class _Bubble extends StatelessWidget {
 
 /// The message a reply answers: who wrote it and its first line, inside the reply's bubble.
 class _ReplyQuote extends StatelessWidget {
-  const _ReplyQuote(this.reply, {required this.mine});
+  const _ReplyQuote(this.reply, {required this.mine, this.group});
   final ReplyPreview reply;
   final bool mine;
+
+  /// In a server: the replied-to name shows in its role's colours.
+  final Group? group;
 
   @override
   Widget build(BuildContext context) {
@@ -1719,9 +1731,12 @@ class _ReplyQuote extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
+          MemberName(
             reply.username == null ? 'Reply' : (reply.mine ? 'You' : reply.username!),
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ink.withValues(alpha: .85)),
+            group: group,
+            userId: group?.members.where((u) => u.username == reply.username).firstOrNull?.id ?? '',
+            fallback: ink.withValues(alpha: .85),
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
           ),
           Text(
             reply.deleted ? 'Message deleted' : reply.text,

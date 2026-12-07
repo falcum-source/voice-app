@@ -41,7 +41,22 @@ class User {
 
 /// A server role: a name and a colour, given to members by the owner, or to everyone who joins when [auto].
 class Role {
-  Role(this.id, this.name, this.color, {this.auto = false, this.permissions = const [], this.color2, this.animated = false});
+  Role(
+    this.id,
+    this.name,
+    this.color, {
+    this.auto = false,
+    this.permissions = const [],
+    this.color2,
+    this.animated = false,
+    this.icon,
+    this.iconPicture,
+  });
+
+  /// Shown next to its members' names: an emoji, or a picture ([iconPicture] is its version, to fetch it by).
+  final String? icon;
+  final String? iconPicture;
+  bool get hasIcon => icon != null || iconPicture != null;
   final String id;
   final String name;
 
@@ -63,6 +78,8 @@ class Role {
     permissions: [for (final p in json['permissions'] as List? ?? []) p as String],
     color2: (json['color2'] as num?)?.toInt(),
     animated: json['animated'] == true,
+    icon: json['icon'] as String?,
+    iconPicture: json['iconPicture'] as String?,
   );
 }
 
@@ -206,6 +223,12 @@ class Group {
 
   /// The colour someone's name shows in: their highest role's, if they have one.
   int? colorOf(String userId) => topRoleOf(userId)?.color;
+
+  /// The icon shown next to someone's name: their highest role that has one.
+  Role? iconRoleOf(String userId) {
+    final member = members.where((m) => m.id == userId).firstOrNull;
+    return member == null ? null : rolesOf(member).where((r) => r.hasIcon).firstOrNull;
+  }
 
   /// Someone's highest role, whose colours their name shows in; null with none.
   Role? topRoleOf(String userId) {
@@ -646,6 +669,15 @@ class Api {
       'animated': animated,
     }),
   );
+  /// A role's icon: an emoji, a picture (PNG, JPEG, WebP or GIF bytes), or none.
+  Future<Group> setRoleEmoji(String roleId, String emoji) => _groupFrom(_send('PUT', '/api/roles/$roleId/icon', {'emoji': emoji}));
+  Future<Group> setRolePicture(String roleId, Uint8List bytes, String type) async {
+    final body = await _bytes('PUT', '/api/roles/$roleId/icon', body: bytes, type: type);
+    return Group.fromJson((jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)['group'] as Map<String, dynamic>);
+  }
+
+  Future<Group> removeRoleIcon(String roleId) => _groupFrom(_send('DELETE', '/api/roles/$roleId/icon'));
+  Future<Uint8List?> roleIcon(String roleId) => _bytes('GET', '/api/roles/$roleId/icon');
   Future<Group> deleteRole(String roleId) => _groupFrom(_send('DELETE', '/api/roles/$roleId'));
   Future<Group> setMemberRoles(String groupId, String userId, List<String> roleIds) =>
       _groupFrom(_send('PUT', '/api/groups/$groupId/members/$userId/roles', {'roleIds': roleIds}));

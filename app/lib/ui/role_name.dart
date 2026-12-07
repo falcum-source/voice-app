@@ -1,8 +1,10 @@
 // A name in a role's colours: one colour, a gradient from the role's colour to its second, or a gradient that slowly
 // slides along (animated).
+import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
+import '../main.dart' show AppScope;
 
 Color _rgb(int rgb) => Color(0xFF000000 | rgb);
 
@@ -131,4 +133,78 @@ class RoleDot extends StatelessWidget {
           : LinearGradient(colors: [_rgb(color), _rgb(color2!)], begin: Alignment.topLeft, end: Alignment.bottomRight),
     ),
   );
+}
+
+/// Role pictures fetched so far, by role and version: each is fetched once however often it shows.
+final _iconCache = <String, Future<Uint8List?>>{};
+
+/// A role's icon: its emoji, or its picture.
+class RoleIcon extends StatelessWidget {
+  const RoleIcon(this.role, {super.key, this.size = 16, this.picture});
+  final Role role;
+  final double size;
+
+  /// A picture chosen but not saved yet, shown instead (in the role's settings).
+  final Uint8List? picture;
+
+  @override
+  Widget build(BuildContext context) {
+    final emoji = role.icon;
+    final version = role.iconPicture;
+    Widget image(Uint8List bytes) => ClipRRect(
+      borderRadius: BorderRadius.circular(size * .2),
+      child: Image.memory(bytes, width: size, height: size, fit: BoxFit.cover, gaplessPlayback: true),
+    );
+    if (picture != null) return image(picture!);
+    if (emoji != null) {
+      return SizedBox(
+        width: size,
+        height: size,
+        child: FittedBox(child: Text(emoji, style: TextStyle(fontSize: size, height: 1))),
+      );
+    }
+    if (version == null) return const SizedBox.shrink();
+    final api = AppScope.of(context).api;
+    final bytes = _iconCache.putIfAbsent('${role.id}:$version', () => api.roleIcon(role.id).catchError((Object _) => null));
+    return Tooltip(
+      message: role.name,
+      child: FutureBuilder(
+        future: bytes,
+        builder: (context, got) => got.data == null ? SizedBox.square(dimension: size) : image(got.data!),
+      ),
+    );
+  }
+}
+
+/// Someone's name in a server: in their highest role's colours, with the icon of their highest role that has one.
+/// Outside a server ([group] null) it's plain, in [fallback]'s colour.
+class MemberName extends StatelessWidget {
+  const MemberName(this.name, {super.key, required this.group, required this.userId, this.style, this.overflow, this.fallback});
+  final String name;
+  final Group? group;
+  final String userId;
+  final TextStyle? style;
+  final TextOverflow? overflow;
+
+  /// The colour without a role.
+  final Color? fallback;
+
+  @override
+  Widget build(BuildContext context) {
+    final role = group?.topRoleOf(userId);
+    final iconRole = group?.iconRoleOf(userId);
+    final text = role == null
+        ? Text(name, overflow: overflow, style: fallback == null ? style : (style ?? const TextStyle()).copyWith(color: fallback))
+        : RoleName.of(name, role, style: style, overflow: overflow);
+    if (iconRole == null) return text;
+    final size = (style?.fontSize ?? 14) * 1.2;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(child: text),
+        const SizedBox(width: 4),
+        Tooltip(message: iconRole.name, child: RoleIcon(iconRole, size: size)),
+      ],
+    );
+  }
 }
