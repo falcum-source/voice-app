@@ -15,8 +15,8 @@
 - Test apps (they talk to the test server and update from it) are built with `-f 'inputs[apps]=true'` and without
   `release`, when the user asks for them. Windows only (the user can't test Android right now): add
   `-f 'inputs[android]=false'`.
-- iPhone: a release also builds the iPhone app; `-f 'inputs[ios]=true'` without release builds a test one (test
-  server, TEST BUILD label). Once the App Store Connect secrets are set (APPSTORE_KEY_ID, APPSTORE_ISSUER_ID,
+- iPhone: not built unless asked (the user says it doesn't work yet): `-f 'inputs[ios]=true'` builds it, with a
+  release the live one, without a test one (test server, TEST BUILD label). Once the App Store Connect secrets are set (APPSTORE_KEY_ID, APPSTORE_ISSUER_ID,
   APPSTORE_PRIVATE_KEY, APPLE_TEAM_ID) each is signed and uploaded to App Store Connect (TestFlight). Sending a
   release build (not a test one) to the App Store for review is done by the user in App Store Connect. The setup
   steps are in IPHONE_SETUP.md.
