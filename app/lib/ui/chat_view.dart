@@ -683,6 +683,7 @@ class _MessageRowState extends State<_MessageRow> {
       child: !mine && widget.endsRun
           ? GestureDetector(
               onTap: () => personMenu(context, widget.state, User(m.userId, m.username)),
+              onSecondaryTap: () => personMenu(context, widget.state, User(m.userId, m.username)),
               child: Avatar(m.username, size: 30),
             )
           : null,
@@ -701,6 +702,7 @@ class _MessageRowState extends State<_MessageRow> {
                 padding: const EdgeInsets.only(left: 48, bottom: 3),
                 child: GestureDetector(
                   onTap: () => personMenu(context, widget.state, User(m.userId, m.username)),
+                  onSecondaryTap: () => personMenu(context, widget.state, User(m.userId, m.username)),
                   child: Text(
                     m.username,
                     style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: nameColor(m.username)),

@@ -640,6 +640,7 @@ class _RoomTile extends StatelessWidget {
                     if (context.mounted && voice.error != null) showError(context, voice.error!);
                   }),
             onLongPress: group.isOwner ? () => roomMenu(context, state, group, room) : null,
+            onSecondaryTap: group.isOwner ? () => roomMenu(context, state, group, room) : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
               child: Row(
@@ -951,13 +952,17 @@ class MembersView extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         for (final m in group.members)
-          ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-            leading: Avatar(m.username),
-            title: Text(m.username + (m.id == state.user?.id ? ' (you)' : '')),
-            subtitle: state.isBlocked(m.id) ? const Text('Blocked', style: TextStyle(color: danger)) : null,
-            trailing: m.id == state.user?.id ? null : const Icon(Icons.more_vert),
-            onTap: m.id == state.user?.id ? null : () => personMenu(context, state, m),
+          GestureDetector(
+            onSecondaryTap: m.id == state.user?.id ? null : () => personMenu(context, state, m),
+            child: ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+              leading: Avatar(m.username),
+              title: Text(m.username + (m.id == state.user?.id ? ' (you)' : '')),
+              subtitle: state.isBlocked(m.id) ? const Text('Blocked', style: TextStyle(color: danger)) : null,
+              trailing: m.id == state.user?.id ? null : const Icon(Icons.more_vert),
+              onTap: m.id == state.user?.id ? null : () => personMenu(context, state, m),
+              onLongPress: m.id == state.user?.id ? null : () => personMenu(context, state, m),
+            ),
           ),
       ],
     );

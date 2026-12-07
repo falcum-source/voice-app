@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,6 +15,9 @@ import 'ui/window_frame.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // On the website, right-click opens the app's own menus (a message's reactions and actions, a room's options)
+  // instead of the browser's.
+  if (kIsWeb) await BrowserContextMenu.disableContextMenu();
   await setUpWindow();
   if (canAutoUpdate) {
     final server = (await SharedPreferences.getInstance()).getString('server') ?? builtInServer;
