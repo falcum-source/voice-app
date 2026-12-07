@@ -1012,6 +1012,36 @@ class Poll {
   );
 }
 
+/// A message found by searching, and the channel it's in.
+class SearchHit {
+  SearchHit(this.message, {required this.channelId, required this.channelName});
+  final ChatMessage message;
+  final String channelId;
+  final String channelName;
+}
+
+/// A page of search results, newest first. [more]: there are older ones (asked for with the last one's seq).
+/// [encrypted]: the conversation has end-to-end encrypted messages, which the server can't read or search.
+class SearchPage {
+  SearchPage(this.hits, {this.more = false, this.encrypted = false});
+  final List<SearchHit> hits;
+  final bool more;
+  final bool encrypted;
+
+  factory SearchPage.fromJson(Map<String, dynamic> json) => SearchPage(
+    [
+      for (final m in json['messages'] as List? ?? const [])
+        SearchHit(
+          ChatMessage.fromJson(m as Map<String, dynamic>),
+          channelId: m['channelId'] as String,
+          channelName: m['channelName'] as String? ?? '',
+        ),
+    ],
+    more: json['more'] == true,
+    encrypted: json['encrypted'] == true,
+  );
+}
+
 /// A picture sent in a chat, and its size (to save its space before it has loaded).
 class ChatPicture {
   ChatPicture(this.id, this.width, this.height, {this.chatId, this.enc, this.video = false});
@@ -2077,6 +2107,29 @@ class Api {
     final chatId = e2ee.chatOf(channelId);
     if (chatId != null) await e2ee.openMessages(chatId, list);
     return [for (final m in list) ChatMessage.fromJson(m as Map<String, dynamic>)];
+  }
+
+  /// Searches a channel's messages ([groupId] instead: every channel of that server you can see) for [words], by
+  /// [from] (a user id or name), sent on or after [after] and before [before]; [beforeSeq] gets the next page.
+  /// End-to-end encrypted messages aren't searched by the server (see [SearchPage.encrypted]).
+  Future<SearchPage> searchMessages({
+    String? channelId,
+    String? groupId,
+    String words = '',
+    String? from,
+    DateTime? after,
+    DateTime? before,
+    int? beforeSeq,
+  }) async {
+    final params = {
+      if (words.trim().isNotEmpty) 'q': words.trim(),
+      if (from != null && from.isNotEmpty) 'from': from,
+      if (after != null) 'after': '${after.millisecondsSinceEpoch}',
+      if (before != null) 'before': '${before.millisecondsSinceEpoch}',
+      if (beforeSeq != null) 'beforeSeq': '$beforeSeq',
+    };
+    final where = groupId != null ? '/api/groups/$groupId' : '/api/channels/$channelId';
+    return SearchPage.fromJson(await _send('GET', '$where/search?${Uri(queryParameters: params).query}'));
   }
 
   // ---------- Profile cards ----------

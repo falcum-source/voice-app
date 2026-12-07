@@ -35,6 +35,7 @@ import 'emoji_picker.dart';
 import 'levels_view.dart';
 import 'link_card.dart';
 import 'poll_view.dart';
+import 'message_search.dart';
 import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
 import 'home_screen.dart' show MembersButton;
@@ -208,9 +209,14 @@ class _ChatActions extends StatelessWidget {
         icon: const Icon(Icons.push_pin_outlined),
         onPressed: () => showPins(context, state, chat),
       );
-      if (chat.isServer) return Row(mainAxisSize: MainAxisSize.min, children: [pins, MembersButton(state)]);
+      final search = IconButton(
+        tooltip: 'Search messages',
+        icon: const Icon(Icons.search),
+        onPressed: () => showMessageSearch(context, state, chat),
+      );
+      if (chat.isServer) return Row(mainAxisSize: MainAxisSize.min, children: [search, pins, MembersButton(state)]);
       final dm = state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
-      if (dm == null) return pins;
+      if (dm == null) return Row(mainAxisSize: MainAxisSize.min, children: [search, pins]);
       final other = dm.other(state.user?.id ?? '');
       final inCall = state.inCallOf(dm);
       final othersInCall = dm.inCall.where((u) => u.id != state.user?.id).length;
@@ -238,7 +244,7 @@ class _ChatActions extends StatelessWidget {
               icon: const Icon(Icons.account_circle_outlined),
               onPressed: other == null ? null : () => personMenu(context, state, other),
             );
-      return Row(mainAxisSize: MainAxisSize.min, children: [pins, callButton, menuButton]);
+      return Row(mainAxisSize: MainAxisSize.min, children: [search, pins, callButton, menuButton]);
     },
   );
 }
@@ -1607,6 +1613,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               ? _CallNotice(m, widget.state, chat, key: ValueKey(m.id))
               : _Notice(m, api: chat.api, group: _group, key: ValueKey(m.id)),
         );
+        rows.last = _focusable(m, rows.last);
         if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
         continue;
       }
@@ -1641,6 +1648,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           }),
         ),
       );
+      rows.last = _focusable(m, rows.last);
       if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
     }
     if (messages.isNotEmpty && identical(messages.first, firstUnread)) rows.add(_NewMessagesLine(key: _newLine));
@@ -1649,6 +1657,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     } else {
       rows.add(_ChannelStart(chat));
     }
+    if (chat.focusId == null) _scrolledTo = null;
+    if (chat.focusId != null && chat.focusId != _scrolledTo) {
+      _scrolledTo = chat.focusId;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToFocus());
+    }
     return ListView.builder(
       controller: scroll,
       reverse: true,
@@ -1656,6 +1669,32 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       itemCount: rows.length + 1,
       itemBuilder: (context, index) => index == 0 ? _TypingRow(chat.typing, nameOf: _nameOf) : rows[index - 1],
     );
+  }
+
+  /// The message picked in a search ([ChannelChat.focusId]): scrolled to once, and lit up while it's focused.
+  String? _scrolledTo;
+  BuildContext? _focusedRow;
+
+  Widget _focusable(ChatMessage m, Widget row) =>
+      _Focused(focused: m.id == chat.focusId, onShown: (context) => _focusedRow = context, child: row);
+
+  /// Scrolls up a screen at a time until the focused message has been built (the list only builds what's near the
+  /// view; a step of 1.2 screens stays within what it builds around the view), then brings it to the middle.
+  Future<void> _scrollToFocus() async {
+    final id = chat.focusId;
+    _focusedRow = null;
+    if (scroll.hasClients) scroll.jumpTo(0);
+    for (var i = 0; i < 200 && mounted && chat.focusId == id && scroll.hasClients; i++) {
+      await WidgetsBinding.instance.endOfFrame;
+      final row = _focusedRow;
+      if (row != null && row.mounted) {
+        await Scrollable.ensureVisible(row, alignment: .5, duration: const Duration(milliseconds: 300));
+        return;
+      }
+      final position = scroll.position;
+      if (position.pixels >= position.maxScrollExtent) return;
+      scroll.jumpTo(math.min(position.pixels + position.viewportDimension * 1.2, position.maxScrollExtent));
+    }
   }
 
   void _insertEmoji(String emoji) {
@@ -2065,6 +2104,24 @@ String _when(DateTime t) {
   if (_sameDay(t, now.subtract(const Duration(days: 1)))) return 'Yesterday ${_clock(t)}';
   if (now.difference(t).inDays < 6) return '${_weekdays[t.weekday - 1]} ${_clock(t)}';
   return '${t.day} ${_months[t.month - 1]}${t.year == now.year ? '' : ' ${t.year}'}, ${_clock(t)}';
+}
+
+/// A message picked in a search: lit up for a moment, and tells the chat where it is so it can scroll to it.
+class _Focused extends StatelessWidget {
+  const _Focused({required this.focused, required this.onShown, required this.child});
+  final bool focused;
+  final void Function(BuildContext) onShown;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (focused) onShown(context);
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 400),
+      color: focused ? accent.withValues(alpha: .18) : Colors.transparent,
+      child: child,
+    );
+  }
 }
 
 /// The time, centred between messages, where there was a long gap (as in iMessage).
