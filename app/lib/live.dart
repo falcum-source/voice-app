@@ -1,0 +1,100 @@
+// Keeps what's open up to date with one waiting request to the server for all of it: calls ringing for you, the
+// open server and the open channel. The website's host only lets a few requests through at once, and a waiting
+// request for each of them (three per open app) filled those up, so everything else queued for up to 25 seconds.
+import 'dart:async';
+import 'dart:math';
+
+import 'package:http/http.dart' as http;
+
+import 'api.dart';
+
+class _Followed {
+  _Followed(this.refresh);
+
+  /// Fetches the thing again and gives its new mark (null if it can't be followed now).
+  final Future<String?> Function() refresh;
+  String? mark;
+}
+
+class LiveWatch {
+  LiveWatch(this.api);
+  final Api api;
+
+  final _followed = <String, _Followed>{};
+  http.Client? _client;
+  int _run = 0;
+
+  /// Follows [key] ('calls', `group:ID` or `channel:ID`): [refresh] runs now, and again each time it changes on
+  /// the server (and at least every 25 seconds, which also catches what isn't announced, like a call left by a crash).
+  void follow(String key, Future<String?> Function() refresh) {
+    _followed[key] = _Followed(refresh);
+    _restart();
+  }
+
+  void unfollow(String key) {
+    if (_followed.remove(key) != null) _restart();
+  }
+
+  void stop() {
+    _followed.clear();
+    _restart();
+  }
+
+  // The keys changed: the waiting request is dropped (so it frees its place at once) and a new one starts.
+  void _restart() {
+    _client?.close();
+    _client = null;
+    final run = ++_run;
+    scheduleMicrotask(() => _loop(run));
+  }
+
+  Future<void> _loop(int run) async {
+    var failures = 0;
+    while (run == _run && _followed.isNotEmpty) {
+      // Everything without a current mark is fetched first (all at once).
+      await Future.wait([
+        for (final entry in _followed.entries.toList())
+          if (entry.value.mark == null) _refresh(entry.key, entry.value),
+      ]);
+      if (run != _run) return;
+      final want = {
+        for (final entry in _followed.entries)
+          if (entry.value.mark != null) entry.key: entry.value.mark!,
+      };
+      if (want.isEmpty) {
+        // Nothing could be fetched (offline?): try again shortly.
+        failures++;
+        await Future<void>.delayed(Duration(seconds: min(15, 2 * failures)));
+        continue;
+      }
+      final client = _client = http.Client();
+      try {
+        final marks = await api.live(want, client);
+        if (run != _run) return;
+        failures = 0;
+        final changed = [
+          for (final key in want.keys)
+            if (marks[key] != want[key]) key,
+        ];
+        // Nothing changed in 25 seconds: everything is fetched again anyway.
+        for (final key in changed.isEmpty ? want.keys : changed) {
+          _followed[key]?.mark = null;
+        }
+      } on ApiException {
+        if (run != _run) return;
+        failures++;
+        await Future<void>.delayed(Duration(seconds: min(15, 2 * failures)));
+      } finally {
+        client.close();
+        if (identical(_client, client)) _client = null;
+      }
+    }
+  }
+
+  Future<void> _refresh(String key, _Followed followed) async {
+    try {
+      final mark = await followed.refresh();
+      if (identical(_followed[key], followed)) followed.mark = mark;
+    } catch (_) {}
+  }
+}

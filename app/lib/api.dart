@@ -515,6 +515,7 @@ class Api {
     String path, [
     Map<String, dynamic>? body,
     Duration timeout = const Duration(seconds: 15),
+    http.Client? client,
   ]) async {
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
     final request = http.Request(method, uri)
@@ -525,7 +526,7 @@ class Api {
     if (body != null) request.body = jsonEncode(body);
     late http.Response response;
     try {
-      response = await http.Response.fromStream(await request.send().timeout(timeout));
+      response = await http.Response.fromStream(await (client?.send(request) ?? request.send()).timeout(timeout));
     } catch (_) {
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
     }
@@ -864,6 +865,20 @@ class Api {
   Future<void> addChannel(String groupId, String name) => _send('POST', '/api/groups/$groupId/channels', {'name': name});
   Future<void> renameChannel(String channelId, String name) => _send('PATCH', '/api/channels/$channelId', {'name': name});
   Future<void> deleteChannel(String channelId) => _send('DELETE', '/api/channels/$channelId');
+
+  /// Waits on the server until one of [marks] (by key: 'calls', `group:ID`, `channel:ID`) is out of date, or about
+  /// 25 seconds pass, and gives the current marks (null for something that can't be followed). Closing [client]
+  /// stops the wait.
+  Future<Map<String, String?>> live(Map<String, String> marks, http.Client client) async {
+    final json = await _send(
+      'GET',
+      '/api/live?w=${Uri.encodeQueryComponent(jsonEncode(marks))}',
+      null,
+      const Duration(seconds: 40),
+      client,
+    );
+    return {for (final e in (json['marks'] as Map<String, dynamic>).entries) e.key: e.value as String?};
+  }
 
   /// The newest messages, or the ones before [before]. With [mark], the server holds the answer until something in
   /// the channel changes (or about 25 seconds pass), so new messages show at once.

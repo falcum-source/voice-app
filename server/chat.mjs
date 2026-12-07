@@ -482,5 +482,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     bump(row.channel_id);
   }
 
-  return { routes, erase, postNotice, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
+  // For /api/live: a channel's mark and its waiters, if `req`'s person may read it (throws if not).
+  function liveChannel(req, id) {
+    channelFor(req, id);
+    return { mark: markOf(id), entry: liveOf(id) };
+  }
+
+  return { routes, liveChannel, erase, postNotice, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
 }
