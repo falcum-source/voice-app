@@ -39,6 +39,7 @@ async function hashPassword(password) {
 }
 async function checkPassword(password, stored) {
   const [, salt, key] = stored.split('$');
+  if (!salt || !key) return false; // an account no one can sign in to (see "Deleted user" in db.mjs)
   const expected = Buffer.from(key, 'base64url');
   const actual = await scrypt(password, Buffer.from(salt, 'base64url'), expected.length);
   return timingSafeEqual(actual, expected);
@@ -99,6 +100,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     userByLogin: db.prepare('SELECT * FROM users WHERE email = ? OR username = ?'),
     insertUser: db.prepare('INSERT INTO users (id, email, username, password, created_at, terms_at) VALUES (?, ?, ?, ?, ?, ?)'),
     deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
+    // A deleted account's messages and pictures stay in the chats, as from "Deleted user" (see db.mjs).
+    keepMessages: db.prepare("UPDATE messages SET user_id = 'deleted' WHERE user_id = ?"),
+    keepPictures: db.prepare("UPDATE pictures SET user_id = 'deleted' WHERE user_id = ?"),
     passwordOf: db.prepare('SELECT password FROM users WHERE id = ?'),
     insertSession: db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, used_at) VALUES (?, ?, ?, ?)'),
     session: db.prepare('SELECT user_id, used_at FROM sessions WHERE token_hash = ?'),
@@ -168,7 +172,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     dropReset: db.prepare('DELETE FROM password_resets WHERE user_id = ?'),
     setPassword: db.prepare('UPDATE users SET password = ? WHERE id = ?'),
     deleteSessionsOf: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
-    userByUsername: db.prepare('SELECT id, username FROM users WHERE username = ?'),
+    userByUsername: db.prepare("SELECT id, username FROM users WHERE username = ? AND id != 'deleted'"),
     userByFriendCode: db.prepare('SELECT id, username FROM users WHERE friend_code = ?'),
     setFriendCode: db.prepare('UPDATE users SET friend_code = ? WHERE id = ?'),
     friendCode: db.prepare('SELECT friend_code FROM users WHERE id = ?'),
@@ -647,7 +651,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { settings };
   }));
 
-  // Deleting an account removes the person, their sign-ins, memberships, blocks and the servers they own.
+  // Deleting an account removes the person, their sign-ins, memberships, blocks and the servers they own. Their
+  // messages in other servers and chats stay, shown as from "Deleted user".
   app.delete('/api/me', auth, signLimit, route(async req => {
     const stored = q.passwordOf.get(req.user.id).password;
     if (!await checkPassword(String(req.body.password ?? ''), stored)) fail(401, 'That password is not right.');
@@ -657,6 +662,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const chats = q.chatsOf.all(req.user.id).map(g => ({ id: g.id, people: q.members.all(g.id).map(m => m.id) }));
     transaction(() => {
       q.handOverChats.run(req.user.id);
+      q.keepMessages.run(req.user.id);
+      q.keepPictures.run(req.user.id);
       q.deleteUser.run(req.user.id);
     });
     // Everyone following their servers (deleted with them, or one member fewer) and chats hears at once, as when a
@@ -1857,7 +1864,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       WHERE created_at >= ? GROUP BY day`).all(today - 29 * 864e5, today - 29 * 864e5).map(r => [r.day, r.n]));
     return {
       users: {
-        total: c('SELECT COUNT(*) AS n FROM users'),
+        total: c("SELECT COUNT(*) AS n FROM users WHERE id != 'deleted'"),
         today: c('SELECT COUNT(*) AS n FROM users WHERE created_at >= ?', today),
         week: c('SELECT COUNT(*) AS n FROM users WHERE created_at >= ?', daysAgo(7)),
         month: c('SELECT COUNT(*) AS n FROM users WHERE created_at >= ?', daysAgo(30)),
@@ -1875,7 +1882,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         total: c('SELECT COUNT(*) AS n FROM messages WHERE kind IS NULL'),
       },
       signupsPerDay: Array.from({ length: 30 }, (_, day) => ({ day: new Date(today - (29 - day) * 864e5).toISOString().slice(0, 10), count: perDay.get(day) ?? 0 })),
-      newest: db.prepare('SELECT username, created_at FROM users ORDER BY created_at DESC LIMIT 10').all()
+      newest: db.prepare("SELECT username, created_at FROM users WHERE id != 'deleted' ORDER BY created_at DESC LIMIT 10").all()
         .map(u => ({ username: u.username, joinedAt: u.created_at })),
     };
   }));
