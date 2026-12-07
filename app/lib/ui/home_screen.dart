@@ -1070,22 +1070,7 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
 }
 
 Future<void> showAddGroup(BuildContext context, AppState state) async {
-  final choice = await showDialog<String>(
-    context: context,
-    builder: (context) => SimpleDialog(
-      title: const Text('Add a server'),
-      children: [
-        SimpleDialogOption(
-          onPressed: () => Navigator.pop(context, 'join'),
-          child: const ListTile(leading: Icon(Icons.vpn_key_outlined), title: Text('Join with an invite code')),
-        ),
-        SimpleDialogOption(
-          onPressed: () => Navigator.pop(context, 'create'),
-          child: const ListTile(leading: Icon(Icons.add_circle_outline), title: Text('Create a new server')),
-        ),
-      ],
-    ),
-  );
+  final choice = await showDialog<String>(context: context, builder: (context) => const _AddServerDialog());
   if (!context.mounted || choice == null) return;
   try {
     if (choice == 'join') {
@@ -1098,6 +1083,110 @@ Future<void> showAddGroup(BuildContext context, AppState state) async {
   } catch (e) {
     if (context.mounted) showError(context, e);
   }
+}
+
+/// "Add a server": two big choices, joining one with an invite code or making your own.
+class _AddServerDialog extends StatelessWidget {
+  const _AddServerDialog();
+
+  @override
+  Widget build(BuildContext context) => Dialog(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 440),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 20, 16, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Expanded(
+                  child: Text('Add a server', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                ),
+                IconButton(
+                  tooltip: 'Close',
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close, color: mutedText),
+                ),
+              ],
+            ),
+            const Padding(
+              padding: EdgeInsets.only(right: 8, bottom: 20),
+              child: Text(
+                'A server is where you and your friends hang out: text channels to chat and voice rooms to talk.',
+                style: TextStyle(color: mutedText, height: 1.35),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Column(
+                children: [
+                  _AddServerChoice(
+                    icon: Icons.add_rounded,
+                    title: 'Create my own',
+                    text: 'Start a new server and invite your friends.',
+                    onTap: () => Navigator.pop(context, 'create'),
+                  ),
+                  const SizedBox(height: 10),
+                  _AddServerChoice(
+                    icon: Icons.link_rounded,
+                    title: 'Join a server',
+                    text: 'Got an invite code from a friend? Enter it here.',
+                    onTap: () => Navigator.pop(context, 'join'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _AddServerChoice extends StatelessWidget {
+  const _AddServerChoice({required this.icon, required this.title, required this.text, required this.onTap});
+  final IconData icon;
+  final String title;
+  final String text;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: railColor,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: lineColor)),
+    clipBehavior: Clip.antiAlias,
+    child: InkWell(
+      onTap: onTap,
+      hoverColor: Colors.white.withValues(alpha: .04),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(color: accent.withValues(alpha: .14), shape: BoxShape.circle),
+              child: Icon(icon, color: accent),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                  const SizedBox(height: 2),
+                  Text(text, style: const TextStyle(color: mutedText, fontSize: 13)),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded, color: mutedText),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 /// The group's members; tap someone to block, report or (for owners) remove them.

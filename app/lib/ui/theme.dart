@@ -15,6 +15,8 @@ const panelColor = Color(0xFF151619);
 const surfaceColor = Color(0xFF191B20);
 const cardColor = Color(0xFF22281C);
 const mutedText = Color(0xFFB6BBC5);
+const dialogColor = Color(0xFF1E2026); // dialogs, menus and sheets
+const lineColor = Color(0x14FFFFFF); // thin borders around them
 
 ThemeData buildTheme() {
   final scheme = ColorScheme.fromSeed(seedColor: accent, brightness: Brightness.dark).copyWith(
@@ -24,6 +26,13 @@ ThemeData buildTheme() {
     onSecondaryContainer: accent,
     surface: surfaceColor,
     error: danger,
+    // Plain dark greys for dialogs, menus and sheets, like the rest of the app (the default is tinted olive green).
+    surfaceTint: Colors.transparent,
+    surfaceContainerLowest: railColor,
+    surfaceContainerLow: panelColor,
+    surfaceContainer: surfaceColor,
+    surfaceContainerHigh: dialogColor,
+    surfaceContainerHighest: const Color(0xFF262930),
   );
   return ThemeData(
     colorScheme: scheme,
@@ -42,7 +51,20 @@ ThemeData buildTheme() {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
     ),
-    snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
+    dialogTheme: DialogThemeData(
+      backgroundColor: dialogColor,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: lineColor)),
+      titleTextStyle: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: Colors.white),
+      barrierColor: Colors.black.withValues(alpha: .6),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: dialogColor,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: const BorderSide(color: lineColor)),
+    ),
+    bottomSheetTheme: const BottomSheetThemeData(backgroundColor: dialogColor, surfaceTintColor: Colors.transparent),
+        snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
   );
 }
 
