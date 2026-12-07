@@ -178,16 +178,7 @@ class GroupRail extends StatelessWidget {
           ),
           // Unread DMs and group chats, like Discord: their picture under Home; a tap opens the conversation, and
           // once it's open (so read) it leaves this list.
-          for (final dm in state.dms.where((d) => d.unread > 0 && d.channelId != state.chat?.channelId))
-            _RailItem(
-              selected: false,
-              tooltip: dm.title,
-              onTap: () => openDm(context, state, dm),
-              child: Badge(
-                label: Text('${dm.unread}'),
-                child: DmAvatar(dm, myId: state.user?.id ?? '', size: 48),
-              ),
-            ),
+          _UnreadDms(state),
           const Padding(padding: EdgeInsets.fromLTRB(20, 0, 20, 8), child: Divider(height: 1)),
           for (final g in state.groups)
             Padding(
@@ -251,6 +242,127 @@ class GroupRail extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// The pictures of unread DMs and group chats under Home. Each one grows and fades in when a message arrives, and
+/// shrinks away when the conversation is opened.
+class _UnreadDms extends StatefulWidget {
+  const _UnreadDms(this.state);
+  final AppState state;
+
+  @override
+  State<_UnreadDms> createState() => _UnreadDmsState();
+}
+
+class _ShownDm {
+  _ShownDm(this.dm, this.controller)
+    : curve = CurvedAnimation(parent: controller, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic),
+      pop = CurvedAnimation(parent: controller, curve: Curves.easeOutBack, reverseCurve: Curves.easeInCubic);
+  DmChat dm;
+  final AnimationController controller;
+  final CurvedAnimation curve;
+  final CurvedAnimation pop;
+  bool leaving = false;
+
+  void dispose() {
+    curve.dispose();
+    pop.dispose();
+    controller.dispose();
+  }
+}
+
+class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
+  final _shown = <_ShownDm>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _sync(animate: false); // already there when the app opens: no animation
+  }
+
+  @override
+  void didUpdateWidget(_UnreadDms old) {
+    super.didUpdateWidget(old);
+    _sync();
+  }
+
+  void _sync({bool animate = true}) {
+    final state = widget.state;
+    final now = state.dms.where((d) => d.unread > 0 && d.channelId != state.chat?.channelId).toList();
+    final ids = {for (final d in now) d.id};
+    for (final s in _shown) {
+      if (ids.contains(s.dm.id) || s.leaving) continue;
+      s.leaving = true;
+      s.controller.reverse().whenComplete(() {
+        if (!mounted || !s.leaving) return;
+        setState(() => _shown.remove(s));
+        s.dispose();
+      });
+    }
+    for (var i = 0; i < now.length; i++) {
+      final dm = now[i];
+      final existing = _shown.where((s) => s.dm.id == dm.id).firstOrNull;
+      if (existing != null) {
+        existing.dm = dm;
+        if (existing.leaving) {
+          existing.leaving = false;
+          existing.controller.forward();
+        }
+        continue;
+      }
+      final controller = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 320),
+        reverseDuration: const Duration(milliseconds: 220),
+        value: animate ? 0 : 1,
+      );
+      // Placed after the conversation that comes before it, so the order matches the DM list.
+      final before = i == 0 ? -1 : _shown.indexWhere((s) => s.dm.id == now[i - 1].id);
+      _shown.insert(before + 1, _ShownDm(dm, controller));
+      if (animate) controller.forward();
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final s in _shown) {
+      s.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    return Column(
+      children: [
+        for (final s in _shown)
+          SizeTransition(
+            key: ValueKey(s.dm.id),
+            sizeFactor: s.curve,
+            axisAlignment: -1,
+            child: FadeTransition(
+              opacity: s.curve,
+              child: ScaleTransition(
+                scale: Tween<double>(begin: .4, end: 1).animate(s.pop),
+                child: IgnorePointer(
+                  ignoring: s.leaving,
+                  child: _RailItem(
+                    selected: false,
+                    tooltip: s.dm.title,
+                    onTap: () => openDm(context, state, s.dm),
+                    child: Badge(
+                      label: Text('${s.dm.unread}'),
+                      child: DmAvatar(s.dm, myId: state.user?.id ?? '', size: 48),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
