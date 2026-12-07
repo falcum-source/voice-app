@@ -223,10 +223,22 @@ class VoiceStatusCard extends StatelessWidget {
   final AppState state;
   final VoidCallback? onOpen;
 
+  /// Tapping the card goes to where the call is: its server, or its DM or group chat.
+  VoidCallback? get _openCall {
+    final voice = state.voice;
+    final id = voice.groupId;
+    if (id == null) return null;
+    if (voice.dmCall) {
+      final dm = state.dms.where((d) => d.id == id).firstOrNull;
+      return dm == null ? null : () => state.openDmChat(dm);
+    }
+    return id != state.group?.id ? () => state.openGroup(id) : null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final voice = state.voice;
-    final groupName = state.groups.where((g) => g.id == voice.groupId).firstOrNull?.name ?? '';
+    final groupName = voice.dmCall ? '' : state.groups.where((g) => g.id == voice.groupId).firstOrNull?.name ?? '';
     final status = voice.connecting
         ? 'Connecting…'
         : voice.reconnecting
@@ -235,7 +247,7 @@ class VoiceStatusCard extends StatelessWidget {
     return Material(
       color: railColor,
       child: InkWell(
-        onTap: onOpen ?? (voice.groupId != state.group?.id && voice.groupId != null ? () => state.openGroup(voice.groupId!) : null),
+        onTap: onOpen ?? _openCall,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
           child: Row(

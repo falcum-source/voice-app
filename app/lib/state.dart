@@ -19,8 +19,17 @@ class AppState extends ChangeNotifier {
   AppState(this._prefs, this.api) {
     api.onSignedOut = () => unawaited(_forget());
     // Once you hang up, the server is told at once (so others stop seeing you sooner) and the room list refreshes.
-    voice.onJoined = (roomId) => unawaited(api.joinedVoice(roomId).catchError((Object _) {}));
-    voice.onLeft = () => unawaited(api.leaveVoice().catchError((Object _) {}).then((_) => reloadGroup(quiet: true)));
+    voice.onJoined = (roomId) => unawaited(
+      (voice.dmCall ? api.joinedCall(roomId) : api.joinedVoice(roomId))
+          .catchError((Object _) {})
+          .then((_) => loadDms().catchError((Object _) {})),
+    );
+    voice.onLeft = () => unawaited(
+      api.leaveVoice().catchError((Object _) {}).then((_) {
+        unawaited(loadDms().catchError((Object _) {}));
+        return reloadGroup(quiet: true);
+      }),
+    );
     Avatars.instance.api = api;
   }
 
@@ -43,6 +52,7 @@ class AppState extends ChangeNotifier {
         unawaited(state.loadBlocked());
         unawaited(state.loadFriends());
         unawaited(state.loadDms().catchError((Object _) {}));
+        unawaited(state._watchCalls());
       } on ApiException catch (e) {
         if (e.status == 401) await state._forget();
         // Offline: keep the saved sign-in and try again later.
@@ -150,6 +160,7 @@ class AppState extends ChangeNotifier {
     await loadBlocked();
     await loadFriends();
     await loadDms().catchError((Object _) {});
+    unawaited(_watchCalls());
   }
 
   Future<void> signOut() async {
@@ -191,6 +202,8 @@ class AppState extends ChangeNotifier {
     _seen.clear();
     _opening = null;
     _watchRun++;
+    _callsRun++;
+    incomingCalls = [];
     blocked = [];
     friends = Friends.empty();
     showFriends = false;
@@ -226,7 +239,7 @@ class AppState extends ChangeNotifier {
     final last = _prefs.getString('lastGroup');
     if (group != null && !groups.any((g) => g.id == group!.id)) {
       group = null;
-      closeChannel(notify: false);
+      if (chat?.isServer ?? false) closeChannel(notify: false);
     }
     notifyListeners();
     if (openFirst && group == null && groups.isNotEmpty) {
@@ -348,6 +361,72 @@ class AppState extends ChangeNotifier {
       }
     }
     notifyListeners();
+  }
+
+  // ---------- Calls in DMs and group chats ----------
+
+  /// Calls ringing for you right now ("… is calling").
+  List<IncomingCall> incomingCalls = [];
+  int _callsRun = 0;
+
+  /// Waits on the server for calls to you: it answers the moment someone calls, answers or hangs up.
+  Future<void> _watchCalls() async {
+    final run = ++_callsRun;
+    var mark = '';
+    var failures = 0;
+    while (run == _callsRun && signedIn) {
+      try {
+        final (calls, next) = await api.incomingCalls(mark);
+        if (run != _callsRun) return;
+        final changed = mark.isNotEmpty && next != mark;
+        // While you're in a call, a call to that same conversation isn't shown as ringing.
+        incomingCalls = calls.where((c) => !(voice.dmCall && voice.roomId == c.chatId)).toList();
+        mark = next;
+        failures = 0;
+        notifyListeners();
+        if (changed) unawaited(loadDms().catchError((Object _) {}));
+      } on ApiException {
+        if (run != _callsRun) return;
+        failures++;
+        await Future<void>.delayed(Duration(seconds: min(15, 2 * failures)));
+      }
+    }
+  }
+
+  /// Whether you're in this DM's or group chat's call.
+  bool inCallOf(DmChat dm) => voice.dmCall && voice.roomId == dm.id && (voice.connected || voice.connecting);
+
+  /// Starts (or joins) the call in a DM or group chat. Starting it rings the others.
+  Future<void> callDm(DmChat dm) async {
+    await voice.join(
+      api,
+      groupId: dm.id,
+      roomId: dm.id,
+      roomName: dm.title,
+      gameAudio: gameAudio,
+      loadPass: () => api.callPass(dm.id),
+      dmCall: true,
+    );
+  }
+
+  /// Picks up: opens the conversation and joins its call.
+  Future<void> answerCall(IncomingCall call) async {
+    incomingCalls = incomingCalls.where((c) => c.chatId != call.chatId).toList();
+    notifyListeners();
+    var dm = dms.where((d) => d.id == call.chatId).firstOrNull;
+    if (dm == null) {
+      await loadDms().catchError((Object _) {});
+      dm = dms.where((d) => d.id == call.chatId).firstOrNull;
+    }
+    if (dm == null) return;
+    openDmChat(dm);
+    await callDm(dm);
+  }
+
+  Future<void> declineCall(IncomingCall call) async {
+    incomingCalls = incomingCalls.where((c) => c.chatId != call.chatId).toList();
+    notifyListeners();
+    await api.declineCall(call.chatId).catchError((Object _) {});
   }
 
   /// Opens a DM or group chat (in Home, next to Friends).

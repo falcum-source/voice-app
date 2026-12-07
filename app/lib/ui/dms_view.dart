@@ -162,6 +162,12 @@ class DmTile extends StatelessWidget {
                     ],
                   ),
                 ),
+                // A call is going on in this conversation.
+                if (dm.inCall.isNotEmpty)
+                  const Padding(
+                    padding: EdgeInsets.only(left: 6),
+                    child: Icon(Icons.call, size: 16, color: speakingGreen),
+                  ),
                 if (unread > 0)
                   Container(
                     margin: const EdgeInsets.only(left: 6),

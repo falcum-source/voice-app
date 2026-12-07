@@ -175,6 +175,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   };
   const transaction = work => { db.exec('BEGIN'); try { const out = work(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; } };
   const voiceRoom = roomId => 'room_' + roomId;
+  const callRoom = chatId => 'call_' + chatId; // a DM's or group chat's call
   const publicUser = user => ({ id: user.id, username: user.username, ...(user.email && { email: user.email }) });
 
   function startSession(userId) {
@@ -603,11 +604,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   const chatName = value => (value == null || String(value).trim() === '' ? '' : text(value, { max: 40, name: 'Group chat name' }));
 
   // Your DMs and group chats, newest conversation first.
-  app.get('/api/dms', auth, route(req => ({
-    dms: q.chatsOf.all(req.user.id).map(g => dmSummary(g, req.user.id))
-      .filter(d => d.kind !== 'dm' || d.members.length === 2)
-      .sort((a, b) => (b.last?.at ?? b.createdAt) - (a.last?.at ?? a.createdAt)),
-  })));
+  app.get('/api/dms', auth, route(async req => {
+    const chats = q.chatsOf.all(req.user.id);
+    const inCalls = await liveKit.occupants(chats.map(g => callRoom(g.id)));
+    return {
+      dms: chats.map(g => withCall(dmSummary(g, req.user.id), inCalls.get(callRoom(g.id))))
+        .filter(d => d.kind !== 'dm' || d.members.length === 2)
+        .sort((a, b) => (b.last?.at ?? b.createdAt) - (a.last?.at ?? a.createdAt)),
+    };
+  }));
 
   // Start a DM ({ userIds: [one person] }), which opens the one you already have, or a group chat with friends
   // ({ userIds: [two or more], name? }).
@@ -728,8 +733,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     if (!device) fail(400, 'Missing device.');
     const groups = q.groupsOf.all(req.user.id);
     const rooms = groups.flatMap(g => q.rooms.all(g.id));
-    await Promise.all(rooms.map(room => liveKit.removeDevice(voiceRoom(room.id), req.user.id, device)));
+    const chats = q.chatsOf.all(req.user.id);
+    await Promise.all([
+      ...rooms.map(room => liveKit.removeDevice(voiceRoom(room.id), req.user.id, device)),
+      ...chats.map(g => liveKit.removeDevice(callRoom(g.id), req.user.id, device)),
+    ]);
     for (const g of groups) groupChanged(g.id);
+    // A call you started and left before anyone answered stops ringing.
+    for (const g of chats) if (ringing.get(g.id)?.from.id === req.user.id) stopRinging(g.id);
   }));
 
   // The app has just connected to a room's voice: everyone with the group open sees you there at once.
@@ -737,6 +748,105 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     const { room, group } = roomFor(req);
     liveKit.forget(voiceRoom(room.id));
     groupChanged(group.id);
+  }));
+
+  // ---------- Calls in DMs and group chats ----------
+  // Each DM and group chat has its own voice room. Whoever starts a call rings the others: their apps wait on
+  // /api/calls and show "… is calling" until they join, decline, the caller hangs up, or RING_MS pass.
+  const RING_MS = 45000;
+  const ringing = new Map(); // chat id → { from: { id, username }, at, done: Set(user ids that answered or declined), timer }
+  const userLive = new Map(); // user id → { version, waiters }
+  const callsBoot = randomBytes(4).toString('hex');
+  const callsMark = userId => `${callsBoot}.${userLive.get(userId)?.version ?? 0}`;
+  function callsChanged(userId) {
+    let entry = userLive.get(userId);
+    if (!entry) userLive.set(userId, entry = { version: 0, waiters: new Set() });
+    entry.version++;
+    for (const wake of entry.waiters) wake();
+    entry.waiters.clear();
+  }
+  const ringChanged = chatId => { for (const m of q.members.all(chatId)) callsChanged(m.id); };
+  function stopRinging(chatId) {
+    const ring = ringing.get(chatId);
+    if (!ring) return;
+    clearTimeout(ring.timer);
+    ringing.delete(chatId);
+    ringChanged(chatId);
+  }
+  function withCall(summary, ids = []) {
+    const names = new Map(summary.members.map(m => [m.id, m.username]));
+    return { ...summary, inCall: ids.filter(id => names.has(id)).map(id => ({ id, username: names.get(id) })) };
+  }
+  function callChat(req) {
+    const group = memberChat(req);
+    if (group.kind === 'dm' && q.members.all(group.id).some(m => m.id !== req.user.id && blockedEither(req.user.id, m.id))) {
+      fail(403, 'You can’t call this person.');
+    }
+    return group;
+  }
+
+  // The pass for a DM's or group chat's call.
+  app.post('/api/dms/:chatId/call/token', auth, route(req => {
+    const group = callChat(req);
+    if (!liveKit.ready) fail(503, 'Voice is not set up on this server yet.');
+    const token = liveKit.joinToken(callRoom(group.id), req.user.id, req.user.username, deviceId(req.body?.device));
+    return { url: liveKit.url, token, room: chatTitle(group, req.user.id) };
+  }));
+
+  // You're now in the call: if nobody else was ringing, the others' phones ring; if they were ringing you, it stops.
+  app.post('/api/dms/:chatId/call/joined', auth, route(async req => {
+    const group = callChat(req);
+    liveKit.forget(callRoom(group.id));
+    const ring = ringing.get(group.id);
+    if (ring) {
+      ring.done.add(req.user.id);
+      const everyone = q.members.all(group.id).every(m => m.id === ring.from.id || ring.done.has(m.id));
+      if (everyone) stopRinging(group.id);
+      else ringChanged(group.id);
+      return;
+    }
+    const others = (await liveKit.occupants([callRoom(group.id)])).get(callRoom(group.id)).filter(id => id !== req.user.id);
+    if (others.length) { ringChanged(group.id); return; } // joined a call that was already going
+    ringing.set(group.id, {
+      from: { id: req.user.id, username: req.user.username }, at: now(), done: new Set(),
+      timer: setTimeout(() => stopRinging(group.id), RING_MS),
+    });
+    ringChanged(group.id);
+  }));
+
+  app.post('/api/dms/:chatId/call/decline', auth, route(req => {
+    const group = memberChat(req);
+    const ring = ringing.get(group.id);
+    if (!ring) return;
+    ring.done.add(req.user.id);
+    callsChanged(req.user.id);
+    if (q.members.all(group.id).every(m => m.id === ring.from.id || ring.done.has(m.id))) stopRinging(group.id);
+  }));
+
+  // Calls ringing for you right now. With `mark`, waits until that changes (or 25 seconds pass).
+  app.get('/api/calls', auth, route(async (req, res) => {
+    const me = req.user.id;
+    const mark = String(req.query.mark ?? '');
+    if (mark && mark === callsMark(me)) {
+      await new Promise(resolve => {
+        let entry = userLive.get(me);
+        if (!entry) userLive.set(me, entry = { version: 0, waiters: new Set() });
+        const done = () => { clearTimeout(timer); entry.waiters.delete(done); req.off('close', done); resolve(); };
+        const timer = setTimeout(done, GROUP_WAIT_MS);
+        entry.waiters.add(done);
+        req.once('close', done);
+      });
+      if (res.destroyed) return;
+    }
+    const nextMark = callsMark(me);
+    const calls = [];
+    for (const [chatId, ring] of ringing) {
+      if (ring.from.id === me || ring.done.has(me) || !q.member.get(chatId, me)) continue;
+      const group = q.group.get(chatId);
+      if (!group || blockedEither(me, ring.from.id)) continue;
+      calls.push({ chatId, title: chatTitle(group, me), isGroup: group.kind === 'group', from: ring.from, at: ring.at });
+    }
+    return { calls, mark: nextMark };
   }));
 
   // ---------- Text channels ----------

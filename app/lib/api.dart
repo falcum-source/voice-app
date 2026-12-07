@@ -420,6 +420,26 @@ class Api {
   /// Takes you out of any voice room you're still shown in from this device.
   Future<void> leaveVoice() => _send('POST', '/api/voice/leave', {'device': device});
 
+  /// The pass for a DM's or group chat's call.
+  Future<VoicePass> callPass(String chatId) async {
+    final json = await _send('POST', '/api/dms/$chatId/call/token', {'device': device});
+    return VoicePass(json['url'] as String, json['token'] as String, json['room'] as String);
+  }
+
+  /// You're in a DM's call: rings the others if you started it.
+  Future<void> joinedCall(String chatId) => _send('POST', '/api/dms/$chatId/call/joined');
+  Future<void> declineCall(String chatId) => _send('POST', '/api/dms/$chatId/call/decline');
+
+  /// Calls ringing for you, once they've changed since [mark] (the server holds the answer until then, up to 25
+  /// seconds), and the mark to wait on next.
+  Future<(List<IncomingCall>, String)> incomingCalls(String mark) async {
+    final json = await _send('GET', '/api/calls?mark=${Uri.encodeQueryComponent(mark)}', null, const Duration(seconds: 40));
+    return (
+      [for (final c in json['calls'] as List) IncomingCall.fromJson(c as Map<String, dynamic>)],
+      json['mark'] as String? ?? '',
+    );
+  }
+
   /// Tells the server you're now in a room's voice, so the others see you at once.
   Future<void> joinedVoice(String roomId) => _send('POST', '/api/rooms/$roomId/joined');
 
@@ -549,6 +569,21 @@ class Profile {
 }
 
 /// A DM with one person, or a group chat with a few friends.
+/// Someone calling you in a DM or group chat.
+class IncomingCall {
+  IncomingCall(this.chatId, this.title, this.isGroup, this.fromId, this.fromName);
+  final String chatId;
+  final String title;
+  final bool isGroup;
+  final String fromId;
+  final String fromName;
+  factory IncomingCall.fromJson(Map<String, dynamic> json) {
+    final from = json['from'] as Map<String, dynamic>;
+    return IncomingCall(json['chatId'] as String, json['title'] as String, json['isGroup'] == true, from['id'] as String,
+        from['username'] as String);
+  }
+}
+
 class DmChat {
   DmChat({
     required this.id,
@@ -563,9 +598,13 @@ class DmChat {
     this.lastText,
     this.lastFrom,
     this.lastMine = false,
+    this.inCall = const [],
   });
   final String id;
   final bool isGroup;
+
+  /// Who's in this conversation's call right now.
+  final List<User> inCall;
 
   /// What the list shows: the other person's name in a DM; the chat's name (or its people) in a group chat.
   final String title;
@@ -596,6 +635,7 @@ class DmChat {
       lastText: last == null ? null : (last['deleted'] == true ? 'Message deleted' : last['text'] as String?),
       lastFrom: last?['username'] as String?,
       lastMine: last?['mine'] == true,
+      inCall: [for (final u in (json['inCall'] as List? ?? [])) User.fromJson(u as Map<String, dynamic>)],
     );
   }
 }
