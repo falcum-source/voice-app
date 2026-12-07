@@ -1888,26 +1888,39 @@ class _MessageRowState extends State<_MessageRow> {
   final toolsShown = OverlayPortalController();
   Timer? leaving;
 
+  // Only one message shows its actions at a time: the one the pointer moved onto last. (Each hides after a moment's
+  // grace, so without this, moving quickly down a chat left several bars showing at once.)
+  static _MessageRowState? _shown;
+
   @override
   void dispose() {
     squeeze?.cancel();
     leaving?.cancel();
+    if (_shown == this) _shown = null;
     super.dispose();
   }
 
   void _hover(bool on) {
     leaving?.cancel();
     if (on) {
+      if (_shown != this) {
+        _shown?._unhover();
+        _shown = this;
+      }
       if (!hovering) setState(() => hovering = true);
       if (!toolsShown.isShowing) toolsShown.show();
       return;
     }
     // A moment's grace, so moving from the message up onto its actions doesn't hide them.
-    leaving = Timer(const Duration(milliseconds: 120), () {
-      if (!mounted) return;
-      setState(() => hovering = false);
-      if (toolsShown.isShowing) toolsShown.hide();
-    });
+    leaving = Timer(const Duration(milliseconds: 120), _unhover);
+  }
+
+  void _unhover() {
+    leaving?.cancel();
+    if (_shown == this) _shown = null;
+    if (!mounted) return;
+    if (hovering) setState(() => hovering = false);
+    if (toolsShown.isShowing) toolsShown.hide();
   }
 
   void _press(bool down) {
