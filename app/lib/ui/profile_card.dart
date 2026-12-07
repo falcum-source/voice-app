@@ -9,6 +9,7 @@ import '../api.dart';
 import '../state.dart';
 import 'card_styles.dart';
 import 'chat_view.dart';
+import 'custom_emoji.dart' show ServerAvatar;
 import 'dialogs.dart';
 import 'profile_banner.dart';
 import 'report_dialog.dart';
@@ -462,7 +463,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                           ListTile(
                             dense: true,
                             contentPadding: EdgeInsets.zero,
-                            leading: Avatar(s.name, size: 32, group: true),
+                            leading: ServerAvatar(s.id, s.name, icon: s.icon, size: 32),
                             title: Text(s.name, overflow: TextOverflow.ellipsis),
                             onTap: () => Navigator.pop(context, _OpenServer(s.id)),
                           ),

@@ -1916,7 +1916,7 @@ class Profile {
       look: ProfileLook.fromJson(user),
       joinedAt: DateTime.fromMillisecondsSinceEpoch((user['joinedAt'] as num).toInt()),
       mutualServers: [
-        for (final g in json['mutualServers'] as List) GroupSummary(g['id'] as String, g['name'] as String, false),
+        for (final g in json['mutualServers'] as List) GroupSummary(g['id'] as String, g['name'] as String, false, icon: g['icon'] as String?),
       ],
       mutualFriends: [for (final u in json['mutualFriends'] as List) User.fromJson(u as Map<String, dynamic>)],
       friend: json['friend'] as String?,

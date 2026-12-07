@@ -139,8 +139,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
     setOwner: db.prepare('UPDATE groups SET owner_id = ? WHERE id = ?'),
     handOverTo: db.prepare('SELECT user_id FROM members WHERE group_id = ? ORDER BY joined_at LIMIT 1'),
-    mutualServers: db.prepare(`SELECT g.id, g.name FROM groups g JOIN members a ON a.group_id = g.id AND a.user_id = ?
-      JOIN members b ON b.group_id = g.id AND b.user_id = ? WHERE g.kind = 'server' ORDER BY g.name COLLATE NOCASE`),
+    mutualServers: db.prepare(`SELECT g.id, g.name, i.updated_at AS icon_at FROM groups g JOIN members a ON a.group_id = g.id AND a.user_id = ?
+      JOIN members b ON b.group_id = g.id AND b.user_id = ? LEFT JOIN group_icons i ON i.group_id = g.id WHERE g.kind = 'server' ORDER BY g.name COLLATE NOCASE`),
     mutualFriends: db.prepare(`SELECT u.id, u.username FROM friends a JOIN friends b ON b.friend_id = a.friend_id AND b.user_id = ?
       JOIN users u ON u.id = a.friend_id WHERE a.user_id = ? ORDER BY u.username COLLATE NOCASE`),
     sharesAny: db.prepare(`SELECT 1 FROM members a JOIN members b ON b.group_id = a.group_id AND b.user_id = ? WHERE a.user_id = ? LIMIT 1`),
@@ -1401,7 +1401,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return {
       user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status),
         ...profileShape(other.id) },
-      mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id),
+      mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
+        .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
       friend, blocked: q.blocks.all(me).some(u => u.id === other.id),
     };

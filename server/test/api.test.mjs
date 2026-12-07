@@ -490,6 +490,9 @@ test('servers can have their own emojis and an icon', async () => {
   assert.ok((await res.json()).group.icon);
   const list = (await api('GET', '/api/groups', { token: member.token })).body.groups;
   assert.ok(list.find(x => x.id === group.id).icon);
+  // ...and on profile cards' mutual servers.
+  const card = (await api('GET', `/api/users/${owner.user.id}`, { token: member.token })).body;
+  assert.equal(card.mutualServers.find(x => x.id === group.id).icon, list.find(x => x.id === group.id).icon);
   assert.equal((await fetch(`${base}/api/groups/${group.id}/icon`, { headers: { authorization: 'Bearer ' + member.token } })).status, 200);
   g = (await api('DELETE', `/api/groups/${group.id}/icon`, { token: owner.token })).body.group;
   assert.equal(g.icon, undefined);
