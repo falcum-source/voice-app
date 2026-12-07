@@ -168,7 +168,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: 21 }
+        # Keeps Gradle's downloads between runs.
+        with: { distribution: temurin, java-version: 21, cache: gradle }
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       # The test app's purple icon (and title-bar logo), so it's easy to tell apart from the normal one.
@@ -200,6 +201,12 @@ jobs:
           (Get-Content windows\runner\Runner.rc) -replace '"ProductName", "Destinova"', '"ProductName", "Destinova Test"' -replace '"FileDescription", "Destinova"', '"FileDescription", "Destinova Test"' | Set-Content windows\runner\Runner.rc
           Copy-Item test_app\app_icon.ico windows\runner\resources\app_icon.ico -Force
           Copy-Item test_app\icon_rounded.png assets\icon\icon_rounded.png -Force
+      # Keeps the C++ build (Flutter's plugins, LiveKit's WebRTC download) between runs: only what changed is redone.
+      - uses: actions/cache@v4
+        with:
+          path: app/build/windows
+          key: windows-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-${{ github.run_id }}
+          restore-keys: windows-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-
       - run: flutter build windows --release --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
       # The Microsoft C++ runtime the app needs, so it also starts on PCs that don't have it installed.
       - name: Add the C++ runtime
