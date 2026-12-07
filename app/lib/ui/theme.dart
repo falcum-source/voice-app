@@ -118,13 +118,16 @@ class Appearance extends ChangeNotifier {
     // Dark text on light accents, white on dark ones; tinted with the accent so it doesn't look grey.
     accentInk = accent.computeLuminance() > .35 ? Color.lerp(Colors.black, accent, .14)! : Colors.white;
     // In frosted glass, the panels are see-through so the glow behind the app shows through them.
-    railColor = glass ? const Color(0x8C0B0C0F) : const Color(0xFF111215);
-    panelColor = glass ? const Color(0x66121317) : const Color(0xFF151619);
-    surfaceColor = glass ? const Color(0x4D181A1F) : const Color(0xFF191B20);
+    // The see-through window is lighter still: Windows already tints its glass dark, and every layer the app puts
+    // on top hides more of what's behind.
+    final clear = seeThrough && canSeeThrough;
+    railColor = clear ? const Color(0x400B0C0F) : glass ? const Color(0x8C0B0C0F) : const Color(0xFF111215);
+    panelColor = clear ? const Color(0x26121317) : glass ? const Color(0x66121317) : const Color(0xFF151619);
+    surfaceColor = clear ? const Color(0x0D181A1F) : glass ? const Color(0x4D181A1F) : const Color(0xFF191B20);
     // Dialogs and menus stay nearly solid, so what's behind doesn't show through their words.
     dialogColor = glass ? const Color(0xF21E2026) : const Color(0xFF1E2026);
     cardColor = Color.alphaBlend(accent.withValues(alpha: .1), const Color(0xFF1C1E22));
-    if (glass) cardColor = cardColor.withValues(alpha: .8);
+    if (glass) cardColor = cardColor.withValues(alpha: clear ? .55 : .8);
   }
 }
 
@@ -140,7 +143,7 @@ class AppBackground extends StatelessWidget {
     if (!look.glassy) return child;
     // See-through window: Windows paints the blurred desktop behind, so only a light tint and faint glows go on top.
     final clear = look.seeThrough && canSeeThrough;
-    final glow0 = clear ? (look.frosted ? .6 : .35) : 1.0; // how strong the glows are
+    final glow0 = clear ? (look.frosted ? .5 : 0.0) : 1.0; // how strong the glows are
     final hsl = HSLColor.fromColor(accent);
     Color hue(double shift, double alpha) =>
         hsl.withHue((hsl.hue + shift) % 360).withSaturation(min(1, hsl.saturation * .9)).toColor().withValues(alpha: alpha);
@@ -158,7 +161,7 @@ class AppBackground extends StatelessWidget {
           child: RepaintBoundary(
             child: Stack(
               children: [
-                Positioned.fill(child: ColoredBox(color: clear ? const Color(0x33050608) : const Color(0xFF07080A))),
+                Positioned.fill(child: ColoredBox(color: clear ? const Color(0x00000000) : const Color(0xFF07080A))),
                 glow(const Alignment(-1, -1.1), hue(0, .6 * glow0), 1.2),
                 glow(const Alignment(1.1, -.2), hue(55, .45 * glow0), 1),
                 glow(const Alignment(-.2, 1.2), hue(-50, .5 * glow0), 1.1),

@@ -361,8 +361,12 @@ class ChannelPage {
     required this.typing,
     required this.reads,
     required this.members,
+    this.raw,
   });
   final String name;
+
+  /// The page as the server sent it, to keep on the device (see ChatCache).
+  final Map<String, dynamic>? raw;
 
   /// 'server' for a server's channel, 'dm' for a DM, 'group' for a group chat.
   final String kind;
@@ -384,6 +388,7 @@ class ChannelPage {
         ReadMark(r['userId'] as String, r['username'] as String, (r['seq'] as num).toInt()),
     ],
     members: (json['members'] as num?)?.toInt() ?? 0,
+    raw: json,
   );
 }
 
