@@ -189,6 +189,44 @@ class ChannelChat extends ChangeNotifier {
     }
   }
 
+  /// A message to bring into view and light up for a moment (a search result picked); the chat view scrolls to it.
+  String? focusId;
+  Timer? _focusTimer;
+
+  /// Loads older pages until message [id] (sent as [seq]) is in, then sets [focusId] to it. Gives up after 40 pages
+  /// (2000 messages back), so a very old result doesn't load the whole channel; false when it wasn't reached.
+  Future<bool> focusOn(String id, int seq) async {
+    // A channel just opened waits for its first page.
+    for (var i = 0; i < 100 && !loaded && !_closed; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    var pages = 0;
+    while (!_closed) {
+      if (messages.any((m) => m.id == id)) {
+        focusId = id;
+        notifyListeners();
+        _focusTimer?.cancel();
+        _focusTimer = Timer(const Duration(seconds: 6), () {
+          if (focusId != id) return;
+          focusId = null;
+          notifyListeners();
+        });
+        return true;
+      }
+      final first = messages.where((m) => m.seq > 0).firstOrNull;
+      if (!more || first == null || first.seq < seq || pages >= 40) return false;
+      if (loadingOlder) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        continue;
+      }
+      final before = messages.length;
+      await loadOlder();
+      pages++;
+      if (messages.length == before && _olderFailed != null) return false;
+    }
+    return false;
+  }
+
   /// Shows the message at once as "sending", then swaps in the saved one.
   /// Sends a message: words, a picture, or both.
   Future<void> send(String text, {ChatMessage? replyTo, OutgoingPicture? picture}) async {
@@ -366,6 +404,7 @@ class ChannelChat extends ChangeNotifier {
   @override
   void dispose() {
     _closed = true;
+    _focusTimer?.cancel();
     live?.unfollow('channel:$channelId');
     if (_typingSent.millisecondsSinceEpoch != 0) unawaited(api.setTyping(channelId, false).catchError((Object _) {}));
     super.dispose();

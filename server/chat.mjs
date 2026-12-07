@@ -471,6 +471,63 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       username: row.username, mine: row.user_id === viewerId };
   }
 
+  // ---------- Searching messages ----------
+  // `q`: words that must all be in the message (in any order, any case); `from`: whose (a user id, or a name with or
+  // without its #tag); `after` / `before`: when (milliseconds, or a date the browser can read), `after` counting from
+  // that moment and `before` up to it; `beforeSeq`: the next page, older than that message. Newest first,
+  // SEARCH_PAGE at a time.
+  // Left out: deleted messages, ones you deleted for yourself, those of people you blocked, and lines the server
+  // writes about joining, leaving, calls and levels (the audit log's and updates' lines are kept: they're worth
+  // finding). End-to-end encrypted messages can't be searched here (the server can't read them): `encrypted` says some
+  // were skipped, and the app searches the ones it has opened itself.
+  const SEARCH_PAGE = 50;
+  const likeWord = word => `%${word.replace(/[\\%_]/g, c => `\\${c}`)}%`;
+  function searchTime(value, name) {
+    if (value == null || value === '') return null;
+    const ms = /^\d+$/.test(String(value)) ? Number(value) : Date.parse(String(value));
+    return Number.isFinite(ms) ? ms : fail(400, `That ${name} date isn’t valid.`);
+  }
+  function search(req, group, channels) {
+    const words = String(req.query.q ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 10).map(w => w.slice(0, 100));
+    const from = String(req.query.from ?? '').trim().replace(/^@/, '').slice(0, 64);
+    const after = searchTime(req.query.after, 'after');
+    const before = searchTime(req.query.before, 'before');
+    if (!words.length && !from) fail(400, 'Type some words to search for, or whose messages.');
+    const beforeSeq = Number(req.query.beforeSeq) || Number.MAX_SAFE_INTEGER;
+    const ids = JSON.stringify(channels.map(c => c.id));
+    const params = [ids, beforeSeq, req.user.id, req.user.id];
+    let where = '';
+    for (const word of words) {
+      where += " AND m.text LIKE ? ESCAPE '\\'";
+      params.push(likeWord(word));
+    }
+    if (from) {
+      // A name matches with any #tag after it (or none, for older accounts and the exact handle).
+      where += " AND (m.user_id = ? OR u.username = ? OR u.username LIKE ? ESCAPE '\\')";
+      params.push(from, from, `${from.replace(/[\\%_]/g, c => `\\${c}`)}#____`);
+    }
+    if (after != null) { where += ' AND m.created_at >= ?'; params.push(after); }
+    if (before != null) { where += ' AND m.created_at < ?'; params.push(before); }
+    const rows = db.prepare(`SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id
+      WHERE m.channel_id IN (SELECT value FROM json_each(?)) AND m.seq < ? AND m.deleted = 0 AND m.enc IS NULL
+        AND (m.kind IS NULL OR m.kind IN ('audit', 'update'))
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
+        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)${where}
+      ORDER BY m.seq DESC LIMIT ${SEARCH_PAGE + 1}`).all(...params);
+    const more = rows.length > SEARCH_PAGE;
+    const page = rows.slice(0, SEARCH_PAGE);
+    const byId = new Map(channels.map(c => [c.id, c]));
+    const nameOf = channel => (group.kind === 'server' || !titleOf ? channel.name : titleOf(group, req.user.id));
+    const shaped = shape(page, req.user.id, readsEncrypted(req));
+    const encrypted = group.kind !== 'server' && Boolean(db.prepare(`SELECT 1 FROM messages
+      WHERE channel_id IN (SELECT value FROM json_each(?)) AND enc IS NOT NULL AND deleted = 0 LIMIT 1`).get(ids));
+    return {
+      messages: shaped.map((m, i) => ({ ...m, channelId: page[i].channel_id, channelName: nameOf(byId.get(page[i].channel_id)),
+        groupId: group.id })),
+      more, encrypted,
+    };
+  }
+
   // ---------- Routes ----------
   function routes(app, { auth, route, sendLimit, pictureLimit = (req, res, next) => next(), raw }) {
     // Whether you get a notification for each update posted in an updates channel.
@@ -714,6 +771,17 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     app.get('/api/channels/:channelId/pins', auth, route(req => {
       const { channel } = channelFor(req);
       return { messages: shape(q.pins.all(channel.id, req.user.id, req.user.id, MAX_PINS), req.user.id, readsEncrypted(req)) };
+    }));
+
+    // ---------- Search ----------
+    // Search one channel, or every channel of a server (or DM) you can see. See `search` below.
+    app.get('/api/channels/:channelId/search', auth, route(req => {
+      const { channel, group } = channelFor(req);
+      return search(req, group, [channel]);
+    }));
+    app.get('/api/groups/:groupId/search', auth, route(req => {
+      const group = memberGroup(req, req.params.groupId);
+      return search(req, group, visibleChannels(group.id, req.user.id));
     }));
 
     // Edit your own message.
