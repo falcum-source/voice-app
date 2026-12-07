@@ -12,8 +12,13 @@ import 'package:http/http.dart' as http;
 
 import 'updater_install_stub.dart' if (dart.library.io) 'updater_install_io.dart' as install;
 
-/// This copy's version, set by the build (for example 0.1.42). Empty in development builds, which never update.
+/// This copy's version, set by the build: the release it is (0.1.3), or for a test build the release it leads up to
+/// (0.1.4-test.240). Empty in development builds, which never update.
 const appVersion = String.fromEnvironment('APP_VERSION');
+
+/// The build's number, which goes up with every build: what decides whether the site's app is newer. 0 in builds from
+/// before release numbers (they compared [appVersion], then 0.1.(build)).
+const appBuild = int.fromEnvironment('APP_BUILD');
 
 bool get canAutoUpdate => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows && appVersion.isNotEmpty;
 
@@ -50,9 +55,13 @@ Future<AvailableUpdate?> findUpdate(String server) async {
     final android = canUpdateInBackground;
     final entry = json[android ? 'android' : 'windows'] as Map<String, dynamic>?;
     final version = (android ? (entry?['version']) : json['version']) as String? ?? '';
+    final about = android ? entry : json; // where the build number and name are
+    final build = (about?['build'] as num?)?.toInt();
+    final name = about?['name'] as String? ?? version;
     final sha256 = entry?['sha256'] as String?;
-    if (entry == null || sha256 == null || !isNewer(version, appVersion)) return null;
-    return AvailableUpdate(version, base.resolve(entry['url'] as String), sha256.toLowerCase());
+    final newer = build != null && appBuild > 0 ? build > appBuild : isNewer(version, appVersion);
+    if (entry == null || sha256 == null || !newer) return null;
+    return AvailableUpdate(name, base.resolve(entry['url'] as String), sha256.toLowerCase());
   } catch (e) {
     debugPrint('Update check failed: $e');
     return null;

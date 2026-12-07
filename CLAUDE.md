@@ -20,6 +20,9 @@
   APPSTORE_PRIVATE_KEY, APPLE_TEAM_ID) each is signed and uploaded to App Store Connect (TestFlight). Sending a
   release build (not a test one) to the App Store for review is done by the user in App Store Connect. The setup
   steps are in IPHONE_SETUP.md.
+- Versions: each release is the next 0.1.x (0.1.0 was the first; counted by the `v0.1.*` tags the release adds).
+  Test builds show the release they lead up to (`0.1.1-test.240`). Apps update by build number (the run number), not
+  by the version name; `latest.json` keeps `version: 0.1.<run>` for apps from before (up to 0.1.211). Keep that.
 - The test and live servers have separate data. A release puts the newest server live at once, and the installed
   apps use it: keep the server working with the apps already out there until the user releases a new app version.
 

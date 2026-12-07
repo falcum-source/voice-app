@@ -45,8 +45,10 @@ concurrency:
 
 env:
   FLUTTER_VERSION: 3.50.2
-  # Every build gets a higher version number; the Windows app updates itself when the site has a newer one.
-  APP_VERSION: 0.1.${{ github.run_number }}
+  # Versions: each release to the live site is the next 0.1.x (0.1.0, 0.1.1, …), counted by the v0.1.* tags (see the
+  # "version" steps and the tag-release job). Test builds say which release they lead up to (0.1.3-test.240). The apps
+  # decide whether to update by the build number (the run number), which always goes up.
+  RELEASE: ${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'true' || 'false' }}
   # Where this build goes: the live site only for a release, the test site otherwise.
   DEPLOY_BRANCH: ${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'deploy' || 'deploy-test' }}
   # The server the apps talk to (and update from).
@@ -62,6 +64,14 @@ jobs:
     defaults: { run: { working-directory: app } }
     steps:
       - uses: actions/checkout@v4
+      - name: Version
+        shell: bash
+        run: |
+          n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
+          if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
+          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
+          echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
+          echo "Version $v (build ${{ github.run_number }})"
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm, cache-dependency-path: server/package-lock.json }
       - run: npm ci && npm test
@@ -73,7 +83,7 @@ jobs:
       # --wasm: browsers that can run it (current Chrome, Edge, Firefox, Safari 18.2+ on iPhone and Mac) get the
       # WebAssembly build, which is much smoother, especially on iPhones; the rest get the JavaScript one.
       # APP_VERSION: the website says which version it is (Settings), like the apps.
-      - run: flutter build web --release --wasm --dart-define=APP_VERSION=${{ env.APP_VERSION }}
+      - run: flutter build web --release --wasm --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
       - uses: actions/upload-artifact@v4
         with: { name: destinova-web, path: app/build/web }
 
@@ -161,6 +171,14 @@ jobs:
     # here.) The two can't undo each other on the branch: see the publish steps.
     concurrency: { group: "${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'deploy' || 'deploy-test' }}-apps", cancel-in-progress: false }
     steps:
+      - name: Version
+        shell: bash
+        run: |
+          n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
+          if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
+          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
+          echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
+          echo "Version $v (build ${{ github.run_number }})"
       - uses: actions/download-artifact@v4
         with: { name: destinova-windows-installer, path: apps }
       - uses: actions/download-artifact@v4
@@ -171,8 +189,10 @@ jobs:
       # entry without a version, from before Android updated itself, makes no phone update).
       # Starts from whatever is on the deploy branch at the time, so a newer site published meanwhile is kept; if the
       # branch changes before the push (a site deploy), it starts again from the new one.
+      # "name" is the version people see, "build" what newer apps compare. "version" (0.1.<build>) is for apps from
+      # before release numbers (up to 0.1.211), which compare it with their own.
       - name: Announce the newest version and publish to the deploy branch
-        env: { BUILT_ANDROID: '${{ inputs.android }}' }
+        env: { BUILT_ANDROID: '${{ inputs.android }}', BUILD: '${{ github.run_number }}', LEGACY: '0.1.${{ github.run_number }}' }
         run: |
           repo="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           top="$PWD"
@@ -184,14 +204,14 @@ jobs:
             cp -r apps/. out/web/downloads/
             cd out/web/downloads
             if [ "$BUILT_ANDROID" = "true" ]; then
-              android=$(jq -n --arg v "$APP_VERSION" --arg s "$(sha256sum Destinova.apk | cut -d' ' -f1)" \
-                '{version: $v, url: "downloads/Destinova.apk", sha256: $s}')
+              android=$(jq -n --arg v "$LEGACY" --arg n "$APP_VERSION" --argjson b "$BUILD" --arg s "$(sha256sum Destinova.apk | cut -d' ' -f1)" \
+                '{version: $v, name: $n, build: $b, url: "downloads/Destinova.apk", sha256: $s}')
             else
               android=$( (jq -c '.android // empty' latest.json 2>/dev/null) || true)
               [ -n "$android" ] || android='{"url":"downloads/Destinova.apk"}'
             fi
-            jq -n --arg v "$APP_VERSION" --arg s "$(sha256sum DestinovaSetup.exe | cut -d' ' -f1)" --argjson android "$android" \
-              '{version: $v, windows: {url: "downloads/DestinovaSetup.exe", sha256: $s}, android: $android}' > latest.json.new
+            jq -n --arg v "$LEGACY" --arg n "$APP_VERSION" --argjson b "$BUILD" --arg s "$(sha256sum DestinovaSetup.exe | cut -d' ' -f1)" --argjson android "$android" \
+              '{version: $v, name: $n, build: $b, windows: {url: "downloads/DestinovaSetup.exe", sha256: $s}, android: $android}' > latest.json.new
             mv latest.json.new latest.json
             cat latest.json
             cd ../..
@@ -211,6 +231,14 @@ jobs:
     defaults: { run: { working-directory: app } }
     steps:
       - uses: actions/checkout@v4
+      - name: Version
+        shell: bash
+        run: |
+          n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
+          if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
+          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
+          echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
+          echo "Version $v (build ${{ github.run_number }})"
       - uses: actions/setup-java@v4
         # Keeps Gradle's downloads between runs.
         with: { distribution: temurin, java-version: 21, cache: gradle }
@@ -248,7 +276,7 @@ jobs:
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/destinova-release.jks" >> "$GITHUB_ENV"
           echo "ANDROID_KEYSTORE_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
       # Phones only (ARM): leaving out x86_64, which only emulators use, keeps the APK well under GitHub's 100 MB file limit.
-      - run: flutter build apk --release --target-platform android-arm,android-arm64 --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
+      - run: flutter build apk --release --target-platform android-arm,android-arm64 --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
         # Read by android/app/build.gradle.kts: the test app gets its own app id and name.
         env: { ORG_GRADLE_PROJECT_testApp: '${{ env.TEST_APP }}' }
       - run: cp build/app/outputs/flutter-apk/app-release.apk build/Destinova.apk
@@ -261,6 +289,14 @@ jobs:
     defaults: { run: { working-directory: app } }
     steps:
       - uses: actions/checkout@v4
+      - name: Version
+        shell: bash
+        run: |
+          n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
+          if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
+          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
+          echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
+          echo "Version $v (build ${{ github.run_number }})"
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       # The test app is named "Destinova Test", which also gives it its own settings folder (and sign-in), and has a
@@ -278,7 +314,7 @@ jobs:
           path: app/build/windows
           key: windows-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-${{ github.run_id }}
           restore-keys: windows-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-
-      - run: flutter build windows --release --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
+      - run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
       # The Microsoft C++ runtime the app needs, so it also starts on PCs that don't have it installed.
       - name: Add the C++ runtime
         shell: pwsh
@@ -298,6 +334,29 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: destinova-windows-installer, path: app/build/installer/DestinovaSetup.exe }
 
+  # A release that went out counts: the next one is 0.1.(this + 1). Only once the site (and the apps, when built)
+  # are published, so a failed release is simply done again under the same number.
+  tag-release:
+    if: >-
+      always() && github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main' &&
+      needs.deploy-site.result == 'success' && (needs.deploy-apps.result == 'success' || (needs.deploy-apps.result == 'skipped' && !inputs.apps))
+    needs: [deploy-site, deploy-apps]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        shell: bash
+        run: |
+          n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
+          if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
+          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
+          echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
+          echo "Version $v (build ${{ github.run_number }})"
+      - run: |
+          git tag "v$APP_VERSION" "$GITHUB_SHA"
+          git push origin "v$APP_VERSION"
+
   ios:
     # A release builds the iPhone app too, and "ios" builds a test one (talks to the test server, says TEST BUILD).
     # With the Apple keys set, either is uploaded to App Store Connect (TestFlight); without them it's only checked.
@@ -313,11 +372,19 @@ jobs:
       TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
     steps:
       - uses: actions/checkout@v4
+      - name: Version
+        shell: bash
+        run: |
+          n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
+          if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
+          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
+          echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
+          echo "Version $v (build ${{ github.run_number }})"
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       - name: Check that it compiles (no Apple keys yet)
         if: ${{ env.ASC_KEY_ID == '' }}
-        run: flutter build ios --release --no-codesign --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }}
+        run: flutter build ios --release --no-codesign --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
       # Signed with the team's certificate (made and kept by Apple, through the API key) and uploaded to
       # App Store Connect, where it shows in TestFlight after Apple's processing (about 15 minutes). From there it
       # can be sent to the App Store for review.
@@ -328,8 +395,9 @@ jobs:
           key="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
           printf '%s\n' "$ASC_KEY" > "$key"
           auth=(-allowProvisioningUpdates -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
-          flutter build ios --release --config-only --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} \
-            --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=TEST_APP=${{ env.TEST_APP }}
+          flutter build ios --release --config-only --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} \
+            --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} \
+            --dart-define=TEST_APP=${{ env.TEST_APP }}
           xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/Runner.xcarchive" archive "${auth[@]}" \
             DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Development" | tail -n 40
