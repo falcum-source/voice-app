@@ -132,18 +132,8 @@ class _WideLayout extends StatelessWidget {
               ),
             ),
           );
-    // In the glass looks every part is one tint over what's behind: the page's own colour goes behind the main area
-    // only, or the side panels would get two tints and look nearly solid next to the chat.
-    final glassy = Appearance.instance.glassy;
     return Scaffold(
-      backgroundColor: glassy ? Colors.transparent : null,
-      body: Row(
-        children: [
-          side,
-          Expanded(child: glassy ? ColoredBox(color: surfaceColor, child: main) : main),
-          ?members,
-        ],
-      ),
+      body: Row(children: [side, Expanded(child: main), ?members]),
     );
   }
 }
@@ -159,7 +149,7 @@ class _PhoneLayout extends StatelessWidget {
   Widget build(BuildContext context) {
     final group = state.group;
     return Scaffold(
-      backgroundColor: Appearance.instance.glassy ? Colors.transparent : railColor,
+      backgroundColor: railColor,
       body: SafeArea(
         bottom: false,
         child: Row(
