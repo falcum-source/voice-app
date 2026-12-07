@@ -99,8 +99,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     touchSession: db.prepare('UPDATE sessions SET used_at = ? WHERE token_hash = ?'),
     deleteSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
     deleteOldSessions: db.prepare('DELETE FROM sessions WHERE used_at < ?'),
-    groupsOf: db.prepare(`SELECT g.id, g.name, g.owner_id FROM groups g JOIN members m ON m.group_id = g.id
-      WHERE m.user_id = ? AND g.kind = 'server' ORDER BY m.joined_at`),
+    groupsOf: db.prepare(`SELECT g.id, g.name, g.owner_id, i.updated_at AS icon_at FROM groups g
+      JOIN members m ON m.group_id = g.id LEFT JOIN group_icons i ON i.group_id = g.id WHERE m.user_id = ? AND g.kind = 'server' ORDER BY m.joined_at`),
     group: db.prepare('SELECT * FROM groups WHERE id = ?'),
     groupByCode: db.prepare("SELECT * FROM groups WHERE invite_code = ? AND kind = 'server'"),
     ownedCount: db.prepare("SELECT COUNT(*) AS n FROM groups WHERE owner_id = ? AND kind = 'server'"),
@@ -236,7 +236,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
     titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a),
     keyVersion: (groupId, version) => Boolean(kq.version.get(groupId, version)),
-    checkPicture: (...a) => moderation.checkPicture(...a) });
+    checkPicture: (...a) => moderation.checkPicture(...a),
+    customEmoji: (group, value) => group?.kind === 'server' && Boolean(eq.byName.get(group.id, emojiNameIn(value))) });
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
   const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner });
 
@@ -352,7 +353,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       members: members.map(m => ({ ...withStatus(m), roleIds: roleIdsOf.get(m.id) ?? [] })),
       roles: rq.roles.all(group.id).map(roleJson),
       channels: chat.channelsFor(group.id, viewerId),
-      ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id) }) };
+      ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id) }),
+      emojis: eq.list.all(group.id).map(e => ({ id: e.id, name: e.name })),
+      ...(eq.iconAt.get(group.id) && { icon: eq.iconAt.get(group.id).updated_at.toString(36) }) };
   }
 
   // ---------- Roles and join/leave messages ----------
@@ -606,7 +609,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // ---------- Servers ----------
   app.get('/api/groups', auth, route(req => ({
     groups: q.groupsOf.all(req.user.id).map(g => ({ id: g.id, name: g.name, isOwner: g.owner_id === req.user.id,
-      ...chat.unreadOf(g.id, req.user.id) })),
+      ...(g.icon_at && { icon: g.icon_at.toString(36) }), ...chat.unreadOf(g.id, req.user.id) })),
   })));
 
   app.post('/api/groups', auth, route(async req => {
@@ -1057,6 +1060,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (Buffer.isBuffer(req.body)) {
       const type = req.body.length && imageType(req.body);
       if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+      await moderation.checkPicture(req.body, type, req.user, { where: 'a role icon', groupId: group.id });
       transaction(() => {
         rq.putRoleIcon.run(role.id, req.body, type, now());
         rq.setIcon.run(null, role.id);
@@ -1089,6 +1093,109 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     res.set({ etag, 'cache-control': 'private, max-age=86400' });
     if (req.get('if-none-match') === etag) return res.status(304).end();
     res.set('content-type', icon.type).end(Buffer.from(icon.image));
+  });
+
+  // ---------- Server emojis and icon ----------
+  // A server's own emojis (up to 50), put up by people who may change its settings: a name (2–32 letters, digits or
+  // _) and a picture (PNG, JPEG, WebP or GIF, up to 1 MB). Messages and reactions use them as :name:, so apps that
+  // don't know them show the name. Anyone in the server can see them.
+  const MAX_EMOJIS = 50;
+  const eq = {
+    list: db.prepare('SELECT id, name FROM group_emojis WHERE group_id = ? ORDER BY created_at, id'),
+    count: db.prepare('SELECT COUNT(*) AS n FROM group_emojis WHERE group_id = ?'),
+    byName: db.prepare('SELECT id FROM group_emojis WHERE group_id = ? AND name = ?'),
+    one: db.prepare('SELECT * FROM group_emojis WHERE id = ?'),
+    insert: db.prepare('INSERT INTO group_emojis (id, group_id, name, image, type, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+    rename: db.prepare('UPDATE group_emojis SET name = ? WHERE id = ?'),
+    drop: db.prepare('DELETE FROM group_emojis WHERE id = ?'),
+    iconAt: db.prepare('SELECT updated_at FROM group_icons WHERE group_id = ?'),
+    icon: db.prepare('SELECT image, type, updated_at FROM group_icons WHERE group_id = ?'),
+    putIcon: db.prepare(`INSERT INTO group_icons (group_id, image, type, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
+    dropIcon: db.prepare('DELETE FROM group_icons WHERE group_id = ?'),
+  };
+  const emojiNameIn = value => /^:([A-Za-z0-9_]{2,32}):$/.exec(String(value))?.[1] ?? '';
+  const emojiName = value => {
+    const name = String(value ?? '').trim().replace(/^:|:$/g, '').replace(/[\s-]+/g, '_');
+    if (!/^[A-Za-z0-9_]{2,32}$/.test(name)) fail(400, 'Emoji names are 2 to 32 letters, digits or _.');
+    return name;
+  };
+  const MAX_SERVER_PICTURE_BYTES = 1024 * 1024;
+  const pictureBody = express.raw({ type: () => true, limit: MAX_SERVER_PICTURE_BYTES });
+  const readServerPicture = (req, res, next) => pictureBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Pictures here can be up to 1 MB.') : error));
+  const pictureIn = req => {
+    const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const type = bytes.length && imageType(bytes);
+    if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+    return { bytes, type };
+  };
+  const sendPicture = (req, res, picture, version) => {
+    const etag = `"${version}"`;
+    res.set({ etag, 'cache-control': 'private, max-age=86400' });
+    if (req.get('if-none-match') === etag) return res.status(304).end();
+    res.set('content-type', picture.type).end(Buffer.from(picture.image));
+  };
+  function managedEmoji(req) {
+    const emoji = eq.one.get(req.params.emojiId);
+    if (!emoji) fail(404, 'That emoji was not found.');
+    return { emoji, group: allowedGroup(req, 'manage_server', emoji.group_id) };
+  }
+
+  // POST the picture's bytes, with the name in ?name=.
+  app.post('/api/groups/:groupId/emojis', auth, limiter(60, 3600e3, req => req.user.id), readServerPicture, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    const name = emojiName(req.query.name);
+    const { bytes, type } = pictureIn(req);
+    if (eq.count.get(group.id).n >= MAX_EMOJIS) fail(400, `A server can have up to ${MAX_EMOJIS} emojis.`);
+    if (eq.byName.get(group.id, name)) fail(400, `This server already has an emoji called :${name}:.`);
+    await moderation.checkPicture(bytes, type, req.user, { where: 'a server emoji', groupId: group.id });
+    eq.insert.run(randomUUID(), group.id, name, bytes, type, req.user.id, now());
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  app.patch('/api/emojis/:emojiId', auth, route(async req => {
+    const { emoji, group } = managedEmoji(req);
+    const name = emojiName(req.body?.name);
+    const taken = eq.byName.get(group.id, name);
+    if (taken && taken.id !== emoji.id) fail(400, `This server already has an emoji called :${name}:.`);
+    eq.rename.run(name, emoji.id);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  app.delete('/api/emojis/:emojiId', auth, route(async req => {
+    const { emoji, group } = managedEmoji(req);
+    eq.drop.run(emoji.id);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  // An emoji's picture never changes (a new picture is a new emoji), so it can be kept for long.
+  app.get('/api/emojis/:emojiId', auth, (req, res, next) => {
+    const emoji = eq.one.get(req.params.emojiId);
+    if (!emoji) return next(new ApiError(404, 'No emoji.'));
+    sendPicture(req, res, emoji, emoji.id);
+  });
+
+  // The server's icon, shown in the server list instead of its initials.
+  app.put('/api/groups/:groupId/icon', auth, limiter(30, 3600e3, req => req.user.id), readServerPicture, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    const { bytes, type } = pictureIn(req);
+    await moderation.checkPicture(bytes, type, req.user, { where: 'a server icon', groupId: group.id });
+    eq.putIcon.run(group.id, bytes, type, now());
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  app.delete('/api/groups/:groupId/icon', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    eq.dropIcon.run(group.id);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  // Anyone signed in can see a server's icon (it shows on invites too).
+  app.get('/api/groups/:groupId/icon', auth, (req, res, next) => {
+    const icon = eq.icon.get(req.params.groupId);
+    if (!icon) return next(new ApiError(404, 'No icon.'));
+    sendPicture(req, res, icon, icon.updated_at.toString(36));
   });
 
   app.delete('/api/roles/:roleId', auth, route(async req => {

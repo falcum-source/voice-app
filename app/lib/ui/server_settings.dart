@@ -1,4 +1,4 @@
-// A server's settings: its name, roles (made, coloured, ordered, given permissions, given to people, or given to everyone
+// A server's settings: its name, icon and emojis, roles (made, coloured, ordered, given permissions, given to people, or given to everyone
 // who joins), bans, and the messages posted when someone joins or leaves. The owner sees all of it; others see the
 // parts their roles' permissions let them manage.
 import 'package:flutter/foundation.dart' show Uint8List;
@@ -9,6 +9,7 @@ import '../api.dart';
 import '../avatars.dart' show isGif, squarePicture;
 import '../main.dart';
 import '../state.dart';
+import 'custom_emoji.dart';
 import 'dialogs.dart';
 import 'emoji_picker.dart' show pickEmoji;
 import 'role_name.dart';
@@ -39,6 +40,8 @@ class ServerSettingsScreen extends StatelessWidget {
         SettingsSection(group.name, [
           if (group.can(ServerPermission.manageServer))
             SettingsNavRow(icon: Icons.dns_outlined, title: 'Overview', onTap: () => open(const _OverviewSettings())),
+          if (group.can(ServerPermission.manageServer))
+            SettingsNavRow(icon: Icons.emoji_emotions_outlined, title: 'Emojis', onTap: () => open(const _EmojiSettings())),
           if (group.can(ServerPermission.manageRoles)) ...[
             SettingsNavRow(icon: Icons.sell_outlined, title: 'Roles', onTap: () => open(const _RoleSettings())),
             SettingsNavRow(icon: Icons.people_alt_outlined, title: 'Members', onTap: () => open(const _MemberSettings())),
@@ -94,7 +97,29 @@ class _ManagePage extends StatelessWidget {
   }
 }
 
-/// The server's name.
+/// Picks a picture for the server (its icon, or an emoji): a GIF as it is (it stays animated), anything else made a
+/// [size] square PNG. Null if none was picked, or it can't be used (said why).
+Future<(Uint8List, String, String)?> _pickServerPicture(BuildContext context, {required int size}) async {
+  XFile? file;
+  try {
+    file = await ImagePicker().pickImage(source: ImageSource.gallery);
+  } catch (_) {
+    if (context.mounted) showError(context, 'Couldn’t open your pictures. Check that the app is allowed to see them.');
+    return null;
+  }
+  if (file == null) return null;
+  final bytes = await file.readAsBytes();
+  try {
+    final (Uint8List out, String type) = isGif(bytes) ? (bytes, 'image/gif') : (await squarePicture(bytes, size: size), 'image/png');
+    if (out.length > 1024 * 1024) throw 'That GIF is too big. It can be up to 1 MB.';
+    return (out, type, file.name);
+  } catch (e) {
+    if (context.mounted) showError(context, e is String ? e : 'That file isn’t a picture the app can read. Try a PNG, JPEG or GIF.');
+    return null;
+  }
+}
+
+/// The server's name and icon.
 class _OverviewSettings extends StatelessWidget {
   const _OverviewSettings();
 
@@ -111,9 +136,43 @@ class _OverviewSettings extends StatelessWidget {
           trailing: const Icon(Icons.edit_outlined, color: mutedText),
           onTap: () => _rename(context, state, group),
         ),
+        ListTile(
+          leading: ServerAvatar(group.id, group.name, icon: group.icon, size: 40),
+          title: const Text('Server icon'),
+          subtitle: Text(
+            group.icon == null ? 'Shows in the server list instead of its initials' : 'Shows in the server list',
+            style: const TextStyle(color: mutedText),
+          ),
+          trailing: group.icon == null
+              ? const Icon(Icons.upload_outlined, color: mutedText)
+              : IconButton(
+                  tooltip: 'Remove icon',
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: () => _removeIcon(context, state, group),
+                ),
+          onTap: () => _uploadIcon(context, state, group),
+        ),
       ]),
     ],
   );
+
+  Future<void> _uploadIcon(BuildContext context, AppState state, Group group) async {
+    final picked = await _pickServerPicture(context, size: 256);
+    if (picked == null) return;
+    try {
+      state.setGroup(await state.api.setGroupIcon(group.id, picked.$1, picked.$2));
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _removeIcon(BuildContext context, AppState state, Group group) async {
+    try {
+      state.setGroup(await state.api.removeGroupIcon(group.id));
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
 
   Future<void> _rename(BuildContext context, AppState state, Group group) async {
     final name = await askText(context, title: 'Rename server', label: 'Server name', initial: group.name, action: 'Save');
@@ -122,6 +181,103 @@ class _OverviewSettings extends StatelessWidget {
       await state.api.renameGroup(group.id, name);
       await state.refreshGroups();
       await state.reloadGroup();
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+}
+
+/// The server's own emojis: put up, renamed and deleted here; used in messages and reactions as :name:.
+class _EmojiSettings extends StatelessWidget {
+  const _EmojiSettings();
+  static const _max = 50;
+
+  @override
+  Widget build(BuildContext context) => _ManagePage(
+    title: 'Emojis',
+    permission: ServerPermission.manageServer,
+    sections: (state, group) => [
+      SettingsSection('Emojis — ${group.emojis.length} of $_max · use them as :name: in messages and reactions', [
+        ListTile(
+          leading: const Icon(Icons.add_photo_alternate_outlined),
+          title: const Text('Upload an emoji'),
+          subtitle: const Text('PNG, JPEG, WebP or GIF (animated is fine), up to 1 MB', style: TextStyle(color: mutedText)),
+          enabled: group.emojis.length < _max,
+          onTap: () => _upload(context, state, group),
+        ),
+        for (final e in group.emojis)
+          ListTile(
+            leading: SizedBox.square(dimension: 36, child: Center(child: CustomEmojiImage(e, size: 32))),
+            title: Text(e.code),
+            trailing: PopupMenuButton<String>(
+              tooltip: 'More',
+              icon: const Icon(Icons.more_vert),
+              onSelected: (action) => action == 'rename' ? _rename(context, state, e) : _delete(context, state, e),
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'rename',
+                  child: ListTile(leading: Icon(Icons.edit_outlined), title: Text('Rename')),
+                ),
+                PopupMenuItem(
+                  value: 'delete',
+                  child: ListTile(
+                    leading: Icon(Icons.delete_outline, color: danger),
+                    title: Text('Delete', style: TextStyle(color: danger)),
+                  ),
+                ),
+              ],
+            ),
+            onTap: () => _rename(context, state, e),
+          ),
+      ]),
+    ],
+  );
+
+  /// A name made from a file's: letters, digits and _ only.
+  static String _nameFrom(String file) {
+    final base = file.replaceAll(RegExp(r'\.[^.]*$'), '').replaceAll(RegExp(r'[^A-Za-z0-9_]+'), '_');
+    final name = base.replaceAll(RegExp(r'^_+|_+$'), '');
+    return name.length > 32 ? name.substring(0, 32) : name;
+  }
+
+  Future<void> _upload(BuildContext context, AppState state, Group group) async {
+    final picked = await _pickServerPicture(context, size: 128);
+    if (picked == null || !context.mounted) return;
+    final name = await askText(
+      context,
+      title: 'Name the emoji',
+      label: 'Name (letters, digits and _)',
+      initial: _nameFrom(picked.$3),
+      action: 'Upload',
+    );
+    if (name == null) return;
+    try {
+      state.setGroup(await state.api.addEmoji(group.id, name, picked.$1, picked.$2));
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _rename(BuildContext context, AppState state, CustomEmoji emoji) async {
+    final name = await askText(context, title: 'Rename emoji', label: 'Name (letters, digits and _)', initial: emoji.name, action: 'Save');
+    if (name == null || name == emoji.name) return;
+    try {
+      state.setGroup(await state.api.renameEmoji(emoji.id, name));
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _delete(BuildContext context, AppState state, CustomEmoji emoji) async {
+    final sure = await confirm(
+      context,
+      title: 'Delete ${emoji.code}?',
+      message: 'Messages that used it will show its name instead.',
+      action: 'Delete',
+    );
+    if (!sure) return;
+    try {
+      state.setGroup(await state.api.deleteEmoji(emoji.id));
     } catch (e) {
       if (context.mounted) showError(context, e);
     }

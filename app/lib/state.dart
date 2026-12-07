@@ -678,6 +678,13 @@ class AppState extends ChangeNotifier {
   void _applyGroup(String id, Group fresh) {
     _seen[id] = fresh;
     if (group?.id == id) group = fresh;
+    // A new name or icon shows in the server list too.
+    final i = groups.indexWhere((g) => g.id == id);
+    if (i >= 0 && (groups[i].icon != fresh.icon || groups[i].name != fresh.name)) {
+      final old = groups[i];
+      groups = [...groups]
+        ..[i] = GroupSummary(old.id, fresh.name, old.isOwner, unread: old.unread, mentions: old.mentions, icon: fresh.icon);
+    }
     final open = chat;
     // Only a channel of this server can have been deleted from it (DMs and group chats aren't in it).
     if (open != null && open.isServer && group?.id == id) {

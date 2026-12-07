@@ -231,6 +231,23 @@ export function openDatabase(dataDir) {
     type TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   )`);
+  // A server's own emojis, used in messages and reactions as :name: (unique in the server), and its icon.
+  db.exec(`CREATE TABLE IF NOT EXISTS group_emojis (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    image BLOB NOT NULL,
+    type TEXT NOT NULL,
+    created_by TEXT,
+    created_at INTEGER NOT NULL,
+    UNIQUE (group_id, name)
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS group_icons (
+    group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
+    image BLOB NOT NULL,
+    type TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`);
   // Join and leave notices are messages too, shown differently: kind 'join' or 'leave' (normal messages: NULL).
   if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'kind')) {
     db.exec('ALTER TABLE messages ADD COLUMN kind TEXT');

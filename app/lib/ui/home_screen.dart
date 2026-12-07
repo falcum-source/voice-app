@@ -13,6 +13,7 @@ import '../state.dart';
 import '../web_address.dart';
 import 'app_links.dart';
 import 'chat_view.dart';
+import 'custom_emoji.dart' show ServerAvatar;
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'friends_view.dart';
@@ -279,7 +280,7 @@ class GroupRail extends StatelessWidget {
                       Stack(
                         clipBehavior: Clip.none,
                         children: [
-                          Avatar(g.name, size: 48, group: true),
+                          ServerAvatar(g.id, g.name, icon: g.icon, size: 48),
                           if (g.mentions > 0 && state.group?.id != g.id)
                             Positioned(right: -4, bottom: -4, child: _MentionCount(g.mentions)),
                           if (state.voice.groupId == g.id && (g.mentions == 0 || state.group?.id == g.id))
@@ -531,13 +532,13 @@ class GroupList extends StatelessWidget {
                     label: Text(g.mentions > 99 ? '99+' : '${g.mentions}'),
                     backgroundColor: danger,
                     textColor: Colors.white,
-                    child: Avatar(g.name, size: 40, group: true),
+                    child: ServerAvatar(g.id, g.name, icon: g.icon, size: 40),
                   )
                 : Badge(
                     isLabelVisible: g.unread && state.group?.id != g.id,
                     backgroundColor: Colors.white,
                     smallSize: 10,
-                    child: Avatar(g.name, size: 40, group: true),
+                    child: ServerAvatar(g.id, g.name, icon: g.icon, size: 40),
                   ),
             title: Text(g.name, style: TextStyle(fontWeight: g.unread ? FontWeight.w700 : null)),
             selected: state.group?.id == g.id,

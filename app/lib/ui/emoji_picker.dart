@@ -1,8 +1,10 @@
-// Every emoji you can react with, by category, in a frosted-glass panel. Opened from the + in the reactions bar.
+// Every emoji you can react with, by category (and the server's own first), in a frosted-glass panel. Opened from the + in the reactions bar.
 import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../api.dart';
+import 'custom_emoji.dart';
 import 'theme.dart';
 
 const _categories = <(String, IconData, String)>[
@@ -116,8 +118,8 @@ class Glass extends StatelessWidget {
   }
 }
 
-/// Shows every emoji; returns the one picked, or null.
-Future<String?> pickEmoji(BuildContext context) => showGeneralDialog<String>(
+/// Shows every emoji, and [group]'s own first; returns the one picked (:name: for a server's own), or null.
+Future<String?> pickEmoji(BuildContext context, {Group? group}) => showGeneralDialog<String>(
   context: context,
   barrierDismissible: true,
   barrierLabel: 'Close',
@@ -130,22 +132,25 @@ Future<String?> pickEmoji(BuildContext context) => showGeneralDialog<String>(
       child: child,
     ),
   ),
-  pageBuilder: (context, _, _) => const _EmojiPicker(),
+  pageBuilder: (context, _, _) => _EmojiPicker(group),
 );
 
 class _EmojiPicker extends StatefulWidget {
-  const _EmojiPicker();
+  const _EmojiPicker(this.group);
+  final Group? group;
   @override
   State<_EmojiPicker> createState() => _EmojiPickerState();
 }
 
 class _EmojiPickerState extends State<_EmojiPicker> {
-  var category = 0;
+  /// -1 is the server's own emojis.
+  late var category = own.isEmpty ? 0 : -1;
+  List<CustomEmoji> get own => widget.group?.emojis ?? const [];
 
   @override
   Widget build(BuildContext context) {
     final screen = MediaQuery.sizeOf(context);
-    final (name, _, list) = _categories[category];
+    final (name, _, list) = category < 0 ? (widget.group!.name, null, '') : _categories[category];
     final emojis = list.split(' ').where((e) => e.isNotEmpty).toList();
     return Center(
       child: Material(
@@ -162,6 +167,16 @@ class _EmojiPickerState extends State<_EmojiPicker> {
                   padding: const EdgeInsets.fromLTRB(6, 6, 6, 0),
                   child: Row(
                     children: [
+                      if (own.isNotEmpty)
+                        Expanded(
+                          child: IconButton(
+                            tooltip: widget.group!.name,
+                            isSelected: category < 0,
+                            icon: const Icon(Icons.dns_outlined, size: 20, color: Colors.white60),
+                            selectedIcon: Icon(Icons.dns_rounded, size: 20, color: accent),
+                            onPressed: () => setState(() => category = -1),
+                          ),
+                        ),
                       for (final (i, (label, icon, _)) in _categories.indexed)
                         Expanded(
                           child: IconButton(
@@ -191,6 +206,13 @@ class _EmojiPickerState extends State<_EmojiPicker> {
                     maxCrossAxisExtent: 44,
                     padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
                     children: [
+                      if (category < 0)
+                        for (final e in own)
+                          InkResponse(
+                            radius: 22,
+                            onTap: () => Navigator.pop(context, e.code),
+                            child: Center(child: CustomEmojiImage(e, size: 30)),
+                          ),
                       for (final e in emojis)
                         InkResponse(
                           radius: 22,
