@@ -98,6 +98,7 @@ export function liveKit(config) {
     // of you behind for a while, and the app clears it when it opens again.
     async removeDevice(room, identity, device) {
       if (!ready) return;
+      occupantCache.delete(room);
       try {
         const result = await call('ListParticipants', { room }, { room, roomAdmin: true });
         const stale = (result?.participants ?? []).filter(p => {

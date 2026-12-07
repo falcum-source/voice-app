@@ -559,9 +559,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   // ---------- The browser version ----------
   if (webDir && existsSync(webDir)) {
     app.use(express.static(webDir, {
-      // The app downloads and latest.json keep their names between versions, so they're always checked for changes.
+      // The site's files keep the same names between versions (main.dart.js, flutter_bootstrap.js…), so browsers
+      // check for a newer copy every time; an unchanged file is answered with a quick "not modified". Only the
+      // rendering engine (canvaskit), which changes with the Flutter version alone, is kept for a day.
       setHeaders: (res, path) => {
-        res.set('cache-control', /index\.html$|flutter_service_worker|version\.json|[\\/]downloads[\\/]/.test(path) ? 'no-cache' : 'public, max-age=3600');
+        res.set('cache-control', /[\\/]canvaskit[\\/]/.test(path) ? 'public, max-age=86400' : 'no-cache');
         if (/\.apk$/.test(path)) res.set('content-type', 'application/vnd.android.package-archive');
       },
     }));
