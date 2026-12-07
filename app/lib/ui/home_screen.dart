@@ -73,7 +73,8 @@ class _WideLayout extends StatelessWidget {
   Widget build(BuildContext context) {
     final group = state.group;
     final inThisGroup = state.voice.connected && state.voice.groupId == group?.id;
-    // The servers and the channels, with you at the bottom across both (so there's no empty corner beside you).
+    // The servers and the channels, with the call and you at the bottom across both (so there's no empty corner
+    // beside them).
     final side = SizedBox(
       width: 72 + 264,
       child: Column(
@@ -94,7 +95,6 @@ class _WideLayout extends StatelessWidget {
                               ? (state.starting ? const LoadingChannels() : const SizedBox())
                               : RoomsPanel(state, group),
                         ),
-                        if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
                       ],
                     ),
                   ),
@@ -102,6 +102,7 @@ class _WideLayout extends StatelessWidget {
               ],
             ),
           ),
+          if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
           UserBar(state),
         ],
       ),
@@ -137,8 +138,9 @@ class _WideLayout extends StatelessWidget {
               ),
             ),
           );
+    // Kept clear of a tablet's status bar and the navigation bar at the bottom, so nothing hides behind them.
     return Scaffold(
-      body: Row(children: [side, Expanded(child: main), ?members]),
+      body: SafeArea(child: Row(children: [side, Expanded(child: main), ?members])),
     );
   }
 }
