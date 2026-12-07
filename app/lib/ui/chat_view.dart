@@ -33,6 +33,7 @@ import 'home_screen.dart' show MembersButton;
 import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'theme.dart';
+import 'window_active.dart';
 
 // Bubbles are dark with a thin outline; yours have a green tint.
 const _theirBubble = Color(0xFF232428);
@@ -1063,12 +1064,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
     }
     if (chat.more || chat.loadingOlder) {
-      rows.add(
-        const Padding(
-          padding: EdgeInsets.all(16),
-          child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-        ),
-      );
+      rows.add(_OlderMessages(chat));
     } else {
       rows.add(_ChannelStart(chat));
     }
@@ -1525,6 +1521,27 @@ class _CallNotice extends StatelessWidget {
 }
 
 /// At the very top: what this conversation is.
+/// The top of a chat with older messages to load. Once it's in view they're loaded, without waiting for a scroll (a
+/// short page may not fill the window, so there's nothing to scroll). The spinner only shows while they load: a
+/// spinner left turning redraws the window all the time, which costs CPU.
+class _OlderMessages extends StatelessWidget {
+  const _OlderMessages(this.chat);
+  final ChannelChat chat;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!chat.loadingOlder) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted) unawaited(chat.loadOlder(auto: true));
+      });
+    }
+    return SizedBox(
+      height: 56,
+      child: chat.loadingOlder ? const Center(child: CircularProgressIndicator(strokeWidth: 2)) : null,
+    );
+  }
+}
+
 class _ChannelStart extends StatelessWidget {
   const _ChannelStart(this.chat);
   final ChannelChat chat;
@@ -2756,7 +2773,7 @@ class _PictureViewState extends State<_PictureView> {
                   onTap: () => _showPicture(context, bytes),
                   child: MouseRegion(
                     cursor: SystemMouseCursors.zoomIn,
-                    child: Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true),
+                    child: WhileActive(child: Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)),
                   ),
                 );
               },
