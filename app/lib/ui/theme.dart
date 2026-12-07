@@ -308,9 +308,10 @@ ThemeData buildTheme() {
   );
   return ThemeData(
     colorScheme: scheme,
-    // In frosted glass, pages just fade: the usual zoom paints a solid backdrop over the glow while it runs.
+    // In frosted glass, pages open at once: the usual zoom paints a solid backdrop over the glow while it runs,
+    // and a fade over the glass was slow and choppy.
     pageTransitionsTheme: Appearance.instance.glassy
-        ? PageTransitionsTheme(builders: {for (final p in TargetPlatform.values) p: const _FadeTransitions()})
+        ? PageTransitionsTheme(builders: {for (final p in TargetPlatform.values) p: const _NoTransitions()})
         : null,
     scaffoldBackgroundColor: surfaceColor,
     canvasColor: panelColor,
@@ -656,9 +657,12 @@ class StatusDot extends StatelessWidget {
   }
 }
 
-/// Pages fade in and out, and nothing else is drawn behind them, so the frosted glow stays in view.
-class _FadeTransitions extends PageTransitionsBuilder {
-  const _FadeTransitions();
+/// Pages appear and go at once, with nothing drawn behind them, so the frosted glow stays in view.
+class _NoTransitions extends PageTransitionsBuilder {
+  const _NoTransitions();
+
+  @override
+  Duration get transitionDuration => Duration.zero;
 
   @override
   Widget buildTransitions<T>(
@@ -667,6 +671,6 @@ class _FadeTransitions extends PageTransitionsBuilder {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
     Widget child,
-  ) => FadeTransition(opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut), child: child);
+  ) => child;
 }
 
