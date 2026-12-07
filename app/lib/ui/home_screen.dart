@@ -1358,9 +1358,13 @@ class UserBar extends StatelessWidget {
             child: MenuAnchor(
               alignmentOffset: const Offset(0, 6),
               style: MenuStyle(
+                // The same look as the app's other menus, outline included.
                 backgroundColor: WidgetStatePropertyAll(Theme.of(context).popupMenuTheme.color ?? cardColor),
+                surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
                 padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 6)),
-                shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+                shape: WidgetStatePropertyAll(
+                  RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: const BorderSide(color: lineColor)),
+                ),
               ),
               menuChildren: [
                 for (final (value, hint) in const [
