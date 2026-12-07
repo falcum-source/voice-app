@@ -1017,8 +1017,11 @@ class _CategoryHeader extends StatelessWidget {
       ),
     );
     if (!context.mounted) return;
-    if (choice == 'channel') await addChannel(context, state, group, categoryId: category.id);
-    if (choice == 'room') await addRoom(context, state, group, categoryId: category.id);
+    if (choice == 'channel') {
+      await addChannel(context, state, group, categoryId: category.id);
+    } else if (choice == 'room') {
+      await addRoom(context, state, group, categoryId: category.id);
+    }
   }
 }
 
