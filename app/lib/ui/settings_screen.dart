@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:image_picker/image_picker.dart';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
+import 'package:flutter/services.dart' show MaxLengthEnforcement;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -12,12 +13,14 @@ import '../audio_mode.dart';
 import '../desktop.dart';
 import '../voice.dart' show VoiceController;
 import '../avatars.dart';
+import '../banners.dart';
 import '../main.dart';
 import '../state.dart';
 import '../updater.dart';
 import 'moderation_view.dart';
 import 'picture_framer.dart';
 import 'notification_settings.dart';
+import 'profile_banner.dart';
 import 'stats_view.dart';
 import 'dialogs.dart';
 import 'glass_window.dart';
@@ -774,7 +777,43 @@ class _Profile extends StatefulWidget {
 }
 
 class _ProfileState extends State<_Profile> {
-  bool busy = false;
+  bool busy = false; // changing your profile picture
+  bool bannerBusy = false; // changing your banner picture
+  bool saving = false; // saving your bio or banner colour
+
+  /// Your bio and banner as the server has them; null while loading.
+  ProfileLook? look;
+  String? loadError;
+  final bio = TextEditingController();
+  bool _started = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    bio.addListener(() => setState(() {}));
+    _load();
+  }
+
+  @override
+  void dispose() {
+    bio.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final state = AppScope.of(context);
+    setState(() => loadError = null);
+    try {
+      final (loaded, _) = await state.api.myProfileAndSettings();
+      if (!mounted) return;
+      setState(() => look = loaded);
+      bio.text = loaded.bio;
+    } catch (e) {
+      if (mounted) setState(() => loadError = e.toString());
+    }
+  }
 
   Future<void> _choose() async {
     final state = AppScope.of(context);
@@ -824,52 +863,124 @@ class _ProfileState extends State<_Profile> {
     }
   }
 
+  /// Choosing a banner picture: framed wide, then uploaded straight away (like a profile picture).
+  Future<void> _chooseBanner() async {
+    final state = AppScope.of(context);
+    final XFile? file;
+    try {
+      file = await ImagePicker().pickImage(source: ImageSource.gallery);
+    } catch (_) {
+      if (mounted) showError(context, 'Couldn’t open your pictures. Check that the app is allowed to see them.');
+      return;
+    }
+    if (file == null) return;
+    final chosen = await file.readAsBytes();
+    Rect? area;
+    if (!isGif(chosen) && mounted) {
+      try {
+        area = await framePicture(context, chosen, aspect: bannerAspect);
+      } catch (_) {
+        if (mounted) showError(context, 'That file isn’t a picture the app can read. Try a JPEG, PNG or GIF.');
+        return;
+      }
+      if (area == null) return;
+    }
+    if (!mounted) return;
+    setState(() => bannerBusy = true);
+    try {
+      final (bytes, type) = await prepareBanner(chosen, area: area);
+      final now = await state.api.setBanner(bytes, type);
+      if (now.banner case final version?) Banners.instance.put(state.user!.id, version, bytes);
+      if (mounted) {
+        setState(() => look = _withBanner(now.banner));
+        showMessage(context, 'Banner updated.');
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => bannerBusy = false);
+    }
+  }
+
+  Future<void> _removeBanner() async {
+    final state = AppScope.of(context);
+    setState(() => bannerBusy = true);
+    try {
+      await state.api.removeBanner();
+      if (mounted) setState(() => look = _withBanner(null));
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => bannerBusy = false);
+    }
+  }
+
+  // The saved bio and colour stay as they were; only the banner picture changed.
+  ProfileLook _withBanner(String? version) =>
+      ProfileLook(bio: look?.bio ?? '', bannerColor: look?.bannerColor, banner: version);
+
+  /// Saves the banner colour straight away (with the bio as it's saved, not as it's being typed).
+  Future<void> _setColor(Color? color) async {
+    final before = look;
+    if (before == null) return;
+    final value = color?.toARGB32();
+    if (value == before.bannerColor) return;
+    setState(() => look = ProfileLook(bio: before.bio, bannerColor: value, banner: before.banner));
+    try {
+      final saved = await AppScope.of(context).api.setProfile(bio: before.bio, bannerColor: value);
+      if (mounted) setState(() => look = ProfileLook(bio: saved.bio, bannerColor: saved.bannerColor, banner: look?.banner));
+    } catch (e) {
+      if (mounted) {
+        setState(() => look = before);
+        showError(context, e);
+      }
+    }
+  }
+
+  Future<void> _saveBio() async {
+    final before = look;
+    if (before == null) return;
+    setState(() => saving = true);
+    try {
+      final saved = await AppScope.of(context).api.setProfile(bio: bio.text, bannerColor: before.bannerColor);
+      if (!mounted) return;
+      setState(() => look = ProfileLook(bio: saved.bio, bannerColor: saved.bannerColor, banner: look?.banner));
+      // The server tidies it (spaces at the ends, empty lines).
+      if (bio.text != saved.bio) bio.text = saved.bio;
+      showMessage(context, 'Bio saved.');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final user = AppScope.of(context).user;
     final name = user?.username ?? '';
+    final look = this.look;
+    final bioChanged = look != null && bio.text.trim() != look.bio;
     return ValueListenableBuilder(
       valueListenable: Avatars.instance.of(name),
       builder: (context, picture, _) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+        padding: const EdgeInsets.all(16),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Tooltip(
-              message: picture == null ? 'Add a profile picture' : 'Change your profile picture',
-              child: InkWell(
-                customBorder: const CircleBorder(),
-                onTap: busy ? null : _choose,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    busy
-                        ? const SizedBox.square(
-                            dimension: 88,
-                            child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator(strokeWidth: 3)),
-                          )
-                        : GifsPlay(playing: true, child: Avatar(name, size: 88)),
-                    Positioned(
-                      right: 0,
-                      bottom: 0,
-                      child: CircleAvatar(
-                        radius: 15,
-                        backgroundColor: accent,
-                        child: Icon(Icons.photo_camera, size: 16, color: accentInk),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Text(name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 2),
+            // A live preview of your profile card: the banner, your picture on it, your name and bio as you type it.
+            const Text('PREVIEW', style: _label),
+            const SizedBox(height: 8),
+            _preview(name, user?.id ?? '', picture != null),
+            const SizedBox(height: 4),
             Text(
-              picture == null ? 'Friends see your initials until you add a picture.' : 'Friends see this next to your name.',
+              picture == null
+                  ? 'Friends see your initials until you add a picture.'
+                  : 'Friends see this next to your name.',
               textAlign: TextAlign.center,
               style: const TextStyle(color: mutedText, fontSize: 13),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             Wrap(
               alignment: WrapAlignment.center,
               spacing: 8,
@@ -880,21 +991,240 @@ class _ProfileState extends State<_Profile> {
                   icon: const Icon(Icons.photo_outlined, size: 18),
                   label: Text(picture == null ? 'Add picture' : 'Change picture'),
                 ),
-                if (picture != null)
-                  OutlinedButton(
-                    onPressed: busy ? null : _remove,
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: danger,
-                      minimumSize: const Size(0, 48),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    child: const Text('Remove'),
-                  ),
+                if (picture != null) _removeButton(busy ? null : _remove),
               ],
             ),
+            const SizedBox(height: 24),
+            const Text('BANNER', style: _label),
+            const SizedBox(height: 8),
+            if (loadError != null)
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(loadError!, style: const TextStyle(color: danger)),
+                  ),
+                  TextButton(onPressed: _load, child: const Text('Try again')),
+                ],
+              )
+            else if (look == null)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+              )
+            else ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: bannerBusy ? null : _chooseBanner,
+                    icon: bannerBusy
+                        ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.wallpaper_outlined, size: 18),
+                    label: Text(look.banner == null ? 'Upload banner picture' : 'Change banner picture'),
+                  ),
+                  if (look.banner != null) _removeButton(bannerBusy ? null : _removeBanner, height: 40),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Text(
+                look.banner == null ? 'Or pick a colour:' : 'Colour (shown if you remove the picture):',
+                style: const TextStyle(color: mutedText, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _BannerSwatch(
+                    color: Avatar.colorFor(name),
+                    label: 'Default (from your name)',
+                    selected: look.bannerColor == null,
+                    auto: true,
+                    onTap: () => _setColor(null),
+                  ),
+                  for (final (label, color) in accentChoices)
+                    _BannerSwatch(
+                      color: color,
+                      label: label,
+                      selected: look.bannerColor == color.toARGB32(),
+                      onTap: () => _setColor(color),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 24),
+              const Text('ABOUT ME', style: _label),
+              const SizedBox(height: 8),
+              TextField(
+                controller: bio,
+                maxLength: 190,
+                maxLengthEnforcement: MaxLengthEnforcement.enforced,
+                minLines: 2,
+                maxLines: 5,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(hintText: 'A few words about you, for your profile card'),
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton(
+                  onPressed: bioChanged && !saving ? _saveBio : null,
+                  child: Text(saving ? 'Saving…' : 'Save bio'),
+                ),
+              ),
+            ],
           ],
         ),
       ),
     );
   }
+
+  Widget _removeButton(VoidCallback? onPressed, {double height = 48}) => OutlinedButton(
+    onPressed: onPressed,
+    style: OutlinedButton.styleFrom(
+      foregroundColor: danger,
+      minimumSize: Size(0, height),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(height == 48 ? 10 : 20)),
+    ),
+    child: const Text('Remove'),
+  );
+
+  Widget _preview(String name, String userId, bool hasPicture) {
+    final text = bio.text.trim();
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: panelColor,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            height: 140,
+            child: Stack(
+              children: [
+                ProfileBanner(userId: userId, username: name, look: look, height: 100),
+                Positioned(
+                  left: 14,
+                  top: 56,
+                  child: Tooltip(
+                    message: hasPicture ? 'Change your profile picture' : 'Add a profile picture',
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: busy ? null : _choose,
+                      child: Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: BoxDecoration(color: panelColor, shape: BoxShape.circle),
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            busy
+                                ? const SizedBox.square(
+                                    dimension: 76,
+                                    child: Padding(
+                                      padding: EdgeInsets.all(20),
+                                      child: CircularProgressIndicator(strokeWidth: 3),
+                                    ),
+                                  )
+                                : GifsPlay(playing: true, child: Avatar(name, size: 76)),
+                            Positioned(
+                              right: -2,
+                              bottom: -2,
+                              child: CircleAvatar(
+                                radius: 13,
+                                backgroundColor: accent,
+                                child: Icon(Icons.photo_camera, size: 14, color: accentInk),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+                // Always here, so the page doesn't jump as you start typing (the real card leaves it out when empty).
+                ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(color: railColor, borderRadius: BorderRadius.circular(12)),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('ABOUT ME', style: _label),
+                        const SizedBox(height: 6),
+                        text.isEmpty
+                            ? const Text('Your bio shows here.', style: TextStyle(color: mutedText))
+                            : Text(text),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+const _label = TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8);
+
+/// A banner colour to pick: a round swatch, ringed when it's the one chosen.
+class _BannerSwatch extends StatelessWidget {
+  const _BannerSwatch({
+    required this.color,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.auto = false,
+  });
+  final Color color;
+  final String label;
+  final bool selected;
+  final bool auto; // the colour from your name, marked so it reads as "automatic"
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: label,
+    child: Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        child: Container(
+          width: 36,
+          height: 36,
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(color: selected ? Colors.white : Colors.transparent, width: 2),
+          ),
+          child: Container(
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            child: selected
+                ? Icon(Icons.check, size: 16, color: color.computeLuminance() > .35 ? Colors.black87 : Colors.white)
+                : auto
+                ? const Icon(Icons.auto_awesome, size: 14, color: Colors.white70)
+                : null,
+          ),
+        ),
+      ),
+    ),
+  );
 }
