@@ -41,12 +41,16 @@ class User {
 
 /// A server role: a name and a colour, given to members by the owner, or to everyone who joins when [auto].
 class Role {
-  Role(this.id, this.name, this.color, {this.auto = false, this.permissions = const []});
+  Role(this.id, this.name, this.color, {this.auto = false, this.permissions = const [], this.color2, this.animated = false});
   final String id;
   final String name;
 
   /// 0xRRGGBB.
   final int color;
+
+  /// With this, names show as a gradient from [color] to it; [animated] makes the gradient slowly slide along.
+  final int? color2;
+  final bool animated;
   final bool auto;
 
   /// What it lets its members do (see [ServerPermission]).
@@ -57,6 +61,8 @@ class Role {
     (json['color'] as num).toInt(),
     auto: json['auto'] == true,
     permissions: [for (final p in json['permissions'] as List? ?? []) p as String],
+    color2: (json['color2'] as num?)?.toInt(),
+    animated: json['animated'] == true,
   );
 }
 
@@ -199,11 +205,12 @@ class Group {
   List<Role> rolesOf(User member) => roles.where((r) => member.roleIds.contains(r.id)).toList();
 
   /// The colour someone's name shows in: their highest role's, if they have one.
-  int? colorOf(String userId) {
+  int? colorOf(String userId) => topRoleOf(userId)?.color;
+
+  /// Someone's highest role, whose colours their name shows in; null with none.
+  Role? topRoleOf(String userId) {
     final member = members.where((m) => m.id == userId).firstOrNull;
-    if (member == null) return null;
-    final top = rolesOf(member).firstOrNull;
-    return top?.color;
+    return member == null ? null : rolesOf(member).firstOrNull;
   }
 
   final String id;
@@ -601,12 +608,43 @@ class Api {
 
   Future<Group> _groupFrom(Future<Map<String, dynamic>> request) async =>
       Group.fromJson((await request)['group'] as Map<String, dynamic>);
-  Future<Group> createRole(String groupId, String name, int color, {bool auto = false, List<String> permissions = const []}) =>
-      _groupFrom(
-        _send('POST', '/api/groups/$groupId/roles', {'name': name, 'color': color, 'auto': auto, 'permissions': permissions}),
-      );
-  Future<Group> updateRole(String roleId, {String? name, int? color, bool? auto, List<String>? permissions}) => _groupFrom(
-    _send('PATCH', '/api/roles/$roleId', {'name': ?name, 'color': ?color, 'auto': ?auto, 'permissions': ?permissions}),
+  Future<Group> createRole(
+    String groupId,
+    String name,
+    int color, {
+    bool auto = false,
+    List<String> permissions = const [],
+    int? color2,
+    bool animated = false,
+  }) => _groupFrom(
+    _send('POST', '/api/groups/$groupId/roles', {
+      'name': name,
+      'color': color,
+      'auto': auto,
+      'permissions': permissions,
+      'color2': color2,
+      'animated': animated,
+    }),
+  );
+
+  /// Changes a role. Its gradient is always sent: [color2] null makes it one colour.
+  Future<Group> updateRole(
+    String roleId, {
+    String? name,
+    int? color,
+    bool? auto,
+    List<String>? permissions,
+    required int? color2,
+    bool animated = false,
+  }) => _groupFrom(
+    _send('PATCH', '/api/roles/$roleId', {
+      'name': ?name,
+      'color': ?color,
+      'auto': ?auto,
+      'permissions': ?permissions,
+      'color2': color2,
+      'animated': animated,
+    }),
   );
   Future<Group> deleteRole(String roleId) => _groupFrom(_send('DELETE', '/api/roles/$roleId'));
   Future<Group> setMemberRoles(String groupId, String userId, List<String> roleIds) =>
@@ -621,6 +659,26 @@ class Api {
       _groupFrom(_send('PATCH', '/api/groups/$groupId/settings', changes));
   Future<void> deleteGroup(String id) => _send('DELETE', '/api/groups/$id');
   Future<void> leaveGroup(String id) => _send('POST', '/api/groups/$id/leave');
+  /// What an invite link leads to (the server's name, how many are in it, whether you're in it already).
+  Future<InviteInfo> inviteInfo(String code) async =>
+      InviteInfo.fromJson((await _send('GET', '/api/invites/${Uri.encodeComponent(code)}'))['invite'] as Map<String, dynamic>);
+
+  /// Your "add me as a friend" link's code; [fresh] makes a new one (the old link stops working).
+  Future<String> friendLinkCode({bool fresh = false}) async =>
+      (await _send(fresh ? 'POST' : 'GET', '/api/me/friend-link'))['code'] as String;
+
+  /// Whose friend link this is, and where you two stand: null, 'friends', 'incoming', 'outgoing' or 'you'.
+  Future<(User, String?)> friendLinkInfo(String code) async {
+    final json = await _send('GET', '/api/friend-links/${Uri.encodeComponent(code)}');
+    return (User.fromJson(json['user'] as Map<String, dynamic>), json['friend'] as String?);
+  }
+
+  /// Sends a friend request through someone's friend link; returns the updated lists and what happened.
+  Future<(Friends, String)> addByFriendLink(String code) async {
+    final json = await _send('POST', '/api/friend-links/${Uri.encodeComponent(code)}');
+    return (Friends.fromJson(json), json['message'] as String? ?? 'Friend request sent.');
+  }
+
   Future<String> newInviteCode(String id) async => (await _send('POST', '/api/groups/$id/invite'))['inviteCode'] as String;
   Future<void> removeMember(String groupId, String userId, {bool ban = false}) =>
       _send('DELETE', '/api/groups/$groupId/members/$userId${ban ? '?ban=1' : ''}');
@@ -1064,4 +1122,21 @@ class LinkPreview {
       imageOnly: j['imageOnly'] == true,
     );
   }
+}
+
+/// What an invite link leads to.
+class InviteInfo {
+  InviteInfo({required this.code, required this.groupId, required this.name, required this.members, required this.joined});
+  final String code;
+  final String groupId;
+  final String name;
+  final int members;
+  final bool joined;
+  factory InviteInfo.fromJson(Map<String, dynamic> j) => InviteInfo(
+    code: j['code'] as String,
+    groupId: j['groupId'] as String,
+    name: j['name'] as String,
+    members: (j['members'] as num).toInt(),
+    joined: j['joined'] == true,
+  );
 }

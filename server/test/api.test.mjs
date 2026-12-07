@@ -344,3 +344,49 @@ test('role permissions: admins, kicks, bans, channels, messages, and who is abov
   assert.equal((await api('POST', `/api/groups/${group.id}/members/${joe.user.id}/disconnect`, { token: mod.token })).status, 403);
   assert.equal((await api('POST', `/api/groups/${group.id}/members/${joe.user.id}/disconnect`, { token: admin.token })).status, 200);
 });
+
+test('invite links and friend links', async () => {
+  const owner = await signup('linkowner');
+  const guest = await signup('linkguest');
+  const { group } = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Link town' } })).body;
+  const link = `https://destinovacall.com/invite/${group.inviteCode}`;
+
+  // What the link leads to, then joining with the whole link pasted.
+  const { invite } = (await api('GET', `/api/invites/${group.inviteCode}`, { token: guest.token })).body;
+  assert.deepEqual([invite.name, invite.members, invite.joined], ['Link town', 1, false]);
+  assert.equal((await api('POST', '/api/groups/join', { token: guest.token, body: { code: link } })).body.group.id, group.id);
+  assert.equal((await api('GET', `/api/invites/${group.inviteCode.toLowerCase()}`, { token: guest.token })).body.invite.joined, true);
+  assert.equal((await api('GET', '/api/invites/NOPE2345', { token: guest.token })).status, 404);
+
+  // A friend link: the same one each time until a new one is made, which stops the old one.
+  const { code } = (await api('GET', '/api/me/friend-link', { token: owner.token })).body;
+  assert.equal((await api('GET', '/api/me/friend-link', { token: owner.token })).body.code, code);
+  const seen = (await api('GET', `/api/friend-links/${code}`, { token: guest.token })).body;
+  assert.deepEqual([seen.user.username, seen.friend], ['linkowner', null]);
+  assert.equal((await api('GET', `/api/friend-links/${code}`, { token: owner.token })).body.friend, 'you');
+  const asked = (await api('POST', `/api/friend-links/${code.toLowerCase()}`, { token: guest.token })).body;
+  assert.match(asked.message, /Friend request sent to linkowner/);
+  assert.equal((await api('GET', `/api/friend-links/${code}`, { token: owner.token })).body.friend, 'you');
+  assert.equal((await api('GET', `/api/friend-links/${code}`, { token: guest.token })).body.friend, 'outgoing');
+  const fresh = (await api('POST', '/api/me/friend-link', { token: owner.token })).body.code;
+  assert.notEqual(fresh, code);
+  assert.equal((await api('GET', `/api/friend-links/${code}`, { token: guest.token })).status, 404);
+});
+
+test('roles can have gradient names, kept when an older app edits the role', async () => {
+  const owner = await signup('gradowner');
+  const { group } = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Gradients' } })).body;
+  let g = (await api('POST', `/api/groups/${group.id}/roles`, { token: owner.token,
+    body: { name: 'Sunset', color: 0xff5f6d, color2: 0xffc371, animated: true } })).body.group;
+  const [role] = g.roles;
+  assert.deepEqual([role.color, role.color2, role.animated], [0xff5f6d, 0xffc371, true]);
+
+  // An app that doesn't know gradients renames it: the gradient stays.
+  g = (await api('PATCH', `/api/roles/${role.id}`, { token: owner.token, body: { name: 'Dusk', color: 0x112233 } })).body.group;
+  assert.deepEqual([g.roles[0].name, g.roles[0].color2, g.roles[0].animated], ['Dusk', 0xffc371, true]);
+
+  // Back to one colour.
+  g = (await api('PATCH', `/api/roles/${role.id}`, { token: owner.token, body: { color2: null } })).body.group;
+  assert.equal(g.roles[0].color2, undefined);
+  assert.equal(g.roles[0].animated, undefined);
+});

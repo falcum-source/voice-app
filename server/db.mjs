@@ -166,6 +166,11 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'status')) {
     db.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'online'");
   }
+  // Your personal "add me as a friend" link (…/add/<code>), made the first time you ask for it.
+  if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'friend_code')) {
+    db.exec('ALTER TABLE users ADD COLUMN friend_code TEXT');
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_by_friend_code ON users(friend_code)');
   // Pictures sent in chats. Uploaded first, then attached to the message that sends them (picture_id).
   db.exec(`CREATE TABLE IF NOT EXISTS pictures (
       id TEXT PRIMARY KEY,
@@ -210,6 +215,11 @@ export function openDatabase(dataDir) {
   // What a role lets its members do: a comma-separated list (see PERMISSIONS in app.mjs). Roles made before had none.
   if (!db.prepare('PRAGMA table_info(roles)').all().some(column => column.name === 'permissions')) {
     db.exec("ALTER TABLE roles ADD COLUMN permissions TEXT NOT NULL DEFAULT ''");
+  }
+  // A role's name can be a gradient: from its colour to color2 (NULL: one colour), optionally slowly moving (animated).
+  if (!db.prepare('PRAGMA table_info(roles)').all().some(column => column.name === 'color2')) {
+    db.exec('ALTER TABLE roles ADD COLUMN color2 INTEGER');
+    db.exec('ALTER TABLE roles ADD COLUMN animated INTEGER NOT NULL DEFAULT 0');
   }
   // Join and leave notices are messages too, shown differently: kind 'join' or 'leave' (normal messages: NULL).
   if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'kind')) {

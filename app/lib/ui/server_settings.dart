@@ -7,6 +7,7 @@ import '../api.dart';
 import '../main.dart';
 import '../state.dart';
 import 'dialogs.dart';
+import 'role_name.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
 
@@ -173,7 +174,17 @@ class _RoleSettings extends StatelessWidget {
     final made = await editRole(context, group: group);
     if (made == null) return;
     try {
-      state.setGroup(await state.api.createRole(group.id, made.name, made.color, auto: made.auto, permissions: made.permissions));
+      state.setGroup(
+        await state.api.createRole(
+          group.id,
+          made.name,
+          made.color,
+          auto: made.auto,
+          permissions: made.permissions,
+          color2: made.color2,
+          animated: made.animated,
+        ),
+      );
     } catch (e) {
       if (context.mounted) showError(context, e);
     }
@@ -330,11 +341,8 @@ class _RoleRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final count = group.members.where((m) => m.roleIds.contains(role.id)).length;
     return ListTile(
-      leading: CircleAvatar(radius: 10, backgroundColor: roleColor(role.color)),
-      title: Text(
-        role.name,
-        style: TextStyle(color: roleColor(role.color), fontWeight: FontWeight.w700),
-      ),
+      leading: RoleDot.of(role),
+      title: RoleName.of(role.name, role, style: const TextStyle(fontWeight: FontWeight.w700)),
       subtitle: Text(
         [
           count == 1 ? '1 member' : '$count members',
@@ -398,6 +406,8 @@ class _RoleRow extends StatelessWidget {
           color: changed.color,
           auto: changed.auto,
           permissions: changed.permissions,
+          color2: changed.color2,
+          animated: changed.animated,
         ),
       );
     } catch (e) {
@@ -435,12 +445,16 @@ class _RoleRow extends StatelessWidget {
 }
 
 /// A role's name, colour, whether newcomers get it and its permissions, as chosen in [editRole].
-typedef RoleChoice = ({String name, int color, bool auto, List<String> permissions});
+typedef RoleChoice = ({String name, int color, int? color2, bool animated, bool auto, List<String> permissions});
 
 /// Opens a page for a role's name, colour, whether everyone who joins gets it, and what it lets people do. Null when
 /// left without saving. Permissions you don't have yourself can't be switched (the owner has them all).
-Future<RoleChoice?> editRole(BuildContext context, {required Group group, Role? role}) =>
-    Navigator.push<RoleChoice>(context, MaterialPageRoute(builder: (_) => _RolePage(group: group, role: role)));
+Future<RoleChoice?> editRole(BuildContext context, {required Group group, Role? role}) => Navigator.push<RoleChoice>(
+  context,
+  MaterialPageRoute(
+    builder: (_) => _RolePage(group: group, role: role),
+  ),
+);
 
 class _RolePage extends StatefulWidget {
   const _RolePage({required this.group, this.role});
@@ -454,6 +468,8 @@ class _RolePage extends StatefulWidget {
 class _RolePageState extends State<_RolePage> {
   late final name = TextEditingController(text: widget.role?.name ?? '');
   late var color = widget.role?.color ?? roleColors[3];
+  late int? color2 = widget.role?.color2;
+  late var animated = widget.role?.animated ?? false;
   late var auto = widget.role?.auto ?? false;
   late final perms = {...?widget.role?.permissions};
 
@@ -471,6 +487,8 @@ class _RolePageState extends State<_RolePage> {
     Navigator.pop(context, (
       name: words,
       color: color,
+      color2: color2,
+      animated: color2 != null && animated,
       auto: auto,
       permissions: [
         for (final p in ServerPermission.all)
@@ -479,25 +497,38 @@ class _RolePageState extends State<_RolePage> {
     ));
   }
 
-  Widget _swatch(int c, {Widget? child, VoidCallback? onTap, String? label}) => Semantics(
-    button: true,
-    selected: c == color,
-    label: label ?? '#${c.toRadixString(16).padLeft(6, '0')}',
-    child: InkWell(
-      customBorder: const CircleBorder(),
-      onTap: onTap ?? () => setState(() => color = c),
-      child: Container(
-        width: 36,
-        height: 36,
-        decoration: BoxDecoration(
-          color: roleColor(c),
-          shape: BoxShape.circle,
-          border: Border.all(color: c == color ? Colors.white : Colors.transparent, width: 3),
+  /// A colour to pick: the role's colour, or with [second] its gradient's second colour.
+  Widget _swatch(int c, {Widget? child, VoidCallback? onTap, String? label, bool second = false}) {
+    final picked = c == (second ? color2 : color);
+    return Semantics(
+      button: true,
+      selected: picked,
+      label: label ?? '#${c.toRadixString(16).padLeft(6, '0')}',
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap ?? () => setState(() => second ? color2 = c : color = c),
+        child: Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: roleColor(c),
+            shape: BoxShape.circle,
+            border: Border.all(color: picked ? Colors.white : Colors.transparent, width: 3),
+          ),
+          child: child ?? (picked ? Icon(Icons.check, size: 20, color: _inkOn(c)) : null),
         ),
-        child: child ?? (c == color ? Icon(Icons.check, size: 20, color: _inkOn(c)) : null),
       ),
-    ),
-  );
+    );
+  }
+
+  /// A second colour that goes with [c] when a gradient is first switched on: its preset partner, or a lighter shade.
+  static int _partnerFor(int c) {
+    for (final (_, a, b) in rolePresets) {
+      if (a == c) return b;
+    }
+    final hsl = HSLColor.fromColor(roleColor(c));
+    return hsl.withHue((hsl.hue + 40) % 360).withLightness((hsl.lightness + .15).clamp(0, .85)).toColor().toARGB32() & 0xFFFFFF;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -520,13 +551,16 @@ class _RolePageState extends State<_RolePage> {
           padding: const EdgeInsets.fromLTRB(4, 4, 4, 20),
           child: Row(
             children: [
-              CircleAvatar(radius: 12, backgroundColor: roleColor(color)),
+              RoleDot(color: color, color2: color2, size: 24),
               const SizedBox(width: 12),
               Flexible(
-                child: Text(
+                child: RoleName(
                   words.isEmpty ? 'New role' : words,
+                  color: color,
+                  color2: color2,
+                  animated: animated,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: roleColor(color), fontWeight: FontWeight.w800, fontSize: 22),
+                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 24),
                 ),
               ),
             ],
@@ -571,6 +605,85 @@ class _RolePageState extends State<_RolePage> {
             ),
           ),
         ]),
+        SettingsSection('Gradient · names fade from the colour above into a second one', [
+          SwitchListTile(
+            value: color2 != null,
+            onChanged: (on) => setState(() => color2 = on ? _partnerFor(color) : null),
+            secondary: const Icon(Icons.gradient),
+            title: const Text('Gradient name'),
+          ),
+          if (color2 != null) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Second colour', style: TextStyle(color: mutedText, fontSize: 13)),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: [
+                      for (final c in roleColors) _swatch(c, second: true),
+                      Tooltip(
+                        message: 'Custom colour',
+                        child: _swatch(
+                          roleColors.contains(color2) ? 0x2B2D31 : color2!,
+                          second: true,
+                          label: 'Custom second colour',
+                          child: Icon(
+                            Icons.colorize,
+                            size: 18,
+                            color: roleColors.contains(color2) ? Colors.white70 : _inkOn(color2!),
+                          ),
+                          onTap: () async {
+                            final picked = await pickColor(context, color2!);
+                            if (picked != null) setState(() => color2 = picked);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            SwitchListTile(
+              value: animated,
+              onChanged: (on) => setState(() => animated = on),
+              secondary: const Icon(Icons.auto_awesome_outlined),
+              title: const Text('Animated'),
+              subtitle: const Text('The gradient slowly slides along the name.'),
+            ),
+          ],
+          // Ready-made gradients: one tap sets both colours.
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text('Presets', style: TextStyle(color: mutedText, fontSize: 13)),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final (label, a, b) in rolePresets)
+                      _Preset(
+                        label: label,
+                        color: a,
+                        color2: b,
+                        selected: color == a && color2 == b,
+                        onTap: () => setState(() {
+                          color = a;
+                          color2 = b;
+                        }),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ]),
         SettingsSection('New members', [
           SwitchListTile(
             value: auto,
@@ -606,6 +719,44 @@ class _RolePageState extends State<_RolePage> {
       ],
     );
   }
+}
+
+/// A ready-made gradient: its name in its colours, on a chip.
+class _Preset extends StatelessWidget {
+  const _Preset({required this.label, required this.color, required this.color2, required this.selected, required this.onTap});
+  final String label;
+  final int color;
+  final int color2;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: Colors.white.withValues(alpha: .05),
+    shape: StadiumBorder(
+      side: BorderSide(color: selected ? Colors.white : Colors.white12, width: selected ? 2 : 1),
+    ),
+    child: InkWell(
+      customBorder: const StadiumBorder(),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 6, 12, 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            RoleDot(color: color, color2: color2, size: 18),
+            const SizedBox(width: 8),
+            RoleName(
+              label,
+              color: color,
+              color2: color2,
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 /// Black or white, whichever shows up on this colour.
@@ -722,14 +873,14 @@ class _MemberRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final roles = group.rolesOf(member);
-    final color = group.colorOf(member.id);
     final me = state.user?.id ?? '';
     final canPick = group.roles.isNotEmpty && (member.id == me || group.outranks(me, member.id));
     return ListTile(
       leading: Avatar(member.username, size: 36),
-      title: Text(
+      title: RoleName.of(
         member.username + (member.id == group.ownerId ? '  (owner)' : ''),
-        style: TextStyle(fontWeight: FontWeight.w600, color: color == null ? null : roleColor(color)),
+        group.topRoleOf(member.id),
+        style: const TextStyle(fontWeight: FontWeight.w600),
       ),
       subtitle: roles.isEmpty
           ? const Text('No roles', style: TextStyle(color: mutedText))
@@ -771,11 +922,8 @@ class _MemberRow extends StatelessWidget {
                           onChanged: !group.canManageRole(me, r) || !r.permissions.every(group.can)
                               ? null
                               : (on) => setState(() => on == true ? chosen.add(r.id) : chosen.remove(r.id)),
-                          secondary: CircleAvatar(radius: 9, backgroundColor: roleColor(r.color)),
-                          title: Text(
-                            r.name,
-                            style: TextStyle(color: roleColor(r.color), fontWeight: FontWeight.w600),
-                          ),
+                          secondary: RoleDot.of(r, size: 18),
+                          title: RoleName.of(r.name, r, style: const TextStyle(fontWeight: FontWeight.w600)),
                         ),
                     ],
                   ),
@@ -822,7 +970,7 @@ class RoleChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          CircleAvatar(radius: 4, backgroundColor: color),
+          RoleDot.of(role, size: 8),
           const SizedBox(width: 5),
           Text(role.name, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
         ],
@@ -941,4 +1089,111 @@ class _NoticeSettingState extends State<_NoticeSetting> {
       ),
     );
   }
+}
+
+/// Right-click (or hold) someone in a server: their profile, and the roles you can give or take (they change as you
+/// tick them).
+Future<void> showMemberMenu(BuildContext context, AppState state, Group group, User person, Offset at) async {
+  final me = state.user?.id ?? '';
+  final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+  // The roles you may hand out: below your own highest, and without permissions you don't have.
+  bool canGive(Group g, Role r) => g.canManageRole(me, r) && r.permissions.every(g.can);
+  final showRoles = group.can(ServerPermission.manageRoles) && group.roles.any((r) => canGive(group, r));
+  var busy = false;
+
+  Future<void> toggle(Role role, bool on) async {
+    final g = state.group?.id == group.id ? state.group! : group;
+    final member = g.members.where((m) => m.id == person.id).firstOrNull;
+    if (member == null || busy) return;
+    final chosen = {...member.roleIds};
+    on ? chosen.add(role.id) : chosen.remove(role.id);
+    busy = true;
+    try {
+      // Kept in the server's role order.
+      state.setGroup(await state.api.setMemberRoles(g.id, person.id, [for (final r in g.roles) if (chosen.contains(r.id)) r.id]));
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  final picked = await showMenu<String>(
+    context: context,
+    position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
+    items: [
+      const PopupMenuItem(value: 'profile', child: Text('View profile')),
+      if (showRoles) ...[
+        const PopupMenuDivider(),
+        _MenuBlock(
+          child: ListenableBuilder(
+            listenable: state,
+            builder: (context, _) {
+              final g = state.group?.id == group.id ? state.group! : group;
+              final member = g.members.where((m) => m.id == person.id).firstOrNull;
+              return ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 320, minWidth: 220),
+                child: ListView(
+                  shrinkWrap: true,
+                  padding: EdgeInsets.zero,
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(16, 4, 16, 4),
+                      child: Text(
+                        'ROLES',
+                        style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
+                      ),
+                    ),
+                    for (final r in g.roles)
+                      CheckboxListTile(
+                        dense: true,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                        controlAffinity: ListTileControlAffinity.trailing,
+                        value: member?.roleIds.contains(r.id) ?? false,
+                        onChanged: member == null || !canGive(g, r) ? null : (on) => toggle(r, on ?? false),
+                        title: Row(
+                          children: [
+                            CircleAvatar(radius: 6, backgroundColor: roleColor(r.color)),
+                            const SizedBox(width: 10),
+                            Flexible(
+                              child: RoleName.of(
+                                r.name,
+                                r,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    ],
+  );
+  if (picked == 'profile' && context.mounted) await personMenu(context, state, person, server: group);
+}
+
+/// A live block inside a popup menu: not a menu item, so it isn't greyed out and taps don't close the menu.
+class _MenuBlock extends PopupMenuEntry<String> {
+  const _MenuBlock({required this.child});
+  final Widget child;
+
+  @override
+  double get height => kMinInteractiveDimension;
+
+  @override
+  bool represents(String? value) => false;
+
+  @override
+  State<_MenuBlock> createState() => _MenuBlockState();
+}
+
+class _MenuBlockState extends State<_MenuBlock> {
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

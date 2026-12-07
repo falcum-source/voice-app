@@ -1,0 +1,134 @@
+// A name in a role's colours: one colour, a gradient from the role's colour to its second, or a gradient that slowly
+// slides along (animated).
+import 'package:material_ui/material_ui.dart';
+
+import '../api.dart';
+
+Color _rgb(int rgb) => Color(0xFF000000 | rgb);
+
+/// Ready-made gradients for roles: (name, colour, second colour).
+const rolePresets = [
+  ('Sunset', 0xFF5F6D, 0xFFC371),
+  ('Ocean', 0x2193B0, 0x6DD5ED),
+  ('Aurora', 0x00F5A0, 0x00D9F5),
+  ('Candy', 0xFF61D2, 0xFE9090),
+  ('Fire', 0xF12711, 0xF5AF19),
+  ('Galaxy', 0x7F00FF, 0xE100FF),
+  ('Toxic', 0xA8FF78, 0x78FFD6),
+  ('Ice', 0xE0EAFC, 0x74EBD5),
+  ('Royal', 0x8E2DE2, 0x4A00E0),
+  ('Gold', 0xF7971E, 0xFFD200),
+];
+
+/// The gradient for [color] → [color2], slid along by [shift] (0 to 1 is one full loop).
+LinearGradient roleGradient(int color, int color2, {double shift = 0}) =>
+    LinearGradient(colors: [_rgb(color), _rgb(color2)], tileMode: TileMode.mirror, transform: _Slide(shift));
+
+class _Slide extends GradientTransform {
+  const _Slide(this.shift);
+  final double shift;
+
+  // The gradient mirrors every width, so sliding by two widths comes back to where it started.
+  @override
+  Matrix4 transform(Rect bounds, {TextDirection? textDirection}) => Matrix4.translationValues(shift * 2 * bounds.width, 0, 0);
+}
+
+/// [text] in a role's colours; plain (in [style]'s colour) with no role.
+class RoleName extends StatefulWidget {
+  const RoleName(this.text, {super.key, this.color, this.color2, this.animated = false, this.style, this.overflow});
+
+  /// In the colours of [role] (the person's highest role), or plain without one.
+  RoleName.of(this.text, Role? role, {super.key, this.style, this.overflow})
+    : color = role?.color,
+      color2 = role?.color2,
+      animated = role?.animated ?? false;
+
+  final String text;
+  final int? color;
+  final int? color2;
+  final bool animated;
+  final TextStyle? style;
+  final TextOverflow? overflow;
+
+  @override
+  State<RoleName> createState() => _RoleNameState();
+}
+
+class _RoleNameState extends State<RoleName> with SingleTickerProviderStateMixin {
+  AnimationController? _slide;
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(RoleName old) {
+    super.didUpdateWidget(old);
+    _sync();
+  }
+
+  void _sync() {
+    final moving = widget.animated && widget.color2 != null;
+    if (moving && _slide == null) {
+      _slide = AnimationController(vsync: this, duration: const Duration(seconds: 4))..repeat();
+    } else if (!moving && _slide != null) {
+      _slide!.dispose();
+      _slide = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _slide?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = widget.color;
+    final color2 = widget.color2;
+    if (color == null || color2 == null) {
+      return Text(
+        widget.text,
+        overflow: widget.overflow,
+        style: color == null ? widget.style : (widget.style ?? const TextStyle()).copyWith(color: _rgb(color)),
+      );
+    }
+    Widget paint(double shift) => ShaderMask(
+      blendMode: BlendMode.srcIn,
+      shaderCallback: (bounds) => roleGradient(color, color2, shift: shift).createShader(bounds),
+      child: Text(
+        widget.text,
+        overflow: widget.overflow,
+        style: (widget.style ?? const TextStyle()).copyWith(color: Colors.white),
+      ),
+    );
+    final slide = _slide;
+    if (slide == null) return paint(0);
+    return AnimatedBuilder(animation: slide, builder: (context, _) => paint(slide.value));
+  }
+}
+
+/// A role's colour as a dot: a gradient one for gradient roles.
+class RoleDot extends StatelessWidget {
+  const RoleDot({super.key, required this.color, this.color2, this.size = 20});
+  RoleDot.of(Role role, {super.key, this.size = 20}) : color = role.color, color2 = role.color2;
+  final int color;
+  final int? color2;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: size,
+    height: size,
+    decoration: BoxDecoration(
+      shape: BoxShape.circle,
+      color: color2 == null ? _rgb(color) : null,
+      gradient: color2 == null
+          ? null
+          : LinearGradient(colors: [_rgb(color), _rgb(color2!)], begin: Alignment.topLeft, end: Alignment.bottomRight),
+    ),
+  );
+}
