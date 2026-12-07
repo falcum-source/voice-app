@@ -464,7 +464,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   // A server's owner can delete anyone's messages there; in DMs and group chats you delete only your own.
-  bool _canDeleteForAll(ChatMessage message) => message.mine || (chat.isServer && (widget.state.group?.isOwner ?? false));
+  bool _canDeleteForAll(ChatMessage message) => message.mine || (chat.isServer && (widget.state.group?.can(ServerPermission.manageMessages) ?? false));
 
   /// Sends a copy of the message (its words and picture) to another chat: a DM, a group chat or a channel of this
   /// server.
