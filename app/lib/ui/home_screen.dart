@@ -141,7 +141,15 @@ class _WideLayout extends StatelessWidget {
           );
     // Kept clear of a tablet's status bar and the navigation bar at the bottom, so nothing hides behind them.
     return Scaffold(
-      body: SafeArea(child: Row(children: [side, Expanded(child: main), ?members])),
+      body: SafeArea(
+        child: Row(
+          children: [
+            side,
+            Expanded(child: main),
+            ?members,
+          ],
+        ),
+      ),
     );
   }
 }
@@ -175,8 +183,7 @@ class _PhoneLayout extends StatelessWidget {
                           ? (state.starting ? const LoadingChannels() : const NoGroupView())
                           : RoomsPanel(state, group, onMembers: () => openMembersPage(context, state)),
                     ),
-                    if (state.voice.connected || state.voice.connecting)
-                      VoiceStatusCard(state),
+                    if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
                     SafeArea(top: false, child: UserBar(state)),
                   ],
                 ),
@@ -220,7 +227,8 @@ void openMembersPage(BuildContext context, AppState state) => Navigator.push(
       appBar: AppBar(title: const Text('Members')),
       body: ListenableBuilder(
         listenable: state,
-        builder: (context, _) => state.group == null ? const SizedBox() : MembersView(state, state.group!, showHeader: false),
+        builder: (context, _) =>
+            state.group == null ? const SizedBox() : MembersView(state, state.group!, showHeader: false),
       ),
     ),
   ),
@@ -446,10 +454,7 @@ class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
                     selected: false,
                     tooltip: s.dm.title,
                     onTap: () => openDm(context, state, s.dm),
-                    child: _WithCount(
-                      s.dm.unread,
-                      child: DmAvatar(s.dm, myId: state.user?.id ?? '', size: 48),
-                    ),
+                    child: _WithCount(s.dm.unread, child: DmAvatar(s.dm, myId: state.user?.id ?? '', size: 48)),
                   ),
                 ),
               ),
@@ -640,7 +645,12 @@ class RoomsPanel extends StatelessWidget {
                       const Expanded(
                         child: Text(
                           'TEXT CHANNELS',
-                          style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
+                          style: TextStyle(
+                            color: mutedText,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 12,
+                            letterSpacing: .8,
+                          ),
                         ),
                       ),
                       if (group.can(ServerPermission.manageChannels))
@@ -670,7 +680,12 @@ class RoomsPanel extends StatelessWidget {
                       const Expanded(
                         child: Text(
                           'VOICE ROOMS',
-                          style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
+                          style: TextStyle(
+                            color: mutedText,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 12,
+                            letterSpacing: .8,
+                          ),
                         ),
                       ),
                       if (group.can(ServerPermission.manageChannels))
@@ -750,7 +765,9 @@ class _ChannelTile extends StatelessWidget {
         onLongPress: group.can(ServerPermission.manageChannels) && !_touchFirst
             ? () => channelMenu(context, state, group, channel)
             : null,
-        onSecondaryTap: group.can(ServerPermission.manageChannels) ? () => channelMenu(context, state, group, channel) : null,
+        onSecondaryTap: group.can(ServerPermission.manageChannels)
+            ? () => channelMenu(context, state, group, channel)
+            : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           child: Row(
@@ -825,10 +842,7 @@ class _RearrangeableState<T> extends State<_Rearrangeable<T>> {
     final order = moved;
     if (order == null) return widget.items;
     final byId = {for (final item in widget.items) widget.idOf(item): item};
-    return [
-      for (final id in order) ?byId[id],
-      ...widget.items.where((item) => !order.contains(widget.idOf(item))),
-    ];
+    return [for (final id in order) ?byId[id], ...widget.items.where((item) => !order.contains(widget.idOf(item)))];
   }
 
   Future<void> _move(int from, int to) async {
@@ -849,18 +863,19 @@ class _RearrangeableState<T> extends State<_Rearrangeable<T>> {
   @override
   Widget build(BuildContext context) {
     final items = _items;
-    if (!widget.enabled) return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [for (final i in items) widget.builder(i)]);
+    if (!widget.enabled) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [for (final i in items) widget.builder(i)],
+      );
+    }
     return ReorderableListView(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
       buildDefaultDragHandles: false,
       onReorderItem: _move,
-      proxyDecorator: (child, _, _) => Material(
-        color: cardColor,
-        elevation: 6,
-        borderRadius: BorderRadius.circular(8),
-        child: child,
-      ),
+      proxyDecorator: (child, _, _) =>
+          Material(color: cardColor, elevation: 6, borderRadius: BorderRadius.circular(8), child: child),
       children: [
         for (final (index, item) in items.indexed)
           KeyedSubtree(
@@ -885,10 +900,27 @@ void openChannel(BuildContext context, AppState state, TextChannel channel) {
 /// The kinds of text channel a server can have, as (id, name, what it's for, icon).
 const channelKinds = [
   ('text', 'Text channel', 'Everyone can chat.', Icons.tag),
-  ('announcement', 'Announcements', 'Everyone reads; only people who can manage messages post.', Icons.campaign_outlined),
+  (
+    'announcement',
+    'Announcements',
+    'Everyone reads; only people who can manage messages post.',
+    Icons.campaign_outlined,
+  ),
   ('rules', 'Rules', 'Everyone reads; only people who can manage channels write.', Icons.gavel_rounded),
-  ('audit', 'Audit log', 'Lists what moderators do (kicks, bans, mutes, deleted messages, roles, channels). Only '
-      'moderators see it, and nobody can write in it.', Icons.shield_outlined),
+  (
+    'audit',
+    'Audit log',
+    'Lists what moderators do (kicks, bans, mutes, deleted messages, roles, channels). Only '
+        'moderators see it, and nobody can write in it.',
+    Icons.shield_outlined,
+  ),
+  (
+    'tickets',
+    'Tickets',
+    'Bug reports, feature requests and questions. People vote for them and add to them; '
+        'moderators set their status. Limit who sees it with the channel\'s roles (say, testers only).',
+    Icons.confirmation_number_outlined,
+  ),
 ];
 
 /// A channel's icon in the list: its kind's, or a lock on a normal channel only some roles can see.
@@ -926,7 +958,10 @@ Future<void> addChannel(BuildContext context, AppState state, Group group) async
                       onSubmitted: (_) => done(),
                     ),
                     const SizedBox(height: 14),
-                    const Text('Channel type', style: TextStyle(fontSize: 13, color: mutedText, fontWeight: FontWeight.w600)),
+                    const Text(
+                      'Channel type',
+                      style: TextStyle(fontSize: 13, color: mutedText, fontWeight: FontWeight.w600),
+                    ),
                     const SizedBox(height: 6),
                     for (final (id, name, about, icon) in channelKinds)
                       ListTile(
@@ -999,7 +1034,13 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
       if (access == null) return;
       await state.api.setChannelAccess(channel.id, viewRoles: access.$1, sendRoles: access.$2);
     } else if (choice == 'rename') {
-      final name = await askText(context, title: 'Rename channel', label: 'Channel name', initial: channel.name, action: 'Save');
+      final name = await askText(
+        context,
+        title: 'Rename channel',
+        label: 'Channel name',
+        initial: channel.name,
+        action: 'Save',
+      );
       if (name != null) await state.api.renameChannel(channel.id, name);
     } else if (await confirm(
       context,
@@ -1048,7 +1089,10 @@ class _ChannelAccessDialogState extends State<_ChannelAccessDialog> {
         if (chosen != null) ...[
           const SizedBox(height: 10),
           if (roles.isEmpty)
-            const Text('This server has no roles yet. Make them in Server settings → Roles.', style: TextStyle(color: mutedText))
+            const Text(
+              'This server has no roles yet. Make them in Server settings → Roles.',
+              style: TextStyle(color: mutedText),
+            )
           else
             Wrap(
               spacing: 6,
@@ -1066,7 +1110,10 @@ class _ChannelAccessDialogState extends State<_ChannelAccessDialog> {
           if (roles.isNotEmpty && chosen.isEmpty)
             const Padding(
               padding: EdgeInsets.only(top: 6),
-              child: Text('No role chosen: only the people below can.', style: TextStyle(color: mutedText, fontSize: 12)),
+              child: Text(
+                'No role chosen: only the people below can.',
+                style: TextStyle(color: mutedText, fontSize: 12),
+              ),
             ),
         ],
       ],
@@ -1149,7 +1196,9 @@ class _RoomTile extends StatelessWidget {
             onLongPress: group.can(ServerPermission.manageChannels) && !_touchFirst
                 ? () => roomMenu(context, state, group, room)
                 : null,
-            onSecondaryTap: group.can(ServerPermission.manageChannels) ? () => roomMenu(context, state, group, room) : null,
+            onSecondaryTap: group.can(ServerPermission.manageChannels)
+                ? () => roomMenu(context, state, group, room)
+                : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
               child: Row(
@@ -1187,39 +1236,43 @@ class _RoomTile extends StatelessWidget {
                 ? null
                 : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
             child: Padding(
-            padding: const EdgeInsets.fromLTRB(36, 2, 8, 2),
-            child: Row(
-              children: [
-                Avatar(p.name, size: 26, speaking: p.speaking),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: state.isBlocked(p.id)
-                      ? Text(
-                          p.name,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 14, color: mutedText, decoration: TextDecoration.lineThrough),
-                        )
-                      // In their role's colours, with its icon.
-                      : Align(
-                          alignment: Alignment.centerLeft,
-                          child: MemberName(
+              padding: const EdgeInsets.fromLTRB(36, 2, 8, 2),
+              child: Row(
+                children: [
+                  Avatar(p.name, size: 26, speaking: p.speaking),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: state.isBlocked(p.id)
+                        ? Text(
                             p.name,
-                            group: group,
-                            userId: p.id,
-                            fallback: Colors.white70,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 14),
+                            style: const TextStyle(
+                              fontSize: 14,
+                              color: mutedText,
+                              decoration: TextDecoration.lineThrough,
+                            ),
+                          )
+                        // In their role's colours, with its icon.
+                        : Align(
+                            alignment: Alignment.centerLeft,
+                            child: MemberName(
+                              p.name,
+                              group: group,
+                              userId: p.id,
+                              fallback: Colors.white70,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 14),
+                            ),
                           ),
-                        ),
-                ),
-                if (p.sharing) ...[const LiveBadge(small: true), const SizedBox(width: 4)],
-                if (p.deafened)
-                  const Icon(Icons.headset_off, size: 15, color: mutedText)
-                else if (p.muted)
-                  const Icon(Icons.mic_off, size: 15, color: mutedText),
-              ],
+                  ),
+                  if (p.sharing) ...[const LiveBadge(small: true), const SizedBox(width: 4)],
+                  if (p.deafened)
+                    const Icon(Icons.headset_off, size: 15, color: mutedText)
+                  else if (p.muted)
+                    const Icon(Icons.mic_off, size: 15, color: mutedText),
+                ],
+              ),
             ),
-          ),
           ),
         const SizedBox(height: 4),
       ],
@@ -1247,7 +1300,10 @@ class GroupMenu extends StatelessWidget {
               final mute = !state.alerts.isMuted(group.id);
               state.alerts.setMuted(group.id, mute);
               if (context.mounted) {
-                showMessage(context, mute ? '${group.name} muted: no sounds or notifications from it' : '${group.name} unmuted');
+                showMessage(
+                  context,
+                  mute ? '${group.name} muted: no sounds or notifications from it' : '${group.name} unmuted',
+                );
               }
             case 'settings':
               openServerSettings(context);
@@ -1514,7 +1570,10 @@ class _AddServerChoice extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Material(
     color: railColor,
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: lineColor)),
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(12),
+      side: const BorderSide(color: lineColor),
+    ),
     clipBehavior: Clip.antiAlias,
     child: InkWell(
       onTap: onTap,
@@ -1601,35 +1660,35 @@ class MembersView extends StatelessWidget {
             onSecondaryTapDown: (d) => showMemberMenu(context, state, group, m, d.globalPosition),
             child: PlayGifsOnHover(
               child: ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-              leading: Avatar(m.username, status: m.status, statusRing: surfaceColor),
-              title: Row(
-                children: [
-                  Flexible(
-                    // In their highest role's colours.
-                    child: MemberName(
-                      m.username + (m.id == state.user?.id ? ' (you)' : ''),
-                      group: group,
-                      userId: m.id,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  if (m.id == group.ownerId)
-                    Padding(
-                      padding: EdgeInsets.only(left: 6),
-                      child: Tooltip(
-                        message: 'Server owner',
-                        child: Icon(Icons.star_rounded, color: accent, size: 18),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                leading: Avatar(m.username, status: m.status, statusRing: surfaceColor),
+                title: Row(
+                  children: [
+                    Flexible(
+                      // In their highest role's colours.
+                      child: MemberName(
+                        m.username + (m.id == state.user?.id ? ' (you)' : ''),
+                        group: group,
+                        userId: m.id,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                ],
+                    if (m.id == group.ownerId)
+                      Padding(
+                        padding: EdgeInsets.only(left: 6),
+                        child: Tooltip(
+                          message: 'Server owner',
+                          child: Icon(Icons.star_rounded, color: accent, size: 18),
+                        ),
+                      ),
+                  ],
+                ),
+                // Their roles show on their profile card (tap them), not here.
+                subtitle: state.isBlocked(m.id) ? const Text('Blocked', style: TextStyle(color: danger)) : null,
+                trailing: m.id == state.user?.id ? null : const Icon(Icons.more_vert),
+                onTap: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
+                onLongPress: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
               ),
-              // Their roles show on their profile card (tap them), not here.
-              subtitle: state.isBlocked(m.id) ? const Text('Blocked', style: TextStyle(color: danger)) : null,
-              trailing: m.id == state.user?.id ? null : const Icon(Icons.more_vert),
-              onTap: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
-              onLongPress: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
-            ),
             ),
           ),
       ],
@@ -1684,126 +1743,130 @@ class UserBar extends StatelessWidget {
     // Your own moving picture plays while the mouse is over this bar.
     return PlayGifsOnHover(
       child: Container(
-      height: 60,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      color: railColor,
-      child: Row(
-        children: [
-          // Press your picture or name to choose your status.
-          Expanded(
-            // Opens above the bar (not over it), so your picture and name stay in view.
-            child: MenuAnchor(
-              alignmentOffset: const Offset(0, 6),
-              style: MenuStyle(
-                // The same look as the app's other menus, outline included.
-                backgroundColor: WidgetStatePropertyAll(Theme.of(context).popupMenuTheme.color ?? cardColor),
-                surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
-                padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 6)),
-                shape: WidgetStatePropertyAll(
-                  RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: const BorderSide(color: lineColor)),
-                ),
-              ),
-              menuChildren: [
-                for (final (value, hint) in const [
-                  ('online', null),
-                  ('dnd', 'People see you’re busy'),
-                  ('offline', 'You look offline to everyone else'),
-                ])
-                  MenuItemButton(
-                    style: ButtonStyle(
-                      padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 16, vertical: 10)),
-                      backgroundColor: WidgetStatePropertyAll(value == status ? Colors.white10 : null),
-                    ),
-                    onPressed: () async {
-                      try {
-                        await state.setStatus(value);
-                      } catch (e) {
-                        if (context.mounted) showError(context, e);
-                      }
-                    },
-                    child: SizedBox(
-                      width: 220,
-                      child: Row(
-                        children: [
-                          StatusDot(value, size: 12),
-                          const SizedBox(width: 12),
-                          Flexible(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(statusLook(value).$2, style: const TextStyle(fontWeight: FontWeight.w600)),
-                                if (hint != null) Text(hint, style: const TextStyle(fontSize: 12, color: mutedText)),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
+        height: 60,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        color: railColor,
+        child: Row(
+          children: [
+            // Press your picture or name to choose your status.
+            Expanded(
+              // Opens above the bar (not over it), so your picture and name stay in view.
+              child: MenuAnchor(
+                alignmentOffset: const Offset(0, 6),
+                style: MenuStyle(
+                  // The same look as the app's other menus, outline included.
+                  backgroundColor: WidgetStatePropertyAll(Theme.of(context).popupMenuTheme.color ?? cardColor),
+                  surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+                  padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 6)),
+                  shape: WidgetStatePropertyAll(
+                    RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: const BorderSide(color: lineColor),
                     ),
                   ),
-              ],
-              builder: (context, menu, child) => Tooltip(
-                message: 'Set your status',
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () => menu.isOpen ? menu.close() : menu.open(),
-                  child: child,
                 ),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Row(
-                  children: [
-                    Avatar(name, size: 36, status: status, statusRing: railColor),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            name,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                          Text(
-                            voice.connected
-                                ? 'In voice'
-                                : isPhone && state.gameAudio
-                                ? 'Game audio on'
-                                : statusLook(status).$2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 11, color: mutedText),
-                          ),
-                        ],
+                menuChildren: [
+                  for (final (value, hint) in const [
+                    ('online', null),
+                    ('dnd', 'People see you’re busy'),
+                    ('offline', 'You look offline to everyone else'),
+                  ])
+                    MenuItemButton(
+                      style: ButtonStyle(
+                        padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 16, vertical: 10)),
+                        backgroundColor: WidgetStatePropertyAll(value == status ? Colors.white10 : null),
+                      ),
+                      onPressed: () async {
+                        try {
+                          await state.setStatus(value);
+                        } catch (e) {
+                          if (context.mounted) showError(context, e);
+                        }
+                      },
+                      child: SizedBox(
+                        width: 220,
+                        child: Row(
+                          children: [
+                            StatusDot(value, size: 12),
+                            const SizedBox(width: 12),
+                            Flexible(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(statusLook(value).$2, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                  if (hint != null) Text(hint, style: const TextStyle(fontSize: 12, color: mutedText)),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ],
+                ],
+                builder: (context, menu, child) => Tooltip(
+                  message: 'Set your status',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => menu.isOpen ? menu.close() : menu.open(),
+                    child: child,
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                    children: [
+                      Avatar(name, size: 36, status: status, statusRing: railColor),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              name,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                            Text(
+                              voice.connected
+                                  ? 'In voice'
+                                  : isPhone && state.gameAudio
+                                  ? 'Game audio on'
+                                  : statusLook(status).$2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11, color: mutedText),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-          IconButton(
-            tooltip: voice.serverMuted ? 'Muted by a moderator' : voice.micLive ? 'Mute' : 'Unmute',
-            onPressed: voice.toggleMic,
-            icon: Icon(
-              voice.micLive ? Icons.mic : Icons.mic_off,
-              color: voice.micLive ? null : danger,
+            IconButton(
+              tooltip: voice.serverMuted
+                  ? 'Muted by a moderator'
+                  : voice.micLive
+                  ? 'Mute'
+                  : 'Unmute',
+              onPressed: voice.toggleMic,
+              icon: Icon(voice.micLive ? Icons.mic : Icons.mic_off, color: voice.micLive ? null : danger),
             ),
-          ),
-          IconButton(
-            tooltip: voice.deafened ? 'Undeafen' : 'Deafen',
-            onPressed: voice.toggleDeafen,
-            icon: Icon(voice.deafened ? Icons.headset_off : Icons.headset, color: voice.deafened ? danger : null),
-          ),
-          IconButton(
-            tooltip: 'Settings',
-            onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
-            icon: const Icon(Icons.settings),
-          ),
-        ],
+            IconButton(
+              tooltip: voice.deafened ? 'Undeafen' : 'Deafen',
+              onPressed: voice.toggleDeafen,
+              icon: Icon(voice.deafened ? Icons.headset_off : Icons.headset, color: voice.deafened ? danger : null),
+            ),
+            IconButton(
+              tooltip: 'Settings',
+              onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
+              icon: const Icon(Icons.settings),
+            ),
+          ],
+        ),
       ),
-    ),
     );
   }
 }

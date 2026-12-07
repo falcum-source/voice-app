@@ -68,3 +68,32 @@ test('send a picture, see it, and delete it', async () => {
   await api('DELETE', `/api/messages/${sent.body.message.id}`, { token: ana.token });
   assert.equal((await fetch(`${base}/api/pictures/${picture.id}`, { headers: { authorization: 'Bearer ' + ben.token } })).status, 404);
 });
+
+test('the audit log keeps a deleted picture for moderators, and lists who joins and leaves', async () => {
+  const [ana, ben, cy] = [await person('audana'), await person('audben'), await person('audcy')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Logged' } })).body.group;
+  const log = (await api('POST', `/api/groups/${group.id}/channels`, { token: ana.token, body: { name: 'log', kind: 'audit' } })).body.channel.id;
+  await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
+  await api('POST', '/api/groups/join', { token: cy.token, body: { code: group.inviteCode } });
+  await api('POST', `/api/groups/${group.id}/leave`, { token: cy.token });
+  const channelId = (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels[0].id;
+  const up = await upload(channelId, ben.token);
+  const got = await up.json();
+  assert.equal(up.status, 200, JSON.stringify(got));
+  const { picture } = got;
+  const sent = (await api('POST', `/api/channels/${channelId}/messages`, { token: ben.token, body: { text: 'look', pictureId: picture.id } })).body.message;
+  await api('DELETE', `/api/messages/${sent.id}`, { token: ben.token });
+
+  const lines = (await api('GET', `/api/channels/${log}/messages`, { token: ana.token })).body.messages;
+  assert.deepEqual(lines.map(m => `${m.username} ${m.text}`), [
+    'audana made the audit log #log',
+    `audben joined with the invite code ${group.inviteCode}`, `audcy joined with the invite code ${group.inviteCode}`,
+    'audcy left the server', 'audben deleted their own message in #general: “look” (with a picture)',
+  ]);
+  const kept = lines.at(-1).picture;
+  assert.ok(kept && kept.id !== picture.id);
+  const get = (id, who) => fetch(`${base}/api/pictures/${id}`, { headers: { authorization: 'Bearer ' + who.token } });
+  assert.equal((await get(picture.id, ana)).status, 404); // the original is gone
+  assert.equal((await get(kept.id, ana)).status, 200); // the log's copy, for whoever can read the log
+  assert.equal((await get(kept.id, ben)).status, 404); // ben can't see the audit log
+});

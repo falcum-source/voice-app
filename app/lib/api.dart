@@ -26,7 +26,8 @@ class User {
 
   /// 'online', 'dnd' (do not disturb) or 'offline'; null where the server doesn't say. For you, the one you chose.
   final String? status;
-  User withStatus(String status) => User(id, username, email: email, roleIds: roleIds, status: status, mutedUntil: mutedUntil);
+  User withStatus(String status) =>
+      User(id, username, email: email, roleIds: roleIds, status: status, mutedUntil: mutedUntil);
 
   /// In a server's member list: when their mute there ends (/mute), if they're muted.
   final DateTime? mutedUntil;
@@ -40,7 +41,9 @@ class User {
     email: json['email'] as String?,
     roleIds: [for (final r in json['roleIds'] as List? ?? []) r as String],
     status: json['status'] as String?,
-    mutedUntil: json['mutedUntil'] is num ? DateTime.fromMillisecondsSinceEpoch((json['mutedUntil'] as num).toInt()) : null,
+    mutedUntil: json['mutedUntil'] is num
+        ? DateTime.fromMillisecondsSinceEpoch((json['mutedUntil'] as num).toInt())
+        : null,
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -126,7 +129,11 @@ abstract final class ServerPermission {
   /// In the order the role editor lists them: (permission, name, what it lets someone do).
   static const all = [
     (admin, 'Administrator', 'Everything the owner can do, except delete the server.'),
-    (manageServer, 'Manage server', 'Rename the server, make new invite codes, and set the welcome and goodbye messages.'),
+    (
+      manageServer,
+      'Manage server',
+      'Rename the server, make new invite codes, and set the welcome and goodbye messages.',
+    ),
     (manageRoles, 'Manage roles', 'Make, edit and give out roles below their own highest role.'),
     (manageChannels, 'Manage channels', 'Add, rename and delete text channels and voice rooms.'),
     (manageMessages, 'Manage messages', 'Delete other people’s messages.'),
@@ -203,6 +210,123 @@ class CustomEmoji {
 }
 
 /// A text channel in a group, with how many messages you haven't seen yet.
+/// A ticket in a tickets channel: a bug report, feature request, question or something else.
+class Ticket {
+  Ticket({
+    required this.id,
+    required this.number,
+    required this.kind,
+    required this.title,
+    required this.status,
+    required this.authorId,
+    required this.authorName,
+    required this.createdAt,
+    required this.updatedAt,
+    this.replies = 0,
+    this.votes = 0,
+    this.voted = false,
+    this.appVersion,
+    this.platform,
+    this.body,
+  });
+
+  factory Ticket.fromJson(Map<String, dynamic> json) => Ticket(
+    id: json['id'] as String,
+    number: (json['number'] as num).toInt(),
+    kind: json['kind'] as String,
+    title: json['title'] as String,
+    status: json['status'] as String,
+    authorId: (json['author'] as Map)['id'] as String,
+    authorName: (json['author'] as Map)['username'] as String? ?? 'Someone',
+    createdAt: DateTime.fromMillisecondsSinceEpoch((json['createdAt'] as num).toInt()),
+    updatedAt: DateTime.fromMillisecondsSinceEpoch((json['updatedAt'] as num).toInt()),
+    replies: (json['replies'] as num?)?.toInt() ?? 0,
+    votes: (json['votes'] as num?)?.toInt() ?? 0,
+    voted: json['voted'] == true,
+    appVersion: json['appVersion'] as String?,
+    platform: json['platform'] as String?,
+    body: json['body'] as String?,
+  );
+
+  final String id;
+  final int number;
+
+  /// 'bug', 'feature', 'question' or 'other'.
+  final String kind;
+  final String title;
+
+  /// 'open', 'in_progress', 'done' or 'closed'.
+  final String status;
+  final String authorId;
+  final String authorName;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+  final int replies;
+  final int votes;
+  final bool voted;
+
+  /// The app version and platform it was opened from.
+  final String? appVersion;
+  final String? platform;
+
+  /// The description (only when the ticket itself was asked for).
+  final String? body;
+}
+
+class TicketList {
+  TicketList(this.tickets, {required this.canOpen, required this.canManage});
+  factory TicketList.fromJson(Map<String, dynamic> json) => TicketList(
+    [for (final t in json['tickets'] as List) Ticket.fromJson(t as Map<String, dynamic>)],
+    canOpen: json['canOpen'] == true,
+    canManage: json['canManage'] == true,
+  );
+  final List<Ticket> tickets;
+  final bool canOpen;
+  final bool canManage;
+}
+
+/// A reply to a ticket, or (kind 'status') a change of its status, [text] being the new status.
+class TicketReply {
+  TicketReply({
+    required this.id,
+    required this.authorId,
+    required this.authorName,
+    required this.text,
+    required this.at,
+    this.kind,
+  });
+  factory TicketReply.fromJson(Map<String, dynamic> json) => TicketReply(
+    id: json['id'] as String,
+    authorId: (json['author'] as Map)['id'] as String,
+    authorName: (json['author'] as Map)['username'] as String? ?? 'Someone',
+    text: json['text'] as String,
+    at: DateTime.fromMillisecondsSinceEpoch((json['createdAt'] as num).toInt()),
+    kind: json['kind'] as String?,
+  );
+  final String id;
+  final String authorId;
+  final String authorName;
+  final String text;
+  final DateTime at;
+  final String? kind;
+}
+
+class TicketDetail {
+  TicketDetail(this.ticket, this.replies, {required this.canReply, required this.canManage, required this.mine});
+  factory TicketDetail.fromJson(Map<String, dynamic> json) => TicketDetail(
+    Ticket.fromJson(json['ticket'] as Map<String, dynamic>),
+    [for (final r in json['replies'] as List) TicketReply.fromJson(r as Map<String, dynamic>)],
+    canReply: json['canReply'] == true,
+    canManage: json['canManage'] == true,
+    mine: json['mine'] == true,
+  );
+  final Ticket ticket;
+  final List<TicketReply> replies;
+  final bool canReply;
+  final bool canManage;
+  final bool mine;
+}
+
 class TextChannel {
   TextChannel(
     this.id,
@@ -218,8 +342,9 @@ class TextChannel {
   final String name;
   final int unread;
 
-  /// What kind of channel it is: 'text' (a normal one), 'announcement' and 'rules' (only moderators write in them) or
-  /// 'audit' (the audit log: what moderators did, written by the server; only moderators see it).
+  /// What kind of channel it is: 'text' (a normal one), 'announcement' and 'rules' (only moderators write in them),
+  /// 'audit' (the audit log: what moderators did, written by the server; only moderators see it) or 'tickets' (bug
+  /// reports, feature requests and questions instead of messages).
   final String kind;
 
   /// How many of the unread messages @mention you or reply to you.
@@ -255,10 +380,19 @@ class VoiceRoom {
 
   factory VoiceRoom.fromJson(Map<String, dynamic> json) {
     final people = [for (final u in (json['inVoice'] as List? ?? [])) u as Map<String, dynamic>];
-    return VoiceRoom(json['id'] as String, json['name'] as String, [for (final u in people) User.fromJson(u)], {
-      for (final u in people)
-        u['id'] as String: (muted: u['muted'] == true, deafened: u['deafened'] == true, sharing: u['sharing'] == true),
-    });
+    return VoiceRoom(
+      json['id'] as String,
+      json['name'] as String,
+      [for (final u in people) User.fromJson(u)],
+      {
+        for (final u in people)
+          u['id'] as String: (
+            muted: u['muted'] == true,
+            deafened: u['deafened'] == true,
+            sharing: u['sharing'] == true,
+          ),
+      },
+    );
   }
 }
 
@@ -290,7 +424,8 @@ class Group {
 
   /// What you can do here; the owner can do everything.
   final Set<String> permissions;
-  bool can(String permission) => isOwner || permissions.contains(permission) || permissions.contains(ServerPermission.admin);
+  bool can(String permission) =>
+      isOwner || permissions.contains(permission) || permissions.contains(ServerPermission.admin);
 
   /// Whether you can manage any part of the server's settings.
   bool get canManage => isOwner || ServerPermission.all.any((p) => can(p.$1));
@@ -388,8 +523,9 @@ class Reaction {
   final String emoji;
   final List<String> users;
   final bool mine;
-  factory Reaction.fromJson(Map<String, dynamic> json) =>
-      Reaction(json['emoji'] as String, [for (final u in json['users'] as List) u as String], mine: json['mine'] == true);
+  factory Reaction.fromJson(Map<String, dynamic> json) => Reaction(json['emoji'] as String, [
+    for (final u in json['users'] as List) u as String,
+  ], mine: json['mine'] == true);
 }
 
 /// The reactions anyone can pick, the same as the dashboard's.
@@ -560,7 +696,9 @@ class Friends {
   final List<User> incoming;
   final List<User> outgoing;
   factory Friends.fromJson(Map<String, dynamic> json) {
-    List<User> users(String key) => [for (final u in json[key] as List? ?? []) User.fromJson(u as Map<String, dynamic>)];
+    List<User> users(String key) => [
+      for (final u in json[key] as List? ?? []) User.fromJson(u as Map<String, dynamic>),
+    ];
     return Friends(users('friends'), users('incoming'), users('outgoing'));
   }
   bool has(String id) => friends.any((u) => u.id == id);
@@ -629,7 +767,10 @@ class Api {
       if (response.statusCode == 401 && token != null && token == sentWith && path != '/api/me' && method != 'DELETE') {
         onSignedOut?.call();
       }
-      throw ApiException(response.statusCode, json['error'] as String? ?? 'Something went wrong (${response.statusCode}).');
+      throw ApiException(
+        response.statusCode,
+        json['error'] as String? ?? 'Something went wrong (${response.statusCode}).',
+      );
     }
     return json;
   }
@@ -697,7 +838,8 @@ class Api {
   Future<void> saveSettings(Map<String, dynamic> settings) => _send('PUT', '/api/me/settings', {'settings': settings});
 
   Future<ProfileLook> setProfile({required String bio, int? bannerColor}) async => ProfileLook.fromJson(
-    (await _send('PUT', '/api/me/profile', {'bio': bio, 'bannerColor': bannerColor}))['profile'] as Map<String, dynamic>,
+    (await _send('PUT', '/api/me/profile', {'bio': bio, 'bannerColor': bannerColor}))['profile']
+        as Map<String, dynamic>,
   );
 
   /// Sets or removes your banner picture: a wide PNG (see widePicture), or a GIF as it is. Gives your profile as it
@@ -707,7 +849,9 @@ class Api {
   Future<ProfileLook> removeBanner() async => _lookFrom(await _bytes('DELETE', '/api/me/banner'));
   ProfileLook _lookFrom(Uint8List? body) {
     try {
-      return ProfileLook.fromJson((jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)['profile'] as Map<String, dynamic>);
+      return ProfileLook.fromJson(
+        (jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)['profile'] as Map<String, dynamic>,
+      );
     } catch (_) {
       return const ProfileLook();
     }
@@ -767,10 +911,12 @@ class Api {
     final json = await _send('GET', '/api/me');
     return (User.fromJson(json['user'] as Map<String, dynamic>), json['admin'] == true);
   }
+
   Future<void> deleteAccount(String password) => _send('DELETE', '/api/me', {'password': password});
 
   Future<List<GroupSummary>> groups() async => [
-    for (final g in (await _send('GET', '/api/groups'))['groups'] as List) GroupSummary.fromJson(g as Map<String, dynamic>),
+    for (final g in (await _send('GET', '/api/groups'))['groups'] as List)
+      GroupSummary.fromJson(g as Map<String, dynamic>),
   ];
   Future<Group> group(String id) async =>
       Group.fromJson((await _send('GET', '/api/groups/$id'))['group'] as Map<String, dynamic>);
@@ -778,7 +924,12 @@ class Api {
   /// The group once it has changed since [mark] (the server holds the answer until then, up to 25 seconds), and the
   /// mark to wait on next. An empty mark answers at once.
   Future<(Group, String)> groupWhenChanged(String id, String mark) async {
-    final json = await _send('GET', '/api/groups/$id?mark=${Uri.encodeQueryComponent(mark)}', null, const Duration(seconds: 40));
+    final json = await _send(
+      'GET',
+      '/api/groups/$id?mark=${Uri.encodeQueryComponent(mark)}',
+      null,
+      const Duration(seconds: 40),
+    );
     return (Group.fromJson(json['group'] as Map<String, dynamic>), json['mark'] as String? ?? '');
   }
 
@@ -835,7 +986,8 @@ class Api {
       _groupFrom(_send('PUT', '/api/groups/$groupId/platform-roles', {'on': on}));
 
   /// A role's icon: an emoji, a picture (PNG, JPEG, WebP or GIF bytes), or none.
-  Future<Group> setRoleEmoji(String roleId, String emoji) => _groupFrom(_send('PUT', '/api/roles/$roleId/icon', {'emoji': emoji}));
+  Future<Group> setRoleEmoji(String roleId, String emoji) =>
+      _groupFrom(_send('PUT', '/api/roles/$roleId/icon', {'emoji': emoji}));
   Future<Group> setRolePicture(String roleId, Uint8List bytes, String type) async {
     final body = await _bytes('PUT', '/api/roles/$roleId/icon', body: bytes, type: type);
     return Group.fromJson((jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)['group'] as Map<String, dynamic>);
@@ -846,9 +998,11 @@ class Api {
 
   Future<Group> _groupFromBytes(Future<Uint8List?> body) async =>
       Group.fromJson((jsonDecode(utf8.decode((await body)!)) as Map<String, dynamic>)['group'] as Map<String, dynamic>);
-  Future<Group> addEmoji(String groupId, String name, Uint8List bytes, String type) =>
-      _groupFromBytes(_bytes('POST', '/api/groups/$groupId/emojis?name=${Uri.encodeQueryComponent(name)}', body: bytes, type: type));
-  Future<Group> renameEmoji(String emojiId, String name) => _groupFrom(_send('PATCH', '/api/emojis/$emojiId', {'name': name}));
+  Future<Group> addEmoji(String groupId, String name, Uint8List bytes, String type) => _groupFromBytes(
+    _bytes('POST', '/api/groups/$groupId/emojis?name=${Uri.encodeQueryComponent(name)}', body: bytes, type: type),
+  );
+  Future<Group> renameEmoji(String emojiId, String name) =>
+      _groupFrom(_send('PATCH', '/api/emojis/$emojiId', {'name': name}));
   Future<Group> deleteEmoji(String emojiId) => _groupFrom(_send('DELETE', '/api/emojis/$emojiId'));
   Future<Uint8List?> emojiImage(String emojiId) => _bytes('GET', '/api/emojis/$emojiId');
   Future<Group> setGroupIcon(String groupId, Uint8List bytes, String type) =>
@@ -868,9 +1022,11 @@ class Api {
       _groupFrom(_send('PATCH', '/api/groups/$groupId/settings', changes));
   Future<void> deleteGroup(String id) => _send('DELETE', '/api/groups/$id');
   Future<void> leaveGroup(String id) => _send('POST', '/api/groups/$id/leave');
+
   /// What an invite link leads to (the server's name, how many are in it, whether you're in it already).
-  Future<InviteInfo> inviteInfo(String code) async =>
-      InviteInfo.fromJson((await _send('GET', '/api/invites/${Uri.encodeComponent(code)}'))['invite'] as Map<String, dynamic>);
+  Future<InviteInfo> inviteInfo(String code) async => InviteInfo.fromJson(
+    (await _send('GET', '/api/invites/${Uri.encodeComponent(code)}'))['invite'] as Map<String, dynamic>,
+  );
 
   /// Your "add me as a friend" link's code; [fresh] makes a new one (the old link stops working).
   Future<String> friendLinkCode({bool fresh = false}) async =>
@@ -888,13 +1044,15 @@ class Api {
     return (Friends.fromJson(json), json['message'] as String? ?? 'Friend request sent.');
   }
 
-  Future<String> newInviteCode(String id) async => (await _send('POST', '/api/groups/$id/invite'))['inviteCode'] as String;
+  Future<String> newInviteCode(String id) async =>
+      (await _send('POST', '/api/groups/$id/invite'))['inviteCode'] as String;
   Future<void> removeMember(String groupId, String userId, {bool ban = false}) =>
       _send('DELETE', '/api/groups/$groupId/members/$userId${ban ? '?ban=1' : ''}');
 
   /// Who's banned from a server.
   Future<List<User>> bans(String groupId) async => [
-    for (final u in (await _send('GET', '/api/groups/$groupId/bans'))['bans'] as List) User.fromJson(u as Map<String, dynamic>),
+    for (final u in (await _send('GET', '/api/groups/$groupId/bans'))['bans'] as List)
+      User.fromJson(u as Map<String, dynamic>),
   ];
   Future<List<User>> unban(String groupId, String userId) async => [
     for (final u in (await _send('DELETE', '/api/groups/$groupId/bans/$userId'))['bans'] as List)
@@ -906,7 +1064,9 @@ class Api {
     final json = await _send('POST', '/api/groups/$groupId/members/$userId/mute', {'minutes': minutes});
     return DateTime.fromMillisecondsSinceEpoch((json['mutedUntil'] as num).toInt());
   }
-  Future<void> unmuteMember(String groupId, String userId) => _send('DELETE', '/api/groups/$groupId/members/$userId/mute');
+
+  Future<void> unmuteMember(String groupId, String userId) =>
+      _send('DELETE', '/api/groups/$groupId/members/$userId/mute');
 
   /// Deletes the newest [count] messages in a server's channel for everyone (/clear): gives how many went.
   Future<int> clearMessages(String channelId, int count) async =>
@@ -921,7 +1081,12 @@ class Api {
   Future<void> deleteRoom(String roomId) => _send('DELETE', '/api/rooms/$roomId');
   Future<VoicePass> voicePass(String roomId) async {
     final json = await _send('POST', '/api/rooms/$roomId/token', {'device': device});
-    return VoicePass(json['url'] as String, json['token'] as String, json['room'] as String, muted: json['muted'] == true);
+    return VoicePass(
+      json['url'] as String,
+      json['token'] as String,
+      json['room'] as String,
+      muted: json['muted'] == true,
+    );
   }
 
   /// Takes you out of any voice room you're still shown in from this device.
@@ -940,7 +1105,12 @@ class Api {
   /// Calls ringing for you, once they've changed since [mark] (the server holds the answer until then, up to 25
   /// seconds), and the mark to wait on next.
   Future<(List<IncomingCall>, String)> incomingCalls(String mark) async {
-    final json = await _send('GET', '/api/calls?mark=${Uri.encodeQueryComponent(mark)}', null, const Duration(seconds: 40));
+    final json = await _send(
+      'GET',
+      '/api/calls?mark=${Uri.encodeQueryComponent(mark)}',
+      null,
+      const Duration(seconds: 40),
+    );
     lastPings = json['pings'] as String?;
     return (
       [for (final c in json['calls'] as List) IncomingCall.fromJson(c as Map<String, dynamic>)],
@@ -958,7 +1128,8 @@ class Api {
   Future<void> voiceState(String roomId, {required bool micOff, required bool deafened}) =>
       _send('POST', '/api/rooms/$roomId/state', {'micOff': micOff, 'deafened': deafened});
 
-  Future<void> addToGroup(String groupId, String userId) => _send('POST', '/api/groups/$groupId/members', {'userId': userId});
+  Future<void> addToGroup(String groupId, String userId) =>
+      _send('POST', '/api/groups/$groupId/members', {'userId': userId});
 
   Future<Friends> friends() async => Friends.fromJson(await _send('GET', '/api/friends'));
 
@@ -968,7 +1139,8 @@ class Api {
     return (Friends.fromJson(json), json['message'] as String? ?? 'Friend request sent.');
   }
 
-  Future<Friends> acceptFriend(String userId) async => Friends.fromJson(await _send('POST', '/api/friends/$userId/accept'));
+  Future<Friends> acceptFriend(String userId) async =>
+      Friends.fromJson(await _send('POST', '/api/friends/$userId/accept'));
 
   /// Unfriends, declines their request, or cancels yours.
   Future<Friends> removeFriend(String userId) async => Friends.fromJson(await _send('DELETE', '/api/friends/$userId'));
@@ -978,10 +1150,16 @@ class Api {
   ];
   Future<void> block(String userId) => _send('POST', '/api/blocks/$userId');
   Future<void> unblock(String userId) => _send('DELETE', '/api/blocks/$userId');
+
   /// Reports someone's message: (the report's id, whether its picture should follow with [reportPicture], as the server
   /// can't see an encrypted one). [category]: why, one of [reportReasons]; [details]: the reporter's own words.
   /// [content]: what an encrypted message said, as this app shows it.
-  Future<(String, bool)> reportMessage(String messageId, {required String category, String details = '', String? content}) async {
+  Future<(String, bool)> reportMessage(
+    String messageId, {
+    required String category,
+    String details = '',
+    String? content,
+  }) async {
     final report =
         (await _send('POST', '/api/reports', {
               'messageId': messageId,
@@ -1013,7 +1191,8 @@ class Api {
 
   /// Your reports and what came of them.
   Future<List<MyReport>> myReports() async => [
-    for (final r in (await _send('GET', '/api/me/reports'))['reports'] as List) MyReport.fromJson(r as Map<String, dynamic>),
+    for (final r in (await _send('GET', '/api/me/reports'))['reports'] as List)
+      MyReport.fromJson(r as Map<String, dynamic>),
   ];
 
   /// Whether you're one of Destinova's admins (who see the moderation queue).
@@ -1024,30 +1203,73 @@ class Api {
     for (final r in (await _send('GET', '/api/admin/reports${all ? '?all=1' : ''}'))['reports'] as List)
       r as Map<String, dynamic>,
   ];
+
   /// For admins: how many people signed up, are online, active and in voice (see the server's /api/admin/stats).
   Future<Map<String, dynamic>> adminStats() => _send('GET', '/api/admin/stats');
   Future<List<Map<String, dynamic>>> adminCrashReports() async => [
     for (final r in (await _send('GET', '/api/admin/crash-reports'))['reports'] as List) r as Map<String, dynamic>,
   ];
   Future<Uint8List?> reportedPicture(String reportId) => _bytes('GET', '/api/admin/reports/$reportId/picture');
+
   /// For admins: the [n]th screenshot the reporter added (from 0).
-  Future<Uint8List?> reportScreenshotFor(String reportId, int n) => _bytes('GET', '/api/admin/reports/$reportId/screenshots/$n');
+  Future<Uint8List?> reportScreenshotFor(String reportId, int n) =>
+      _bytes('GET', '/api/admin/reports/$reportId/screenshots/$n');
+
   /// For admins: a reported person's log (account, reports about them, servers, recent messages there).
   Future<Map<String, dynamic>> personLog(String userId) => _send('GET', '/api/admin/users/$userId/log');
 
   /// An admin's decision. [suspendDays]: 0 no, -1 for good. [note]: why, told to the person suspended.
-  Future<void> resolveReport(String reportId, {bool removeMessage = false, int suspendDays = 0, String note = ''}) => _send(
-    'POST',
-    '/api/admin/reports/$reportId/resolve',
-    {'removeMessage': removeMessage, 'suspendDays': suspendDays, 'note': note},
-  );
+  Future<void> resolveReport(String reportId, {bool removeMessage = false, int suspendDays = 0, String note = ''}) =>
+      _send('POST', '/api/admin/reports/$reportId/resolve', {
+        'removeMessage': removeMessage,
+        'suspendDays': suspendDays,
+        'note': note,
+      });
   Future<void> unsuspend(String userId) => _send('POST', '/api/admin/users/$userId/unsuspend');
 
   // ---------- Text channels ----------
   Future<void> addChannel(String groupId, String name, {String kind = 'text'}) =>
       _send('POST', '/api/groups/$groupId/channels', {'name': name, if (kind != 'text') 'kind': kind});
-  Future<void> renameChannel(String channelId, String name) => _send('PATCH', '/api/channels/$channelId', {'name': name});
+  Future<void> renameChannel(String channelId, String name) =>
+      _send('PATCH', '/api/channels/$channelId', {'name': name});
   Future<void> deleteChannel(String channelId) => _send('DELETE', '/api/channels/$channelId');
+
+  // ---------- Tickets channels (bug reports, feature requests, questions) ----------
+  Future<TicketList> tickets(String channelId) async =>
+      TicketList.fromJson(await _send('GET', '/api/channels/$channelId/tickets'));
+  Future<Ticket> openTicket(
+    String channelId, {
+    required String kind,
+    required String title,
+    required String body,
+    String? appVersion,
+    String? platform,
+  }) async => Ticket.fromJson(
+    (await _send('POST', '/api/channels/$channelId/tickets', {
+          'kind': kind,
+          'title': title,
+          'body': body,
+          'appVersion': ?appVersion,
+          'platform': ?platform,
+        }))['ticket']
+        as Map<String, dynamic>,
+  );
+  Future<TicketDetail> ticket(String ticketId) async =>
+      TicketDetail.fromJson(await _send('GET', '/api/tickets/$ticketId'));
+  Future<void> replyToTicket(String ticketId, String text) =>
+      _send('POST', '/api/tickets/$ticketId/replies', {'text': text});
+  Future<Ticket> changeTicket(String ticketId, {String? status, String? title, String? body}) async => Ticket.fromJson(
+    (await _send('PATCH', '/api/tickets/$ticketId', {
+          'status': ?status,
+          'title': ?title,
+          'body': ?body,
+        }))['ticket']
+        as Map<String, dynamic>,
+  );
+  Future<Ticket> voteTicket(String ticketId, bool vote) async => Ticket.fromJson(
+    (await _send('PUT', '/api/tickets/$ticketId/vote', {'vote': vote}))['ticket'] as Map<String, dynamic>,
+  );
+  Future<void> deleteTicket(String ticketId) => _send('DELETE', '/api/tickets/$ticketId');
 
   /// Who can see a channel and send messages in it: role ids, or null for everyone.
   Future<void> setChannelAccess(String channelId, {List<String>? viewRoles, List<String>? sendRoles}) =>
@@ -1056,7 +1278,8 @@ class Api {
   /// The order a server's channels / voice rooms are listed in.
   Future<void> reorderChannels(String groupId, List<String> ids) =>
       _send('PUT', '/api/groups/$groupId/channels/order', {'ids': ids});
-  Future<void> reorderRooms(String groupId, List<String> ids) => _send('PUT', '/api/groups/$groupId/rooms/order', {'ids': ids});
+  Future<void> reorderRooms(String groupId, List<String> ids) =>
+      _send('PUT', '/api/groups/$groupId/rooms/order', {'ids': ids});
 
   /// Waits on the server until one of [marks] (by key: 'calls', `group:ID`, `channel:ID`) is out of date, or about
   /// 25 seconds pass, and gives the current marks (null for something that can't be followed). Closing [client]
@@ -1155,7 +1378,12 @@ class Api {
   /// A picture sent in a chat (null when it's gone).
   /// The card for a web address in a message (title, description, picture), or null when the page has none.
   Future<LinkPreview?> linkPreview(String url) async {
-    final json = await _send('GET', '/api/links/preview?url=${Uri.encodeQueryComponent(url)}', null, const Duration(seconds: 20));
+    final json = await _send(
+      'GET',
+      '/api/links/preview?url=${Uri.encodeQueryComponent(url)}',
+      null,
+      const Duration(seconds: 20),
+    );
     final card = json['preview'];
     return card is Map<String, dynamic> ? LinkPreview.fromJson(card) : null;
   }
@@ -1171,7 +1399,8 @@ class Api {
   }
 
   Future<void> markRead(String channelId, int seq) => _send('POST', '/api/channels/$channelId/read', {'seq': seq});
-  Future<void> setTyping(String channelId, bool typing) => _send('POST', '/api/channels/$channelId/typing', {'typing': typing});
+  Future<void> setTyping(String channelId, bool typing) =>
+      _send('POST', '/api/channels/$channelId/typing', {'typing': typing});
   Future<void> editMessage(String messageId, String text, {required String channelId}) async {
     final lock = await _lockFor(channelId);
     await _send('PATCH', '/api/messages/$messageId', {
@@ -1186,7 +1415,8 @@ class Api {
 
   Future<void> deleteMessage(String messageId, {bool forEveryone = true}) =>
       _send('DELETE', '/api/messages/$messageId${forEveryone ? '' : '?for=me'}');
-  Future<void> react(String messageId, String emoji) => _send('POST', '/api/messages/$messageId/react', {'emoji': emoji});
+  Future<void> react(String messageId, String emoji) =>
+      _send('POST', '/api/messages/$messageId/react', {'emoji': emoji});
 
   // ---------- Profile cards ----------
   Future<Profile> profile(String userId) async => Profile.fromJson(await _send('GET', '/api/users/$userId'));
@@ -1274,7 +1504,9 @@ class Profile {
       user: User.fromJson(user),
       look: ProfileLook.fromJson(user),
       joinedAt: DateTime.fromMillisecondsSinceEpoch((user['joinedAt'] as num).toInt()),
-      mutualServers: [for (final g in json['mutualServers'] as List) GroupSummary(g['id'] as String, g['name'] as String, false)],
+      mutualServers: [
+        for (final g in json['mutualServers'] as List) GroupSummary(g['id'] as String, g['name'] as String, false),
+      ],
       mutualFriends: [for (final u in json['mutualFriends'] as List) User.fromJson(u as Map<String, dynamic>)],
       friend: json['friend'] as String?,
       blocked: json['blocked'] == true,
@@ -1408,7 +1640,9 @@ class LinkPreview {
 
   factory LinkPreview.fromJson(Map<String, dynamic> j) {
     final hex = j['color'] as String?;
-    final color = hex != null && RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(hex) ? 0xFF000000 | int.parse(hex.substring(1), radix: 16) : null;
+    final color = hex != null && RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(hex)
+        ? 0xFF000000 | int.parse(hex.substring(1), radix: 16)
+        : null;
     return LinkPreview(
       url: j['url'] as String,
       site: j['site'] as String? ?? '',
@@ -1428,7 +1662,13 @@ class LinkPreview {
 
 /// What an invite link leads to.
 class InviteInfo {
-  InviteInfo({required this.code, required this.groupId, required this.name, required this.members, required this.joined});
+  InviteInfo({
+    required this.code,
+    required this.groupId,
+    required this.name,
+    required this.members,
+    required this.joined,
+  });
   final String code;
   final String groupId;
   final String name;

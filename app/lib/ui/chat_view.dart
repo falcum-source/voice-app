@@ -36,6 +36,7 @@ import 'home_screen.dart' show MembersButton;
 import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'theme.dart';
+import 'tickets_view.dart';
 import 'window_active.dart';
 
 // Bubbles are dark with a thin outline; yours have a green tint.
@@ -316,7 +317,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   // Typing while nothing else takes the keys (say after clicking a message) types into the message box, as if it
   // had been clicked first.
   bool _typedAnywhere(KeyEvent event) {
-    if (!_hasKeyboard || event is! KeyDownEvent || focus.hasFocus || !mounted) return false;
+    if (!_hasKeyboard || event is! KeyDownEvent || focus.hasFocus || !mounted || _isTickets) return false;
     if (_isPaste(event)) {
       // Ctrl+V with nothing else taking the keys: a copied picture goes into the message box.
       if (_open.lastOrNull == this && (ModalRoute.of(context)?.isCurrent ?? true) && !_anotherTextBox) {
@@ -435,7 +436,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       input.clear();
       chat.typingChanged(false);
       if (!await _run(command, words) && mounted && input.text.isEmpty) {
-        input.value = TextEditingValue(text: words, selection: TextSelection.collapsed(offset: words.length));
+        input.value = TextEditingValue(
+          text: words,
+          selection: TextSelection.collapsed(offset: words.length),
+        );
       }
       return;
     }
@@ -511,7 +515,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   Future<void> _addPictures(List<Future<Uint8List>> pictures, int others) async {
     if (!mounted || (pictures.isEmpty && others == 0) || !_canAttach()) return;
     if (pictures.isEmpty) return showMessage(context, 'Only pictures can be sent here (PNG, JPEG, WebP, GIF or BMP).');
-    if (attached.length >= _maxAttached) return showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
+    if (attached.length >= _maxAttached) {
+      return showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
+    }
     setState(() => preparing = true);
     var tooMany = false;
     for (final bytes in pictures) {
@@ -547,13 +553,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   Future<void> _pasteClipboard() async {
     if (kIsWeb) return;
     try {
-      final desktop = defaultTargetPlatform == TargetPlatform.windows ||
+      final desktop =
+          defaultTargetPlatform == TargetPlatform.windows ||
           defaultTargetPlatform == TargetPlatform.macOS ||
           defaultTargetPlatform == TargetPlatform.linux;
       final files = desktop ? await Pasteboard.files() : const <String>[];
       final pictureFiles = files.where(_pictureFile.hasMatch).toList();
       if (pictureFiles.isNotEmpty) {
-        await _addPictures([for (final path in pictureFiles) XFile(path).readAsBytes()], files.length - pictureFiles.length);
+        await _addPictures([
+          for (final path in pictureFiles) XFile(path).readAsBytes(),
+        ], files.length - pictureFiles.length);
         return;
       }
       final words = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
@@ -622,7 +631,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       rank.putIfAbsent(m.username.toLowerCase(), () => rank.length);
     }
     int order(User a, User b) {
-      final starts = (b.username.toLowerCase().startsWith(typed) ? 1 : 0) - (a.username.toLowerCase().startsWith(typed) ? 1 : 0);
+      final starts =
+          (b.username.toLowerCase().startsWith(typed) ? 1 : 0) - (a.username.toLowerCase().startsWith(typed) ? 1 : 0);
       if (starts != 0) return starts;
       final recent = (rank[a.username.toLowerCase()] ?? 1 << 30).compareTo(rank[b.username.toLowerCase()] ?? 1 << 30);
       return recent != 0 ? recent : a.username.toLowerCase().compareTo(b.username.toLowerCase());
@@ -650,7 +660,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final before = selection.isValid && selection.isCollapsed ? input.text.substring(0, selection.baseOffset) : null;
     final finished = before == null ? null : _finishedEmoji.firstMatch(before);
     final standard = finished == null ? null : _emojiByName[finished[2]!.toLowerCase()];
-    if (finished != null && standard != null && !emojis.any((e) => e.name.toLowerCase() == finished[2]!.toLowerCase())) {
+    if (finished != null &&
+        standard != null &&
+        !emojis.any((e) => e.name.toLowerCase() == finished[2]!.toLowerCase())) {
       final at = selection.baseOffset - finished[1]!.length;
       final text = input.text.replaceRange(at, selection.baseOffset, standard);
       widget.state.noteEmojis([standard]);
@@ -659,7 +671,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       // Changing the text from inside its own listener: after this round of listeners.
       scheduleMicrotask(() {
         if (input.text.substring(0, math.min(input.text.length, selection.baseOffset)) != before) return;
-        input.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: at + standard.length));
+        input.value = TextEditingValue(
+          text: text,
+          selection: TextSelection.collapsed(offset: at + standard.length),
+        );
       });
       return;
     }
@@ -684,7 +699,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     int rank(String name) => name.startsWith(typed) ? 0 : (name.contains('_$typed') ? 1 : 2);
     final found = <(Object, int, int, int)>[
       for (final e in emojis)
-        if (e.name.toLowerCase().contains(typed)) (e, state.emojiRecency(e.code) ?? 1 << 20, rank(e.name.toLowerCase()), 0),
+        if (e.name.toLowerCase().contains(typed))
+          (e, state.emojiRecency(e.code) ?? 1 << 20, rank(e.name.toLowerCase()), 0),
       for (final (name, emoji) in emojiNames)
         if (name.contains(typed)) (_NamedEmoji(name, emoji), state.emojiRecency(emoji) ?? 1 << 20, rank(name), 1),
     ];
@@ -718,7 +734,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   List<_Command> get _myCommands {
     final group = _group;
     if (group == null) return const [];
-    return [for (final c in _commands) if (group.can(c.permission)) c];
+    return [
+      for (final c in _commands)
+        if (group.can(c.permission)) c,
+    ];
   }
 
   static final _typedCommand = RegExp(r'^/([a-z]*)$');
@@ -751,7 +770,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// After "/unban ": the people banned from this server whose names match what's typed.
   bool _findBanned(TextSelection selection) {
     final group = _group;
-    if (group == null || !group.can(ServerPermission.ban) || !selection.isValid || !selection.isCollapsed || editing != null) {
+    if (group == null ||
+        !group.can(ServerPermission.ban) ||
+        !selection.isValid ||
+        !selection.isCollapsed ||
+        editing != null) {
       return false;
     }
     final match = _typedUnban.firstMatch(input.text.substring(0, selection.baseOffset));
@@ -786,7 +809,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       suggestions = [];
       return true;
     }
-    suggestions = [for (final c in mine) if (c.name.startsWith(match![1]!)) c];
+    suggestions = [
+      for (final c in mine)
+        if (c.name.startsWith(match![1]!)) c,
+    ];
     if (picked >= suggestions.length) picked = 0;
     return true;
   }
@@ -810,15 +836,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// How long a mute is for: 10m, 2h, 1d, 1w (or a number of minutes), from a minute to 28 days.
   static int? _minutesIn(String words) {
-    final match = RegExp(r'^(\d{1,6})\s*(m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?)?$', caseSensitive: false).firstMatch(words);
+    final match = RegExp(
+      r'^(\d{1,6})\s*(m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?)?$',
+      caseSensitive: false,
+    ).firstMatch(words);
     if (match == null) return null;
     final unit = (match[2] ?? 'm').toLowerCase()[0];
-    final minutes = int.parse(match[1]!) * switch (unit) {
-      'h' => 60,
-      'd' => 24 * 60,
-      'w' => 7 * 24 * 60,
-      _ => 1,
-    };
+    final minutes =
+        int.parse(match[1]!) *
+        switch (unit) {
+          'h' => 60,
+          'd' => 24 * 60,
+          'w' => 7 * 24 * 60,
+          _ => 1,
+        };
     return minutes >= 1 && minutes <= 28 * 24 * 60 ? minutes : null;
   }
 
@@ -840,7 +871,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       final name = args.first.startsWith('@') ? args.first.substring(1) : args.first;
       if (command.name == 'unban') {
         // Banned people aren't members: they're looked up in the server's bans.
-        final banned = (await api.bans(group.id)).where((u) => u.username.toLowerCase() == name.toLowerCase()).firstOrNull;
+        final banned = (await api.bans(group.id))
+            .where((u) => u.username.toLowerCase() == name.toLowerCase())
+            .firstOrNull;
         if (banned == null) throw '$name isn’t banned from ${group.name}.';
         final left = await api.unban(group.id, banned.id);
         if (mounted) {
@@ -855,7 +888,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       final who = group.members.where((m) => m.username.toLowerCase() == name.toLowerCase()).firstOrNull;
       if (who == null) throw 'There’s nobody called $name in this server.';
       if (who.id == chat.myId) throw 'You can’t ${command.name} yourself.';
-      if (!group.outranks(chat.myId, who.id)) throw 'You can only ${command.name} people below you in the server’s roles.';
+      if (!group.outranks(chat.myId, who.id)) {
+        throw 'You can only ${command.name} people below you in the server’s roles.';
+      }
       final String done;
       switch (command.name) {
         case 'kick':
@@ -920,7 +955,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final end = input.selection.baseOffset;
     if (at == null || end < at) return;
     final text = input.text.replaceRange(at, end, '${emoji.code} ');
-    input.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: at + emoji.code.length + 1));
+    input.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: at + emoji.code.length + 1),
+    );
     focus.requestFocus();
   }
 
@@ -1049,7 +1087,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (await confirm(
           context,
           title: 'Report sent',
-          message: 'Thanks. An admin will look at it; you can see what came of it in Settings → Privacy & safety. '
+          message:
+              'Thanks. An admin will look at it; you can see what came of it in Settings → Privacy & safety. '
               '${failed > 0 ? '$failed of your pictures couldn’t be sent. ' : ''}Block $person too?',
           action: 'Block',
         ) &&
@@ -1059,7 +1098,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   // A server's owner can delete anyone's messages there; in DMs and group chats you delete only your own.
-  bool _canDeleteForAll(ChatMessage message) => message.mine || (chat.isServer && (widget.state.group?.can(ServerPermission.manageMessages) ?? false));
+  bool _canDeleteForAll(ChatMessage message) =>
+      message.mine || (chat.isServer && (widget.state.group?.can(ServerPermission.manageMessages) ?? false));
 
   /// Sends a copy of the message (its words and picture) to another chat: a DM, a group chat or a channel of any of
   /// your servers. It shows there as forwarded.
@@ -1183,43 +1223,52 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
               child: Text(chat.error!, style: const TextStyle(fontSize: 13)),
             ),
-          Expanded(
-            child: Stack(
-              children: [
-                if (!chat.loaded) const Center(child: CircularProgressIndicator()) else _messageList(),
-                Positioned(
-                  right: 16,
-                  bottom: 12,
-                  child: AnimatedScale(
-                    scale: showJump ? 1 : 0,
-                    duration: const Duration(milliseconds: 200),
-                    curve: _spring,
-                    child: FloatingActionButton.small(
-                      tooltip: 'Newest messages',
-                      backgroundColor: cardColor,
-                      foregroundColor: accent,
-                      onPressed: () => scroll.animateTo(0, duration: const Duration(milliseconds: 300), curve: Curves.easeOut),
-                      child: const Icon(Icons.keyboard_arrow_down),
+          // A tickets channel shows its tickets instead of messages (tickets_view.dart).
+          if (_isTickets)
+            Expanded(child: TicketsView(widget.state, chat, key: ValueKey('tickets:${chat.channelId}')))
+          else ...[
+            Expanded(
+              child: Stack(
+                children: [
+                  if (!chat.loaded) const Center(child: CircularProgressIndicator()) else _messageList(),
+                  Positioned(
+                    right: 16,
+                    bottom: 12,
+                    child: AnimatedScale(
+                      scale: showJump ? 1 : 0,
+                      duration: const Duration(milliseconds: 200),
+                      curve: _spring,
+                      child: FloatingActionButton.small(
+                        tooltip: 'Newest messages',
+                        backgroundColor: cardColor,
+                        foregroundColor: accent,
+                        onPressed: () =>
+                            scroll.animateTo(0, duration: const Duration(milliseconds: 300), curve: Curves.easeOut),
+                        child: const Icon(Icons.keyboard_arrow_down),
+                      ),
                     ),
                   ),
-                ),
-                // Mentions, emojis and commands being typed: a small box floating over the newest messages, lined up
-                // with the message box (past the + and emoji buttons), so the chat itself doesn't move.
-                if (suggestions.isNotEmpty && chat.error != 'This channel was deleted.')
-                  Positioned(
-                    left: 112,
-                    right: 12,
-                    bottom: 0,
-                    child: Align(alignment: Alignment.bottomLeft, child: _suggestionList()),
-                  ),
-              ],
+                  // Mentions, emojis and commands being typed: a small box floating over the newest messages, lined up
+                  // with the message box (past the + and emoji buttons), so the chat itself doesn't move.
+                  if (suggestions.isNotEmpty && chat.error != 'This channel was deleted.')
+                    Positioned(
+                      left: 112,
+                      right: 12,
+                      bottom: 0,
+                      child: Align(alignment: Alignment.bottomLeft, child: _suggestionList()),
+                    ),
+                ],
+              ),
             ),
-          ),
-          if (chat.error != 'This channel was deleted.') _composer(),
+            if (chat.error != 'This channel was deleted.') _composer(),
+          ],
         ],
       ),
     );
   }
+
+  bool get _isTickets =>
+      chat.isServer && widget.state.group?.channels.any((c) => c.id == chat.channelId && c.kind == 'tickets') == true;
 
   Widget _messageList() {
     final messages = chat.messages;
@@ -1236,7 +1285,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       final endsRun = !joined(m, next);
       if (m.kind != null) {
         // Someone joined or left the server: a line of its own, not a message bubble.
-        rows.add(m.kind == 'call' ? _CallNotice(m, widget.state, chat, key: ValueKey(m.id)) : _Notice(m, key: ValueKey(m.id)));
+        rows.add(
+          m.kind == 'call' ? _CallNotice(m, widget.state, chat, key: ValueKey(m.id)) : _Notice(m, api: chat.api, key: ValueKey(m.id)),
+        );
         if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
         continue;
       }
@@ -1332,7 +1383,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       ),
                       const SizedBox(width: 10),
                       Expanded(
-                        child: Text(':${emoji.name}:', overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        child: Text(
+                          ':${emoji.name}:',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
                       ),
                     ],
                   ),
@@ -1341,7 +1396,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       SizedBox.square(dimension: 28, child: Center(child: CustomEmojiImage(emoji, size: 24))),
                       const SizedBox(width: 10),
                       Expanded(
-                        child: Text(emoji.code, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        child: Text(
+                          emoji.code,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
                       ),
                     ],
                   ),
@@ -1357,8 +1416,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                             Text.rich(
                               TextSpan(
                                 children: [
-                                  TextSpan(text: '/${command.name} ', style: const TextStyle(fontWeight: FontWeight.w600)),
-                                  TextSpan(text: command.args, style: const TextStyle(color: mutedText)),
+                                  TextSpan(
+                                    text: '/${command.name} ',
+                                    style: const TextStyle(fontWeight: FontWeight.w600),
+                                  ),
+                                  TextSpan(
+                                    text: command.args,
+                                    style: const TextStyle(color: mutedText),
+                                  ),
                                 ],
                               ),
                               overflow: TextOverflow.ellipsis,
@@ -1464,7 +1529,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             width: 74,
             height: 74,
             decoration: BoxDecoration(color: surfaceColor, borderRadius: BorderRadius.circular(10)),
-            child: const Center(child: SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2))),
+            child: const Center(
+              child: SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2)),
+            ),
           ),
       ],
     ),
@@ -1486,15 +1553,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 const Icon(Icons.lock_outline, size: 18, color: mutedText),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text(
-                    switch (here.kind) {
-                      'announcement' => 'Only people who can manage messages post in #${here.name}.',
-                      'rules' => 'Only people who can manage channels write in #${here.name}.',
-                      'audit' => 'The audit log fills itself with what moderators do. Nobody can write in it.',
-                      _ => 'You can’t send messages in #${here.name}.',
-                    },
-                    style: const TextStyle(color: mutedText),
-                  ),
+                  child: Text(switch (here.kind) {
+                    'announcement' => 'Only people who can manage messages post in #${here.name}.',
+                    'rules' => 'Only people who can manage channels write in #${here.name}.',
+                    'audit' => 'The audit log fills itself with what moderators do. Nobody can write in it.',
+                    _ => 'You can’t send messages in #${here.name}.',
+                  }, style: const TextStyle(color: mutedText)),
                 ),
               ],
             ),
@@ -1505,7 +1569,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final banner = editing != null
         ? (icon: Icons.edit_outlined, title: 'Editing message', text: editing!.text)
         : replyTo != null
-        ? (icon: Icons.reply, title: 'Replying to ${replyTo!.mine ? 'yourself' : replyTo!.username}', text: replyTo!.text)
+        ? (
+            icon: Icons.reply,
+            title: 'Replying to ${replyTo!.mine ? 'yourself' : replyTo!.username}',
+            text: replyTo!.text,
+          )
         : null;
     final canSend = input.text.trim().isNotEmpty || (editing == null && attached.isNotEmpty);
     return Container(
@@ -1586,7 +1654,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       ),
                       decoration: InputDecoration(
                         isDense: true,
-                        hintText: _mutedHint ??
+                        hintText:
+                            _mutedHint ??
                             'Message ${switch (chat.kind) {
                               'dm' => '@',
                               'group' => '',
@@ -1670,19 +1739,24 @@ class _TimeLine extends StatelessWidget {
 
 /// A server's notice that someone joined (green arrow in) or left (grey arrow out), or a line of the audit log.
 class _Notice extends StatelessWidget {
-  const _Notice(this.message, {super.key});
+  const _Notice(this.message, {required this.api, super.key});
   final ChatMessage message;
+  final Api api;
 
   @override
   Widget build(BuildContext context) {
-    if (message.kind == 'audit') return _AuditLine(message);
+    if (message.kind == 'audit') return _AuditLine(message, api: api);
     final joined = message.kind == 'join';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(joined ? Icons.login_rounded : Icons.logout_rounded, size: 18, color: joined ? speakingGreen : mutedText),
+          Icon(
+            joined ? Icons.login_rounded : Icons.logout_rounded,
+            size: 18,
+            color: joined ? speakingGreen : mutedText,
+          ),
           const SizedBox(width: 8),
           Flexible(
             child: Text(
@@ -1692,7 +1766,10 @@ class _Notice extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          Text(TimeOfDay.fromDateTime(message.at).format(context), style: const TextStyle(fontSize: 11, color: mutedText)),
+          Text(
+            TimeOfDay.fromDateTime(message.at).format(context),
+            style: const TextStyle(fontSize: 11, color: mutedText),
+          ),
         ],
       ),
     );
@@ -1701,8 +1778,9 @@ class _Notice extends StatelessWidget {
 
 /// A line of a server's audit log: who did what, and when.
 class _AuditLine extends StatelessWidget {
-  const _AuditLine(this.message);
+  const _AuditLine(this.message, {required this.api});
   final ChatMessage message;
+  final Api api;
 
   @override
   Widget build(BuildContext context) {
@@ -1718,18 +1796,38 @@ class _AuditLine extends StatelessWidget {
           Icon(Icons.shield_outlined, size: 18, color: accent),
           const SizedBox(width: 10),
           Expanded(
-            child: Text.rich(
-              TextSpan(
-                children: [
-                  TextSpan(text: message.username, style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white)),
-                  TextSpan(text: ' ${message.text}'),
-                ],
-              ),
-              style: const TextStyle(color: Colors.white70),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: message.username,
+                        style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white),
+                      ),
+                      TextSpan(text: ' ${message.text}'),
+                    ],
+                  ),
+                  style: const TextStyle(color: Colors.white70),
+                ),
+                // A deleted message's picture, kept here for moderators.
+                if (message.picture != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 240, maxHeight: 240),
+                      child: _PictureView(message, api: api),
+                    ),
+                  ),
+              ],
             ),
           ),
           const SizedBox(width: 10),
-          Text(today ? time : '${at.day}/${at.month}/${at.year} $time', style: const TextStyle(fontSize: 11, color: mutedText)),
+          Text(
+            today ? time : '${at.day}/${at.month}/${at.year} $time',
+            style: const TextStyle(fontSize: 11, color: mutedText),
+          ),
         ],
       ),
     );
@@ -1782,7 +1880,10 @@ class _CallNotice extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            Text(TimeOfDay.fromDateTime(message.at).format(context), style: const TextStyle(fontSize: 11, color: mutedText)),
+            Text(
+              TimeOfDay.fromDateTime(message.at).format(context),
+              style: const TextStyle(fontSize: 11, color: mutedText),
+            ),
             if (canJoin) ...[
               const SizedBox(width: 8),
               TextButton.icon(
@@ -2012,7 +2113,11 @@ class _MessageRowState extends State<_MessageRow> {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (!m.deleted)
-                _ToolButton(Icons.sentiment_satisfied_outlined, 'React', () => widget.onHold(m, bubbleKey, reactOnly: true)),
+                _ToolButton(
+                  Icons.sentiment_satisfied_outlined,
+                  'React',
+                  () => widget.onHold(m, bubbleKey, reactOnly: true),
+                ),
               if (!m.deleted) _ToolButton(Icons.undo_rounded, 'Reply', widget.onReply),
               if (!m.deleted) _ToolButton(Icons.redo_rounded, 'Forward', widget.onForward),
               _ToolButton(Icons.delete_outline_rounded, 'Delete', widget.onDelete),
@@ -2270,7 +2375,9 @@ class _Bubble extends StatelessWidget {
                 color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
                 borderRadius: const BorderRadius.all(r),
                 border: Border.all(color: mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
-                boxShadow: lifted ? const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))] : null,
+                boxShadow: lifted
+                    ? const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))]
+                    : null,
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -2279,7 +2386,11 @@ class _Bubble extends StatelessWidget {
                   if (m.replyTo != null)
                     Padding(
                       padding: picture ? const EdgeInsets.fromLTRB(5, 5, 5, 0) : EdgeInsets.zero,
-                      child: _ReplyQuote(m.replyTo!, mine: mine, group: chat.isServer ? AppScope.of(context).group : null),
+                      child: _ReplyQuote(
+                        m.replyTo!,
+                        mine: mine,
+                        group: chat.isServer ? AppScope.of(context).group : null,
+                      ),
                     ),
                   if (picture) _PictureView(m, api: chat.api),
                   if (words)
@@ -2421,7 +2532,11 @@ class _ReplyQuote extends StatelessWidget {
             reply.deleted ? 'Message deleted' : reply.text,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 13, color: ink.withValues(alpha: .7), fontStyle: reply.deleted ? FontStyle.italic : null),
+            style: TextStyle(
+              fontSize: 13,
+              color: ink.withValues(alpha: .7),
+              fontStyle: reply.deleted ? FontStyle.italic : null,
+            ),
           ),
         ],
       ),
@@ -2810,14 +2925,18 @@ class _HoldLayer extends StatelessWidget {
                                         a.label,
                                         style: TextStyle(
                                           fontSize: 15.5,
-                                          color: a == _HoldAction.delete || a == _HoldAction.report ? danger : Colors.white,
+                                          color: a == _HoldAction.delete || a == _HoldAction.report
+                                              ? danger
+                                              : Colors.white,
                                         ),
                                       ),
                                     ),
                                     Icon(
                                       a.icon,
                                       size: 20,
-                                      color: a == _HoldAction.delete || a == _HoldAction.report ? danger : Colors.white70,
+                                      color: a == _HoldAction.delete || a == _HoldAction.report
+                                          ? danger
+                                          : Colors.white70,
                                     ),
                                   ],
                                 ),
@@ -2932,7 +3051,10 @@ class _EmojiButtonState extends State<_EmojiButton> {
           // Solid, whatever the look: the messages behind mustn't show through the emojis.
           backgroundColor: WidgetStatePropertyAll(Color.alphaBlend(panelColor, const Color(0xFF111216))),
           shape: WidgetStatePropertyAll(
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: const BorderSide(color: _theirBorder)),
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: const BorderSide(color: _theirBorder),
+            ),
           ),
           padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
         ),
@@ -2978,13 +3100,18 @@ class _QuickEmojisState extends State<_QuickEmojis> {
     super.dispose();
   }
 
-  static bool get _touch => defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+  static bool get _touch =>
+      defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
 
   Widget _cell(String code, Widget face) => EmojiCell(code: code, onPick: () => widget.onPick(code), child: face);
 
   Widget _title(String text) => Padding(
     padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
-    child: Text(text, overflow: TextOverflow.ellipsis, style: const TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600)),
+    child: Text(
+      text,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600),
+    ),
   );
 
   @override
@@ -3020,7 +3147,11 @@ class _QuickEmojisState extends State<_QuickEmojis> {
                     prefixIcon: const Icon(Icons.search, size: 20),
                     suffixIcon: query.isEmpty
                         ? null
-                        : IconButton(tooltip: 'Clear', icon: const Icon(Icons.close, size: 18), onPressed: search.clear),
+                        : IconButton(
+                            tooltip: 'Clear',
+                            icon: const Icon(Icons.close, size: 18),
+                            onPressed: search.clear,
+                          ),
                     filled: true,
                     fillColor: surfaceColor.withValues(alpha: 1),
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
@@ -3053,7 +3184,9 @@ class _QuickEmojisState extends State<_QuickEmojis> {
                   ConstrainedBox(
                     constraints: const BoxConstraints(maxHeight: 120),
                     child: SingleChildScrollView(
-                      child: Wrap(children: [for (final code in favorites) _cell(code, emojiFace(code, group, size: 22)!)]),
+                      child: Wrap(
+                        children: [for (final code in favorites) _cell(code, emojiFace(code, group, size: 22)!)],
+                      ),
                     ),
                   ),
                   const Divider(height: 12),
@@ -3097,8 +3230,10 @@ class _QuickEmojisState extends State<_QuickEmojis> {
 }
 
 /// Whether [text] @mentions [username].
-bool _mentions(String text, String username) =>
-    RegExp('(?<![\\w@])@${RegExp.escape(username)}(?![A-Za-z0-9_]|\\.[A-Za-z0-9_])', caseSensitive: false).hasMatch(text);
+bool _mentions(String text, String username) => RegExp(
+  '(?<![\\w@])@${RegExp.escape(username)}(?![A-Za-z0-9_]|\\.[A-Za-z0-9_])',
+  caseSensitive: false,
+).hasMatch(text);
 
 /// A picture in a message, sized from its width and height so the chat doesn't jump while it loads. Tap to see it big.
 class _PictureView extends StatefulWidget {
@@ -3283,7 +3418,8 @@ class _ForwardDialogState extends State<_ForwardDialog> {
     ];
     final newFriends = [
       for (final friend in widget.state.friends.friends)
-        if (!widget.state.dms.any((d) => !d.isGroup && d.members.any((m) => m.id == friend.id)) && _matches(friend.username))
+        if (!widget.state.dms.any((d) => !d.isGroup && d.members.any((m) => m.id == friend.id)) &&
+            _matches(friend.username))
           friend,
     ];
     final places = <Widget>[
@@ -3296,33 +3432,34 @@ class _ForwardDialogState extends State<_ForwardDialog> {
         ),
       // Friends you haven't messaged yet: their DM starts when you pick them.
       for (final friend in newFriends)
-          ListTile(
-            leading: Avatar(friend.username, size: 34),
-            title: Text(friend.username, overflow: TextOverflow.ellipsis),
-            onTap: () async {
-              try {
-                final dm = await widget.state.api.startDm([friend.id]);
-                if (context.mounted) Navigator.pop(context, (dm.channelId, dm.title));
-              } catch (e) {
-                if (context.mounted) showError(context, e);
-              }
-            },
-          ),
-      for (final server in servers) ...() {
-        final channels = [
-          for (final c in server.channels)
-            if (c.id != widget.from && c.canSend && (_matches(c.name) || _matches(server.name))) c,
-        ];
-        return [
-          if (channels.isNotEmpty) _ForwardHeading(server.name),
-          for (final c in channels)
-            ListTile(
-              leading: const CircleAvatar(radius: 17, child: Icon(Icons.tag, size: 18)),
-              title: Text('#${c.name}', overflow: TextOverflow.ellipsis),
-              onTap: () => Navigator.pop(context, (c.id, '#${c.name} in ${server.name}')),
-            ),
-        ];
-      }(),
+        ListTile(
+          leading: Avatar(friend.username, size: 34),
+          title: Text(friend.username, overflow: TextOverflow.ellipsis),
+          onTap: () async {
+            try {
+              final dm = await widget.state.api.startDm([friend.id]);
+              if (context.mounted) Navigator.pop(context, (dm.channelId, dm.title));
+            } catch (e) {
+              if (context.mounted) showError(context, e);
+            }
+          },
+        ),
+      for (final server in servers)
+        ...() {
+          final channels = [
+            for (final c in server.channels)
+              if (c.id != widget.from && c.canSend && (_matches(c.name) || _matches(server.name))) c,
+          ];
+          return [
+            if (channels.isNotEmpty) _ForwardHeading(server.name),
+            for (final c in channels)
+              ListTile(
+                leading: const CircleAvatar(radius: 17, child: Icon(Icons.tag, size: 18)),
+                title: Text('#${c.name}', overflow: TextOverflow.ellipsis),
+                onTap: () => Navigator.pop(context, (c.id, '#${c.name} in ${server.name}')),
+              ),
+          ];
+        }(),
     ];
     return AlertDialog(
       title: const Text('Forward to…'),
@@ -3391,9 +3528,21 @@ class _Command {
 }
 
 const _commands = [
-  _Command('kick', '@member', 'Remove someone from the server. They can come back with an invite.', ServerPermission.kick, Icons.logout),
+  _Command(
+    'kick',
+    '@member',
+    'Remove someone from the server. They can come back with an invite.',
+    ServerPermission.kick,
+    Icons.logout,
+  ),
   _Command('ban', '@member', 'Remove someone and keep them out.', ServerPermission.ban, Icons.gavel),
-  _Command('unban', '@name', 'Let someone who was banned join again with an invite.', ServerPermission.ban, Icons.how_to_reg),
+  _Command(
+    'unban',
+    '@name',
+    'Let someone who was banned join again with an invite.',
+    ServerPermission.ban,
+    Icons.how_to_reg,
+  ),
   _Command(
     'mute',
     '@member [10m, 2h, 1d]',
@@ -3402,7 +3551,13 @@ const _commands = [
     Icons.volume_off,
   ),
   _Command('unmute', '@member', 'Let someone write and talk again.', ServerPermission.mute, Icons.volume_up),
-  _Command('clear', 'number', 'Delete the newest messages in this channel for everyone (up to 100).', ServerPermission.manageMessages, Icons.delete_sweep),
+  _Command(
+    'clear',
+    'number',
+    'Delete the newest messages in this channel for everyone (up to 100).',
+    ServerPermission.manageMessages,
+    Icons.delete_sweep,
+  ),
 ];
 
 class _NamedEmoji {

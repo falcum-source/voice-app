@@ -837,7 +837,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = code && q.groupByCode.get(code);
     if (!group) fail(404, 'No server has that invite code.');
     if (q.banned.get(group.id, req.user.id)) fail(403, 'You were banned from that server.');
-    if (q.insertMember.run(group.id, req.user.id, now()).changes) memberJoined(group, req.user);
+    if (q.insertMember.run(group.id, req.user.id, now()).changes) {
+      memberJoined(group, req.user);
+      audit(group, req, `joined with the invite code ${code}`);
+    }
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -887,7 +890,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.post('/api/groups/:groupId/leave', auth, route(req => {
     const group = memberGroup(req);
     if (group.owner_id === req.user.id) fail(400, 'You own this server: delete it instead of leaving.');
-    if (q.deleteMember.run(group.id, req.user.id).changes) memberLeft(group, req.user);
+    if (q.deleteMember.run(group.id, req.user.id).changes) {
+      memberLeft(group, req.user);
+      audit(group, req, 'left the server');
+    }
     groupChanged(group.id);
   }));
 
@@ -1001,7 +1007,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!friend || !q.isFriend.get(req.user.id, friend.id)) fail(404, 'You can only add your friends.');
     if (q.banned.get(group.id, friend.id)) fail(403, `${friend.username} was banned from this server.`);
     if (q.member.get(group.id, friend.id)) fail(400, `${friend.username} is already in ${group.name}.`);
-    if (q.insertMember.run(group.id, friend.id, now()).changes) memberJoined(group, friend);
+    if (q.insertMember.run(group.id, friend.id, now()).changes) {
+      memberJoined(group, friend);
+      audit(group, req, `added ${friend.username} to the server`);
+    }
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));

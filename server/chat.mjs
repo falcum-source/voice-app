@@ -284,13 +284,27 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (channel.kind === 'rules') send &&= manager;
     return { view, send };
   }
-  const CHANNEL_KINDS = ['text', 'announcement', 'rules', 'audit'];
+  const CHANNEL_KINDS = ['text', 'announcement', 'rules', 'audit', 'tickets'];
   const kindOf = channel => (CHANNEL_KINDS.includes(channel.kind) ? channel.kind : 'text');
 
   /// Writes [words] (what a moderator did, e.g. "banned ann") into each of the server's audit log channels, as
   /// [actorId]'s line.
-  function audit(groupId, actorId, words) {
-    for (const { id } of q.auditChannels.all(groupId)) postNotice(id, actorId, 'audit', words);
+  // What a deleted message said, for the audit log: “its words” (cut short) and whether it had a picture.
+  function quoteOf(message) {
+    const words = message.enc ? '' : String(message.text ?? '').replace(/\s+/g, ' ').trim();
+    const cut = words.length > 150 ? `${words.slice(0, 150)}…` : words;
+    return `${cut ? `: “${cut}”` : ''}${message.picture_id ? (cut ? ' (with a picture)' : ' (a picture)') : ''}`;
+  }
+  // A line in each of the server's audit logs. With `picture`: a copy of that picture goes with it (kept there after
+  // the original is deleted).
+  const copyPicture = db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, attached)
+    SELECT ?, ?, user_id, image, type, width, height, created_at, 1 FROM pictures WHERE id = ? AND enc IS NULL`);
+  function audit(groupId, actorId, words, { picture = null } = {}) {
+    for (const { id } of q.auditChannels.all(groupId)) {
+      const copy = picture ? randomUUID() : null;
+      const copied = copy && copyPicture.run(copy, id, picture).changes > 0;
+      postNotice(id, actorId, 'audit', words, { picture: copied ? copy : null });
+    }
   }
   // The channels of a server you can see (in their order).
   function visibleChannels(groupId, userId) {
@@ -396,7 +410,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (kind !== 'text' && group.kind !== 'server') fail(400, 'Only a server’s channels can have a type.');
       const id = randomUUID();
       q.insertChannel.run(id, group.id, channelName(req.body.name), now(), group.id, kind === 'text' ? null : kind);
-      const label = { text: 'channel', announcement: 'announcement channel', rules: 'rules channel', audit: 'audit log' }[kind];
+      const label = { text: 'channel', announcement: 'announcement channel', rules: 'rules channel', audit: 'audit log', tickets: 'tickets channel' }[kind];
       audit(group.id, req.user.id, `made the ${label} #${q.channel.get(id).name}`);
       groupChanged(group.id);
       return { channel: { id, name: q.channel.get(id).name } };
@@ -474,6 +488,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
     app.post('/api/channels/:channelId/messages', auth, sendLimit, route(req => {
       const { channel, group } = channelFor(req, req.params.channelId, { send: true });
+      if (channel.kind === 'tickets') fail(400, `#${channel.name} takes tickets, not messages: open a ticket instead.`);
       mayWriteIn(group, req.user.id);
       const { words, enc } = messageWords(req, group);
       let picture = null;
@@ -593,10 +608,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         // In a server, the owner and anyone allowed to manage messages can delete anyone's; in DMs and group chats only your own.
         const moderator = group.kind === 'server' && can(group, req.user.id, 'manage_messages');
         if (message.user_id !== req.user.id && !moderator) fail(403, 'You can only delete your own messages for everyone.');
-        erase(message);
-        if (message.user_id !== req.user.id && group.kind === 'server') {
-          audit(group.id, req.user.id, `deleted a message by ${q.usernameOf.get(message.user_id)?.username ?? 'someone'} in #${channel.name}`);
+        // Every message deleted in a server shows in its audit log, with what it said (cut short) and its picture,
+        // which only the audit log's readers (moderators) can still see.
+        if (group.kind === 'server' && !message.kind) {
+          const whose = message.user_id === req.user.id ? 'their own message' : `a message by ${q.usernameOf.get(message.user_id)?.username ?? 'someone'}`;
+          audit(group.id, req.user.id, `deleted ${whose} in #${channel.name}${quoteOf(message)}`, { picture: message.picture_id });
         }
+        erase(message);
       } else {
         q.hide.run(req.user.id, message.id);
       }
@@ -651,6 +669,172 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     app.get('/api/me/emojis', auth, route(req => ({
       emojis: q.recentEmojis.all(req.user.id, RECENT_EMOJIS).map(r => r.emoji),
     })));
+
+    ticketRoutes(app, { auth, route, sendLimit });
+  }
+
+  // ---------- Tickets channels ----------
+  // A tickets channel (kind 'tickets') holds bug reports, feature requests and questions instead of messages. Whoever
+  // can write in it opens tickets and replies to them; its moderators (manage messages, or manage channels) set their
+  // status, and the person who opened one can close it or open it again. Everyone who sees the channel sees every
+  // ticket, so the same bug isn't reported twice.
+  const TICKET_KINDS = ['bug', 'feature', 'question', 'other'];
+  const TICKET_STATUSES = ['open', 'in_progress', 'done', 'closed'];
+  const tq = {
+    // Most-voted first, then the most recently active.
+    list: db.prepare(`SELECT t.*, u.username, (SELECT COUNT(*) FROM ticket_replies r WHERE r.ticket_id = t.id AND r.kind IS NULL) AS replies,
+        (SELECT COUNT(*) FROM ticket_votes v WHERE v.ticket_id = t.id) AS votes,
+        EXISTS (SELECT 1 FROM ticket_votes v WHERE v.ticket_id = t.id AND v.user_id = ?) AS voted
+      FROM tickets t JOIN users u ON u.id = t.user_id WHERE t.channel_id = ? ORDER BY votes DESC, t.updated_at DESC LIMIT 500`),
+    one: db.prepare(`SELECT t.*, u.username, (SELECT COUNT(*) FROM ticket_votes v WHERE v.ticket_id = t.id) AS votes,
+        EXISTS (SELECT 1 FROM ticket_votes v WHERE v.ticket_id = t.id AND v.user_id = ?) AS voted
+      FROM tickets t JOIN users u ON u.id = t.user_id WHERE t.id = ?`),
+    vote: db.prepare('INSERT OR IGNORE INTO ticket_votes (ticket_id, user_id, created_at) VALUES (?, ?, ?)'),
+    unvote: db.prepare('DELETE FROM ticket_votes WHERE ticket_id = ? AND user_id = ?'),
+    next: db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM tickets WHERE channel_id = ?'),
+    insert: db.prepare(`INSERT INTO tickets (id, channel_id, user_id, number, kind, title, body, status, app_version, platform, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`),
+    replies: db.prepare(`SELECT r.*, u.username FROM ticket_replies r JOIN users u ON u.id = r.user_id WHERE r.ticket_id = ?
+      ORDER BY r.created_at, r.rowid LIMIT 1000`),
+    reply: db.prepare('INSERT INTO ticket_replies (id, ticket_id, user_id, kind, text, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    touch: db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?'),
+    status: db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?'),
+    edit: db.prepare('UPDATE tickets SET title = ?, body = ?, updated_at = ? WHERE id = ?'),
+    remove: db.prepare('DELETE FROM tickets WHERE id = ?'),
+  };
+
+  // Words written over several lines (a description, a reply): line breaks kept, at most two blank lines in a row.
+  const longText = (value, { min = 1, max, name }) => {
+    const clean = String(value ?? '').replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (clean.length < min || clean.length > max) fail(400, `${name} must be ${min}–${max} characters.`);
+    return clean;
+  };
+  const shortLabel = (value, max) => (value == null ? null : String(value).trim().slice(0, max) || null);
+
+  const ticketShape = row => ({
+    id: row.id, number: row.number, kind: row.kind, title: row.title, status: row.status,
+    author: { id: row.user_id, username: row.username }, createdAt: row.created_at, updatedAt: row.updated_at,
+    ...(row.replies != null && { replies: row.replies }),
+    votes: row.votes ?? 0, voted: Boolean(row.voted),
+    ...(row.app_version && { appVersion: row.app_version }), ...(row.platform && { platform: row.platform }),
+  });
+
+  function ticketsChannel(req, id, { send = false } = {}) {
+    const found = channelFor(req, id, { send });
+    if (found.channel.kind !== 'tickets') fail(400, `#${found.channel.name} isn’t a tickets channel.`);
+    return found;
+  }
+  const managesTickets = (group, userId) => can(group, userId, 'manage_messages') || can(group, userId, 'manage_channels');
+  function ticketFor(req, { send = false } = {}) {
+    const ticket = tq.one.get(req.user.id, req.params.ticketId);
+    if (!ticket) fail(404, 'That ticket is gone.');
+    return { ticket, ...ticketsChannel(req, ticket.channel_id, { send }) };
+  }
+
+  function ticketRoutes(app, { auth, route, sendLimit }) {
+    // The channel’s tickets, the most voted first (then the most recently active), and what you may do in it.
+    app.get('/api/channels/:channelId/tickets', auth, route(req => {
+      const { channel, group } = ticketsChannel(req, req.params.channelId);
+      const { send } = access(channel, group, req.user.id);
+      return { tickets: tq.list.all(req.user.id, channel.id).map(ticketShape), canOpen: send, canManage: managesTickets(group, req.user.id) };
+    }));
+
+    app.post('/api/channels/:channelId/tickets', auth, sendLimit, route(req => {
+      const { channel, group } = ticketsChannel(req, req.params.channelId, { send: true });
+      mayWriteIn(group, req.user.id);
+      const kind = TICKET_KINDS.includes(req.body?.kind) ? req.body.kind : fail(400, 'Choose what kind of ticket it is.');
+      const title = text(req.body?.title, { min: 3, max: 120, name: 'The title' });
+      const body = longText(req.body?.body, { min: 1, max: 5000, name: 'The description' });
+      const id = randomUUID();
+      const at = now();
+      transaction(() => {
+        tq.insert.run(id, channel.id, req.user.id, tq.next.get(channel.id).n, kind, title, body,
+          shortLabel(req.body?.appVersion, 40), shortLabel(req.body?.platform, 40), at, at);
+      });
+      bump(channel.id);
+      return { ticket: ticketShape(tq.one.get(req.user.id, id)) };
+    }));
+
+    // One ticket: its description and replies (with its changes of status), and what you may do with it.
+    app.get('/api/tickets/:ticketId', auth, route(req => {
+      const { ticket, channel, group } = ticketFor(req);
+      const mine = ticket.user_id === req.user.id;
+      return {
+        ticket: { ...ticketShape(ticket), body: ticket.body },
+        replies: tq.replies.all(ticket.id).map(r => ({
+          id: r.id, author: { id: r.user_id, username: r.username }, text: r.text, createdAt: r.created_at, ...(r.kind && { kind: r.kind }),
+        })),
+        canReply: access(channel, group, req.user.id).send,
+        canManage: managesTickets(group, req.user.id),
+        mine,
+      };
+    }));
+
+    app.post('/api/tickets/:ticketId/replies', auth, sendLimit, route(req => {
+      const { ticket, group } = ticketFor(req, { send: true });
+      mayWriteIn(group, req.user.id);
+      const words = longText(req.body?.text, { min: 1, max: 3000, name: 'A reply' });
+      const at = now();
+      transaction(() => {
+        tq.reply.run(randomUUID(), ticket.id, req.user.id, null, words, at);
+        tq.touch.run(at, ticket.id);
+      });
+      bump(ticket.channel_id);
+    }));
+
+    // Its status (moderators; the person who opened it can close it or open it again), or its title and description
+    // (the person who opened it, or a moderator).
+    app.patch('/api/tickets/:ticketId', auth, route(req => {
+      const { ticket, group } = ticketFor(req);
+      const manager = managesTickets(group, req.user.id);
+      const mine = ticket.user_id === req.user.id;
+      const at = now();
+      if (req.body?.status !== undefined) {
+        const status = TICKET_STATUSES.includes(req.body.status) ? req.body.status : fail(400, 'That status isn’t one of the choices.');
+        if (!manager && !(mine && (status === 'closed' || (status === 'open' && ticket.status === 'closed')))) {
+          fail(403, 'Only moderators can change a ticket’s status.');
+        }
+        if (status !== ticket.status) {
+          transaction(() => {
+            tq.status.run(status, at, ticket.id);
+            tq.reply.run(randomUUID(), ticket.id, req.user.id, 'status', status, at);
+          });
+        }
+      }
+      if (req.body?.title !== undefined || req.body?.body !== undefined) {
+        if (!manager && !mine) fail(403, 'Only the person who opened it, or a moderator, can change it.');
+        mayWriteIn(group, req.user.id);
+        tq.edit.run(
+          req.body.title === undefined ? ticket.title : text(req.body.title, { min: 3, max: 120, name: 'The title' }),
+          req.body.body === undefined ? ticket.body : longText(req.body.body, { min: 1, max: 5000, name: 'The description' }),
+          at, ticket.id,
+        );
+      }
+      bump(ticket.channel_id);
+      return { ticket: ticketShape(tq.one.get(req.user.id, ticket.id)) };
+    }));
+
+    // Your vote for a ticket (true), or taking it back (false): one per person, the most-voted show first.
+    app.put('/api/tickets/:ticketId/vote', auth, sendLimit, route(req => {
+      const { ticket, group } = ticketFor(req);
+      if (req.body?.vote === false) {
+        tq.unvote.run(ticket.id, req.user.id);
+      } else {
+        notMuted(group, req.user.id);
+        tq.vote.run(ticket.id, req.user.id, now());
+      }
+      bump(ticket.channel_id);
+      return { ticket: ticketShape(tq.one.get(req.user.id, ticket.id)) };
+    }));
+
+    app.delete('/api/tickets/:ticketId', auth, route(req => {
+      const { ticket, channel, group } = ticketFor(req);
+      const mine = ticket.user_id === req.user.id;
+      if (!mine && !managesTickets(group, req.user.id)) fail(403, 'Only the person who opened it, or a moderator, can delete it.');
+      tq.remove.run(ticket.id);
+      bump(ticket.channel_id);
+      if (!mine) audit(group.id, req.user.id, `deleted ticket #${ticket.number} (“${ticket.title}”) in #${channel.name}`);
+    }));
   }
 
   // Deletes a message for everyone: its words, picture and reactions.
@@ -665,12 +849,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
   // A line of its own in a chat rather than a message: someone joined or left a server ('join' / 'leave'), or a call
   // started in a DM or group chat ('call'). Gives the message's id.
-  function postNotice(channelId, userId, kind, words) {
+  function postNotice(channelId, userId, kind, words, { picture = null } = {}) {
     const channel = channelId && q.channel.get(channelId);
     if (!channel || !words) return null;
     const id = randomUUID();
-    db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, kind) VALUES (?, ?, ?, ?, NULL, ?, NULL, ?)')
-      .run(id, channel.id, userId, words.slice(0, MAX_TEXT), now(), kind);
+    db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, kind) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)')
+      .run(id, channel.id, userId, words.slice(0, MAX_TEXT), now(), picture, kind);
     bump(channel.id);
     return id;
   }

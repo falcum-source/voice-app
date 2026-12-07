@@ -1,0 +1,847 @@
+// A tickets channel: bug reports, feature requests and questions instead of messages. The most voted show first.
+// Everyone who can write in the channel opens tickets, votes for them and adds to them with replies; its moderators
+// set their status (open, being worked on, done, closed).
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
+import 'package:material_ui/material_ui.dart';
+
+import '../api.dart';
+import '../audio_mode.dart';
+import '../chat.dart';
+import '../state.dart';
+import '../updater.dart';
+import 'dialogs.dart';
+import 'theme.dart';
+
+/// (id, name, icon, colour, what to write in the description).
+const ticketKinds = [
+  (
+    'bug',
+    'Bug',
+    Icons.bug_report_outlined,
+    Color(0xFFE5534B),
+    'What happened, and what did you expect? How can someone make it happen again?',
+  ),
+  (
+    'feature',
+    'Feature request',
+    Icons.lightbulb_outline,
+    Color(0xFFE3B341),
+    'What would you like, and what would you use it for?',
+  ),
+  ('question', 'Question', Icons.help_outline, Color(0xFF58A6FF), 'What do you want to know?'),
+  ('other', 'Other', Icons.notes_rounded, Color(0xFF9DA7B3), 'Tell us more.'),
+];
+
+(String, String, IconData, Color, String) _kind(String id) =>
+    ticketKinds.firstWhere((k) => k.$1 == id, orElse: () => ticketKinds.last);
+
+/// (id, name, colour).
+const ticketStatuses = [
+  ('open', 'Open', Color(0xFF3FB950)),
+  ('in_progress', 'In progress', Color(0xFFE3B341)),
+  ('done', 'Done', Color(0xFFA371F7)),
+  ('closed', 'Closed', Color(0xFF8B949E)),
+];
+
+(String, String, Color) _status(String id) =>
+    ticketStatuses.firstWhere((s) => s.$1 == id, orElse: () => ticketStatuses.first);
+
+/// The platform a ticket is opened from, so a bug report says where it happened.
+String get _platform => kIsWeb
+    ? 'Website'
+    : isAndroid
+    ? 'Android'
+    : isIOS
+    ? 'iPhone'
+    : switch (defaultTargetPlatform) {
+        TargetPlatform.windows => 'Windows',
+        TargetPlatform.macOS => 'Mac',
+        TargetPlatform.linux => 'Linux',
+        _ => defaultTargetPlatform.name,
+      };
+
+String _ago(DateTime t) {
+  final d = DateTime.now().difference(t);
+  if (d.inMinutes < 1) return 'just now';
+  if (d.inHours < 1) return '${d.inMinutes}m ago';
+  if (d.inDays < 1) return '${d.inHours}h ago';
+  if (d.inDays < 30) return '${d.inDays}d ago';
+  return '${t.day}/${t.month}/${t.year}';
+}
+
+/// The channel's tickets, in place of its messages.
+class TicketsView extends StatefulWidget {
+  const TicketsView(this.state, this.chat, {super.key});
+  final AppState state;
+  final ChannelChat chat;
+
+  @override
+  State<TicketsView> createState() => _TicketsViewState();
+}
+
+class _TicketsViewState extends State<TicketsView> {
+  TicketList? list;
+  Object? error;
+
+  /// Which kind to show (null: every kind), and whether done and closed ones show too.
+  String? kind;
+  bool showFinished = false;
+  bool _loading = false;
+  bool _again = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // The server wakes the channel whenever a ticket in it changes.
+    widget.chat.addListener(_load);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    widget.chat.removeListener(_load);
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    if (_loading) {
+      _again = true;
+      return;
+    }
+    _loading = true;
+    try {
+      final fresh = await widget.state.api.tickets(widget.chat.channelId);
+      if (mounted) {
+        setState(() {
+          list = fresh;
+          error = null;
+        });
+      }
+    } catch (e) {
+      if (mounted && list == null) setState(() => error = e);
+    } finally {
+      _loading = false;
+      if (_again && mounted) {
+        _again = false;
+        unawaited(_load());
+      }
+    }
+  }
+
+  Future<void> _vote(Ticket ticket) async {
+    try {
+      await widget.state.api.voteTicket(ticket.id, !ticket.voted);
+      await _load();
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _open() async {
+    final made = await openTicketDialog(context, widget.state, widget.chat.channelId, kind: kind);
+    if (made == null || !mounted) return;
+    await _load();
+    if (mounted) await _show(made);
+  }
+
+  Future<void> _show(Ticket ticket) async {
+    await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => TicketScreen(widget.state, ticket.id)));
+    await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = this.list;
+    if (list == null) {
+      return error == null
+          ? const Center(child: CircularProgressIndicator())
+          : Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(error.toString(), style: const TextStyle(color: mutedText)),
+                  const SizedBox(height: 8),
+                  TextButton(onPressed: _load, child: const Text('Try again')),
+                ],
+              ),
+            );
+    }
+    final finished = list.tickets.where((t) => t.status == 'done' || t.status == 'closed').length;
+    final shown = list.tickets
+        .where((t) => kind == null || t.kind == kind)
+        .where((t) => showFinished || (t.status != 'done' && t.status != 'closed'))
+        .toList();
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      _filter('All', null, null),
+                      for (final (id, name, icon, _, _) in ticketKinds)
+                        _filter(id == 'feature' ? 'Features' : '${name}s', id, icon),
+                      if (finished > 0)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 6),
+                          child: FilterChip(
+                            label: Text('Done & closed ($finished)'),
+                            selected: showFinished,
+                            onSelected: (v) => setState(() => showFinished = v),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              if (list.canOpen) ...[
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: _open,
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('New ticket'),
+                ),
+              ],
+            ],
+          ),
+        ),
+        Expanded(
+          child: shown.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      list.tickets.isEmpty
+                          ? (list.canOpen
+                                ? 'No tickets yet. Found a bug or have an idea? Open a ticket.'
+                                : 'No tickets yet.')
+                          : 'No tickets here.',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: mutedText),
+                    ),
+                  ),
+                )
+              : RefreshIndicator(
+                  onRefresh: _load,
+                  child: ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+                    itemCount: shown.length,
+                    itemBuilder: (context, i) => _TicketRow(
+                      shown[i],
+                      onTap: () => _show(shown[i]),
+                      onVote: list.canOpen ? () => _vote(shown[i]) : null,
+                    ),
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _filter(String label, String? id, IconData? icon) => Padding(
+    padding: const EdgeInsets.only(right: 6),
+    child: ChoiceChip(
+      avatar: icon == null ? null : Icon(icon, size: 16),
+      label: Text(label),
+      selected: kind == id,
+      onSelected: (_) => setState(() => kind = id),
+    ),
+  );
+}
+
+/// The vote button: an arrow and the number of votes, filled in once you've voted.
+class _VoteButton extends StatelessWidget {
+  const _VoteButton(this.ticket, this.onVote);
+  final Ticket ticket;
+  final VoidCallback? onVote;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = ticket.voted ? accent : mutedText;
+    return Tooltip(
+      message: onVote == null ? 'Votes' : (ticket.voted ? 'Take back your vote' : 'Vote for this'),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onVote,
+        child: Container(
+          width: 52,
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            color: ticket.voted ? accent.withValues(alpha: .15) : Colors.white.withValues(alpha: .04),
+            border: Border.all(color: ticket.voted ? accent.withValues(alpha: .6) : Colors.white12),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.arrow_upward_rounded, size: 18, color: color),
+              Text(
+                '${ticket.votes}',
+                style: TextStyle(fontWeight: FontWeight.w700, color: color),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Badge extends StatelessWidget {
+  const _Badge(this.text, this.color, {this.icon});
+  final String text;
+  final Color color;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+    decoration: BoxDecoration(color: color.withValues(alpha: .16), borderRadius: BorderRadius.circular(6)),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (icon != null) ...[Icon(icon, size: 13, color: color), const SizedBox(width: 4)],
+        Text(
+          text,
+          style: TextStyle(fontSize: 12, color: color, fontWeight: FontWeight.w600),
+        ),
+      ],
+    ),
+  );
+}
+
+class _TicketRow extends StatelessWidget {
+  const _TicketRow(this.ticket, {required this.onTap, this.onVote});
+  final Ticket ticket;
+  final VoidCallback onTap;
+  final VoidCallback? onVote;
+
+  @override
+  Widget build(BuildContext context) {
+    final (_, kindName, kindIcon, kindColor, _) = _kind(ticket.kind);
+    final (_, statusName, statusColor) = _status(ticket.status);
+    final finished = ticket.status == 'done' || ticket.status == 'closed';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Row(
+              children: [
+                _VoteButton(ticket, onVote),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Opacity(
+                    opacity: finished ? .6 : 1,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          ticket.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            _Badge(kindName, kindColor, icon: kindIcon),
+                            _Badge(statusName, statusColor),
+                            Text(
+                              '#${ticket.number} · ${ticket.authorName} · ${_ago(ticket.updatedAt)}',
+                              style: const TextStyle(fontSize: 12, color: mutedText),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (ticket.replies > 0) ...[
+                  const SizedBox(width: 8),
+                  const Icon(Icons.chat_bubble_outline_rounded, size: 16, color: mutedText),
+                  const SizedBox(width: 4),
+                  Text('${ticket.replies}', style: const TextStyle(color: mutedText)),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// "New ticket": its kind, a title and a description. The app's version and platform go with it on their own.
+Future<Ticket?> openTicketDialog(BuildContext context, AppState state, String channelId, {String? kind}) {
+  final title = TextEditingController();
+  final body = TextEditingController();
+  var chosen = kind ?? 'bug';
+  var sending = false;
+  return showAppDialog<Ticket>(
+    context: context,
+    builder: (context) => DisposeWith(
+      [title, body],
+      child: StatefulBuilder(
+        builder: (context, setState) {
+          Future<void> send() async {
+            if (sending) return;
+            if (title.text.trim().length < 3) return showMessage(context, 'Give it a title (at least 3 characters).');
+            if (body.text.trim().isEmpty) return showMessage(context, 'Add a description.');
+            setState(() => sending = true);
+            try {
+              final ticket = await state.api.openTicket(
+                channelId,
+                kind: chosen,
+                title: title.text.trim(),
+                body: body.text.trim(),
+                appVersion: appVersion.isEmpty ? 'dev' : appVersion,
+                platform: _platform,
+              );
+              if (context.mounted) Navigator.pop(context, ticket);
+            } catch (e) {
+              if (context.mounted) {
+                setState(() => sending = false);
+                showError(context, e);
+              }
+            }
+          }
+
+          final hint = _kind(chosen).$5;
+          return AlertDialog(
+            title: const Text('New ticket'),
+            content: SizedBox(
+              width: 480,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final (id, name, icon, color, _) in ticketKinds)
+                          ChoiceChip(
+                            avatar: Icon(icon, size: 16, color: color),
+                            label: Text(name),
+                            selected: chosen == id,
+                            onSelected: (_) => setState(() => chosen = id),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: title,
+                      autofocus: true,
+                      maxLength: 120,
+                      textCapitalization: TextCapitalization.sentences,
+                      decoration: InputDecoration(
+                        labelText: 'Title',
+                        hintText: switch (chosen) {
+                          'bug' => 'Short summary of the problem',
+                          'feature' => 'Short summary of the idea',
+                          'question' => 'Your question in a few words',
+                          _ => 'What it is about',
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: body,
+                      minLines: 5,
+                      maxLines: 12,
+                      maxLength: 5000,
+                      textCapitalization: TextCapitalization.sentences,
+                      keyboardType: TextInputType.multiline,
+                      decoration: InputDecoration(labelText: 'Description', hintText: hint, alignLabelWithHint: true),
+                    ),
+                    Text(
+                      'Sent with it: $appName ${appVersion.isEmpty ? 'dev' : appVersion} on $_platform.',
+                      style: const TextStyle(fontSize: 12, color: mutedText),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+              FilledButton(onPressed: sending ? null : send, child: const Text('Open ticket')),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+}
+
+/// One ticket: its description, the replies that build on it, votes, and (for moderators) its status.
+class TicketScreen extends StatefulWidget {
+  const TicketScreen(this.state, this.ticketId, {super.key});
+  final AppState state;
+  final String ticketId;
+
+  @override
+  State<TicketScreen> createState() => _TicketScreenState();
+}
+
+class _TicketScreenState extends State<TicketScreen> {
+  TicketDetail? detail;
+  Object? error;
+  final reply = TextEditingController();
+  bool sending = false;
+  Timer? _poll;
+
+  Api get api => widget.state.api;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    // Replies from others show while it's open.
+    _poll = Timer.periodic(const Duration(seconds: 15), (_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    reply.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final fresh = await api.ticket(widget.ticketId);
+      if (mounted) {
+        setState(() {
+          detail = fresh;
+          error = null;
+        });
+      }
+    } on ApiException catch (e) {
+      if (mounted) setState(() => error = e);
+      if (e.status == 404) _poll?.cancel();
+    } catch (e) {
+      if (mounted && detail == null) setState(() => error = e);
+    }
+  }
+
+  Future<void> _do(Future<void> Function() action) async {
+    try {
+      await action();
+      await _load();
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _send() async {
+    final words = reply.text.trim();
+    if (words.isEmpty || sending) return;
+    setState(() => sending = true);
+    try {
+      await api.replyToTicket(widget.ticketId, words);
+      reply.clear();
+      await _load();
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  Future<void> _edit(Ticket ticket) async {
+    final title = await askText(context, title: 'Edit title', label: 'Title', action: 'Save', initial: ticket.title);
+    if (title == null || title == ticket.title || !mounted) return;
+    await _do(() => api.changeTicket(ticket.id, title: title));
+  }
+
+  Future<void> _editBody(Ticket ticket) async {
+    final field = TextEditingController(text: ticket.body ?? '');
+    final body = await showAppDialog<String>(
+      context: context,
+      builder: (context) => DisposeWith(
+        [field],
+        child: AlertDialog(
+          title: const Text('Edit description'),
+          content: SizedBox(
+            width: 480,
+            child: TextField(controller: field, autofocus: true, minLines: 5, maxLines: 12, maxLength: 5000),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(context, field.text.trim()), child: const Text('Save')),
+          ],
+        ),
+      ),
+    );
+    if (body == null || body.isEmpty || body == ticket.body || !mounted) return;
+    await _do(() => api.changeTicket(ticket.id, body: body));
+  }
+
+  Future<void> _delete(Ticket ticket) async {
+    final sure = await showAppDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete ticket?'),
+        content: Text('“${ticket.title}” and its replies are deleted for everyone.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: danger),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (sure != true || !mounted) return;
+    try {
+      await api.deleteTicket(ticket.id);
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final detail = this.detail;
+    final ticket = detail?.ticket;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(ticket == null ? 'Ticket' : 'Ticket #${ticket.number}'),
+        actions: [
+          if (ticket != null && (detail!.mine || detail.canManage))
+            PopupMenuButton<String>(
+              onSelected: (choice) => switch (choice) {
+                'title' => _edit(ticket),
+                'body' => _editBody(ticket),
+                'delete' => _delete(ticket),
+                _ => null,
+              },
+              itemBuilder: (context) => const [
+                PopupMenuItem(value: 'title', child: Text('Edit title')),
+                PopupMenuItem(value: 'body', child: Text('Edit description')),
+                PopupMenuItem(
+                  value: 'delete',
+                  child: Text('Delete ticket', style: TextStyle(color: danger)),
+                ),
+              ],
+            ),
+        ],
+      ),
+      body: ticket == null
+          ? Center(
+              child: error == null
+                  ? const CircularProgressIndicator()
+                  : Text(
+                      error is ApiException && (error as ApiException).status == 404
+                          ? 'This ticket was deleted.'
+                          : error.toString(),
+                      style: const TextStyle(color: mutedText),
+                    ),
+            )
+          : Column(
+              children: [
+                Expanded(
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 820),
+                      child: ListView(
+                        padding: const EdgeInsets.all(16),
+                        children: [
+                          _head(detail!, ticket),
+                          const SizedBox(height: 14),
+                          SelectableText(ticket.body ?? '', style: const TextStyle(fontSize: 15, height: 1.4)),
+                          const SizedBox(height: 20),
+                          Text(
+                            detail.replies.where((r) => r.kind == null).isEmpty ? 'No replies yet' : 'Replies',
+                            style: const TextStyle(fontWeight: FontWeight.w700, color: mutedText),
+                          ),
+                          const SizedBox(height: 8),
+                          for (final r in detail.replies) r.kind == 'status' ? _statusLine(r) : _reply(r),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                if (detail.canReply) _composer(),
+              ],
+            ),
+    );
+  }
+
+  Widget _head(TicketDetail detail, Ticket ticket) {
+    final (_, kindName, kindIcon, kindColor, _) = _kind(ticket.kind);
+    final (_, statusName, statusColor) = _status(ticket.status);
+    final canClose = detail.mine && ticket.status != 'closed';
+    final canReopen = detail.mine && ticket.status == 'closed';
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _VoteButton(ticket, detail.canReply ? () => _do(() => api.voteTicket(ticket.id, !ticket.voted)) : null),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SelectableText(ticket.title, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  _Badge(kindName, kindColor, icon: kindIcon),
+                  if (detail.canManage)
+                    PopupMenuButton<String>(
+                      tooltip: 'Change status',
+                      onSelected: (s) => _do(() => api.changeTicket(ticket.id, status: s)),
+                      itemBuilder: (context) => [
+                        for (final (id, name, color) in ticketStatuses)
+                          PopupMenuItem(
+                            value: id,
+                            child: Row(
+                              children: [
+                                Icon(Icons.circle, size: 10, color: color),
+                                const SizedBox(width: 8),
+                                Text(name),
+                                if (id == ticket.status) ...[const Spacer(), const Icon(Icons.check, size: 16)],
+                              ],
+                            ),
+                          ),
+                      ],
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _Badge(statusName, statusColor),
+                          Icon(Icons.arrow_drop_down, size: 18, color: statusColor),
+                        ],
+                      ),
+                    )
+                  else
+                    _Badge(statusName, statusColor),
+                  Text(
+                    '#${ticket.number} · opened by ${ticket.authorName} ${_ago(ticket.createdAt)}'
+                    '${ticket.appVersion == null ? '' : ' · ${ticket.appVersion}'}'
+                    '${ticket.platform == null ? '' : ' on ${ticket.platform}'}',
+                    style: const TextStyle(fontSize: 12, color: mutedText),
+                  ),
+                ],
+              ),
+              if (!detail.canManage && (canClose || canReopen))
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: OutlinedButton(
+                    onPressed: () => _do(() => api.changeTicket(ticket.id, status: canClose ? 'closed' : 'open')),
+                    child: Text(canClose ? 'Close ticket' : 'Open it again'),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _statusLine(TicketReply r) {
+    final (_, name, color) = _status(r.text);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          Icon(Icons.circle, size: 10, color: color),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              '${r.authorName} set it to $name · ${_ago(r.at)}',
+              style: const TextStyle(fontSize: 13, color: mutedText),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _reply(TicketReply r) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 6),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Avatar(r.authorName, size: 32),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: r.authorName,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    TextSpan(
+                      text: '  ${_ago(r.at)}',
+                      style: const TextStyle(fontSize: 12, color: mutedText),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 2),
+              SelectableText(r.text, style: const TextStyle(height: 1.35)),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _composer() => SafeArea(
+    top: false,
+    child: Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      decoration: const BoxDecoration(
+        border: Border(top: BorderSide(color: Colors.black26)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: reply,
+              minLines: 1,
+              maxLines: 6,
+              maxLength: 3000,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(
+                hintText: 'Add to this: more details, ideas, or the same problem',
+                counterText: '',
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          IconButton(
+            tooltip: 'Send',
+            onPressed: sending ? null : _send,
+            icon: Icon(Icons.send_rounded, color: accent),
+          ),
+        ],
+      ),
+    ),
+  );
+}

@@ -189,12 +189,17 @@ test('channel types: announcements and rules take messages from moderators only;
   // What moderators do shows up there, and can't be deleted.
   const said = (await send(cy, group.channels[0].id, 'rude')).body.message;
   await api('DELETE', `/api/messages/${said.id}`, { token: ben.token });
+  const oops = (await send(ben, group.channels[0].id, 'wrong   channel,\nsorry ' + 'x'.repeat(200))).body.message;
+  await api('DELETE', `/api/messages/${oops.id}`, { token: ben.token });
+  const mine = (await send(ben, group.channels[0].id, 'just for me')).body.message;
+  await api('DELETE', `/api/messages/${mine.id}?for=me`, { token: ben.token });
   await api('DELETE', `/api/groups/${group.id}/members/${cy.id}?ban=1`, { token: ana.token });
   const lines = (await api('GET', `/api/channels/${log}/messages`, { token: ben.token })).body.messages;
   assert.ok(lines.every(m => m.kind === 'audit'));
   assert.deepEqual(lines.map(m => `${m.username} ${m.text}`), [
     'ann2 made the audit log #mod-log', 'ann2 made the announcement channel #news', 'ann2 made the rules channel #rules',
-    'ann2 made the role Mod', 'ann2 gave the role Mod to ben2', 'ben2 deleted a message by cy2 in #general', 'ann2 banned cy2',
+    'ann2 made the role Mod', 'ann2 gave the role Mod to ben2', 'ben2 deleted a message by cy2 in #general: “rude”',
+    `ben2 deleted their own message in #general: “${('wrong channel, sorry ' + 'x'.repeat(200)).slice(0, 150)}…”`, 'ann2 banned cy2',
   ]);
   assert.equal((await api('DELETE', `/api/messages/${lines[0].id}`, { token: ana.token })).status, 403);
   assert.equal((await api('POST', `/api/channels/${log}/clear`, { token: ana.token, body: { count: 5 } })).status, 403);
