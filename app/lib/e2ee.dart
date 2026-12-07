@@ -1,0 +1,379 @@
+// End-to-end encryption for DMs and group chats: the server only ever has scrambled messages and pictures, and keys it
+// can't open.
+//
+// - You have a key pair (X25519). The private half is kept on the server locked (AES-GCM) with a key made from your
+//   password (PBKDF2-SHA256), so any device you sign in on can open it; the server never sees that key. On this device
+//   it is kept after signing in, until you sign out.
+// - Each conversation has a random key (AES-256-GCM), with a new version whenever its people change. A copy is locked
+//   for each member with their public key (a one-time key pair, X25519 and HKDF), so only they can open it.
+// - A message is scrambled with the conversation's key, bound to the conversation, so it can't be moved to another.
+//
+// A forgotten password means a new key pair (the server clears the old one on reset): what was sent before can't be
+// opened anymore on that account. A conversation is only encrypted once everyone in it has a key (they have signed in
+// on an app version with encryption); until then its messages are sent as before, and the chat says so.
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// What the app shows for a message whose key this device doesn't have.
+const unreadableText = '🔒 This message can’t be opened on this device.';
+
+/// Whether a conversation's messages are end-to-end encrypted.
+enum ChatSecurity {
+  /// Not known yet (the key state hasn't been fetched).
+  unknown,
+
+  /// New messages are encrypted.
+  encrypted,
+
+  /// Someone in it can't use encryption yet, so messages go unencrypted.
+  waitingForOthers,
+
+  /// This device doesn't have your key: enter your password to unlock it.
+  locked,
+}
+
+class E2ee extends ChangeNotifier {
+  E2ee(this._prefs);
+
+  final SharedPreferences? _prefs;
+
+  /// Sends [method] [path] with a JSON body to the server, as the signed-in person (set by Api).
+  late Future<Map<String, dynamic>> Function(String method, String path, [Map<String, dynamic>? body]) send;
+
+  static const _iterations = 310000;
+  static final _x25519 = X25519();
+  static final _aes = AesGcm.with256bits();
+  static final _hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
+
+  SimpleKeyPair? _keyPair;
+  String? _publicKey;
+
+  /// Whether this device has your key (you can read and send encrypted messages).
+  bool get unlocked => _keyPair != null;
+
+  /// Whether this device needs your password to use encryption (known after [start]): your key was made on another
+  /// device, or you were signed in from before encryption and have none yet.
+  bool needsPassword = false;
+
+  /// Whether your account has a key pair (on this device or another). Without one nothing can be encrypted for you
+  /// yet, so your conversations can still be sent unencrypted while [needsPassword].
+  bool accountHasKey = false;
+
+  /// Conversation keys opened so far: 'chatId:version' → key.
+  final _chatKeys = <String, SecretKey>{};
+
+  /// What each open channel is: channel id → its conversation's id (DMs and group chats only).
+  final _chatOf = <String, String>{};
+
+  /// How each conversation stands, by chat id.
+  final security = <String, ChatSecurity>{};
+
+  // ---------- Your key pair ----------
+
+  /// After signing in with [password] (or opening the app signed in, without one): unlocks your key pair, making one
+  /// first if your account has none.
+  Future<void> start({String? password}) async {
+    if (_keyPair == null) await _loadSaved();
+    final stored = (await send('GET', '/api/me/keys'))['key'] as Map<String, dynamic>?;
+    if (stored == null) {
+      // A key kept here from before a password reset is no good anymore.
+      _forgetKeyPair();
+      if (password != null) await _makeKeyPair(password);
+    } else if (_keyPair == null || _publicKey != stored['publicKey']) {
+      _forgetKeyPair();
+      if (password != null) await _unlock(stored, password);
+    }
+    accountHasKey = stored != null || _keyPair != null;
+    needsPassword = _keyPair == null;
+    if (_keyPair != null) await loadChatKeys();
+    notifyListeners();
+  }
+
+  /// Opens your stored key pair with [password]. False when the password isn't right.
+  Future<bool> unlockWith(String password) async {
+    final stored = (await send('GET', '/api/me/keys'))['key'] as Map<String, dynamic>?;
+    if (stored == null) {
+      await _makeKeyPair(password);
+    } else if (!await _unlock(stored, password)) {
+      return false;
+    }
+    needsPassword = false;
+    accountHasKey = true;
+    security.clear();
+    _checked.clear();
+    await loadChatKeys();
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> _makeKeyPair(String password) async {
+    final pair = await _x25519.newKeyPair();
+    final private = Uint8List.fromList(await pair.extractPrivateKeyBytes());
+    final public = base64.encode((await pair.extractPublicKey()).bytes);
+    final salt = SecretKeyData.random(length: 16).bytes;
+    final lock = await _passwordKey(password, salt, _iterations);
+    final locked = await _aes.encrypt(private, secretKey: lock);
+    await send('PUT', '/api/me/keys', {
+      'publicKey': public,
+      'privateKey': base64.encode(locked.concatenation()),
+      'salt': base64.encode(salt),
+      'iterations': _iterations,
+    });
+    await _keep(private, public);
+  }
+
+  Future<bool> _unlock(Map<String, dynamic> stored, String password) async {
+    try {
+      final lock = await _passwordKey(
+        password,
+        base64.decode(stored['salt'] as String),
+        (stored['iterations'] as num).toInt(),
+      );
+      final private = await _aes.decrypt(
+        SecretBox.fromConcatenation(base64.decode(stored['privateKey'] as String), nonceLength: 12, macLength: 16),
+        secretKey: lock,
+      );
+      await _keep(Uint8List.fromList(private), stored['publicKey'] as String);
+      return true;
+    } on SecretBoxAuthenticationError {
+      return false;
+    }
+  }
+
+  static Future<SecretKey> _passwordKey(String password, List<int> salt, int iterations) => Pbkdf2(
+    macAlgorithm: Hmac.sha256(),
+    iterations: iterations,
+    bits: 256,
+  ).deriveKeyFromPassword(password: password, nonce: salt);
+
+  Future<void> _keep(Uint8List private, String public) async {
+    _keyPair = await _x25519.newKeyPairFromSeed(private);
+    _publicKey = public;
+    await _prefs?.setString('e2ee.key', jsonEncode({'private': base64.encode(private), 'public': public}));
+  }
+
+  Future<void> _loadSaved() async {
+    final saved = _prefs?.getString('e2ee.key');
+    if (saved == null) return;
+    try {
+      final json = jsonDecode(saved) as Map<String, dynamic>;
+      _keyPair = await _x25519.newKeyPairFromSeed(base64.decode(json['private'] as String));
+      _publicKey = json['public'] as String;
+    } catch (_) {
+      _forgetKeyPair();
+    }
+  }
+
+  void _forgetKeyPair() {
+    _keyPair = null;
+    _publicKey = null;
+    _chatKeys.clear();
+    unawaited(_prefs?.remove('e2ee.key'));
+  }
+
+  /// Signing out: nothing of your keys stays on this device.
+  void forget() {
+    _forgetKeyPair();
+    needsPassword = false;
+    accountHasKey = false;
+    security.clear();
+    _chatOf.clear();
+    _checked.clear();
+    notifyListeners();
+  }
+
+  // ---------- Conversation keys ----------
+
+  /// Opens the keys of all your conversations at once.
+  Future<void> loadChatKeys() async {
+    if (_keyPair == null) return;
+    final json = await send('GET', '/api/me/chat-keys');
+    for (final k in json['keys'] as List? ?? const []) {
+      await _open(k['chatId'] as String, (k['version'] as num).toInt(), k['key'] as String);
+    }
+  }
+
+  Future<void> _open(String chatId, int version, String locked) async {
+    final pair = _keyPair;
+    if (pair == null || _chatKeys.containsKey('$chatId:$version')) return;
+    try {
+      final bytes = base64.decode(locked);
+      final oneTime = SimplePublicKey(bytes.sublist(0, 32), type: KeyPairType.x25519);
+      final shared = await _x25519.sharedSecretKey(keyPair: pair, remotePublicKey: oneTime);
+      final lock = await _hkdf.deriveKey(
+        secretKey: shared,
+        nonce: [...oneTime.bytes, ...base64.decode(_publicKey!)],
+        info: utf8.encode('destinova chat key'),
+      );
+      final key = await _aes.decrypt(
+        SecretBox.fromConcatenation(bytes.sublist(32), nonceLength: 12, macLength: 16),
+        secretKey: lock,
+      );
+      _chatKeys['$chatId:$version'] = SecretKey(key);
+    } catch (_) {
+      // Locked for an older key pair of yours (before a password reset): it can't be opened.
+    }
+  }
+
+  static Future<String> _lockFor(List<int> key, String publicKey) async {
+    final oneTime = await _x25519.newKeyPair();
+    final oneTimePublic = (await oneTime.extractPublicKey()).bytes;
+    final recipient = base64.decode(publicKey);
+    final shared = await _x25519.sharedSecretKey(
+      keyPair: oneTime,
+      remotePublicKey: SimplePublicKey(recipient, type: KeyPairType.x25519),
+    );
+    final lock = await _hkdf.deriveKey(
+      secretKey: shared,
+      nonce: [...oneTimePublic, ...recipient],
+      info: utf8.encode('destinova chat key'),
+    );
+    final box = await _aes.encrypt(key, secretKey: lock);
+    return base64.encode([...oneTimePublic, ...box.concatenation()]);
+  }
+
+  final _making = <String, Future<(SecretKey, int)?>>{};
+
+  /// The key to send with in a conversation, and its version: made (or made anew) when needed. Null when it can't be
+  /// encrypted (someone in it has no key yet, or this device is locked).
+  Future<(SecretKey, int)?> keyToSend(String chatId) => _making[chatId] ??= _keyToSend(chatId).whenComplete(() {
+    _making.remove(chatId);
+  });
+
+  Future<(SecretKey, int)?> _keyToSend(String chatId) async {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      var state = await send('GET', '/api/dms/$chatId/keys');
+      final result = await _useState(chatId, state);
+      if (result != null || security[chatId] != ChatSecurity.encrypted) return result;
+      // The current key is stale (people changed), or not there yet: make a new version for everyone in it now.
+      final members = [for (final m in state['members'] as List) m as Map<String, dynamic>];
+      final key = SecretKeyData.random(length: 32);
+      try {
+        state = await send('POST', '/api/dms/$chatId/keys', {
+          'version': (state['version'] as num).toInt() + 1,
+          'keys': [
+            for (final m in members)
+              {
+                'userId': m['id'],
+                'publicKey': m['publicKey'],
+                'key': await _lockFor(key.bytes, m['publicKey'] as String),
+              },
+          ],
+        });
+      } catch (_) {
+        continue; // someone else made one at the same moment, or the people changed: look again
+      }
+      final made = await _useState(chatId, state);
+      if (made != null) return made;
+    }
+    return null;
+  }
+
+  /// Takes in a conversation's key state; gives the current key when it can be sent with as it is.
+  Future<(SecretKey, int)?> _useState(String chatId, Map<String, dynamic> state) async {
+    for (final k in state['keys'] as List? ?? const []) {
+      await _open(chatId, (k['version'] as num).toInt(), k['key'] as String);
+    }
+    final before = security[chatId];
+    final everyone = (state['members'] as List).every((m) => m['publicKey'] != null);
+    security[chatId] = _keyPair == null
+        ? (needsPassword ? ChatSecurity.locked : ChatSecurity.waitingForOthers)
+        : everyone
+        ? ChatSecurity.encrypted
+        : ChatSecurity.waitingForOthers;
+    if (security[chatId] != before) notifyListeners();
+    final version = (state['version'] as num).toInt();
+    if (security[chatId] != ChatSecurity.encrypted || state['stale'] == true || version == 0) return null;
+    final key = _chatKeys['$chatId:$version'];
+    return key == null ? null : (key, version);
+  }
+
+  final _checked = <String, DateTime>{};
+
+  /// Looks up how a conversation stands (for the lock in its header), at most every half a minute until it's
+  /// encrypted (someone in it may have updated since).
+  Future<void> check(String chatId) async {
+    if (security[chatId] == ChatSecurity.encrypted) return;
+    final last = _checked[chatId];
+    if (last != null && DateTime.now().difference(last) < const Duration(seconds: 30)) return;
+    _checked[chatId] = DateTime.now();
+    try {
+      await _useState(chatId, await send('GET', '/api/dms/$chatId/keys'));
+    } catch (_) {}
+  }
+
+  // ---------- Messages and pictures ----------
+
+  static List<int> _bound(String chatId) => utf8.encode('destinova:$chatId');
+
+  Future<String> encryptText(String chatId, (SecretKey, int) key, String text) async {
+    final box = await _aes.encrypt(utf8.encode(text), secretKey: key.$1, aad: _bound(chatId));
+    return base64.encode(box.concatenation());
+  }
+
+  Future<String?> decryptText(String chatId, int version, String cipher) async {
+    final bytes = await _decrypt(chatId, version, base64.decode(cipher));
+    return bytes == null ? null : utf8.decode(bytes, allowMalformed: true);
+  }
+
+  Future<Uint8List> encryptBytes(String chatId, (SecretKey, int) key, Uint8List bytes) async {
+    final box = await _aes.encrypt(bytes, secretKey: key.$1, aad: _bound(chatId));
+    return Uint8List.fromList(box.concatenation());
+  }
+
+  Future<List<int>?> _decrypt(String chatId, int version, List<int> bytes) async {
+    var key = _chatKeys['$chatId:$version'];
+    if (key == null && _keyPair != null) {
+      // A version made since the keys were loaded.
+      try {
+        await _useState(chatId, await send('GET', '/api/dms/$chatId/keys'));
+      } catch (_) {}
+      key = _chatKeys['$chatId:$version'];
+    }
+    if (key == null || bytes.length < 28) return null;
+    try {
+      return await _aes.decrypt(
+        SecretBox.fromConcatenation(bytes, nonceLength: 12, macLength: 16),
+        secretKey: key,
+        aad: _bound(chatId),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// An encrypted picture's bytes as downloaded, opened (null when they can't be).
+  Future<Uint8List?> openPicture(String chatId, int version, Uint8List bytes) async {
+    final opened = await _decrypt(chatId, version, bytes);
+    return opened == null ? null : Uint8List.fromList(opened);
+  }
+
+  /// The conversation a channel belongs to, when it's a DM or group chat (learned from its pages and the DM list).
+  String? chatOf(String channelId) => _chatOf[channelId];
+  void remember(String channelId, String chatId) => _chatOf[channelId] = chatId;
+
+  /// Opens the encrypted messages in a page (or one message, or a DM list entry's last message) as it came from the
+  /// server, in place: their `text` becomes the words. Pictures are noted, to be opened when they're downloaded.
+  Future<void> openMessages(String chatId, List<dynamic> messages) async {
+    for (final m in messages) {
+      if (m is Map<String, dynamic>) await openMessage(chatId, m);
+    }
+  }
+
+  Future<void> openMessage(String chatId, Map<String, dynamic> m) async {
+    final cipher = m.remove('cipher');
+    final enc = (m['enc'] as num?)?.toInt();
+    if (cipher is String && enc != null) {
+      m['text'] = await decryptText(chatId, enc, cipher) ?? unreadableText;
+      if (m['text'] == '' && m['hasPicture'] == true) m['text'] = '📷 Photo';
+    }
+    final reply = m['replyTo'];
+    if (reply is Map<String, dynamic>) await openMessage(chatId, reply);
+    final picture = m['picture'];
+    if (picture is Map<String, dynamic>) picture['chat'] = chatId;
+  }
+}

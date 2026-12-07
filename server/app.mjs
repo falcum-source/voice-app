@@ -7,7 +7,7 @@ import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, tim
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
-import { createChat } from './chat.mjs';
+import { createChat, readsEncrypted } from './chat.mjs';
 import { createLinks } from './links.mjs';
 
 const scrypt = promisify(scryptCb);
@@ -225,7 +225,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // The text channels of servers, DMs and group chats: any of them you're in.
   const chat = createChat({ db, fail, text, now, transaction, memberGroup: (...a) => memberOfAny(...a),
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
-    titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a) });
+    titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a),
+    keyVersion: (groupId, version) => Boolean(kq.version.get(groupId, version)) });
 
   function memberOfAny(req, groupId) {
     const group = q.group.get(groupId);
@@ -496,6 +497,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     transaction(() => {
       q.setPassword.run(hashed, user.id);
       q.dropReset.run(user.id);
+      // The encryption key was locked with the old password, so it can't be opened anymore: the app makes a new one,
+      // and messages encrypted before can't be read on this account from now on.
+      kq.dropUserKey.run(user.id);
       q.deleteSessionsOf.run(user.id); // signs out everywhere else
     });
     return { token: startSession(user.id), user: publicUser(user) };
@@ -754,13 +758,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (group.kind === 'dm') return others[0] ?? 'Deleted account';
     return group.name || others.join(', ') || 'Just you';
   };
-  function dmSummary(group, viewerId) {
+  function dmSummary(group, viewerId, encrypted = false) {
     const channelId = chat.firstChannel(group.id);
     return {
       id: group.id, kind: group.kind, name: group.name || null, title: chatTitle(group, viewerId),
       ownerId: group.owner_id, isOwner: group.owner_id === viewerId, members: q.members.all(group.id).map(withStatus),
       channelId, unread: chat.channelsFor(group.id, viewerId)[0]?.unread ?? 0,
-      last: chat.lastMessage(channelId, viewerId), createdAt: group.created_at,
+      last: chat.lastMessage(channelId, viewerId, encrypted), createdAt: group.created_at,
     };
   }
   const memberChat = req => {
@@ -781,7 +785,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const chats = q.chatsOf.all(req.user.id);
     const inCalls = await liveKit.occupants(chats.map(g => callRoom(g.id)));
     return {
-      dms: chats.map(g => withCall(dmSummary(g, req.user.id), inCalls.get(callRoom(g.id))))
+      dms: chats.map(g => withCall(dmSummary(g, req.user.id, readsEncrypted(req)), inCalls.get(callRoom(g.id))))
         .filter(d => d.kind !== 'dm' || d.members.length === 2)
         .sort((a, b) => (b.last?.at ?? b.createdAt) - (a.last?.at ?? a.createdAt)),
     };
@@ -799,7 +803,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       const [other] = people;
       if (!q.isFriend.get(me, other.id) && !q.sharesAny.get(other.id, me)) fail(403, `Add ${other.username} as a friend to message them.`);
       const found = q.directWith.get(me, other.id);
-      if (found) return { dm: dmSummary(found, me) };
+      if (found) return { dm: dmSummary(found, me, readsEncrypted(req)) };
       const id = randomUUID();
       transaction(() => {
         q.insertChat.run(id, '', me, 'dm-' + randomUUID(), now(), 'dm');
@@ -807,7 +811,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         q.insertMember.run(id, other.id, now());
         chat.addFirstChannel(id, 'dm');
       });
-      return { dm: dmSummary(q.group.get(id), me) };
+      return { dm: dmSummary(q.group.get(id), me, readsEncrypted(req)) };
     }
     if (people.length + 1 > MAX_GROUP_CHAT) fail(400, `A group chat can have up to ${MAX_GROUP_CHAT} people.`);
     for (const person of people) if (!q.isFriend.get(me, person.id)) fail(403, `You can only add friends to a group chat (${person.username} isn’t one yet).`);
@@ -818,16 +822,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       for (const person of people) q.insertMember.run(id, person.id, now());
       chat.addFirstChannel(id, 'chat');
     });
-    return { dm: dmSummary(q.group.get(id), me) };
+    return { dm: dmSummary(q.group.get(id), me, readsEncrypted(req)) };
   }));
 
-  app.get('/api/dms/:chatId', auth, route(req => ({ dm: dmSummary(memberChat(req), req.user.id) })));
+  app.get('/api/dms/:chatId', auth, route(req => ({ dm: dmSummary(memberChat(req), req.user.id, readsEncrypted(req)) })));
 
   app.patch('/api/dms/:chatId', auth, route(req => {
     const group = groupChat(req);
     q.renameGroup.run(chatName(req.body.name), group.id);
     chat.changed(chat.firstChannel(group.id));
-    return { dm: dmSummary(q.group.get(group.id), req.user.id) };
+    return { dm: dmSummary(q.group.get(group.id), req.user.id, readsEncrypted(req)) };
   }));
 
   app.post('/api/dms/:chatId/members', auth, route(req => {
@@ -838,7 +842,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (q.memberCount.get(group.id).n >= MAX_GROUP_CHAT) fail(400, `A group chat can have up to ${MAX_GROUP_CHAT} people.`);
     q.insertMember.run(group.id, friend.id, now());
     chat.changed(chat.firstChannel(group.id));
-    return { dm: dmSummary(group, req.user.id) };
+    return { dm: dmSummary(group, req.user.id, readsEncrypted(req)) };
   }));
 
   // The owner removes someone; anyone can remove themselves (leave). The last one out deletes the chat, and an owner
@@ -854,6 +858,81 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       else if (target === group.owner_id) q.setOwner.run(q.handOverTo.get(group.id).user_id, group.id);
     });
     chat.changed(chat.firstChannel(group.id));
+  }));
+
+  // ---------- End-to-end encryption (DMs and group chats) ----------
+  // The app makes everything here; the server only keeps it. A person's key pair: the public half, and the private half
+  // locked (AES-GCM) with a key the app makes from their password (PBKDF2, `salt`, `iterations`). A conversation's key:
+  // random, one copy per member locked to their public key, with a new version when its people (or their keys) change.
+  const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
+  const b64 = (value, bytes, name) => {
+    const ok = typeof value === 'string' && B64.test(value) && Buffer.from(value, 'base64').length === bytes;
+    return ok ? value : fail(400, `That ${name} isn’t valid.`);
+  };
+  const PUBLIC_BYTES = 32;
+  const LOCKED_PRIVATE_BYTES = 12 + 32 + 16; // nonce, key, tag
+  const LOCKED_CHAT_KEY_BYTES = 32 + 12 + 32 + 16; // one-time public key, nonce, key, tag
+  const kq = {
+    userKey: db.prepare('SELECT public_key, private_key, salt, iterations FROM user_keys WHERE user_id = ?'),
+    putUserKey: db.prepare('INSERT INTO user_keys (user_id, public_key, private_key, salt, iterations, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    dropUserKey: db.prepare('DELETE FROM user_keys WHERE user_id = ?'),
+    publicKeys: db.prepare(`SELECT m.user_id AS id, k.public_key FROM members m LEFT JOIN user_keys k ON k.user_id = m.user_id
+      WHERE m.group_id = ?`),
+    current: db.prepare('SELECT MAX(version) AS version FROM chat_keys WHERE group_id = ?'),
+    version: db.prepare('SELECT 1 FROM chat_keys WHERE group_id = ? AND version = ? LIMIT 1'),
+    lockedFor: db.prepare('SELECT user_id, public_key FROM chat_keys WHERE group_id = ? AND version = ?'),
+    mine: db.prepare('SELECT version, key FROM chat_keys WHERE group_id = ? AND user_id = ? ORDER BY version'),
+    allMine: db.prepare(`SELECT k.group_id, k.version, k.key FROM chat_keys k JOIN members m ON m.group_id = k.group_id AND m.user_id = k.user_id
+      WHERE k.user_id = ? ORDER BY k.group_id, k.version`),
+    putChatKey: db.prepare('INSERT INTO chat_keys (group_id, version, user_id, public_key, key, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+  };
+  app.get('/api/me/keys', auth, route(req => {
+    const key = kq.userKey.get(req.user.id);
+    return { key: key ? { publicKey: key.public_key, privateKey: key.private_key, salt: key.salt, iterations: key.iterations } : null };
+  }));
+  // Only once: a key pair is never replaced, as that would lock you out of your conversations (a password reset
+  // clears it, and the app then makes a new one).
+  app.put('/api/me/keys', auth, limiter(20, 3600e3, req => req.user.id), route(req => {
+    const iterations = Number(req.body.iterations);
+    if (!Number.isInteger(iterations) || iterations < 100000 || iterations > 5000000) fail(400, 'That key isn’t valid.');
+    const row = [b64(req.body.publicKey, PUBLIC_BYTES, 'key'), b64(req.body.privateKey, LOCKED_PRIVATE_BYTES, 'key'), b64(req.body.salt, 16, 'key')];
+    if (kq.userKey.get(req.user.id)) fail(409, 'You already have an encryption key. Sign in again to unlock it.');
+    kq.putUserKey.run(req.user.id, ...row, iterations, now());
+  }));
+  // Your locked copies of the keys of every conversation you're in, so the app can open them all at once.
+  app.get('/api/me/chat-keys', auth, route(req => ({
+    keys: kq.allMine.all(req.user.id).map(k => ({ chatId: k.group_id, version: k.version, key: k.key })),
+  })));
+  // Where a conversation's encryption stands: everyone's public key (null for someone whose app doesn't have
+  // encryption yet), the current key version, whether it needs a new one (`stale`: its people or their keys have
+  // changed since), and your locked copies of each version.
+  function keyState(groupId, userId) {
+    const members = kq.publicKeys.all(groupId).map(m => ({ id: m.id, publicKey: m.public_key ?? null }));
+    const version = kq.current.get(groupId).version ?? 0;
+    const lockedFor = new Map(version ? kq.lockedFor.all(groupId, version).map(r => [r.user_id, r.public_key]) : []);
+    const stale = !version || lockedFor.size !== members.length || members.some(m => lockedFor.get(m.id) !== m.publicKey);
+    return { members, version, stale, keys: kq.mine.all(groupId, userId) };
+  }
+  app.get('/api/dms/:chatId/keys', auth, route(req => keyState(memberChat(req).id, req.user.id)));
+  // A new version of a conversation's key, locked for each person in it (all of them, each with their current
+  // public key). Two apps making one at the same moment: the second is told to use the first's.
+  app.post('/api/dms/:chatId/keys', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
+    const group = memberChat(req);
+    const version = Number(req.body.version);
+    const given = Array.isArray(req.body.keys) ? req.body.keys : [];
+    transaction(() => {
+      const state = keyState(group.id, req.user.id);
+      if (version !== state.version + 1) fail(409, 'Someone just changed this conversation’s key. Try again.');
+      if (state.members.some(m => !m.publicKey)) fail(400, 'Not everyone here can use encryption yet.');
+      const byUser = new Map(given.map(k => [String(k?.userId), k]));
+      if (byUser.size !== given.length || byUser.size !== state.members.length) fail(409, 'The people here have changed. Try again.');
+      for (const m of state.members) {
+        const k = byUser.get(m.id);
+        if (!k || k.publicKey !== m.publicKey) fail(409, 'The people here have changed. Try again.');
+        kq.putChatKey.run(group.id, version, m.id, m.publicKey, b64(k.key, LOCKED_CHAT_KEY_BYTES, 'key'), now());
+      }
+    });
+    return keyState(group.id, req.user.id);
   }));
 
   // A new role goes at the bottom.

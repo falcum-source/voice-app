@@ -67,7 +67,7 @@ class _AuthScreenState extends State<AuthScreen> {
             go(_Step.verify, message: 'We emailed a 6-digit code to ${email.text.trim()}. Check your spam folder too.');
           }
         case _Step.verify:
-          await state.verifySignUp(email.text, code.text);
+          await state.verifySignUp(email.text, code.text, password.text);
         case _Step.forgot:
           await state.api.forgotPassword(email.text);
           go(_Step.reset, message: 'If there’s an account for ${email.text.trim()}, we emailed it a 6-digit code.');

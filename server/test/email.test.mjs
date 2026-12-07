@@ -69,6 +69,9 @@ test('forgotten password: code by email, new password, other sign-ins ended', as
   await api('POST', '/api/signup', { body: { email: 'forgetful@example.com', username: 'forgetful', password: 'oldpassword1' } });
   const signedUp = await api('POST', '/api/signup/verify', { body: { email: 'forgetful@example.com', code: lastCodeTo('forgetful@example.com') } });
   const oldToken = signedUp.body.token;
+  const b64 = n => Buffer.alloc(n, 7).toString('base64');
+  const key = { publicKey: b64(32), privateKey: b64(60), salt: b64(16), iterations: 310000 };
+  assert.equal((await api('PUT', '/api/me/keys', { token: oldToken, body: key })).status, 200);
 
   // Unknown emails get the same answer and no email.
   const before = outbox.length;
@@ -82,6 +85,8 @@ test('forgotten password: code by email, new password, other sign-ins ended', as
   const reset = await api('POST', '/api/password/reset', { body: { email: 'forgetful@example.com', code, password: 'newpassword1' } });
   assert.equal(reset.status, 200);
   assert.ok(reset.body.token);
+  // The encryption key was locked with the old password: it's gone, so the app makes a new one.
+  assert.deepEqual((await api('GET', '/api/me/keys', { token: reset.body.token })).body, { key: null });
 
   assert.equal((await api('GET', '/api/me', { token: oldToken })).status, 401, 'old sign-in ended');
   assert.equal((await api('POST', '/api/login', { body: { login: 'forgetful', password: 'oldpassword1' } })).status, 401);
