@@ -1148,7 +1148,8 @@ class MembersView extends StatelessWidget {
         for (final m in group.members)
           GestureDetector(
             onSecondaryTap: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
-            child: ListTile(
+            child: PlayGifsOnHover(
+              child: ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 4),
               leading: Avatar(m.username),
               title: Row(
@@ -1182,6 +1183,7 @@ class MembersView extends StatelessWidget {
               trailing: m.id == state.user?.id ? null : const Icon(Icons.more_vert),
               onTap: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
               onLongPress: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
+            ),
             ),
           ),
       ],
@@ -1232,7 +1234,9 @@ class UserBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final voice = state.voice;
     final name = state.user?.username ?? '';
-    return Container(
+    // Your own moving picture plays while the mouse is over this bar.
+    return PlayGifsOnHover(
+      child: Container(
       height: 60,
       padding: const EdgeInsets.symmetric(horizontal: 8),
       color: railColor,
@@ -1281,6 +1285,7 @@ class UserBar extends StatelessWidget {
           ),
         ],
       ),
+    ),
     );
   }
 }

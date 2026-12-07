@@ -94,15 +94,63 @@ class Avatar extends StatelessWidget {
               valueListenable: Avatars.instance.of(name),
               builder: (context, picture, _) => picture == null
                   ? initials
-                  : CircleAvatar(
-                      // No colour behind a picture: it would show as a thin ring around its edge.
-                      backgroundColor: Colors.transparent,
-                      backgroundImage: MemoryImage(picture),
-                      onBackgroundImageError: (_, _) {},
+                  : PlayGifsOnHover(
+                      child: Builder(
+                        builder: (context) {
+                          Widget show(ImageProvider image) =>
+                              CircleAvatar(
+                                // No colour behind a picture: it would show as a thin ring around its edge.
+                                backgroundColor: Colors.transparent,
+                                backgroundImage: image,
+                                onBackgroundImageError: (_, _) {},
+                              );
+                          // A moving picture (GIF) only moves while [GifsPlay] says so; otherwise its first frame shows.
+                          if (!isGif(picture) || GifsPlay.of(context)) return show(MemoryImage(picture));
+                          final still = stillReady(picture);
+                          if (still != null) return show(MemoryImage(still));
+                          return FutureBuilder(
+                            future: stillOf(picture),
+                            builder: (context, s) =>
+                                s.hasData ? show(MemoryImage(s.data!)) : CircleAvatar(backgroundColor: color),
+                          );
+                        },
+                      ),
                     ),
             ),
     );
   }
+}
+
+/// Whether moving profile pictures (GIFs) inside play: on in a profile card, and while the mouse is over a message,
+/// someone in a list, your own bar or the picture itself (see [PlayGifsOnHover]). Off everywhere else.
+class GifsPlay extends InheritedWidget {
+  const GifsPlay({super.key, required this.playing, required super.child});
+  final bool playing;
+
+  static bool of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<GifsPlay>()?.playing ?? false;
+
+  @override
+  bool updateShouldNotify(GifsPlay old) => old.playing != playing;
+}
+
+/// Plays the moving pictures inside while the mouse is over it (or while something around it already plays them).
+class PlayGifsOnHover extends StatefulWidget {
+  const PlayGifsOnHover({super.key, required this.child});
+  final Widget child;
+
+  @override
+  State<PlayGifsOnHover> createState() => _PlayGifsOnHoverState();
+}
+
+class _PlayGifsOnHoverState extends State<PlayGifsOnHover> {
+  bool hovered = false;
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    onEnter: (_) => setState(() => hovered = true),
+    onExit: (_) => setState(() => hovered = false),
+    child: GifsPlay(playing: hovered || GifsPlay.of(context), child: widget.child),
+  );
 }
 
 void showError(BuildContext context, Object error) {
