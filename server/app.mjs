@@ -10,6 +10,7 @@ import { extname, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
 import { createChat, isEmoji, readsEncrypted } from './chat.mjs';
+import { tidyBlockedWords } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
 import { fetchTemplate, planImport, templateCode } from './discord-import.mjs';
@@ -616,6 +617,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       VALUES (?, ?, ?, ?, ?) ON CONFLICT(group_id) DO UPDATE SET welcome_channel_id = excluded.welcome_channel_id,
       welcome_text = excluded.welcome_text, goodbye_channel_id = excluded.goodbye_channel_id, goodbye_text = excluded.goodbye_text`),
     channelOf: db.prepare('SELECT id FROM channels WHERE id = ? AND group_id = ?'),
+    saveBlockedWords: db.prepare(`INSERT INTO server_settings (group_id, blocked_words) VALUES (?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET blocked_words = excluded.blocked_words`),
   };
   // ---------- Levels ----------
   // A server can turn levels on (Server settings → Levels): each message in its channels earns XP (see levels.mjs),
@@ -696,6 +699,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       levelsOn: Boolean(s?.levels_on), levelAnnounce: s ? Boolean(s.level_announce) : true,
       levelChannelId: s?.level_channel_id ?? null, levelText: s?.level_text || defaultLevelUp,
       levelRoles: lq.rewards.all(groupId).map(r => ({ level: r.level, roleId: r.role_id })),
+      // The word filter: words and phrases messages here may not have (see word-filter.mjs).
+      blockedWords: String(s?.blocked_words ?? '').split('\n').filter(Boolean),
     };
   }
   const fill = (template, user, group) => template.replaceAll('{user}', seenName(user.username)).replaceAll('{server}', group.name);
@@ -2024,6 +2029,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
           if (levelsOn) for (const { role, level } of changed) for (const { user_id } of lq.reachedBy.all(group.id, level)) rq.give.run(role.id, group.id, user_id);
         });
         for (const { role, level } of changed) audit(group, req, `made the role ${role.name} the reward for level ${level}`);
+      }
+    }
+    // The word filter: the whole list ({ blockedWords: [...] }), replacing the one before.
+    if ('blockedWords' in req.body) {
+      const list = tidyBlockedWords(req.body.blockedWords, fail);
+      if (list.join('\n') !== current.blockedWords.join('\n')) {
+        rq.saveBlockedWords.run(group.id, list.join('\n'));
+        // The words themselves stay out of the audit log, which more people may read.
+        audit(group, req, list.length ? `changed the word filter (${list.length} blocked)` : 'turned the word filter off');
       }
     }
     groupChanged(group.id);

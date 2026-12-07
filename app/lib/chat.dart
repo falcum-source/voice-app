@@ -62,6 +62,20 @@ class ChannelChat extends ChangeNotifier {
   bool loadingOlder = false;
   String? error;
 
+  /// Slow mode (a server's channel): the seconds between someone's messages (0: off), whether it leaves you out
+  /// (you can manage messages or channels), and until when you have to wait after your last message.
+  int slowMode = 0;
+  bool slowModeExempt = false;
+  DateTime? slowModeUntil;
+
+  /// How long until you can send again (zero: now).
+  Duration get slowModeLeft {
+    final until = slowModeUntil;
+    if (until == null || slowMode == 0 || slowModeExempt) return Duration.zero;
+    final left = until.difference(DateTime.now());
+    return left.isNegative ? Duration.zero : left;
+  }
+
   /// False while the chat isn't on screen (app in the background), so arriving messages stay unread.
   bool visible = true;
 
@@ -164,6 +178,15 @@ class ChannelChat extends ChangeNotifier {
     reads = page.reads;
     typing = page.typing;
     members = page.members;
+    // A kept page's wait is old news; only the server's newest says how long is left.
+    if (!fromCache) {
+      slowMode = page.slowMode;
+      slowModeExempt = page.slowModeExempt;
+      if (page.slowModeLeft > Duration.zero) {
+        final until = DateTime.now().add(page.slowModeLeft);
+        if (slowModeUntil == null || until.isAfter(slowModeUntil!)) slowModeUntil = until;
+      }
+    }
     // The newest page replaces what it covers; older pages already loaded above it stay.
     final oldest = page.messages.isEmpty ? null : page.messages.first.seq;
     final kept = !loaded
@@ -307,6 +330,7 @@ class ChannelChat extends ChangeNotifier {
   Future<void> retry(ChatMessage failed) async {
     failed
       ..failed = false
+      ..failReason = null
       ..pending = true;
     notifyListeners();
     await _deliver(failed, failed.replyTo?.id);
@@ -335,10 +359,14 @@ class ChannelChat extends ChangeNotifier {
       // Still-sending ones stay at the bottom.
       messages.sort((a, b) => a.seq == 0 || b.seq == 0 ? (a.seq == 0 ? 1 : 0) - (b.seq == 0 ? 1 : 0) : a.seq.compareTo(b.seq));
       _readSent = saved.seq > _readSent ? saved.seq : _readSent;
-    } catch (_) {
+      // Slow mode: the wait starts now (the server's next page says the same).
+      if (slowMode > 0 && !slowModeExempt) slowModeUntil = DateTime.now().add(Duration(seconds: slowMode));
+    } catch (e) {
       temp
         ..pending = false
-        ..failed = true;
+        ..failed = true
+        // Refused (not just unreachable): the server's words say why, e.g. slow mode or the word filter.
+        ..failReason = e is ApiException && e.status >= 400 && e.status < 500 && e.status != 401 ? e.message : null;
     }
     notifyListeners();
   }

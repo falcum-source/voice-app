@@ -320,6 +320,7 @@ class ServerSettings {
     this.levelChannelId,
     this.levelText = '',
     this.levelRoles = const [],
+    this.blockedWords = const [],
   });
   final String? welcomeChannelId;
   final String welcomeText;
@@ -333,6 +334,10 @@ class ServerSettings {
   final String? levelChannelId;
   final String levelText;
   final List<LevelReward> levelRoles;
+
+  /// The word filter: words and phrases messages in the server may not have (whole words, any case; a * at either
+  /// end also matches inside longer words).
+  final List<String> blockedWords;
   factory ServerSettings.fromJson(Map<String, dynamic> json) => ServerSettings(
     welcomeChannelId: json['welcomeChannelId'] as String?,
     welcomeText: json['welcomeText'] as String? ?? '',
@@ -343,6 +348,7 @@ class ServerSettings {
     levelChannelId: json['levelChannelId'] as String?,
     levelText: json['levelText'] as String? ?? '',
     levelRoles: [for (final r in json['levelRoles'] as List? ?? []) LevelReward.fromJson(r as Map<String, dynamic>)],
+    blockedWords: (json['blockedWords'] as List?)?.cast<String>() ?? const [],
   );
 }
 
@@ -617,10 +623,17 @@ class TextChannel {
     this.follow,
     this.categoryId,
     this.position = 0,
+    this.slowMode = 0,
+    this.slowModeExempt = false,
   });
   final String id;
   final String name;
   final int unread;
+
+  /// Slow mode: the seconds everyone has to wait between their messages here (0: off), and whether it leaves you out
+  /// (you can manage messages or channels).
+  final int slowMode;
+  final bool slowModeExempt;
 
   /// The category it's in (null: none, above them all), and its place there (shared with the voice rooms).
   final String? categoryId;
@@ -656,6 +669,8 @@ class TextChannel {
         follow: follow,
         categoryId: categoryId,
         position: position,
+        slowMode: slowMode,
+        slowModeExempt: slowModeExempt,
       );
 
   factory TextChannel.fromJson(Map<String, dynamic> json) => TextChannel(
@@ -670,6 +685,8 @@ class TextChannel {
     follow: json['follow'] as bool?,
     categoryId: json['categoryId'] as String?,
     position: (json['position'] as num?)?.toInt() ?? 0,
+    slowMode: (json['slowMode'] as num?)?.toInt() ?? 0,
+    slowModeExempt: json['slowModeExempt'] == true,
   );
 }
 
@@ -927,6 +944,9 @@ class ChatMessage {
   bool pending;
   bool failed;
 
+  /// Why the server refused it (slow mode, the word filter...), shown under it; null when it just didn't get there.
+  String? failReason;
+
   /// The picture (or video, [ChatPicture.video]) sent with it, if any.
   ChatPicture? picture;
 
@@ -1114,11 +1134,20 @@ class ChannelPage {
     this.chatId,
     this.raw,
     this.readSeq,
+    this.slowMode = 0,
+    this.slowModeExempt = false,
+    this.slowModeLeft = Duration.zero,
   });
   final String name;
 
   /// How far you had read in it (0: nothing yet); null from a server from before it said.
   final int? readSeq;
+
+  /// Slow mode: the seconds between someone's messages here (0: off), whether it leaves you out, and how long you
+  /// still have to wait (as of when the page was sent).
+  final int slowMode;
+  final bool slowModeExempt;
+  final Duration slowModeLeft;
 
   /// The DM's or group chat's id (null for a server's channel).
   final String? chatId;
@@ -1151,6 +1180,11 @@ class ChannelPage {
         : (json['channel'] as Map<String, dynamic>)['groupId'] as String?,
     raw: json,
     readSeq: (json['readSeq'] as num?)?.toInt(),
+    slowMode: ((json['channel'] as Map<String, dynamic>)['slowMode'] as num?)?.toInt() ?? 0,
+    slowModeExempt: (json['channel'] as Map<String, dynamic>)['slowModeExempt'] == true,
+    slowModeLeft: Duration(
+      milliseconds: ((json['channel'] as Map<String, dynamic>)['slowModeLeft'] as num?)?.toInt() ?? 0,
+    ),
   );
 }
 
@@ -1887,6 +1921,10 @@ class Api {
   /// Who can see a channel and send messages in it: role ids, or null for everyone.
   Future<void> setChannelAccess(String channelId, {List<String>? viewRoles, List<String>? sendRoles}) =>
       _send('PATCH', '/api/channels/$channelId', {'viewRoles': viewRoles, 'sendRoles': sendRoles});
+
+  /// Slow mode: the seconds everyone has to wait between their messages in a channel (0: off).
+  Future<void> setSlowMode(String channelId, int seconds) =>
+      _send('PATCH', '/api/channels/$channelId', {'slowMode': seconds});
 
   /// The order a server's channels / voice rooms are listed in.
   Future<void> reorderChannels(String groupId, List<String> ids) =>

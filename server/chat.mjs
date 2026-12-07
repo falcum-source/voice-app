@@ -8,6 +8,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { liveEntries } from './live.mjs';
 import { shownName } from './db.mjs';
+import { BLOCKED_TEXT, hasBlockedWord } from './word-filter.mjs';
 
 export const reactionEmojis = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
 // One emoji, as people see it: a picture character with its skin tone, variation and joined parts (👍🏽, ❤️, 👨‍👩‍👧),
@@ -20,6 +21,8 @@ const MAX_CHANNELS = 30;
 const PAGE = 50;
 const MAX_TEXT = 2000;
 const MAX_PINS = 50;
+// The waits slow mode can be set to, in seconds (0: off), as the app offers them.
+export const SLOW_MODES = [0, 5, 10, 30, 60, 300, 900, 3600];
 const TYPING_MS = 6000;
 const WAIT_MS = 25000;
 export const MAX_PICTURE_BYTES = 6 * 1024 * 1024;
@@ -55,7 +58,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null,
   rolePings = () => [], updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {} }) {
   const q = {
-    channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles, category_id, position FROM channels WHERE group_id = ?
+    channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles, category_id, position, slow_mode FROM channels
+      WHERE group_id = ?
       ORDER BY position IS NULL, position, created_at, id`),
     channel: db.prepare('SELECT * FROM channels WHERE id = ?'),
     channelCount: db.prepare('SELECT COUNT(*) AS n FROM channels WHERE group_id = ?'),
@@ -153,6 +157,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     otherMembers: db.prepare('SELECT user_id FROM members WHERE group_id = ? AND user_id != ?'),
     blocked: db.prepare('SELECT 1 FROM blocks WHERE user_id = ? AND blocked_id = ?'),
     blockedEither: db.prepare('SELECT 1 FROM blocks WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)'),
+    setSlowMode: db.prepare('UPDATE channels SET slow_mode = ? WHERE id = ?'),
+    // When someone last wrote in a channel (their own messages, not lines the server writes for them; deleted ones
+    // count, so deleting a message doesn't get around slow mode).
+    lastSent: db.prepare(`SELECT created_at FROM messages WHERE user_id = ? AND channel_id = ? AND kind IS NULL
+      ORDER BY seq DESC LIMIT 1`),
+    blockedWords: db.prepare('SELECT blocked_words FROM server_settings WHERE group_id = ?'),
   };
 
   // ---------- Live marks: what each open channel waits on ----------
@@ -221,6 +231,43 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const left = minutes < 120 ? `${minutes} more minute${minutes === 1 ? '' : 's'}`
       : minutes < 48 * 60 ? `${Math.ceil(minutes / 60)} more hours` : `${Math.ceil(minutes / 1440)} more days`;
     fail(403, `You’re muted in this server for ${left}.`);
+  }
+
+  // ---------- Slow mode and the word filter ----------
+  // Slow mode makes everyone wait between messages in a channel; those who can manage messages or channels don't
+  // (they're the ones keeping it calm, and may need to answer quickly).
+  const slowModeOf = channel => (SLOW_MODES.includes(channel.slow_mode) ? channel.slow_mode : 0);
+  const slowModeExempt = (group, userId) => can(group, userId, 'manage_messages') || can(group, userId, 'manage_channels');
+  /// How many milliseconds [userId] still has to wait before writing in [channel] (0: they can write now).
+  function slowModeLeft(channel, group, userId) {
+    const seconds = group.kind === 'server' ? slowModeOf(channel) : 0;
+    if (!seconds || slowModeExempt(group, userId)) return 0;
+    const last = q.lastSent.get(userId, channel.id)?.created_at;
+    return last == null ? 0 : Math.max(0, last + seconds * 1000 - now());
+  }
+  // "12 seconds", or "4 minutes" for longer waits (rounded up, so it's never too soon).
+  const waitWords = ms => {
+    const seconds = Math.max(1, Math.ceil(ms / 1000));
+    if (seconds <= 90) return `${seconds} second${seconds === 1 ? '' : 's'}`;
+    const minutes = Math.ceil(seconds / 60);
+    return `${minutes} minutes`;
+  };
+  const slowModeWords = seconds => (seconds < 60 ? `${seconds} seconds`
+    : seconds < 3600 ? `${seconds / 60} minute${seconds === 60 ? '' : 's'}` : '1 hour');
+  /// Refuses a message sent too soon in a slow-mode channel. The words say how long is left, so apps from before slow
+  /// mode (which only show the error) still make sense of it.
+  function notTooSoon(channel, group, userId) {
+    const left = slowModeLeft(channel, group, userId);
+    if (left > 0) fail(429, `Slow mode: you can send another message in ${waitWords(left)}.`);
+  }
+  /// Refuses words that have one of the server's blocked words (Server settings → Word filter). It applies to
+  /// everyone, moderators and the owner too: it's the server's rule, the same for all, and a moderator can still word
+  /// a warning without the word itself. Encrypted messages are only in DMs and group chats, which have no filter.
+  /// The refusal doesn't repeat the word.
+  function allowedWords(group, words, enc) {
+    if (group.kind !== 'server' || enc || !words) return;
+    const list = String(q.blockedWords.get(group.id)?.blocked_words ?? '').split('\n').filter(Boolean);
+    if (hasBlockedWord(words, list)) fail(400, BLOCKED_TEXT);
   }
 
   // ---------- Shapes sent to the app ----------
@@ -422,6 +469,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const roles = managing ? new Set(q.roleIds.all(groupId).map(r => r.id)) : null;
     const existing = list => list && list.filter(id => roles.has(id));
     const follows = new Map(q.follows.all(userId).map(f => [f.channel_id, Boolean(f.follow)]));
+    const exempt = group?.kind === 'server' && slowModeExempt(group, userId);
     return channels.map(c => ({
       // An updates channel: whether you get a notification for each update (null: not asked yet).
       id: c.id, name: c.name, kind: kindOf(c), unread: counts.get(c.id) ?? 0, mentions: mentions.get(c.id) ?? 0,
@@ -429,6 +477,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       canSend: !group || access(c, group, userId).send,
       ...(c.kind === 'updates' && { follow: follows.get(c.id) ?? null }),
       ...(managing && { viewRoles: existing(roleList(c.view_roles)), sendRoles: existing(roleList(c.send_roles)) }),
+      // Slow mode (seconds between messages), and whether it leaves you out.
+      ...(group?.kind === 'server' && slowModeOf(c) && { slowMode: slowModeOf(c), ...(exempt && { slowModeExempt: true }) }),
     }));
   }
   // For the server list: whether anything is new, and how many messages are for you.
@@ -593,6 +643,17 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         };
         q.setAccess.run(list('viewRoles', channel.view_roles), list('sendRoles', channel.send_roles), channel.id);
       }
+      // Slow mode: seconds between someone's messages, one of SLOW_MODES (0 or null: off).
+      if ('slowMode' in req.body) {
+        if (group.kind !== 'server') fail(400, 'Only a server’s channels can have slow mode.');
+        const seconds = req.body.slowMode == null ? 0 : Number(req.body.slowMode);
+        if (!SLOW_MODES.includes(seconds)) fail(400, 'Choose how long slow mode makes people wait.');
+        if (seconds !== slowModeOf(channel)) {
+          q.setSlowMode.run(seconds, channel.id);
+          audit(group.id, req.user.id, seconds ? `set slow mode in #${channel.name} to ${slowModeWords(seconds)}`
+            : `turned slow mode off in #${channel.name}`);
+        }
+      }
       bump(channel.id);
       groupChanged(group.id);
     }));
@@ -622,8 +683,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const typing = [...(live.get(channel.id)?.typing ?? new Map())]
         .filter(([id, t]) => id !== req.user.id && t.until > now() && !(group.kind === 'dm' ? blockedBetween(req.user.id, id) : q.blocked.get(req.user.id, id)))
         .map(([, t]) => t.name);
+      const waitLeft = slowModeLeft(channel, group, req.user.id);
       return {
-        channel: { id: channel.id, name: group.kind === 'server' || !titleOf ? channel.name : titleOf(group, req.user.id), groupId: group.id, kind: group.kind },
+        channel: { id: channel.id, name: group.kind === 'server' || !titleOf ? channel.name : titleOf(group, req.user.id), groupId: group.id, kind: group.kind,
+          // Slow mode: its seconds, whether it leaves you out, and how many milliseconds you still have to wait (only
+          // while you do).
+          ...(group.kind === 'server' && slowModeOf(channel) && { slowMode: slowModeOf(channel),
+            ...(slowModeExempt(group, req.user.id) && { slowModeExempt: true }) }),
+          ...(waitLeft > 0 && { slowModeLeft: waitLeft }) },
         messages: shape(page, req.user.id, readsEncrypted(req)), more, mark: markOf(channel.id), typing,
         reads: q.reads.all(group.id, channel.id).filter(r => r.user_id !== req.user.id)
           .map(r => ({ userId: r.user_id, username: r.username, seq: r.seq, at: r.at })),
@@ -637,7 +704,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const { channel, group } = channelFor(req, req.params.channelId, { send: true });
       if (channel.kind === 'tickets') fail(400, `#${channel.name} takes tickets, not messages: open a ticket instead.`);
       mayWriteIn(group, req.user.id);
+      notTooSoon(channel, group, req.user.id);
       const { words, enc } = messageWords(req, group);
+      allowedWords(group, words, enc);
       let picture = null;
       if (req.body.pictureId) {
         picture = q.pictureInfo.get(String(req.body.pictureId));
@@ -800,6 +869,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const { group } = channelFor(req, message.channel_id, { send: true });
       mayWriteIn(group, req.user.id);
       const { words, enc } = messageWords(req, group);
+      if (words !== message.text) allowedWords(group, words, enc);
       if (!words && !message.picture_id) fail(400, 'Write something, or delete the message instead.');
       // An older app can't open an encrypted message, so it can't edit one either.
       if (message.enc && !enc) fail(400, 'Update Destinova to edit encrypted messages.');

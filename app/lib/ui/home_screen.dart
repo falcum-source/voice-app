@@ -1268,6 +1268,17 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
             title: const Text('Who can see and write'),
             onTap: () => Navigator.pop(context, 'access'),
           ),
+          // Slow mode: not for the audit log (nobody writes in it) nor a tickets channel (tickets, not messages).
+          if (channel.kind != 'audit' && channel.kind != 'tickets')
+            ListTile(
+              leading: const Icon(Icons.timer_outlined),
+              title: const Text('Slow mode'),
+              subtitle: Text(
+                channel.slowMode == 0 ? 'Off' : _SlowModeDialog.label(channel.slowMode),
+                style: const TextStyle(color: mutedText),
+              ),
+              onTap: () => Navigator.pop(context, 'slow'),
+            ),
           ListTile(
             leading: const Icon(Icons.delete_outline, color: danger),
             title: const Text('Delete channel', style: TextStyle(color: danger)),
@@ -1286,6 +1297,10 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
       );
       if (access == null) return;
       await state.api.setChannelAccess(channel.id, viewRoles: access.$1, sendRoles: access.$2);
+    } else if (choice == 'slow') {
+      final seconds = await showAppDialog<int>(context: context, builder: (_) => _SlowModeDialog(channel));
+      if (seconds == null || seconds == channel.slowMode) return;
+      await state.api.setSlowMode(channel.id, seconds);
     } else if (choice == 'rename') {
       final name = await askText(
         context,
@@ -1307,6 +1322,54 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
   } catch (e) {
     if (context.mounted) showError(context, e);
   }
+}
+
+/// Slow mode for a channel: how long everyone has to wait between their messages. Gives the seconds (0: off).
+class _SlowModeDialog extends StatelessWidget {
+  const _SlowModeDialog(this.channel);
+  final TextChannel channel;
+
+  /// The waits the server takes, in seconds.
+  static const choices = [0, 5, 10, 30, 60, 300, 900, 3600];
+
+  static String label(int seconds) => switch (seconds) {
+    0 => 'Off',
+    < 60 => '$seconds seconds',
+    60 => '1 minute',
+    < 3600 => '${seconds ~/ 60} minutes',
+    _ => '1 hour',
+  };
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text('Slow mode in #${channel.name}'),
+    content: SizedBox(
+      width: 380,
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Everyone waits this long between their messages here. People who can manage messages or channels '
+              'don’t have to.',
+              style: TextStyle(color: mutedText, fontSize: 13),
+            ),
+            const SizedBox(height: 8),
+            for (final seconds in choices)
+              ListTile(
+                dense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                title: Text(label(seconds)),
+                trailing: seconds == channel.slowMode ? Icon(Icons.check, color: accent) : null,
+                onTap: () => Navigator.pop(context, seconds),
+              ),
+          ],
+        ),
+      ),
+    ),
+    actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel'))],
+  );
 }
 
 /// Who can see a channel, and who can send messages in it: everyone, or only some roles. The owner, admins and people

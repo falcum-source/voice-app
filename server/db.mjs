@@ -553,6 +553,14 @@ export function openDatabase(dataDir) {
       created_at INTEGER NOT NULL,
       PRIMARY KEY (message_id, user_id, option)
     )`);
+  // Slow mode: how many seconds someone has to wait between messages in a channel (0: off).
+  if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === 'slow_mode')) {
+    db.exec('ALTER TABLE channels ADD COLUMN slow_mode INTEGER NOT NULL DEFAULT 0');
+  }
+  // A server's word filter: the words and phrases its messages may not have, one on each line (see word-filter.mjs).
+  if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'blocked_words')) {
+    db.exec("ALTER TABLE server_settings ADD COLUMN blocked_words TEXT NOT NULL DEFAULT ''");
+  }
   // Everyone's name ends in # and 4 digits (ana#4821): the name is what people see, and the whole thing is how they're
   // added as a friend, so names don't have to be unique. Accounts from before get theirs here. The two accounts with
   // an .invalid email (Deleted user, the app review account) keep a plain name.
