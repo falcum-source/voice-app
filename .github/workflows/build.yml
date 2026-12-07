@@ -375,7 +375,8 @@ jobs:
     # A release builds the iPhone app too, and "ios" builds a test one (talks to the test server, says TEST BUILD).
     # With the Apple keys set, either is uploaded to App Store Connect (TestFlight); without them it's only checked.
     if: github.event_name == 'workflow_dispatch' && (inputs.ios || inputs.release)
-    runs-on: macos-latest
+    # GitHub's Intel Macs: the Apple Silicon ones were often too busy to take the job at all.
+    runs-on: macos-15-intel
     defaults: { run: { working-directory: app } }
     env:
       # The App Store Connect API key (App Store Connect → Users and Access → Integrations → App Store Connect API,
@@ -394,6 +395,13 @@ jobs:
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
+      # The newest Xcode on the machine (Apple only takes uploads built with a recent one).
+      - name: Newest Xcode
+        working-directory: .
+        run: |
+          x=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -v -i beta | sort -V | tail -n 1)
+          if [ -n "$x" ]; then sudo xcode-select -s "$x"; fi
+          xcodebuild -version
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       - name: Check that it compiles (no Apple keys yet)
