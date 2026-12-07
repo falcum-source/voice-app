@@ -405,10 +405,14 @@ jobs:
       # The newest Xcode on the machine (Apple only takes uploads built with a recent one).
       - name: Newest Xcode
         working-directory: .
+        timeout-minutes: 15
         run: |
           x=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -v -i beta | sort -V | tail -n 1)
           if [ -n "$x" ]; then sudo xcode-select -s "$x"; fi
+          # A newly picked Xcode can hang on its first use (as it did for 75 minutes) until its first-launch setup is done.
+          sudo xcodebuild -runFirstLaunch
           xcodebuild -version
+          xcodebuild -showsdks | grep -i ios
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       - name: Check that it compiles (no Apple keys yet)
@@ -433,16 +437,18 @@ jobs:
             ios-build-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}-
       - name: Prepare the iPhone project
         if: ${{ env.ASC_KEY_ID != '' }}
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           printf '%s\n' "$ASC_KEY" > "$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
-          flutter build ios --release --config-only --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} \
+          flutter build ios --release --config-only -v --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} \
             --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} \
             --dart-define=TEST_APP=${{ env.TEST_APP }}
       # Faster: no code index (only Xcode's editor uses it), and test builds skip the crash symbol files (dSYM);
       # releases keep them so their crash reports can be read.
       - name: Build and sign the app (the long part)
         if: ${{ env.ASC_KEY_ID != '' }}
+        timeout-minutes: 75
         run: |
           set -euo pipefail
           key="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
@@ -453,6 +459,7 @@ jobs:
             COMPILER_INDEX_STORE_ENABLE=NO $([ "$TEST_APP" = true ] && echo DEBUG_INFORMATION_FORMAT=dwarf)
       - name: Upload to App Store Connect
         if: ${{ env.ASC_KEY_ID != '' }}
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           key="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
