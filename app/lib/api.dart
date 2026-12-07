@@ -14,10 +14,14 @@ class ApiException implements Exception {
 }
 
 class User {
-  User(this.id, this.username, {this.email, this.roleIds = const []});
+  User(this.id, this.username, {this.email, this.roleIds = const [], this.status});
   final String id;
   final String username;
   final String? email;
+
+  /// 'online', 'dnd' (do not disturb) or 'offline'; null where the server doesn't say. For you, the one you chose.
+  final String? status;
+  User withStatus(String status) => User(id, username, email: email, roleIds: roleIds, status: status);
 
   /// In a server's member list: the roles they have there.
   final List<String> roleIds;
@@ -26,6 +30,7 @@ class User {
     json['username'] as String,
     email: json['email'] as String?,
     roleIds: [for (final r in json['roleIds'] as List? ?? []) r as String],
+    status: json['status'] as String?,
   );
 }
 
@@ -434,6 +439,7 @@ class Api {
   /// Sets your profile picture: a small square PNG (see squarePicture), or a GIF as it is.
   Future<void> setAvatar(Uint8List bytes, String type) => _bytes('PUT', '/api/me/avatar', body: bytes, type: type);
   Future<void> removeAvatar() => _bytes('DELETE', '/api/me/avatar');
+  Future<void> setStatus(String status) => _send('PUT', '/api/me/status', {'status': status});
 
   /// Starts a sign-up. Returns the account straight away when the server has no email set up; otherwise null,
   /// and the emailed code goes to [verifySignUp].

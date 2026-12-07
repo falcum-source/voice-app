@@ -155,6 +155,10 @@ export function openDatabase(dataDir) {
     db.exec("ALTER TABLE groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'server'");
   }
   db.exec(`CREATE INDEX IF NOT EXISTS groups_by_kind ON groups(kind)`);
+  // The status people choose for themselves: 'online', 'dnd' (do not disturb) or 'offline' (show as offline).
+  if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'status')) {
+    db.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'online'");
+  }
   // Pictures sent in chats. Uploaded first, then attached to the message that sends them (picture_id).
   db.exec(`CREATE TABLE IF NOT EXISTS pictures (
       id TEXT PRIMARY KEY,

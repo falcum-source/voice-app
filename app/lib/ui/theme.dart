@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../avatars.dart';
@@ -71,11 +73,25 @@ ThemeData buildTheme() {
 /// A round picture: someone's profile picture, or their initials coloured by their name until they set one.
 /// Groups ([group] true) always show their initials.
 class Avatar extends StatelessWidget {
-  const Avatar(this.name, {super.key, this.size = 36, this.speaking = false, this.group = false});
+  const Avatar(
+    this.name, {
+    super.key,
+    this.size = 36,
+    this.speaking = false,
+    this.group = false,
+    this.status,
+    this.statusRing = panelColor,
+  });
   final String name;
   final double size;
   final bool speaking;
   final bool group;
+
+  /// Someone's status ('online', 'dnd' or 'offline'), shown as a dot on the picture's bottom-right; none if null.
+  final String? status;
+
+  /// What's behind the picture: the dot has a ring of it, so it looks cut out of the picture.
+  final Color statusRing;
 
   static const _colors = [
     Color(0xFF8B5CF6),
@@ -92,6 +108,22 @@ class Avatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final picture = _picture(context);
+    if (status == null) return picture;
+    final dot = math.max(12.0, size * .36);
+    return SizedBox.square(
+      dimension: size,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          picture,
+          Positioned(right: -2, bottom: -2, child: StatusDot(status!, size: dot, ring: statusRing)),
+        ],
+      ),
+    );
+  }
+
+  Widget _picture(BuildContext context) {
     final color = colorFor(name);
     final letters = name.trim().isEmpty ? '?' : name.trim().characters.take(2).toString().toUpperCase();
     final initials = CircleAvatar(
@@ -186,4 +218,51 @@ void showError(BuildContext context, Object error) {
 
 void showMessage(BuildContext context, String message) {
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+}
+
+/// The colour and words for a status.
+(Color, String) statusLook(String status) => switch (status) {
+  'dnd' => (danger, 'Do not disturb'),
+  'offline' => (const Color(0xFF80848E), 'Offline'),
+  _ => (const Color(0xFF23A55A), 'Online'),
+};
+
+/// A status as a dot: green for online, red with a bar for do not disturb, a grey ring for offline.
+class StatusDot extends StatelessWidget {
+  const StatusDot(this.status, {super.key, this.size = 12, this.ring});
+  final String status;
+  final double size;
+
+  /// A ring of the background around the dot (as on a picture); none if null.
+  final Color? ring;
+
+  @override
+  Widget build(BuildContext context) {
+    final (color, _) = statusLook(status);
+    final border = ring == null ? 0.0 : math.max(2.0, size * .2);
+    final inner = size - border * 2;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(color: ring, shape: BoxShape.circle),
+      alignment: Alignment.center,
+      child: Container(
+        width: inner,
+        height: inner,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: status == 'offline' ? Colors.transparent : color,
+          border: status == 'offline' ? Border.all(color: color, width: math.max(2.0, inner * .28)) : null,
+        ),
+        alignment: Alignment.center,
+        child: status == 'dnd'
+            ? Container(
+                width: inner * .6,
+                height: math.max(1.5, inner * .2),
+                decoration: BoxDecoration(color: ring ?? Colors.black, borderRadius: BorderRadius.circular(2)),
+              )
+            : null,
+      ),
+    );
+  }
 }

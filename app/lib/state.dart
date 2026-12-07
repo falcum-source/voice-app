@@ -202,6 +202,21 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Your status: 'online', 'dnd' (do not disturb) or 'offline' (you look offline to everyone else).
+  Future<void> setStatus(String status) async {
+    final before = user;
+    if (before == null) return;
+    user = before.withStatus(status);
+    notifyListeners();
+    try {
+      await api.setStatus(status);
+    } catch (_) {
+      user = before;
+      notifyListeners();
+      rethrow;
+    }
+  }
+
   Future<void> _forget() async {
     await voice.leave();
     _poll?.cancel();

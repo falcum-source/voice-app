@@ -143,7 +143,7 @@ class DmTile extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
             child: Row(
               children: [
-                DmAvatar(dm, myId: me),
+                DmAvatar(dm, myId: me, showStatus: true),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -195,14 +195,20 @@ class DmTile extends StatelessWidget {
 
 /// The other person's picture in a DM; a group picture in a group chat.
 class DmAvatar extends StatelessWidget {
-  const DmAvatar(this.dm, {super.key, required this.myId, this.size = 36});
+  const DmAvatar(this.dm, {super.key, required this.myId, this.size = 36, this.showStatus = false});
   final DmChat dm;
   final String myId;
   final double size;
 
+  /// In a DM, the other person's status as a dot on their picture.
+  final bool showStatus;
+
   @override
   Widget build(BuildContext context) {
-    if (!dm.isGroup) return Avatar(dm.other(myId)?.username ?? dm.title, size: size);
+    if (!dm.isGroup) {
+      final other = dm.other(myId);
+      return Avatar(other?.username ?? dm.title, size: size, status: showStatus ? other?.status : null);
+    }
     return Container(
       width: size,
       height: size,
