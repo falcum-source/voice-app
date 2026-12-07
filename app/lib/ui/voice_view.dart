@@ -132,9 +132,9 @@ class VoiceView extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               _RoundButton(
-                icon: voice.micOn && !voice.deafened ? Icons.mic : Icons.mic_off,
-                label: voice.micOn && !voice.deafened ? 'Mute' : 'Unmute',
-                active: !(voice.micOn && !voice.deafened),
+                icon: voice.micLive ? Icons.mic : Icons.mic_off,
+                label: voice.serverMuted ? 'Muted by a moderator' : voice.micLive ? 'Mute' : 'Unmute',
+                active: !(voice.micLive),
                 onTap: voice.toggleMic,
               ),
               const SizedBox(width: 16),
@@ -732,9 +732,9 @@ class DmCallPanel extends StatelessWidget {
                         children: [
                           _RoundButton(
                             small: true,
-                            icon: voice.micOn && !voice.deafened ? Icons.mic : Icons.mic_off,
-                            label: voice.micOn && !voice.deafened ? 'Mute' : 'Unmute',
-                            active: !(voice.micOn && !voice.deafened),
+                            icon: voice.micLive ? Icons.mic : Icons.mic_off,
+                            label: voice.serverMuted ? 'Muted by a moderator' : voice.micLive ? 'Mute' : 'Unmute',
+                            active: !(voice.micLive),
                             onTap: voice.toggleMic,
                           ),
                           const SizedBox(width: 12),

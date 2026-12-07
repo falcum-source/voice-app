@@ -355,6 +355,14 @@ export function openDatabase(dataDir) {
     description TEXT,
     trace TEXT
   )`);
+  // Someone muted in a server (the /mute command, Mute members): until then they can't write in its text channels or
+  // talk in its voice rooms. Kept when they leave, so leaving and joining again doesn't lift it.
+  db.exec(`CREATE TABLE IF NOT EXISTS mutes (
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    until INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+  )`);
   return db;
 }
 

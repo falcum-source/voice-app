@@ -114,7 +114,13 @@ class VoiceController extends ChangeNotifier {
   AppLifecycleListener? _lifecycle;
 
   /// Whether your microphone is going out right now: unmuted, not deafened, and (in push to talk) the key held.
-  bool get sending => micOn && !deafened && (!pushToTalk || _talkHeld);
+  bool get sending => micOn && !deafened && (!pushToTalk || _talkHeld) && !serverMuted;
+
+  /// Muted in this server by a moderator (/mute): you can listen, but your microphone can't go out until it ends.
+  bool serverMuted = false;
+
+  /// Whether your microphone is on as the buttons show it: not muted by you, nor deafened, nor muted by a moderator.
+  bool get micLive => micOn && !deafened && !serverMuted;
 
   Future<void> _loadPushToTalk() async {
     try {
@@ -226,6 +232,12 @@ class VoiceController extends ChangeNotifier {
     if (room == null || local == null) return;
     final want = sending;
     try {
+      if (serverMuted) {
+        // LiveKit has taken the microphone off already; stop recording too. Nothing may be published meanwhile.
+        if (local.isMicrophoneEnabled()) await local.setMicrophoneEnabled(false);
+        _micStopped = true;
+        return;
+      }
       final publication = local.getTrackPublicationBySource(TrackSource.microphone);
       if (pushToTalk && micOn && !deafened) {
         // In push to talk the microphone stays open between presses and is only silenced, so your first word isn't
@@ -573,6 +585,7 @@ class VoiceController extends ChangeNotifier {
         throw ApiException(0, 'Allow microphone access in your phone’s settings to talk.');
       }
       final pass = results.last as VoicePass;
+      serverMuted = pass.muted;
       final room = made = _prepared != null && identical(_preparedWith, processing) ? _prepared! : _newRoom();
       if (!identical(room, _prepared)) _discardPrepared();
       _prepared = null;
@@ -608,7 +621,14 @@ class VoiceController extends ChangeNotifier {
         ..on<TrackUnpublishedEvent>((_) => notifyListeners())
         ..on<LocalTrackPublishedEvent>((_) => notifyListeners())
         ..on<LocalTrackUnpublishedEvent>((_) => notifyListeners())
-        ..on<TrackUnmutedEvent>((_) => notifyListeners());
+        ..on<TrackUnmutedEvent>((_) => notifyListeners())
+        // Muted or unmuted by a moderator while in the room.
+        ..on<ParticipantPermissionsUpdatedEvent>((e) {
+          if (_room != room || e.participant is! LocalParticipant) return;
+          serverMuted = !e.permissions.canPublish;
+          notifyListeners();
+          unawaited(_applyMic());
+        });
       // The microphone is switched on while connecting, rather than after.
       final micWanted = sending;
       await room.connect(
@@ -685,6 +705,7 @@ class VoiceController extends ChangeNotifier {
     _levelTimer = null;
     _talking = {};
     _micStopped = false;
+    serverMuted = false;
     _lastLoud.clear();
     _energy.clear();
     _events?.dispose();

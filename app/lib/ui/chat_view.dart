@@ -391,6 +391,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final words = input.text.trim();
     final pictures = editing == null ? [...attached] : <OutgoingPicture>[];
     if (words.isEmpty && pictures.isEmpty) return;
+    // A moderation command runs instead of being sent; if it can't, the words stay to be fixed.
+    final command = editing == null && pictures.isEmpty ? _commandIn(words) : null;
+    if (command != null) {
+      input.clear();
+      chat.typingChanged(false);
+      if (!await _run(command, words) && mounted && input.text.isEmpty) {
+        input.value = TextEditingValue(text: words, selection: TextSelection.collapsed(offset: words.length));
+      }
+      return;
+    }
     final editingNow = editing;
     final answering = replyTo;
     input.clear();
@@ -473,6 +483,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// is typing right now, then whoever sent a message here most recently, then everyone else by name.
   void _findMention() {
     final selection = input.selection;
+    if (_findCommand(selection)) return;
     final match = selection.isValid && selection.isCollapsed && editing == null
         ? _typedMention.firstMatch(input.text.substring(0, selection.baseOffset))
         : null;
@@ -571,6 +582,123 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (picked >= suggestions.length) picked = 0;
   }
 
+  /// In a server where you're muted: until when, in place of "Message #channel".
+  String? get _mutedHint {
+    final me = _group?.members.where((m) => m.id == chat.myId).firstOrNull;
+    final until = me?.mutedUntil;
+    if (me == null || until == null || !me.muted) return null;
+    final today = DateUtils.isSameDay(until, DateTime.now());
+    return 'You’re muted here until ${today ? '' : '${until.day}/${until.month} '}${_clock(until)}';
+  }
+
+  // ---------- Moderation commands (/kick, /ban, /mute, /unmute, /clear) ----------
+  /// The commands you may use here: only in a server, and only ones your roles allow. Nobody else sees them listed.
+  List<_Command> get _myCommands {
+    final group = _group;
+    if (group == null) return const [];
+    return [for (final c in _commands) if (group.can(c.permission)) c];
+  }
+
+  static final _typedCommand = RegExp(r'^/([a-z]*)$');
+
+  /// While a command's name is typed at the start of the message (/, /ba), lists the ones it could be.
+  bool _findCommand(TextSelection selection) {
+    final match = selection.isValid && selection.isCollapsed && editing == null
+        ? _typedCommand.firstMatch(input.text.substring(0, selection.baseOffset))
+        : null;
+    final mine = match == null ? const <_Command>[] : _myCommands;
+    if (mine.isEmpty) return false;
+    if (_mentionAt != 0) picked = 0;
+    _mentionAt = 0;
+    if (_dismissedAt == 0) {
+      suggestions = [];
+      return true;
+    }
+    suggestions = [for (final c in mine) if (c.name.startsWith(match![1]!)) c];
+    if (picked >= suggestions.length) picked = 0;
+    return true;
+  }
+
+  /// Puts "/name " at the start of the message, ready for what goes after it.
+  void _putCommand(_Command command) {
+    final end = input.selection.isValid ? input.selection.baseOffset : input.text.length;
+    final start = '/${command.name} ';
+    input.value = TextEditingValue(
+      text: start + input.text.substring(end).trimLeft(),
+      selection: TextSelection.collapsed(offset: start.length),
+    );
+    focus.requestFocus();
+  }
+
+  /// The command [words] runs, if it's one you may use here; anything else is sent as a message.
+  _Command? _commandIn(String words) {
+    final name = RegExp(r'^/([a-z]+)(?:\s|$)').firstMatch(words)?[1];
+    return name == null ? null : _myCommands.where((c) => c.name == name).firstOrNull;
+  }
+
+  /// How long a mute is for: 10m, 2h, 1d, 1w (or a number of minutes), from a minute to 28 days.
+  static int? _minutesIn(String words) {
+    final match = RegExp(r'^(\d{1,6})\s*(m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?)?$', caseSensitive: false).firstMatch(words);
+    if (match == null) return null;
+    final unit = (match[2] ?? 'm').toLowerCase()[0];
+    final minutes = int.parse(match[1]!) * switch (unit) {
+      'h' => 60,
+      'd' => 24 * 60,
+      'w' => 7 * 24 * 60,
+      _ => 1,
+    };
+    return minutes >= 1 && minutes <= 28 * 24 * 60 ? minutes : null;
+  }
+
+  /// Runs a command; says what happened, or what's wrong. Gives whether it went through.
+  Future<bool> _run(_Command command, String words) async {
+    final group = _group;
+    if (group == null) return false;
+    final api = widget.state.api;
+    final args = words.split(RegExp(r'\s+')).skip(1).where((a) => a.isNotEmpty).toList();
+    try {
+      if (command.name == 'clear') {
+        final count = args.isEmpty ? null : int.tryParse(args.first);
+        if (count == null || count < 1 || count > 100) throw 'Say how many messages to clear, from 1 to 100: /clear 20';
+        final gone = await api.clearMessages(chat.channelId, count);
+        if (mounted) showMessage(context, gone == 1 ? 'Cleared 1 message.' : 'Cleared $gone messages.');
+        return true;
+      }
+      if (args.isEmpty) throw 'Say who: /${command.name} ${command.args}';
+      final name = args.first.startsWith('@') ? args.first.substring(1) : args.first;
+      final who = group.members.where((m) => m.username.toLowerCase() == name.toLowerCase()).firstOrNull;
+      if (who == null) throw 'There’s nobody called $name in this server.';
+      if (who.id == chat.myId) throw 'You can’t ${command.name} yourself.';
+      if (!group.outranks(chat.myId, who.id)) throw 'You can only ${command.name} people below you in the server’s roles.';
+      final String done;
+      switch (command.name) {
+        case 'kick':
+          await api.removeMember(group.id, who.id);
+          done = 'Kicked ${who.username}.';
+        case 'ban':
+          await api.removeMember(group.id, who.id, ban: true);
+          done = 'Banned ${who.username}.';
+        case 'mute':
+          final minutes = args.length > 1 ? _minutesIn(args[1]) : 10;
+          if (minutes == null) throw 'Say how long, like 10m, 2h or 1d (up to 28 days).';
+          final until = await api.muteMember(group.id, who.id, minutes);
+          final today = DateUtils.isSameDay(until, DateTime.now());
+          done = 'Muted ${who.username} until ${today ? '' : '${until.day}/${until.month} '}${_clock(until)}.';
+        case 'unmute':
+          if (!who.muted) throw '${who.username} isn’t muted.';
+          await api.unmuteMember(group.id, who.id);
+          done = '${who.username} can write and talk again.';
+        default:
+          return false;
+      }
+      if (mounted) showMessage(context, done);
+      return true;
+    } catch (e) {
+      if (mounted) showError(context, e);
+      return false;
+    }
+  }
+
   /// The server whose emojis show here: the open one, in its channels.
   Group? get _group => chat.isServer ? widget.state.group : null;
 
@@ -578,6 +706,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     User person => _mention(person),
     CustomEmoji emoji => _putEmoji(emoji),
     _NamedEmoji emoji => _putStandard(emoji.emoji),
+    _Command command => _putCommand(command),
     _ => null,
   };
 
@@ -1008,6 +1137,35 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       ),
                     ],
                   ),
+                  _Command command => Row(
+                    children: [
+                      SizedBox.square(dimension: 28, child: Icon(command.icon, size: 20, color: mutedText)),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text.rich(
+                              TextSpan(
+                                children: [
+                                  TextSpan(text: '/${command.name} ', style: const TextStyle(fontWeight: FontWeight.w600)),
+                                  TextSpan(text: command.args, style: const TextStyle(color: mutedText)),
+                                ],
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(
+                              command.about,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12, color: mutedText),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                   final User person => Row(
                     children: [
                       Avatar(person.username, size: 28),
@@ -1185,10 +1343,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
                       textCapitalization: TextCapitalization.sentences,
                       keyboardType: TextInputType.multiline,
-                      onChanged: (value) => chat.typingChanged(value.trim().isNotEmpty),
+                      // A command isn't a message: nobody sees you "typing" it.
+                      onChanged: (value) => chat.typingChanged(
+                        value.trim().isNotEmpty && !(value.startsWith('/') && _myCommands.isNotEmpty),
+                      ),
                       decoration: InputDecoration(
                         isDense: true,
-                        hintText:
+                        hintText: _mutedHint ??
                             'Message ${switch (chat.kind) {
                               'dm' => '@',
                               'group' => '',
@@ -2816,6 +2977,32 @@ class _ForwardHeading extends StatelessWidget {
 }
 
 /// A standard emoji suggested for what's typed after a colon.
+/// A moderation command typed in a server's chat, for people whose roles allow [permission].
+class _Command {
+  const _Command(this.name, this.args, this.about, this.permission, this.icon);
+  final String name;
+
+  /// What goes after it, as shown in the list.
+  final String args;
+  final String about;
+  final String permission;
+  final IconData icon;
+}
+
+const _commands = [
+  _Command('kick', '@member', 'Remove someone from the server. They can come back with an invite.', ServerPermission.kick, Icons.logout),
+  _Command('ban', '@member', 'Remove someone and keep them out.', ServerPermission.ban, Icons.gavel),
+  _Command(
+    'mute',
+    '@member [10m, 2h, 1d]',
+    'Stop someone writing and talking here for a while (10 minutes unless you say).',
+    ServerPermission.mute,
+    Icons.volume_off,
+  ),
+  _Command('unmute', '@member', 'Let someone write and talk again.', ServerPermission.mute, Icons.volume_up),
+  _Command('clear', 'number', 'Delete the newest messages in this channel for everyone (up to 100).', ServerPermission.manageMessages, Icons.delete_sweep),
+];
+
 class _NamedEmoji {
   const _NamedEmoji(this.name, this.emoji);
   final String name;

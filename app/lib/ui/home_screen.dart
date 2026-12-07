@@ -1697,11 +1697,11 @@ class UserBar extends StatelessWidget {
             ),
           ),
           IconButton(
-            tooltip: voice.micOn && !voice.deafened ? 'Mute' : 'Unmute',
+            tooltip: voice.serverMuted ? 'Muted by a moderator' : voice.micLive ? 'Mute' : 'Unmute',
             onPressed: voice.toggleMic,
             icon: Icon(
-              voice.micOn && !voice.deafened ? Icons.mic : Icons.mic_off,
-              color: voice.micOn && !voice.deafened ? null : danger,
+              voice.micLive ? Icons.mic : Icons.mic_off,
+              color: voice.micLive ? null : danger,
             ),
           ),
           IconButton(

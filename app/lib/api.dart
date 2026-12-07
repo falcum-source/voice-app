@@ -19,14 +19,18 @@ class ApiException implements Exception {
 }
 
 class User {
-  User(this.id, this.username, {this.email, this.roleIds = const [], this.status});
+  User(this.id, this.username, {this.email, this.roleIds = const [], this.status, this.mutedUntil});
   final String id;
   final String username;
   final String? email;
 
   /// 'online', 'dnd' (do not disturb) or 'offline'; null where the server doesn't say. For you, the one you chose.
   final String? status;
-  User withStatus(String status) => User(id, username, email: email, roleIds: roleIds, status: status);
+  User withStatus(String status) => User(id, username, email: email, roleIds: roleIds, status: status, mutedUntil: mutedUntil);
+
+  /// In a server's member list: when their mute there ends (/mute), if they're muted.
+  final DateTime? mutedUntil;
+  bool get muted => mutedUntil != null && mutedUntil!.isAfter(DateTime.now());
 
   /// In a server's member list: the roles they have there.
   final List<String> roleIds;
@@ -36,8 +40,16 @@ class User {
     email: json['email'] as String?,
     roleIds: [for (final r in json['roleIds'] as List? ?? []) r as String],
     status: json['status'] as String?,
+    mutedUntil: json['mutedUntil'] is num ? DateTime.fromMillisecondsSinceEpoch((json['mutedUntil'] as num).toInt()) : null,
   );
-  Map<String, dynamic> toJson() => {'id': id, 'username': username, 'email': email, 'roleIds': roleIds, 'status': status};
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'username': username,
+    'email': email,
+    'roleIds': roleIds,
+    'status': status,
+    if (mutedUntil != null) 'mutedUntil': mutedUntil!.millisecondsSinceEpoch,
+  };
 }
 
 /// A server role: a name and a colour, given to members by the owner, or to everyone who joins when [auto].
@@ -94,6 +106,7 @@ abstract final class ServerPermission {
   static const kick = 'kick';
   static const ban = 'ban';
   static const disconnect = 'disconnect';
+  static const mute = 'mute';
 
   /// In the order the role editor lists them: (permission, name, what it lets someone do).
   static const all = [
@@ -105,7 +118,11 @@ abstract final class ServerPermission {
     (kick, 'Kick members', 'Remove people from the server. They can come back with an invite.'),
     (ban, 'Ban members', 'Remove people and keep them out, and lift bans.'),
     (disconnect, 'Disconnect members', 'Take people out of voice rooms.'),
+    (mute, 'Mute members', 'Stop people from writing in the text channels and talking in voice for a while (/mute).'),
   ];
+
+  /// What this app knows about, sent when saving a role: the server keeps any others the role has as they are.
+  static List<String> get known => [for (final p in all) p.$1];
 }
 
 /// What a server says when someone joins or leaves, and where (a text channel's id; null when it's off).
@@ -522,10 +539,13 @@ class Friends {
 }
 
 class VoicePass {
-  VoicePass(this.url, this.token, this.roomName);
+  VoicePass(this.url, this.token, this.roomName, {this.muted = false});
   final String url;
   final String token;
   final String roomName;
+
+  /// Muted in this server (/mute): in to listen, but not to talk.
+  final bool muted;
 }
 
 class Api {
@@ -748,6 +768,7 @@ class Api {
       'color': color,
       'auto': auto,
       'permissions': permissions,
+      'knownPermissions': ServerPermission.known,
       'color2': color2,
       'animated': animated,
     }),
@@ -768,6 +789,7 @@ class Api {
       'color': ?color,
       'auto': ?auto,
       'permissions': ?permissions,
+      if (permissions != null) 'knownPermissions': ServerPermission.known,
       'color2': color2,
       'animated': animated,
     }),
@@ -839,6 +861,17 @@ class Api {
       User.fromJson(u as Map<String, dynamic>),
   ];
 
+  /// Mutes someone in a server for [minutes] (/mute): gives when it ends.
+  Future<DateTime> muteMember(String groupId, String userId, int minutes) async {
+    final json = await _send('POST', '/api/groups/$groupId/members/$userId/mute', {'minutes': minutes});
+    return DateTime.fromMillisecondsSinceEpoch((json['mutedUntil'] as num).toInt());
+  }
+  Future<void> unmuteMember(String groupId, String userId) => _send('DELETE', '/api/groups/$groupId/members/$userId/mute');
+
+  /// Deletes the newest [count] messages in a server's channel for everyone (/clear): gives how many went.
+  Future<int> clearMessages(String channelId, int count) async =>
+      ((await _send('POST', '/api/channels/$channelId/clear', {'count': count}))['deleted'] as num?)?.toInt() ?? 0;
+
   /// Takes someone out of the server's voice rooms.
   Future<void> disconnectMember(String groupId, String userId) =>
       _send('POST', '/api/groups/$groupId/members/$userId/disconnect');
@@ -848,7 +881,7 @@ class Api {
   Future<void> deleteRoom(String roomId) => _send('DELETE', '/api/rooms/$roomId');
   Future<VoicePass> voicePass(String roomId) async {
     final json = await _send('POST', '/api/rooms/$roomId/token', {'device': device});
-    return VoicePass(json['url'] as String, json['token'] as String, json['room'] as String);
+    return VoicePass(json['url'] as String, json['token'] as String, json['room'] as String, muted: json['muted'] == true);
   }
 
   /// Takes you out of any voice room you're still shown in from this device.

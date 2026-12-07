@@ -270,6 +270,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a), onPing: ids => pinged(ids), groupChanged: id => groupChanged(id),
     keyVersion: (groupId, version) => Boolean(kq.version.get(groupId, version)),
     checkPicture: (...a) => moderation.checkPicture(...a),
+    mutedUntil: (...a) => mutedUntil(...a),
     customEmoji: (group, value) => group?.kind === 'server' && Boolean(eq.byName.get(group.id, emojiNameIn(value))) });
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
   const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner });
@@ -295,7 +296,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // A role can let its members do some of what the owner can. Admin is all of them. Someone's place is their highest
   // role (the owner is above everyone): you can only kick, ban, disconnect or manage the roles of people below you, and
   // only make and edit roles below your own, with permissions you have yourself. Deleting the server stays the owner's.
-  const PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'disconnect'];
+  const PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'disconnect', 'mute'];
+  // The permissions apps from before 'mute' know about. A role saved by one of them keeps the others as they were,
+  // rather than losing them (newer apps say which they know, as knownPermissions).
+  const OLD_APP_PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'disconnect'];
   const NOT_ALLOWED = {
     manage_server: 'You aren’t allowed to change this server’s settings.',
     manage_roles: 'You aren’t allowed to manage roles here.',
@@ -304,6 +308,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     kick: 'You aren’t allowed to kick people here.',
     ban: 'You aren’t allowed to ban people here.',
     disconnect: 'You aren’t allowed to disconnect people from voice here.',
+    mute: 'You aren’t allowed to mute people here.',
   };
   const permsOf = role => (role.permissions ?? '').split(',').filter(p => PERMISSIONS.includes(p));
   const cleanPerms = value => [...new Set((Array.isArray(value) ? value : []).map(String).filter(p => PERMISSIONS.includes(p)))];
@@ -381,7 +386,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     for (const r of rq.memberRoles.all(group.id)) roleIdsOf.set(r.user_id, [...(roleIdsOf.get(r.user_id) ?? []), r.role_id]);
     return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.invite_code, rooms,
       permissions: [...mine.perms],
-      members: members.map(m => ({ ...withStatus(m), roleIds: roleIdsOf.get(m.id) ?? [] })),
+      members: members.map(m => {
+        const until = mutedUntil(group.id, m.id);
+        return { ...withStatus(m), roleIds: roleIdsOf.get(m.id) ?? [], ...(until != null && { mutedUntil: until }) };
+      }),
       roles: rq.roles.all(group.id).map(roleJson),
       channels: chat.channelsFor(group.id, viewerId),
       ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id) }),
@@ -841,6 +849,62 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { bans: rq.bans.all(group.id) };
   }));
 
+  // ---------- Muting (the /mute command; Mute members) ----------
+  // Someone muted can read and listen, but can't write in the server's text channels (nor react) or talk in its voice
+  // rooms until the time is up (at most 28 days).
+  const MAX_MUTE_MINUTES = 28 * 24 * 60;
+  const mq = {
+    get: db.prepare('SELECT until FROM mutes WHERE group_id = ? AND user_id = ?'),
+    put: db.prepare(`INSERT INTO mutes (group_id, user_id, until) VALUES (?, ?, ?)
+      ON CONFLICT(group_id, user_id) DO UPDATE SET until = excluded.until`),
+    drop: db.prepare('DELETE FROM mutes WHERE group_id = ? AND user_id = ?'),
+    ended: db.prepare('SELECT group_id, user_id FROM mutes WHERE until <= ?'),
+  };
+  /// When someone's mute in a server ends (ms), or null if they aren't muted.
+  function mutedUntil(groupId, userId) {
+    const until = mq.get.get(groupId, userId)?.until;
+    return until != null && until > now() ? until : null;
+  }
+  /// Lets them talk (or not) in every voice room of the server they may be in right now.
+  async function setVoiceMuted(groupId, userId, muted) {
+    await Promise.all(q.rooms.all(groupId).map(room => liveKit.setCanPublish(voiceRoom(room.id), userId, !muted)));
+  }
+  // Mutes that ran out: their voice comes back, and everyone's apps hear that they can write again.
+  const unmuteTimer = setInterval(() => {
+    const ended = mq.ended.all(now());
+    for (const { group_id, user_id } of ended) {
+      mq.drop.run(group_id, user_id);
+      void setVoiceMuted(group_id, user_id, false);
+      groupChanged(group_id);
+    }
+  }, 15e3);
+  unmuteTimer.unref();
+
+  app.post('/api/groups/:groupId/members/:userId/mute', auth, route(async req => {
+    const group = allowedGroup(req, 'mute');
+    const target = req.params.userId;
+    if (target === req.user.id) fail(400, 'You can’t mute yourself.');
+    if (!q.member.get(group.id, target)) fail(404, 'That person isn’t in this server.');
+    mustOutrank(group, req, target, 'mute');
+    const minutes = Math.round(Number(req.body.minutes));
+    if (!Number.isFinite(minutes) || minutes < 1 || minutes > MAX_MUTE_MINUTES) fail(400, 'Mute someone for between 1 minute and 28 days.');
+    const until = now() + minutes * 60e3;
+    mq.put.run(group.id, target, until);
+    await setVoiceMuted(group.id, target, true);
+    groupChanged(group.id);
+    return { mutedUntil: until };
+  }));
+
+  app.delete('/api/groups/:groupId/members/:userId/mute', auth, route(async req => {
+    const group = allowedGroup(req, 'mute');
+    const target = req.params.userId;
+    if (target !== req.user.id) mustOutrank(group, req, target, 'unmute');
+    if (mq.drop.run(group.id, target).changes) {
+      await setVoiceMuted(group.id, target, false);
+      groupChanged(group.id);
+    }
+  }));
+
   // Drop someone from the server's voice rooms (Disconnect members); they can join again.
   app.post('/api/groups/:groupId/members/:userId/disconnect', auth, route(async req => {
     const group = allowedGroup(req, 'disconnect');
@@ -1165,7 +1229,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const { role, group } = managedRole(req);
     let perms = permsOf(role);
     if (req.body.permissions != null) {
-      const wanted = cleanPerms(req.body.permissions);
+      const known = req.body.knownPermissions == null ? OLD_APP_PERMISSIONS : cleanPerms(req.body.knownPermissions);
+      // Ones the app doesn't know about stay as they were.
+      const wanted = [...cleanPerms(req.body.permissions).filter(p => known.includes(p)), ...perms.filter(p => !known.includes(p))];
       // Only the permissions you change are checked: a role can keep ones you don't have, if you leave them alone.
       mustHavePerms(group, req, [...wanted.filter(p => !perms.includes(p)), ...perms.filter(p => !wanted.includes(p))]);
       perms = wanted;
@@ -1446,10 +1512,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // The app sends an id for the device it runs on, so a call left behind by a closed app can be cleared later.
   const deviceId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : undefined;
   app.post('/api/rooms/:roomId/token', auth, route(req => {
-    const { room } = roomFor(req);
+    const { room, group } = roomFor(req);
     if (!liveKit.ready) fail(503, 'Voice is not set up on this server yet.');
-    const token = liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username, deviceId(req.body?.device));
-    return { url: liveKit.url, token, room: room.name };
+    // Muted: in, but listening only.
+    const muted = mutedUntil(group.id, req.user.id) != null;
+    const token = liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username, deviceId(req.body?.device), { canPublish: !muted });
+    return { url: liveKit.url, token, room: room.name, ...(muted && { muted: true }) };
   }));
 
   // The app on this device is not in voice (it just opened, or is closing): take you out of any room you are still

@@ -52,10 +52,18 @@ export function liveKit(config) {
     // Only needed to get in: LiveKit refreshes it while connected, so it can be short-lived. A removed member's
     // old pass stops working within minutes.
     // The device id goes in the participant's metadata, so a copy of you left behind by a closed app can be found.
-    joinToken: (room, identity, name, device) => signToken(config, {
+    // With canPublish false (someone muted) they can listen but not talk or share their screen.
+    joinToken: (room, identity, name, device, { canPublish = true } = {}) => signToken(config, {
       identity, name, ttlSeconds: 15 * 60, ...(device && { metadata: JSON.stringify({ device }) }),
-      grants: { room, roomJoin: true, canPublish: true, canSubscribe: true, canPublishData: true },
+      grants: { room, roomJoin: true, canPublish, canSubscribe: true, canPublishData: true },
     }),
+    // Lets someone already in a room talk, or stops them (LiveKit takes their microphone and screen off at once).
+    // Nothing happens if they aren't in it.
+    async setCanPublish(room, identity, canPublish) {
+      if (!ready) return;
+      await call('UpdateParticipant', { room, identity, permission: { canSubscribe: true, canPublish, canPublishData: true } },
+        { room, roomAdmin: true }).catch(() => {});
+    },
     // Who is in each of these rooms: a map from room to identities (our user ids). One request finds which rooms have
     // anyone in them (most are empty), and only those are asked for names. Answers are reused for two seconds, since
     // everyone with the group open asks every few seconds.
