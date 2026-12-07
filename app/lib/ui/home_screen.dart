@@ -621,10 +621,21 @@ class RoomsPanel extends StatelessWidget {
             child: Row(
               children: [
                 Expanded(
-                  child: Text(
-                    group.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        group.name,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                      ),
+                      Text(
+                        memberCount(group),
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: mutedText, fontSize: 12),
+                      ),
+                    ],
                   ),
                 ),
                 if (onMembers != null)
@@ -1748,16 +1759,54 @@ class MembersView extends StatelessWidget {
           const SizedBox(height: 24),
         ],
         Text(
-          'MEMBERS — ${group.members.length}',
-          style: const TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
+          memberCount(group),
+          style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600, fontSize: 13),
         ),
-        const SizedBox(height: 8),
-        // Online people first, then those offline (each in name order, as the server lists them).
-        for (final m in [
-          ...group.members.where((m) => m.status != 'offline'),
-          ...group.members.where((m) => m.status == 'offline'),
-        ])
-          GestureDetector(
+        // Online people under their highest role (in the roles' order), then those without one, then everyone
+        // offline; each in name order, as the server lists them.
+        for (final (title, color, people) in _sections())
+          if (people.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Text(
+              '${title.toUpperCase()} — ${people.length}',
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: color ?? mutedText,
+                fontWeight: FontWeight.w700,
+                fontSize: 12,
+                letterSpacing: .8,
+              ),
+            ),
+            const SizedBox(height: 4),
+            // Offline people are greyed out, whatever their roles.
+            for (final m in people)
+              m.status == 'offline' ? Opacity(opacity: .45, child: _member(context, m)) : _member(context, m),
+          ],
+      ],
+    );
+  }
+
+  /// The member list's parts: (title, its colour, who is in it).
+  List<(String, Color?, List<User>)> _sections() {
+    // Platform roles (Windows, Android, browser) say which app someone uses, not who they are: not a section.
+    final roles = group.roles.where((r) => r.platform == null).toList();
+    final online = group.members.where((m) => m.status != 'offline').toList();
+    final placed = <String>{};
+    final sections = <(String, Color?, List<User>)>[];
+    for (final role in roles) {
+      final people = [
+        for (final m in online)
+          if (!placed.contains(m.id) && m.roleIds.contains(role.id)) m,
+      ];
+      placed.addAll(people.map((m) => m.id));
+      sections.add((role.name, role.color == 0 ? null : Color(0xFF000000 | role.color), people));
+    }
+    sections.add(('Online', null, [for (final m in online) if (!placed.contains(m.id)) m]));
+    sections.add(('Offline', null, group.members.where((m) => m.status == 'offline').toList()));
+    return sections;
+  }
+
+  Widget _member(BuildContext context, User m) => GestureDetector(
             onSecondaryTapDown: (d) => showMemberMenu(context, state, group, m, d.globalPosition),
             child: PlayGifsOnHover(
               child: ListTile(
@@ -1791,10 +1840,14 @@ class MembersView extends StatelessWidget {
                 onLongPress: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
               ),
             ),
-          ),
-      ],
-    );
-  }
+          );
+}
+
+/// "12 members · 5 online".
+String memberCount(Group group) {
+  final n = group.members.length;
+  final online = group.members.where((m) => m.status != 'offline').length;
+  return '$n member${n == 1 ? '' : 's'} · $online online';
 }
 
 class NoGroupView extends StatelessWidget {
