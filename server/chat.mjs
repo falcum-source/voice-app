@@ -22,7 +22,7 @@ export function pictureType(bytes) {
   if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
 }
 
-export function createChat({ db, fail, text, now, transaction, memberGroup, ownedGroup, titleOf = null }) {
+export function createChat({ db, fail, text, now, transaction, memberGroup, ownedGroup, titleOf = null, onDmActivity = () => {} }) {
   const q = {
     channels: db.prepare('SELECT id, name FROM channels WHERE group_id = ? ORDER BY created_at, id'),
     channel: db.prepare('SELECT * FROM channels WHERE id = ?'),
@@ -287,6 +287,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
       });
       setTyping(channel.id, req.user, false);
       bump(channel.id);
+      // DMs and group chats: everyone in it sees the new message (and its unread number) at once.
+      if (group.kind !== 'server') onDmActivity(group.id, null);
       return { message: shape([q.message.get(id)], req.user.id)[0] };
     }));
 
@@ -318,13 +320,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
 
     // You have seen the channel up to message `seq` (the newest one when left out).
     app.post('/api/channels/:channelId/read', auth, route(req => {
-      const { channel } = channelFor(req);
+      const { channel, group } = channelFor(req);
       const latest = q.latestSeq.get(channel.id).seq ?? 0;
       const seq = Math.min(Number(req.body?.seq) || latest, latest);
       const before = q.readSeq.get(channel.id, req.user.id)?.seq ?? 0;
       if (seq > before) {
         q.markRead.run(channel.id, req.user.id, seq, now());
         bump(channel.id);
+        if (group.kind !== 'server') onDmActivity(group.id, req.user.id); // read here: gone from your other devices too
       }
     }));
 
