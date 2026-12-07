@@ -195,6 +195,9 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
     }
     case WM_SIZE: {
+      // The see-through window setting and the hidden title bar change the frame after it's made, which can bring
+      // Windows' outline back: set it again.
+      UpdateTheme(hwnd);
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {
         // Size and position the child window.
@@ -205,6 +208,7 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_ACTIVATE:
+      UpdateTheme(hwnd);
       if (child_content_ != nullptr) {
         SetFocus(child_content_);
       }
@@ -275,7 +279,7 @@ void Win32Window::UpdateTheme(HWND const window) {
   BOOL enable_dark_mode = TRUE;
   DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
                         &enable_dark_mode, sizeof(enable_dark_mode));
-  // The outline Windows 11 draws round the window, in the app's own near-black (0x00BBGGRR for #111215).
-  COLORREF border = 0x00151211;
+  // No outline round the window: Windows 11 draws a light grey one in dark mode. DWMWA_COLOR_NONE.
+  COLORREF border = 0xFFFFFFFE;
   DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &border, sizeof(border));
 }
