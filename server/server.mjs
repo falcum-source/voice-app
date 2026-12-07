@@ -53,6 +53,8 @@ const app = createApp({
   updateNotes: readUpdateNotes(),
   // Everyone is put in this server (an invite code or link) for now; AUTO_JOIN_INVITE= (empty) turns it off.
   autoJoinInvite: env.AUTO_JOIN_INVITE ?? 'DN4BPG92',
+  // Lets Claude read the tickets (GET /api/admin/tickets with this key); off without it.
+  ticketsKey: env.TICKETS_KEY?.trim() || null,
 });
 const port = Number(env.PORT) || 8080;
 app.listen(port, () => {
