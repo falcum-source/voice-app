@@ -3,15 +3,23 @@
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
+; /DTestApp makes the test app: a separate app ("Destinova Test") that installs next to the normal one.
+#ifdef TestApp
+  #define Name "Destinova Test"
+  #define Id "{{B2E7C41D-5A93-4F08-8C6E-71D9A3F0E2B5}"
+#else
+  #define Name "Destinova"
+  #define Id "{{6F3A9C2E-8D41-4B7A-9E15-3C0D2B7F4A61}"
+#endif
 
 [Setup]
-AppId={{6F3A9C2E-8D41-4B7A-9E15-3C0D2B7F4A61}
-AppName=Destinova
+AppId={#Id}
+AppName={#Name}
 AppVersion={#AppVersion}
-AppVerName=Destinova {#AppVersion}
+AppVerName={#Name} {#AppVersion}
 AppPublisher=Destinova
-DefaultDirName={localappdata}\Programs\Destinova
-DefaultGroupName=Destinova
+DefaultDirName={localappdata}\Programs\{#Name}
+DefaultGroupName={#Name}
 DisableProgramGroupPage=yes
 DisableDirPage=yes
 PrivilegesRequired=lowest
@@ -19,7 +27,7 @@ OutputDir=..\build\installer
 OutputBaseFilename=DestinovaSetup
 SetupIconFile=runner\resources\app_icon.ico
 UninstallDisplayIcon={app}\destinova.exe
-UninstallDisplayName=Destinova
+UninstallDisplayName={#Name}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -38,12 +46,12 @@ Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignore
 Source: "runner\resources\app_icon.ico"; DestDir: "{app}"; DestName: "destinova.ico"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Destinova"; Filename: "{app}\destinova.exe"; IconFilename: "{app}\destinova.ico"
-Name: "{userdesktop}\Destinova"; Filename: "{app}\destinova.exe"; IconFilename: "{app}\destinova.ico"; Tasks: desktopicon
+Name: "{group}\{#Name}"; Filename: "{app}\destinova.exe"; IconFilename: "{app}\destinova.ico"
+Name: "{userdesktop}\{#Name}"; Filename: "{app}\destinova.exe"; IconFilename: "{app}\destinova.ico"; Tasks: desktopicon
 
 [Run]
 ; Refreshes Windows' saved icons (the taskbar and Start keep showing an old logo otherwise).
 Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden skipifdoesntexist
-Filename: "{app}\destinova.exe"; Description: "Open Destinova"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\destinova.exe"; Description: "Open {#Name}"; Flags: nowait postinstall skipifsilent
 ; Auto-updates run this installer silently: reopen the app straight away.
 Filename: "{app}\destinova.exe"; Flags: nowait; Check: WizardSilent

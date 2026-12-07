@@ -10,8 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../avatars.dart';
 import 'glass_window.dart';
 
-/// The app's name as people see it.
-const appName = 'Destinova';
+/// The app's name as people see it. The test apps (built with TEST_APP=true) talk to the test site.
+const appName = bool.fromEnvironment('TEST_APP') ? 'Destinova Test' : 'Destinova';
 
 // The app's colours: an accent (lime green unless you pick another in Settings → Appearance) on near-black greys.
 // They change when you change your appearance (see [Appearance]), so they're variables, not constants.

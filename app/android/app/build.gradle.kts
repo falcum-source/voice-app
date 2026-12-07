@@ -28,6 +28,12 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
 
+        // The test app (ORG_GRADLE_PROJECT_testApp=true, see .github/workflows/build.yml) is a separate app, so it
+        // installs next to the normal one instead of replacing it.
+        val testApp = project.findProperty("testApp")?.toString() == "true"
+        if (testApp) applicationIdSuffix = ".test"
+        manifestPlaceholders["appLabel"] = if (testApp) "Destinova Test" else "Destinova"
+
         // Only the processors Flutter is built for. Flutter adds all three on its own, so with
         // `--target-platform android-arm,android-arm64` (see .github/workflows/build.yml) the plugins' x86_64
         // libraries were still packed without Flutter's: emulators then chose x86_64 and crashed at start.

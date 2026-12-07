@@ -137,7 +137,8 @@ The iPhone build is checked on demand (Run workflow → "Also check the iPhone b
 - **Hosting:** the server keeps its database and daily backups in `DATA_DIR`, which defaults to `~/.destinova`. That folder is outside the deploy folder, the same setup the dashboard uses on Hostinger.
 - **Test site:** every push to main goes to the unlisted test site (`test.destinovacall.com`, branch `deploy-test`);
   the live site (`destinovacall.com`, branch `deploy`) and the live apps only update on a release (Actions → Build →
-  Run workflow → tick "release", and "apps" for the apps too). Test apps can be built without "release": they talk to
+  Run workflow → tick "release", and "apps" for the apps too). Test apps can be built without "release": they are a separate app
+  ("Destinova Test", installed next to the normal one) that talks to
   the test server. Hostinger setup for the test site: a second Node.js website for `test.destinovacall.com`, deployed
   from the `deploy-test` branch, with the same environment settings as the live one except its own `DATA_DIR` (so
   test data never mixes with real accounts), and `ACCOUNTS_FROM=https://destinovacall.com` so people can sign in there

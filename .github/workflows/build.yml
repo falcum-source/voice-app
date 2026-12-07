@@ -38,6 +38,8 @@ env:
   DEPLOY_BRANCH: ${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'deploy' || 'deploy-test' }}
   # The server the apps talk to (and update from).
   API_URL: ${{ (github.event_name == 'workflow_dispatch' && inputs.release) && (vars.API_URL || 'https://destinovacall.com') || (vars.TEST_API_URL || 'https://test.destinovacall.com') }}
+  # Test apps are separate apps ("Destinova Test", their own settings and sign-in) that install next to the normal one.
+  TEST_APP: ${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'false' || 'true' }}
 
 jobs:
   server:
@@ -144,7 +146,9 @@ jobs:
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       # Phones only (ARM): leaving out x86_64, which only emulators use, keeps the APK well under GitHub's 100 MB file limit.
-      - run: flutter build apk --release --target-platform android-arm,android-arm64 --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=API_URL=${{ env.API_URL }}
+      - run: flutter build apk --release --target-platform android-arm,android-arm64 --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
+        # Read by android/app/build.gradle.kts: the test app gets its own app id and name.
+        env: { ORG_GRADLE_PROJECT_testApp: '${{ env.TEST_APP }}' }
       - run: cp build/app/outputs/flutter-apk/app-release.apk build/Destinova.apk
       - uses: actions/upload-artifact@v4
         with: { name: destinova-android, path: app/build/Destinova.apk }
@@ -157,7 +161,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
-      - run: flutter build windows --release --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=API_URL=${{ env.API_URL }}
+      # The test app is named "Destinova Test", which also gives it its own settings folder (and sign-in).
+      - name: Name the test app
+        if: env.TEST_APP == 'true'
+        shell: pwsh
+        run: (Get-Content windows\runner\Runner.rc) -replace '"ProductName", "Destinova"', '"ProductName", "Destinova Test"' -replace '"FileDescription", "Destinova"', '"FileDescription", "Destinova Test"' | Set-Content windows\runner\Runner.rc
+      - run: flutter build windows --release --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
       # The Microsoft C++ runtime the app needs, so it also starts on PCs that don't have it installed.
       - name: Add the C++ runtime
         shell: pwsh
@@ -171,7 +180,8 @@ jobs:
           if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
-          & $iscc "/DAppVersion=${{ env.APP_VERSION }}" windows\installer.iss
+          $test = if ($env:TEST_APP -eq 'true') { '/DTestApp' } else { '/DNotTest' }
+          & $iscc "/DAppVersion=${{ env.APP_VERSION }}" $test windows\installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with: { name: destinova-windows-installer, path: app/build/installer/DestinovaSetup.exe }
