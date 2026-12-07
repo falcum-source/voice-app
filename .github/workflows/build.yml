@@ -145,12 +145,23 @@ jobs:
       - uses: actions/download-artifact@v4
         if: inputs.android
         with: { name: destinova-android, path: out/web/downloads }
-      # What the Windows app checks on start to see whether it should update itself.
+      # What the apps check to see whether they should update themselves. "version" is the Windows app's; Android has
+      # its own, as a run can leave Android out: then the Android entry already on the site is kept as it was (an
+      # entry without a version, from before Android updated itself, makes no phone update).
       - name: Announce the newest version
+        env: { BUILT_ANDROID: '${{ inputs.android }}' }
         run: |
           cd out/web/downloads
-          printf '{"version":"%s","windows":{"url":"downloads/DestinovaSetup.exe","sha256":"%s"},"android":{"url":"downloads/Destinova.apk"}}\n' \
-            "$APP_VERSION" "$(sha256sum DestinovaSetup.exe | cut -d' ' -f1)" > latest.json
+          if [ "$BUILT_ANDROID" = "true" ]; then
+            android=$(jq -n --arg v "$APP_VERSION" --arg s "$(sha256sum Destinova.apk | cut -d' ' -f1)" \
+              '{version: $v, url: "downloads/Destinova.apk", sha256: $s}')
+          else
+            android=$( (jq -c '.android // empty' latest.json 2>/dev/null) || true)
+            [ -n "$android" ] || android='{"url":"downloads/Destinova.apk"}'
+          fi
+          jq -n --arg v "$APP_VERSION" --arg s "$(sha256sum DestinovaSetup.exe | cut -d' ' -f1)" --argjson android "$android" \
+            '{version: $v, windows: {url: "downloads/DestinovaSetup.exe", sha256: $s}, android: $android}' > latest.json.new
+          mv latest.json.new latest.json
           cat latest.json
       - name: Publish to the deploy branch
         run: |

@@ -3,7 +3,11 @@ package com.falcum.destinova
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -29,8 +33,44 @@ class MainActivity : FlutterActivity() {
                 runOnUiThread { result.success(found) }
             }.start()
         }
+        // Installing the app's own updates (see lib/android_update.dart).
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/updates").setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    // Whether the person has allowed this app to install apps (Android 8 and newer ask once).
+                    "canInstall" -> result.success(
+                        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()
+                    )
+                    "openInstallSettings" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startActivity(
+                                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                            )
+                        }
+                        result.success(null)
+                    }
+                    // Opens Android's "update this app?" screen for the downloaded APK.
+                    "install" -> {
+                        val file = File(call.argument<String>("path")!!)
+                        val uri = FileProvider.getUriForFile(this, "$packageName.updates", file)
+                        startActivity(
+                            Intent(Intent.ACTION_VIEW)
+                                .setDataAndType(uri, "application/vnd.android.package-archive")
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("update", e.message, null)
+            }
+        }
     }
 }
+
+/// Hands a downloaded update to Android's installer (its own class, so it doesn't clash with the plugins' providers).
+class UpdateFileProvider : FileProvider()
 
 /// Finds out why the app closed unexpectedly: Android's own record of it (Android 11 and newer), and for a crash in
 /// the app's Java/Kotlin code, its stack trace, which the app writes down itself as it crashes.
