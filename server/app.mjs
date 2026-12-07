@@ -794,7 +794,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   app.patch('/api/groups/:groupId', auth, route(async req => {
     const group = allowedGroup(req, 'manage_server');
-    q.renameGroup.run(text(req.body.name, { max: 40, name: 'Group name' }), group.id);
+    const name = text(req.body.name, { max: 40, name: 'Group name' });
+    q.renameGroup.run(name, group.id);
+    if (name !== group.name) audit(group, req, `renamed the server to ${name}`);
     groupChanged(group.id);
     return { group: await groupDetail(q.group.get(group.id), req.user.id) };
   }));
@@ -821,6 +823,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     groupChanged(group.id);
   }));
 
+  // A line in the server's audit log channels (if it has any): what [req]'s person did.
+  const audit = (group, req, words) => { if (group.kind === 'server') chat.audit(group.id, req.user.id, words); };
+  const nameOf = id => q.userById.get(id)?.username ?? 'someone';
+  const forHowLong = minutes => minutes < 60 ? `${minutes} minute${minutes === 1 ? '' : 's'}`
+    : minutes < 48 * 60 ? `${Math.round(minutes / 60)} hour${Math.round(minutes / 60) === 1 ? '' : 's'}` : `${Math.round(minutes / 1440)} days`;
+
   // Kick someone (Kick members), or keep them out with ban: true (Ban members). They are also dropped from voice at once.
   app.delete('/api/groups/:groupId/members/:userId', auth, route(async req => {
     const ban = req.query.ban === '1' || Boolean(req.body?.ban);
@@ -837,6 +845,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       return gone;
     });
     if (left && removed) memberLeft(group, removed);
+    audit(group, req, `${ban ? 'banned' : 'kicked'} ${removed.username}`);
     await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
     groupChanged(group.id);
   }));
@@ -845,7 +854,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.get('/api/groups/:groupId/bans', auth, route(req => ({ bans: rq.bans.all(allowedGroup(req, 'ban').id) })));
   app.delete('/api/groups/:groupId/bans/:userId', auth, route(req => {
     const group = allowedGroup(req, 'ban');
-    rq.unban.run(group.id, req.params.userId);
+    if (rq.unban.run(group.id, req.params.userId).changes) audit(group, req, `unbanned ${nameOf(req.params.userId)}`);
     return { bans: rq.bans.all(group.id) };
   }));
 
@@ -890,6 +899,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!Number.isFinite(minutes) || minutes < 1 || minutes > MAX_MUTE_MINUTES) fail(400, 'Mute someone for between 1 minute and 28 days.');
     const until = now() + minutes * 60e3;
     mq.put.run(group.id, target, until);
+    audit(group, req, `muted ${nameOf(target)} for ${forHowLong(minutes)}`);
     await setVoiceMuted(group.id, target, true);
     groupChanged(group.id);
     return { mutedUntil: until };
@@ -900,6 +910,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const target = req.params.userId;
     if (target !== req.user.id) mustOutrank(group, req, target, 'unmute');
     if (mq.drop.run(group.id, target).changes) {
+      audit(group, req, `unmuted ${nameOf(target)}`);
       await setVoiceMuted(group.id, target, false);
       groupChanged(group.id);
     }
@@ -910,6 +921,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = allowedGroup(req, 'disconnect');
     const target = req.params.userId;
     if (target !== req.user.id) mustOutrank(group, req, target, 'disconnect');
+    if (target !== req.user.id) audit(group, req, `disconnected ${nameOf(target)} from voice`);
     await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
     groupChanged(group.id);
   }));
@@ -1219,8 +1231,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (n >= MAX_ROLES) fail(400, `A server can have up to ${MAX_ROLES} roles.`);
     const perms = cleanPerms(req.body.permissions);
     mustHavePerms(group, req, perms);
-    rq.insertRole.run(randomUUID(), group.id, text(req.body.name, { max: 32, name: 'Role name' }), roleColor(req.body.color), top + 1,
+    const roleName = text(req.body.name, { max: 32, name: 'Role name' });
+    rq.insertRole.run(randomUUID(), group.id, roleName, roleColor(req.body.color), top + 1,
       req.body.auto ? 1 : 0, now(), perms.join(','), secondColor(req.body.color2), req.body.animated ? 1 : 0);
+    audit(group, req, `made the role ${roleName}`);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -1402,6 +1416,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.delete('/api/roles/:roleId', auth, route(async req => {
     const { role, group } = managedRole(req);
     rq.deleteRole.run(role.id);
+    audit(group, req, `deleted the role ${role.name}`);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -1442,6 +1457,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     transaction(() => {
       for (const r of changes) wanted.has(r.id) ? rq.give.run(r.id, group.id, target) : rq.take.run(r.id, target);
     });
+    for (const r of changes) audit(group, req, `${wanted.has(r.id) ? 'gave' : 'took'} the role ${r.name} ${wanted.has(r.id) ? 'to' : 'from'} ${nameOf(target)}`);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));

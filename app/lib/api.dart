@@ -197,10 +197,15 @@ class TextChannel {
     this.canSend = true,
     this.viewRoles,
     this.sendRoles,
+    this.kind = 'text',
   });
   final String id;
   final String name;
   final int unread;
+
+  /// What kind of channel it is: 'text' (a normal one), 'announcement' and 'rules' (only moderators write in them) or
+  /// 'audit' (the audit log: what moderators did, written by the server; only moderators see it).
+  final String kind;
 
   /// How many of the unread messages @mention you or reply to you.
   final int mentions;
@@ -220,6 +225,7 @@ class TextChannel {
     canSend: json['canSend'] as bool? ?? true,
     viewRoles: (json['viewRoles'] as List?)?.cast<String>(),
     sendRoles: (json['sendRoles'] as List?)?.cast<String>(),
+    kind: json['kind'] as String? ?? 'text',
   );
 }
 
@@ -1000,7 +1006,8 @@ class Api {
   Future<void> unsuspend(String userId) => _send('POST', '/api/admin/users/$userId/unsuspend');
 
   // ---------- Text channels ----------
-  Future<void> addChannel(String groupId, String name) => _send('POST', '/api/groups/$groupId/channels', {'name': name});
+  Future<void> addChannel(String groupId, String name, {String kind = 'text'}) =>
+      _send('POST', '/api/groups/$groupId/channels', {'name': name, if (kind != 'text') 'kind': kind});
   Future<void> renameChannel(String channelId, String name) => _send('PATCH', '/api/channels/$channelId', {'name': name});
   Future<void> deleteChannel(String channelId) => _send('DELETE', '/api/channels/$channelId');
 
