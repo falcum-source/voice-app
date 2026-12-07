@@ -6,7 +6,7 @@
 // pictures, "sexy" ones, porn and hentai. Animated GIFs are checked at their first, middle and last frame.
 //
 // Its packages are optional: if they aren't installed (or fail to load), pictures go up unchecked and the server logs
-// it once. Set SCAN_PICTURES=0 to turn checking off.
+// it once. Off unless SCAN_PICTURES=1 (it slowed the whole server down on the current hosting).
 const BLOCK = 0.8; // porn + hentai at least this: refused
 const REVIEW = 0.4; // porn + hentai at least this, or "sexy" at least REVIEW_SEXY: let through, and reported for review
 const REVIEW_SEXY = 0.85;
