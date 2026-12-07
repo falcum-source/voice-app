@@ -488,7 +488,7 @@ class _ToastState extends State<_Toast> with SingleTickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final curve = CurvedAnimation(parent: controller, curve: Curves.easeOutCubic);
-    final bottom = MediaQuery.viewInsetsOf(context).bottom + MediaQuery.paddingOf(context).bottom + 28;
+    final bottom = MediaQuery.viewInsetsOf(context).bottom + MediaQuery.paddingOf(context).bottom + 84;
     return Positioned(
       left: 16,
       right: 16,
