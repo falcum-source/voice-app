@@ -454,15 +454,38 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// A new name for you. Your picture moves with you (it's looked up by your username, which changes with it).
-  Future<void> setName(String name) async {
+  /// A new username for you (name, and the 4 numbers after the # if [tag] is given). Your picture moves with you
+  /// (it's looked up by your username, which changes with it).
+  Future<void> setName(String name, {String? tag}) async {
     final before = user;
     if (before == null) return;
-    final now = await api.setName(name);
+    final now = await api.setName(name, tag: tag);
     if (now.username != before.username) {
       Avatars.instance.put(now.username, Avatars.instance.of(before.username).value);
     }
-    user = User(now.id, now.username, email: now.email ?? before.email, status: before.status);
+    user = User(
+      now.id,
+      now.username,
+      email: now.email ?? before.email,
+      status: before.status,
+      displayName: now.displayName,
+    );
+    _save();
+    notifyListeners();
+  }
+
+  /// The name people see (empty: none, the name part of your username shows).
+  Future<void> setDisplayName(String displayName) async {
+    final before = user;
+    if (before == null) return;
+    final now = await api.setDisplayName(displayName);
+    user = User(
+      now.id,
+      now.username,
+      email: now.email ?? before.email,
+      status: before.status,
+      displayName: now.displayName,
+    );
     _save();
     notifyListeners();
   }

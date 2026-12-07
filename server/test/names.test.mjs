@@ -92,3 +92,40 @@ test('accounts from before get a # number when the server starts', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('you can pick the 4 numbers after your name when nobody has them', async () => {
+  const me = (await signUp('picker', 'picker@example.com')).body;
+  const picked = await api('PUT', '/api/me/name', { token: me.token, body: { name: 'picker', tag: '0042' } });
+  assert.equal(picked.status, 200);
+  assert.equal(picked.body.user.username, 'picker#0042');
+
+  const other = (await signUp('picker', 'picker2@example.com')).body;
+  assert.equal((await api('PUT', '/api/me/name', { token: other.token, body: { name: 'picker', tag: '0042' } })).status, 409);
+  assert.equal((await api('PUT', '/api/me/name', { token: other.token, body: { name: 'picker', tag: '42' } })).status, 400);
+  assert.equal((await api('PUT', '/api/me/name', { token: other.token, body: { name: 'picker', tag: '0000' } })).status, 400);
+});
+
+test('a display name shows for you everywhere people are named, and can be cleared', async () => {
+  const me = (await signUp('shown', 'shown@example.com')).body;
+  const friend = (await signUp('watcher', 'watcher@example.com')).body;
+  await api('POST', '/api/friends', { token: friend.token, body: { username: me.user.username } });
+  await api('POST', `/api/friends/${friend.user.id}/accept`, { token: me.token });
+
+  const set = await api('PUT', '/api/me/display-name', { token: me.token, body: { displayName: '  Shown ​ One ✦ ' } });
+  assert.equal(set.status, 200);
+  assert.equal(set.body.user.displayName, 'Shown One ✦');
+  assert.equal(set.body.user.username, me.user.username);
+  assert.equal((await api('GET', '/api/me', { token: me.token })).body.user.displayName, 'Shown One ✦');
+  const friends = (await api('GET', '/api/friends', { token: friend.token })).body;
+  assert.equal(friends.friends.find(f => f.id === me.user.id).displayName, 'Shown One ✦');
+
+  // It follows a change of username.
+  await api('PUT', '/api/me/name', { token: me.token, body: { name: 'shown2' } });
+  assert.equal((await api('GET', '/api/friends', { token: friend.token })).body.friends.find(f => f.id === me.user.id).displayName, 'Shown One ✦');
+
+  assert.equal((await api('PUT', '/api/me/display-name', { token: me.token, body: { displayName: 'x'.repeat(33) } })).status, 400);
+  const cleared = await api('PUT', '/api/me/display-name', { token: me.token, body: { displayName: '   ' } });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.body.user.displayName, undefined);
+  assert.equal((await api('GET', '/api/friends', { token: friend.token })).body.friends.find(f => f.id === me.user.id).displayName, undefined);
+});

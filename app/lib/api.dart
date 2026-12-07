@@ -19,18 +19,41 @@ class ApiException implements Exception {
 }
 
 class User {
-  User(this.id, this.username, {this.email, this.roleIds = const [], this.status, this.mutedUntil, this.level});
+  User(
+    this.id,
+    this.username, {
+    this.email,
+    this.roleIds = const [],
+    this.status,
+    this.mutedUntil,
+    this.level,
+    this.displayName,
+  });
   final String id;
   final String username;
   final String? email;
 
-  /// What people see ([username] without its #tag).
-  String get name => shownName(username);
+  /// The name they chose to show (any letters, emoji and spaces), if they chose one.
+  final String? displayName;
+
+  /// What people see: their display name, else [username] without its #tag.
+  String get name => displayName ?? shownName(username);
+
+  /// [username] without its #tag: what @mentions use.
+  String get handle => handleName(username);
 
   /// 'online', 'dnd' (do not disturb) or 'offline'; null where the server doesn't say. For you, the one you chose.
   final String? status;
-  User withStatus(String status) =>
-      User(id, username, email: email, roleIds: roleIds, status: status, mutedUntil: mutedUntil, level: level);
+  User withStatus(String status) => User(
+    id,
+    username,
+    email: email,
+    roleIds: roleIds,
+    status: status,
+    mutedUntil: mutedUntil,
+    level: level,
+    displayName: displayName,
+  );
 
   /// In a server's member list, when the server has levels on: their level there.
   final int? level;
@@ -44,6 +67,7 @@ class User {
   factory User.fromJson(Map<String, dynamic> json) => User(
     json['id'] as String,
     json['username'] as String,
+    displayName: _learnName(json),
     email: json['email'] as String?,
     roleIds: [for (final r in json['roleIds'] as List? ?? []) r as String],
     status: json['status'] as String?,
@@ -55,6 +79,7 @@ class User {
   Map<String, dynamic> toJson() => {
     'id': id,
     'username': username,
+    if (displayName != null) 'displayName': displayName,
     'email': email,
     'roleIds': roleIds,
     'status': status,
@@ -63,8 +88,39 @@ class User {
   };
 }
 
-/// The name people see: a username without the # and 4 numbers people add you by ("ana" for "ana#4821").
-String shownName(String username) => username.replaceAll(_tag, '');
+/// The name people see: the display name they chose (the server sends it with everyone it names), else their username
+/// without the # and 4 numbers people add them by ("ana" for "ana#4821").
+String shownName(String username) => _displayNames[username] ?? handleName(username);
+
+/// A username without its # and 4 numbers ("ana" for "ana#4821"): what @mentions use.
+String handleName(String username) => username.replaceAll(_tag, '');
+
+/// Display names by username, as the server last sent them.
+final _displayNames = <String, String>{};
+
+/// Remembers the display name (or that there's none) of a person the server named; gives it.
+String? _learnName(Map json) {
+  final username = json['username'];
+  if (username is! String) return null;
+  final shown = json['displayName'];
+  if (shown is String && shown.isNotEmpty) return _displayNames[username] = shown;
+  _displayNames.remove(username);
+  return null;
+}
+
+/// Goes through an answer from the server for everyone it names (see _learnName).
+void learnNames(Object? json) {
+  if (json is Map) {
+    _learnName(json);
+    for (final value in json.values) {
+      if (value is Map || value is List) learnNames(value);
+    }
+  } else if (json is List) {
+    for (final value in json) {
+      if (value is Map || value is List) learnNames(value);
+    }
+  }
+}
 final _tag = RegExp(r'#\d{4}\b');
 
 /// A server role: a name and a colour, given to members by the owner, or to everyone who joins when [auto].
@@ -949,6 +1005,7 @@ class Api {
         json['error'] as String? ?? 'Something went wrong (${response.statusCode}).',
       );
     }
+    learnNames(json);
     return json;
   }
 
@@ -1014,10 +1071,17 @@ class Api {
 
   Future<void> saveSettings(Map<String, dynamic> settings) => _send('PUT', '/api/me/settings', {'settings': settings});
 
-  /// A new name (what people see). Gives you as you are now: the #tag stays unless someone else has the new name
-  /// with it.
-  Future<User> setName(String name) async =>
-      User.fromJson((await _send('PUT', '/api/me/name', {'name': name.trim()}))['user'] as Map<String, dynamic>);
+  /// A new username: [name] and, if given, the 4 numbers after the # ([tag]). Gives you as you are now: without a
+  /// [tag] the #tag stays unless someone else has the new name with it.
+  Future<User> setName(String name, {String? tag}) async => User.fromJson(
+    (await _send('PUT', '/api/me/name', {'name': name.trim(), if (tag != null) 'tag': tag.trim()}))['user']
+        as Map<String, dynamic>,
+  );
+
+  /// The name people see; empty for none (the name part of your username shows).
+  Future<User> setDisplayName(String displayName) async => User.fromJson(
+    (await _send('PUT', '/api/me/display-name', {'displayName': displayName.trim()}))['user'] as Map<String, dynamic>,
+  );
 
   Future<ProfileLook> setProfile({required String bio, int? bannerColor}) async => ProfileLook.fromJson(
     (await _send('PUT', '/api/me/profile', {'bio': bio, 'bannerColor': bannerColor}))['profile']
@@ -1369,7 +1433,9 @@ class Api {
       type: 'application/octet-stream',
       timeout: const Duration(minutes: 3),
     );
-    return RoomMusic.fromJson(jsonDecode(utf8.decode(body ?? Uint8List(0))) as Map<String, dynamic>, baseUrl);
+    final json = jsonDecode(utf8.decode(body ?? Uint8List(0))) as Map<String, dynamic>;
+    learnNames(json);
+    return RoomMusic.fromJson(json, baseUrl);
   }
 
   /// 'pause', 'resume', 'skip' (the song [songId], if it's still the one playing), 'seek' (to [position]) or 'remove'

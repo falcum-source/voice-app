@@ -90,6 +90,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Express 5 leaves req.body undefined when a request has no JSON body; the routes read fields from it, so a request
   // without one gets their usual 400 instead of crashing into a 500. (Picture uploads still get their raw bytes.)
   app.use((req, _res, next) => { req.body ??= {}; next(); });
+  // Everyone named in an answer (any object with a username) comes with the display name they chose, if they chose one,
+  // so the apps show it wherever they show that person. Apps from before display names ignore it.
+  app.use((_req, res, next) => {
+    const json = res.json.bind(res);
+    res.json = body => json(displayNames.size ? withDisplayNames(body) : body);
+    next();
+  });
 
   // The browser version is served from the same address, so it needs no CORS. Desktop and phone apps
   // aren't browsers, so they aren't affected by CORS either.
@@ -163,9 +170,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     deleteBlock: db.prepare('DELETE FROM blocks WHERE user_id = ? AND blocked_id = ?'),
     userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
     userByName: db.prepare('SELECT 1 FROM users WHERE username = ?'),
+    usernameTaken: db.prepare('SELECT 1 FROM users WHERE username = ? AND id != ?'),
     // Everyone with this name, whatever their #tag (for signing in with only the name).
     usersNamed: db.prepare("SELECT * FROM users WHERE username LIKE ? ESCAPE '\\' LIMIT 2"),
     rename: db.prepare('UPDATE users SET username = ? WHERE id = ?'),
+    setDisplayName: db.prepare('UPDATE users SET display_name = ? WHERE id = ?'),
     putPending: db.prepare(`INSERT INTO pending_signups (email, username, password, code_hash, expires_at, attempts, terms_at) VALUES (?, ?, ?, ?, ?, 0, ?)
       ON CONFLICT(email) DO UPDATE SET username = excluded.username, password = excluded.password, code_hash = excluded.code_hash,
       expires_at = excluded.expires_at, attempts = 0, terms_at = excluded.terms_at`),
@@ -215,6 +224,33 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const transaction = work => { db.exec('BEGIN'); try { const out = work(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; } };
   const voiceRoom = roomId => 'room_' + roomId;
   const callRoom = chatId => 'call_' + chatId; // a DM's or group chat's call
+  // Display names by username (only people who chose one), read again whenever a name changes or an account goes.
+  const displayNames = new Map();
+  const loadDisplayNames = () => {
+    displayNames.clear();
+    for (const u of db.prepare('SELECT username, display_name FROM users WHERE display_name IS NOT NULL').all()) {
+      displayNames.set(u.username, u.display_name);
+    }
+  };
+  loadDisplayNames();
+  const withDisplayNames = value => {
+    if (Array.isArray(value)) return value.map(withDisplayNames);
+    if (!value || typeof value !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return value;
+    const out = {};
+    for (const [key, item] of Object.entries(value)) if (key !== 'displayName') out[key] = withDisplayNames(item);
+    const shown = typeof value.username === 'string' && displayNames.get(value.username);
+    if (shown) out.displayName = shown;
+    return out;
+  };
+  // A display name: any letters, emoji and spaces (not invisible or control characters), up to 32 characters. Empty:
+  // none (the name part of the username shows).
+  const validDisplayName = value => {
+    const shown = String(value ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c => (c === '\u200d' ? c : ' '))
+      .replace(/\s+/gu, ' ').trim();
+    if (!shown) return null;
+    if ([...shown].length > 32) fail(400, 'Display names can be up to 32 characters.');
+    return shown;
+  };
   const publicUser = user => ({ id: user.id, username: user.username, ...(user.email && { email: user.email }),
     ...(user.status && { status: user.status }) });
 
@@ -835,6 +871,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       q.keepMessages.run(req.user.id);
       q.keepPictures.run(req.user.id);
       q.deleteUser.run(req.user.id);
+      loadDisplayNames();
     });
     // Everyone following their servers (deleted with them, or one member fewer) and chats hears at once, as when a
     // server is deleted, instead of waiting out their 25-second wait into a "not found".
@@ -882,12 +919,27 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const me = q.userById.get(req.user.id);
     if (me.email.endsWith('invalid')) fail(403, 'This account’s name can’t be changed.');
     const name = validName(req.body?.name);
-    const tag = /#(\d{4})$/.exec(me.username)?.[1] ?? null;
+    // The 4 numbers after the #: the ones you chose, if nobody else has them with this name; else they stay when free.
+    const chosen = req.body?.tag == null || req.body.tag === '' ? null : String(req.body.tag).trim();
+    if (chosen != null && (!/^\d{4}$/.test(chosen) || chosen === '0000')) fail(400, 'The number after the # is 4 digits, 0001 to 9999.');
+    if (chosen != null && q.usernameTaken.get(`${name}#${chosen}`, me.id)) fail(409, `${name}#${chosen} is taken. Try other numbers.`);
+    const tag = chosen ?? /#(\d{4})$/.exec(me.username)?.[1] ?? null;
     const username = newHandle(name, tag, me.id);
     if (username !== me.username) {
       q.rename.run(username, me.id);
+      loadDisplayNames();
       presenceChanged(me.id);
     }
+    return { user: publicUser(q.userById.get(me.id)) };
+  }));
+
+  // The name people see (or none: the name part of your username shows).
+  app.put('/api/me/display-name', auth, limiter(20, 3600e3, req => req.user.id), route(req => {
+    const me = q.userById.get(req.user.id);
+    if (me.email.endsWith('invalid')) fail(403, 'This account’s name can’t be changed.');
+    q.setDisplayName.run(validDisplayName(req.body?.displayName), me.id);
+    loadDisplayNames();
+    presenceChanged(me.id);
     return { user: publicUser(q.userById.get(me.id)) };
   }));
 
@@ -2391,14 +2443,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   });
   function exportOf(userId) {
     const all = (sql, ...args) => db.prepare(sql).all(...args);
-    const user = db.prepare('SELECT id, email, username, status, created_at, terms_at FROM users WHERE id = ?').get(userId) ?? fail(404, 'Not found.');
+    const user = db.prepare('SELECT id, email, username, display_name, status, created_at, terms_at FROM users WHERE id = ?').get(userId) ?? fail(404, 'Not found.');
     const at = ms => (ms == null ? null : new Date(ms).toISOString());
     const key = db.prepare('SELECT public_key, created_at FROM user_keys WHERE user_id = ?').get(userId);
     return {
       about: 'Everything Destinova’s server stores about you. End-to-end encrypted messages and pictures (enc is set) are '
         + 'only stored scrambled: the server can’t read them, so they are included as they are stored.',
       exportedAt: at(now()),
-      account: { id: user.id, email: user.email, username: user.username, status: user.status, createdAt: at(user.created_at),
+      account: { id: user.id, email: user.email, username: user.username, displayName: user.display_name, status: user.status, createdAt: at(user.created_at),
         termsAcceptedAt: at(user.terms_at), hasProfilePicture: Boolean(db.prepare('SELECT 1 FROM avatars WHERE user_id = ?').get(userId)),
         encryptionPublicKey: key?.public_key ?? null, ...profileShape(userId), settings: settingsOf(userId) },
       memberships: all(`SELECT g.id, g.kind, g.name, g.owner_id = ? AS owner, m.joined_at FROM members m JOIN groups g ON g.id = m.group_id
