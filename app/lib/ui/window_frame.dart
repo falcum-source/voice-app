@@ -122,9 +122,8 @@ class _TitleBarState extends State<_TitleBar> with WindowListener {
 
   @override
   Widget build(BuildContext context) {
-    // In the glass looks the bar is just the glass, like the rest of the window, rather than a dark band on top.
     return Material(
-      color: Appearance.instance.glassy ? Colors.transparent : railColor,
+      color: railColor,
       child: SizedBox(
         height: 34,
         child: Row(
