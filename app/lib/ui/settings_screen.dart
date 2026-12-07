@@ -349,8 +349,8 @@ class AppearanceSettings extends StatelessWidget {
               secondary: const Icon(Icons.window_outlined),
               title: const Text('See-through window'),
               subtitle: Text(
-                'The app turns to dark glass: your desktop and the windows behind it show through, softly blurred. '
-                'Windows draws the blur itself. On Windows 11 the glass turns solid while another window is in front.',
+                'The app turns to dark glass: your desktop and the windows behind it show through, blurred. '
+                'Windows draws the blur itself, so it costs the app nothing.',
               ),
               isThreeLine: true,
             ),
@@ -360,14 +360,24 @@ class AppearanceSettings extends StatelessWidget {
                 leading: const Icon(Icons.info_outline, color: danger),
                 title: Text(problem, style: const TextStyle(fontSize: 13)),
               ),
-          if (canChooseWallpaperGlass && look.seeThrough)
-            SwitchListTile(
-              value: look.wallpaperGlass,
-              onChanged: look.setWallpaperGlass,
-              secondary: const Icon(Icons.wallpaper),
-              title: const Text('Only the wallpaper'),
-              subtitle: const Text(
-                'Lighter on your PC: only your desktop wallpaper shows through, not the windows behind the app.',
+          if (canSeeThrough && look.seeThrough && glassStyles.length > 1)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SegmentedButton<String>(
+                    segments: [for (final (id, name, _) in glassStyles) ButtonSegment(value: id, label: Text(name))],
+                    selected: {look.glassStyle},
+                    showSelectedIcon: false,
+                    onSelectionChanged: (chosen) => look.setGlassStyle(chosen.first),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    glassStyles.firstWhere((s) => s.$1 == look.glassStyle, orElse: () => glassStyles.first).$3,
+                    style: const TextStyle(fontSize: 13, color: mutedText),
+                  ),
+                ],
               ),
             ),
           if (look.glassy)

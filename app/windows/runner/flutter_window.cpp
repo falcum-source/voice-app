@@ -33,9 +33,10 @@ using SetWindowCompositionAttributeFn = BOOL(WINAPI*)(HWND, WindowCompositionAtt
 #endif
 
 // The see-through window. accent: 0 none, 3 plain blur, 4 acrylic blur (with [tint] over it, 0xAABBGGRR).
-// backdrop: Windows 11's own backdrop (1 none, 2 Mica, 3 acrylic). With either, the window's frame is stretched over all of
-// it, so the parts the app leaves see-through let the effect show; without, the window is solid again.
-void SetGlass(HWND window, int accent, DWORD tint, int backdrop) {
+// backdrop: Windows 11's own backdrop (1 none, 2 Mica, 3 acrylic). [extend]: the window's frame is stretched over all of
+// it, so the parts the app leaves see-through let the backdrop show (Windows 11's own backdrops and Windows 10's blur
+// need it; on Windows 11 the accent blur must go without, or DWM draws the frame over the blur).
+void SetGlass(HWND window, int accent, DWORD tint, int backdrop, bool extend) {
   static const auto set_composition = reinterpret_cast<SetWindowCompositionAttributeFn>(
       GetProcAddress(GetModuleHandle(L"user32.dll"), "SetWindowCompositionAttribute"));
   if (set_composition) {
@@ -48,14 +49,19 @@ void SetGlass(HWND window, int accent, DWORD tint, int backdrop) {
     BOOL mica = backdrop == 2;
     DwmSetWindowAttribute(window, 1029, &mica, sizeof(mica));
   }
-  const bool on = accent != kAccentDisabled || backdrop > 1;
-  MARGINS margins = on ? MARGINS{-1, -1, -1, -1} : MARGINS{0, 0, 0, 0};
+  MARGINS margins = extend ? MARGINS{-1, -1, -1, -1} : MARGINS{0, 0, 0, 0};
   DwmExtendFrameIntoClientArea(window, &margins);
 }
 
 int64_t IntArgument(const flutter::EncodableMap& args, const char* name) {
   const auto found = args.find(flutter::EncodableValue(name));
   return found == args.end() ? 0 : found->second.LongValue();
+}
+
+bool BoolArgument(const flutter::EncodableMap& args, const char* name) {
+  const auto found = args.find(flutter::EncodableValue(name));
+  const auto* value = found == args.end() ? nullptr : std::get_if<bool>(&found->second);
+  return value && *value;
 }
 
 double DoubleArgument(const flutter::EncodableMap& args, const char* name) {
@@ -116,7 +122,7 @@ bool FlutterWindow::OnCreate() {
         }
         SetGlass(GetHandle(), static_cast<int>(IntArgument(*args, "accent")),
                  static_cast<DWORD>(IntArgument(*args, "tint")),
-                 static_cast<int>(IntArgument(*args, "backdrop")));
+                 static_cast<int>(IntArgument(*args, "backdrop")), BoolArgument(*args, "extend"));
         result->Success();
       });
 

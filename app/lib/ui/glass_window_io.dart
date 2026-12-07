@@ -11,34 +11,47 @@ bool get canSeeThrough => defaultTargetPlatform == TargetPlatform.windows;
 int get _build => int.tryParse(RegExp(r'Build (\d+)').firstMatch(Platform.operatingSystemVersion)?.group(1) ?? '') ?? 0;
 
 bool _on = false;
-bool _wallpaper = false;
+String _style = 'clear';
 const _glass = MethodChannel('destinova/glass'); // in windows/runner/flutter_window.cpp
 
-/// Whether this PC can choose the lighter wallpaper glass (Mica) instead of acrylic (Windows 11 22H2 and later).
-bool get canChooseWallpaperGlass => canSeeThrough && _build >= 22523;
+/// The glass styles this PC can choose from, as (id, name, description). The first is the default.
+List<(String, String, String)> get glassStyles => [
+  if (canSeeThrough)
+    ('clear', 'Clear', 'The windows and desktop behind the app show through, lightly blurred. The slider sets how much.'),
+  if (canSeeThrough && _build >= 22523)
+    ('acrylic', 'Windows acrylic', 'Windows 11\u2019s own frosted glass, as the Start menu has: heavily blurred and milky.'),
+  if (canSeeThrough && _build >= 22000)
+    ('wallpaper', 'Wallpaper only', 'Only your desktop wallpaper shows through, not the windows behind. Lighter on your PC.'),
+];
 
-/// Turns the see-through window on or off. [wallpaper]: Windows 11's Mica, which shows only the desktop wallpaper,
-/// blurred, instead of acrylic, which shows the windows behind too.
+/// Whether [style] is drawn by Windows' own milky layer (acrylic or Mica), which the app can only darken.
+bool isMilkyGlass(String style) => style != 'clear';
+
+/// Turns the see-through window on or off, in one of the [glassStyles].
 ///
-/// Windows 11 22H2 and later get the acrylic backdrop the Start menu uses (or Mica); older Windows 11 only has Mica;
-/// Windows 10 gets the plain blur. The blur Windows 10 sets on a window (SetWindowCompositionAttribute) isn't used on
-/// Windows 11: there it is drawn only while the window is dragged, and the window looks black the rest of the time.
-/// Mica is lighter on the PC than acrylic: Windows blurs the wallpaper once instead of whatever moves behind the app.
-/// The app's dark tint (see AppBackground) sets how dark the glass is.
-Future<void> setSeeThrough(bool on, {bool wallpaper = false}) async {
-  if (!canSeeThrough || (on == _on && wallpaper == _wallpaper)) return;
+/// clear: Windows' acrylic blur set on the window itself (SetWindowCompositionAttribute) with no tint of its own, so
+/// what's behind stays recognisable and the app's dark tint (see AppBackground) alone sets how see-through it is. It
+/// also stays live while another window is in front. On Windows 11 the window frame must not be stretched over it:
+/// DWM then draws the frame over the blur, which looked black except while the window was dragged. Windows 10 gets
+/// the plain blur, as its acrylic makes dragging stutter.
+/// acrylic / wallpaper: Windows 11's own backdrops (acrylic, Mica). Both have a milky grey layer the app can't remove,
+/// and go solid while another window is in front.
+Future<void> setSeeThrough(bool on, {String style = 'clear'}) async {
+  if (!canSeeThrough || (on == _on && style == _style)) return;
   _on = on;
-  _wallpaper = wallpaper;
+  _style = style;
   final build = _build;
-  final (accent, backdrop) = !on
-      ? (0, 1)
-      : build >= 22523
-      ? (0, wallpaper ? 2 : 3)
+  final (accent, tint, backdrop, extend) = !on
+      ? (0, 0, 1, false)
+      : style == 'acrylic' && build >= 22523
+      ? (0, 0, 3, true)
+      : style == 'wallpaper' && build >= 22000
+      ? (0, 0, 2, true)
       : build >= 22000
-      ? (0, 2)
-      : (3, 1);
+      ? (4, 0x01000000, 1, false)
+      : (3, 0, 1, true);
   try {
-    await _glass.invokeMethod('set', {'accent': accent, 'tint': 0x10000000, 'backdrop': backdrop});
+    await _glass.invokeMethod('set', {'accent': accent, 'tint': tint, 'backdrop': backdrop, 'extend': extend});
   } catch (e) {
     debugPrint('See-through window: $e');
   }

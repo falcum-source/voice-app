@@ -55,7 +55,7 @@ class Appearance extends ChangeNotifier {
   double textScale = 1;
   bool frosted = false;
   bool seeThrough = false; // the Windows app's window shows what's behind it (see glass_window.dart)
-  bool wallpaperGlass = false; // ...showing only the wallpaper (Windows 11's Mica), lighter than acrylic
+  String glassStyle = 'clear'; // ...in which of the glassStyles (see glass_window.dart)
   double glassLevel = .5; // how see-through the glass is: 0 nearly solid, 1 nearly clear
   SharedPreferences? _prefs;
 
@@ -72,9 +72,12 @@ class Appearance extends ChangeNotifier {
     frosted = prefs.getBool('appearance.frosted') ?? false;
     glassLevel = (prefs.getDouble('appearance.glassLevel') ?? .5).clamp(0, 1);
     seeThrough = canSeeThrough && (prefs.getBool('appearance.seeThrough') ?? false);
+    // Before the styles, Mica was a switch of its own.
+    glassStyle = _knownStyle(
+      prefs.getString('appearance.glassStyle') ?? (prefs.getBool('appearance.wallpaperGlass') == true ? 'wallpaper' : null),
+    );
     _apply();
-    wallpaperGlass = prefs.getBool('appearance.wallpaperGlass') ?? false;
-    if (seeThrough) unawaited(setSeeThrough(true, wallpaper: wallpaperGlass));
+    if (seeThrough) unawaited(setSeeThrough(true, style: glassStyle));
   }
 
   /// Called after each change the user makes here (not after [applyJson] or [resetLocal]), so it can be saved to
@@ -102,16 +105,20 @@ class Appearance extends ChangeNotifier {
   void setSeeThroughWindow(bool on) {
     seeThrough = on && canSeeThrough;
     unawaited(_prefs?.setBool('appearance.seeThrough', seeThrough));
-    unawaited(setSeeThrough(seeThrough, wallpaper: wallpaperGlass));
+    unawaited(setSeeThrough(seeThrough, style: glassStyle));
     _changed(byUser: true);
   }
 
-  void setWallpaperGlass(bool on) {
-    wallpaperGlass = on;
-    unawaited(_prefs?.setBool('appearance.wallpaperGlass', on));
-    unawaited(setSeeThrough(seeThrough, wallpaper: on));
+  void setGlassStyle(String style) {
+    glassStyle = _knownStyle(style);
+    unawaited(_prefs?.setString('appearance.glassStyle', glassStyle));
+    unawaited(setSeeThrough(seeThrough, style: glassStyle));
     _changed(byUser: true);
   }
+
+  // [style] if this PC has it, else the default (clear).
+  static String _knownStyle(String? style) =>
+      glassStyles.any((s) => s.$1 == style) ? style! : 'clear';
 
   void setGlassLevel(double level) {
     glassLevel = level.clamp(0, 1);
@@ -129,11 +136,11 @@ class Appearance extends ChangeNotifier {
     glassLevel = .5;
     if (seeThrough) unawaited(setSeeThrough(false));
     seeThrough = false;
-    wallpaperGlass = false;
+    glassStyle = 'clear';
     accentColor = defaultAccent;
     textScale = 1;
     frosted = false;
-    for (final key in ['appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.wallpaperGlass']) {
+    for (final key in ['appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
       unawaited(_prefs?.remove(key));
     }
     _changed(byUser: byUser);
@@ -147,7 +154,7 @@ class Appearance extends ChangeNotifier {
     'frosted': frosted,
     'glassLevel': glassLevel,
     if (canSeeThrough) 'seeThrough': seeThrough,
-    if (canSeeThrough) 'wallpaperGlass': wallpaperGlass,
+    if (canSeeThrough) 'glassStyle': glassStyle,
   };
 
   /// Takes on a look saved on the account (see [toJson]). Missing or odd values leave that choice as it is.
@@ -158,11 +165,11 @@ class Appearance extends ChangeNotifier {
     if (json['frosted'] is bool) frosted = json['frosted'] as bool;
     if (level is num) glassLevel = level.toDouble().clamp(0, 1);
     if (canSeeThrough) {
-      final wasSeeThrough = seeThrough, wasWallpaper = wallpaperGlass;
+      final wasSeeThrough = seeThrough, wasStyle = glassStyle;
       if (json['seeThrough'] is bool) seeThrough = json['seeThrough'] as bool;
-      if (json['wallpaperGlass'] is bool) wallpaperGlass = json['wallpaperGlass'] as bool;
-      if (seeThrough != wasSeeThrough || wallpaperGlass != wasWallpaper) {
-        unawaited(setSeeThrough(seeThrough, wallpaper: wallpaperGlass));
+      if (json['glassStyle'] is String) glassStyle = _knownStyle(json['glassStyle'] as String);
+      if (seeThrough != wasSeeThrough || glassStyle != wasStyle) {
+        unawaited(setSeeThrough(seeThrough, style: glassStyle));
       }
     }
     // Kept on the device too, so the app opens with this look next time.
@@ -173,7 +180,7 @@ class Appearance extends ChangeNotifier {
       unawaited(prefs.setBool('appearance.frosted', frosted));
       unawaited(prefs.setDouble('appearance.glassLevel', glassLevel));
       unawaited(prefs.setBool('appearance.seeThrough', seeThrough));
-      unawaited(prefs.setBool('appearance.wallpaperGlass', wallpaperGlass));
+      unawaited(prefs.setString('appearance.glassStyle', glassStyle));
     }
     _changed(byUser: false);
   }
@@ -192,7 +199,10 @@ class Appearance extends ChangeNotifier {
     accentInk = accent.computeLuminance() > .35 ? Color.lerp(Colors.black, accent, .14)! : Colors.white;
     // In frosted glass, the panels are see-through so the glow behind the app shows through them.
     // In the glass looks every part is a dark tint over what's behind, as see-through as the slider says.
-    final see = (.80 - .72 * glassLevel).clamp(.06, .95); // the main area's tint: from nearly solid to nearly clear
+    // The main area's tint: from nearly solid to nearly clear. Over Windows' own milky glass (acrylic, Mica) it stays
+    // darker, as less tint there only lets more of Windows' grey layer through, not more of what's behind.
+    final milky = seeThrough && canSeeThrough && isMilkyGlass(glassStyle);
+    final see = milky ? (.85 - .45 * glassLevel) : (.85 - .80 * glassLevel).clamp(.05, .95);
     Color tint(int rgb, double alpha) => Color(rgb).withValues(alpha: alpha.clamp(0, .96));
     railColor = glass ? tint(0xFF0B0C0F, see + .12) : const Color(0xFF111215);
     panelColor = glass ? tint(0xFF111216, see + .05) : const Color(0xFF151619);
@@ -235,7 +245,15 @@ class AppBackground extends StatelessWidget {
           child: RepaintBoundary(
             child: Stack(
               children: [
-                Positioned.fill(child: ColoredBox(color: clear ? const Color(0x59000000) : const Color(0xFF07080A))),
+                Positioned.fill(
+                  child: ColoredBox(
+                    color: !clear
+                        ? const Color(0xFF07080A)
+                        : isMilkyGlass(look.glassStyle)
+                        ? const Color(0x80000000)
+                        : const Color(0x33000000),
+                  ),
+                ),
                 glow(const Alignment(-1, -1.1), hue(0, .6 * glow0), 1.2),
                 glow(const Alignment(1.1, -.2), hue(55, .45 * glow0), 1),
                 glow(const Alignment(-.2, 1.2), hue(-50, .5 * glow0), 1.1),
