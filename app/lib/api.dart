@@ -575,6 +575,7 @@ class Api {
     http.Client? client,
   ]) async {
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
+    final sentWith = token;
     final request = http.Request(method, uri)
       ..headers['content-type'] = 'application/json'
       // Tells the server this app can open encrypted messages (older apps get a note to update instead).
@@ -592,7 +593,11 @@ class Api {
       json = jsonDecode(response.body) as Map<String, dynamic>;
     } catch (_) {}
     if (response.statusCode >= 400) {
-      if (response.statusCode == 401 && token != null && path != '/api/me' && method != 'DELETE') onSignedOut?.call();
+      // Only when it's this sign-in that's no longer valid: a request still out from before signing out (or from
+      // another account) mustn't sign out the one now in use.
+      if (response.statusCode == 401 && token != null && token == sentWith && path != '/api/me' && method != 'DELETE') {
+        onSignedOut?.call();
+      }
       throw ApiException(response.statusCode, json['error'] as String? ?? 'Something went wrong (${response.statusCode}).');
     }
     return json;
