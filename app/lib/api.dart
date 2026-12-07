@@ -224,13 +224,21 @@ class TextChannel {
 }
 
 class VoiceRoom {
-  VoiceRoom(this.id, this.name, this.inVoice);
+  VoiceRoom(this.id, this.name, this.inVoice, [this.states = const {}]);
   final String id;
   final String name;
   final List<User> inVoice;
-  factory VoiceRoom.fromJson(Map<String, dynamic> json) => VoiceRoom(json['id'] as String, json['name'] as String, [
-    for (final u in (json['inVoice'] as List? ?? [])) User.fromJson(u as Map<String, dynamic>),
-  ]);
+
+  /// How each person in it is doing, by id (for those not in the room; servers from before this don't say).
+  final Map<String, ({bool muted, bool deafened, bool sharing})> states;
+
+  factory VoiceRoom.fromJson(Map<String, dynamic> json) {
+    final people = [for (final u in (json['inVoice'] as List? ?? [])) u as Map<String, dynamic>];
+    return VoiceRoom(json['id'] as String, json['name'] as String, [for (final u in people) User.fromJson(u)], {
+      for (final u in people)
+        u['id'] as String: (muted: u['muted'] == true, deafened: u['deafened'] == true, sharing: u['sharing'] == true),
+    });
+  }
 }
 
 class Group {
@@ -913,6 +921,10 @@ class Api {
 
   /// Tells the server you're now in a room's voice, so the others see you at once.
   Future<void> joinedVoice(String roomId) => _send('POST', '/api/rooms/$roomId/joined');
+
+  /// Whether your microphone is off or you're deafened in a room's voice, for the people who aren't in it.
+  Future<void> voiceState(String roomId, {required bool micOff, required bool deafened}) =>
+      _send('POST', '/api/rooms/$roomId/state', {'micOff': micOff, 'deafened': deafened});
 
   Future<void> addToGroup(String groupId, String userId) => _send('POST', '/api/groups/$groupId/members', {'userId': userId});
 

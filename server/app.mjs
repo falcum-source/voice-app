@@ -13,6 +13,7 @@ import { createLinks } from './links.mjs';
 import { legalRoutes } from './legal.mjs';
 import { createModeration } from './moderation.mjs';
 import { liveEntries } from './live.mjs';
+import { voiceState } from './livekit.mjs';
 
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
@@ -378,7 +379,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const inRooms = await liveKit.occupants(roomRows.map(room => voiceRoom(room.id)));
     const rooms = roomRows.map(room => ({
       ...room,
-      inVoice: inRooms.get(voiceRoom(room.id)).filter(id => names.has(id)).map(id => ({ id, username: names.get(id) })),
+      // With how each is doing (microphone off, deafened, sharing their screen), for those who aren't in the room.
+      inVoice: inRooms.get(voiceRoom(room.id)).filter(id => names.has(id)).map(id => ({
+        id, username: names.get(id),
+        ...voiceState(liveKit.described?.(voiceRoom(room.id)).get(id), voiceStates.get(`${room.id}:${id}`)),
+      })),
     }));
     const isOwner = group.owner_id === viewerId;
     const mine = powers(group, viewerId);
@@ -1536,6 +1541,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     // A call you started and left before anyone answered stops ringing.
     for (const g of chats) if (ringing.get(g.id)?.from.id === req.user.id) stopRinging(g.id);
     if (chats.some(g => calls.has(g.id))) await checkCalls();
+  }));
+
+  // What your app says about you in a room's voice: microphone off, deafened (see voiceState). Everyone with the group
+  // open sees it at once. Kept until the server restarts; only shown while you're in the room.
+  const voiceStates = new Map();
+  app.post('/api/rooms/:roomId/state', auth, limiter(120, 60e3, req => req.user.id), route(req => {
+    const { room, group } = roomFor(req);
+    if (voiceStates.size > 20000) voiceStates.clear();
+    voiceStates.set(`${room.id}:${req.user.id}`, { micOff: req.body?.micOff === true, deafened: req.body?.deafened === true });
+    groupChanged(group.id);
   }));
 
   // The app has just connected to a room's voice: everyone with the group open sees you there at once.

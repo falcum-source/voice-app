@@ -21,6 +21,7 @@ import 'loading.dart';
 import 'role_name.dart';
 import 'server_settings.dart';
 import 'settings_screen.dart';
+import 'screen_share.dart' show LiveBadge;
 import 'theme.dart';
 import 'voice_view.dart';
 
@@ -1043,11 +1044,23 @@ class _RoomTile extends StatelessWidget {
     final voice = state.voice;
     // Your own room shows live (who's talking right now); others come from the server every few seconds.
     final people = current && voice.connected
-        ? [for (final m in voice.members) (id: m.id, name: m.name, speaking: m.speaking, muted: m.muted)]
+        ? [
+            for (final m in voice.members)
+              (id: m.id, name: m.name, speaking: m.speaking, muted: m.muted, deafened: m.deafened, sharing: m.sharing),
+          ]
         : [
             for (final u in room.inVoice)
               // You just left this room: drop your name now instead of when the server next updates.
-              if (!(u.id == state.user?.id && voice.justLeft(room.id))) (id: u.id, name: u.username, speaking: false, muted: false),
+              if (!(u.id == state.user?.id && voice.justLeft(room.id)))
+                (
+                  id: u.id,
+                  name: u.username,
+                  speaking: false,
+                  // Muted, deafened and sharing as the server last saw (every few seconds).
+                  muted: room.states[u.id]?.muted ?? false,
+                  deafened: room.states[u.id]?.deafened ?? false,
+                  sharing: room.states[u.id]?.sharing ?? false,
+                ),
           ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1129,7 +1142,11 @@ class _RoomTile extends StatelessWidget {
                           ),
                         ),
                 ),
-                if (p.muted) const Icon(Icons.mic_off, size: 15, color: mutedText),
+                if (p.sharing) ...[const LiveBadge(small: true), const SizedBox(width: 4)],
+                if (p.deafened)
+                  const Icon(Icons.headset_off, size: 15, color: mutedText)
+                else if (p.muted)
+                  const Icon(Icons.mic_off, size: 15, color: mutedText),
               ],
             ),
           ),

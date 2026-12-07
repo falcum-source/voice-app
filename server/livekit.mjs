@@ -13,6 +13,21 @@ export function signToken({ apiKey, apiSecret }, { identity, name, metadata, gra
   return unsigned + '.' + createHmac('sha256', apiSecret).update(unsigned).digest('base64url');
 }
 
+// How someone in a voice room is doing, for the people who aren't in it: their microphone off, deafened, sharing their
+// screen. [said] is what their app told the server (POST /api/rooms/:id/state: push to talk only silences the
+// microphone between presses, and deafened isn't visible to LiveKit); without it, as from older apps, the microphone
+// track tells. A moderator's mute (no publishing) is off too. LiveKit's JSON may give enums as names or numbers
+// (TrackSource: MICROPHONE 2, SCREEN_SHARE 3).
+export function voiceState(p, said = null) {
+  if (!p && !said) return {}; // LiveKit didn't say: nothing rather than everyone muted
+  const tracks = Array.isArray(p?.tracks) ? p.tracks : [];
+  const is = (t, name, n) => t?.source === name || t?.source === n;
+  const deafened = said?.deafened === true;
+  const cantTalk = (p?.permission?.canPublish ?? p?.permission?.can_publish) === false;
+  const micOff = said ? said.micOff === true : !tracks.some(t => is(t, 'MICROPHONE', 2) && !t.muted);
+  return { muted: Boolean(micOff || deafened || cantTalk), deafened, sharing: tracks.some(t => is(t, 'SCREEN_SHARE', 3)) };
+}
+
 export function liveKit(config) {
   const ready = Boolean(config.url && config.apiKey && config.apiSecret);
   // The server API lives on the same host as the client address, over http(s) instead of ws(s).
@@ -77,8 +92,8 @@ export function liveKit(config) {
           const listed = await call('ListRooms', { names: needed }, { roomList: true });
           const busy = new Set((listed?.rooms ?? []).filter(r => (r.num_participants ?? r.numParticipants ?? 0) > 0).map(r => r.name));
           await Promise.all(needed.map(async room => {
-            const ids = busy.has(room) ? await this.participants(room) : [];
-            occupantCache.set(room, { at: Date.now(), ids });
+            const people = busy.has(room) ? await this.people(room) : [];
+            occupantCache.set(room, { at: Date.now(), ids: people.map(p => p.identity), people: new Map(people.map(p => [p.identity, p])) });
           }));
         } catch {
           // LiveKit didn't answer: show the rooms as empty rather than not at all.
@@ -103,11 +118,19 @@ export function liveKit(config) {
     forget(room) { occupantCache.delete(room); },
     // Who is in a room right now: identities (our user ids) only.
     async participants(room) {
+      return (await this.people(room)).map(p => p.identity);
+    },
+    // Everyone in a room as LiveKit describes them (identity, tracks, attributes, permission).
+    async people(room) {
       if (!ready) return [];
       try {
         const result = await call('ListParticipants', { room }, { room, roomAdmin: true });
-        return (result?.participants ?? []).map(p => p.identity);
+        return result?.participants ?? [];
       } catch { return []; }
+    },
+    // Each person in [room] as LiveKit described them in the last occupants() answer: id → participant.
+    described(room) {
+      return occupantCache.get(room)?.people ?? new Map();
     },
     // Ends a room for everyone in it (room or group deleted).
     async removeAll(room) {

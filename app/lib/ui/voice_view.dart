@@ -45,12 +45,16 @@ class VoiceView extends StatelessWidget {
             ),
           ),
         if (voice.reconnecting)
-          const MaterialBanner(content: Text('Connection dropped. Reconnecting…'), actions: [SizedBox()], leading: Icon(Icons.wifi_off)),
+          const MaterialBanner(
+            content: Text('Connection dropped. Reconnecting…'),
+            actions: [SizedBox()],
+            leading: Icon(Icons.wifi_off),
+          ),
         Expanded(
           child: voice.connecting
               ? const Center(child: CircularProgressIndicator())
-              : voice.screens.isNotEmpty
-              // Someone's sharing their screen: it fills the space, with everyone in a row underneath.
+              : showsScreens(voice)
+              // You're sharing, or watching someone's screen: it fills the space, with everyone in a row underneath.
               ? Padding(
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
                   child: Column(
@@ -68,13 +72,20 @@ class VoiceView extends StatelessWidget {
                                 child: GestureDetector(
                                   onSecondaryTapDown: m.isYou
                                       ? null
-                                      : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: m.id, name: m.name),
+                                      : (d) => showVoicePersonMenu(
+                                          context,
+                                          state,
+                                          d.globalPosition,
+                                          id: m.id,
+                                          name: m.name,
+                                        ),
                                   child: SizedBox(
                                     width: 72,
                                     child: Column(
                                       children: [
                                         Avatar(m.name, size: 52, speaking: m.speaking),
                                         const SizedBox(height: 6),
+                                        if (m.sharing) ...[const LiveBadge(small: true), const SizedBox(height: 2)],
                                         Text(
                                           m.name,
                                           overflow: TextOverflow.ellipsis,
@@ -95,35 +106,47 @@ class VoiceView extends StatelessWidget {
                     ],
                   ),
                 )
-              : LayoutBuilder(
-                  builder: (context, size) => GridView.extent(
-                    padding: const EdgeInsets.all(16),
-                    maxCrossAxisExtent: size.maxWidth < 500 ? size.maxWidth / 2 : 220,
-                    mainAxisSpacing: 12,
-                    crossAxisSpacing: 12,
-                    childAspectRatio: 1.15,
-                    children: [
-                      for (final m in members)
-                        _MemberTile(
-                          name: m.name,
-                          id: m.id,
-                          // A server's room: names in their role's colours, with its icon.
-                          group: !voice.dmCall && state.group?.id == voice.groupId ? state.group : null,
-                          speaking: m.speaking,
-                          muted: m.muted,
-                          blocked: state.isBlocked(m.id),
-                          onMenu: m.isYou ? null : (at) => showVoicePersonMenu(context, state, at, id: m.id, name: m.name),
-                          onTap: m.isYou
-                              ? null
-                              : () => personMenu(
-                                  context,
-                                  state,
-                                  User(m.id, m.name),
-                                  server: state.group?.id == state.voice.groupId ? state.group : null,
-                                ),
+              : Column(
+                  children: [
+                    // Someone's sharing: Watch shows it.
+                    Padding(padding: const EdgeInsets.fromLTRB(16, 16, 16, 0), child: ScreenOffers(voice)),
+                    Expanded(
+                      child: LayoutBuilder(
+                        builder: (context, size) => GridView.extent(
+                          padding: const EdgeInsets.all(16),
+                          maxCrossAxisExtent: size.maxWidth < 500 ? size.maxWidth / 2 : 220,
+                          mainAxisSpacing: 12,
+                          crossAxisSpacing: 12,
+                          childAspectRatio: 1.15,
+                          children: [
+                            for (final m in members)
+                              _MemberTile(
+                                name: m.name,
+                                id: m.id,
+                                // A server's room: names in their role's colours, with its icon.
+                                group: !voice.dmCall && state.group?.id == voice.groupId ? state.group : null,
+                                speaking: m.speaking,
+                                muted: m.muted,
+                                deafened: m.deafened,
+                                sharing: m.sharing,
+                                blocked: state.isBlocked(m.id),
+                                onMenu: m.isYou
+                                    ? null
+                                    : (at) => showVoicePersonMenu(context, state, at, id: m.id, name: m.name),
+                                onTap: m.isYou
+                                    ? null
+                                    : () => personMenu(
+                                        context,
+                                        state,
+                                        User(m.id, m.name),
+                                        server: state.group?.id == state.voice.groupId ? state.group : null,
+                                      ),
+                              ),
+                          ],
                         ),
-                    ],
-                  ),
+                      ),
+                    ),
+                  ],
                 ),
         ),
         Padding(
@@ -133,7 +156,11 @@ class VoiceView extends StatelessWidget {
             children: [
               _RoundButton(
                 icon: voice.micLive ? Icons.mic : Icons.mic_off,
-                label: voice.serverMuted ? 'Muted by a moderator' : voice.micLive ? 'Mute' : 'Unmute',
+                label: voice.serverMuted
+                    ? 'Muted by a moderator'
+                    : voice.micLive
+                    ? 'Mute'
+                    : 'Unmute',
                 active: !(voice.micLive),
                 onTap: voice.toggleMic,
               ),
@@ -176,10 +203,14 @@ class _MemberTile extends StatelessWidget {
     this.group,
     required this.speaking,
     required this.muted,
+    this.deafened = false,
+    this.sharing = false,
     required this.blocked,
     this.onTap,
     this.onMenu,
   });
+  final bool deafened;
+  final bool sharing;
   final String name;
   final String id;
   final Group? group;
@@ -225,7 +256,11 @@ class _MemberTile extends StatelessWidget {
                 ],
               ),
             ),
-            if (muted) const Positioned(right: 10, bottom: 10, child: Icon(Icons.mic_off, size: 18, color: danger)),
+            if (sharing) const Positioned(left: 10, top: 10, child: LiveBadge()),
+            if (deafened)
+              const Positioned(right: 10, bottom: 10, child: Icon(Icons.headset_off, size: 18, color: danger))
+            else if (muted)
+              const Positioned(right: 10, bottom: 10, child: Icon(Icons.mic_off, size: 18, color: danger)),
           ],
         ),
       ),
@@ -308,7 +343,9 @@ class VoiceScreen extends StatelessWidget {
                 Flexible(child: Text(state.voice.roomName ?? '', overflow: TextOverflow.ellipsis)),
               ],
             ),
-            actions: [if (state.gameAudio && isPhone) const Padding(padding: EdgeInsets.only(right: 8), child: GameAudioChip())],
+            actions: [
+              if (state.gameAudio && isPhone) const Padding(padding: EdgeInsets.only(right: 8), child: GameAudioChip()),
+            ],
           ),
           body: SafeArea(top: false, child: VoiceView(state, showHeader: false)),
         );
@@ -414,7 +451,12 @@ class _ConnectionSignalState extends State<ConnectionSignal> {
             const SizedBox(width: 3),
             Text(
               '$ping ms',
-              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color, fontFeatures: const [FontFeature.tabularFigures()]),
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: color,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           ],
         ],
@@ -464,7 +506,11 @@ class VoiceStatusCard extends StatelessWidget {
                           child: Text(
                             status,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: waiting ? Colors.amber : speakingGreen),
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                              color: waiting ? Colors.amber : speakingGreen,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -533,7 +579,9 @@ class _ElapsedState extends State<Elapsed> {
     final d = DateTime.now().difference(widget.since);
     String two(int n) => n.toString().padLeft(2, '0');
     final h = d.inHours;
-    final text = h > 0 ? '$h:${two(d.inMinutes % 60)}:${two(d.inSeconds % 60)}' : '${d.inMinutes}:${two(d.inSeconds % 60)}';
+    final text = h > 0
+        ? '$h:${two(d.inMinutes % 60)}:${two(d.inSeconds % 60)}'
+        : '${d.inMinutes}:${two(d.inSeconds % 60)}';
     return Text(text, style: widget.style?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]));
   }
 }
@@ -578,7 +626,8 @@ class ReturnToCallBar extends StatelessWidget {
                             style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
                           ),
                         ),
-                        if (voice.since != null) Elapsed(voice.since!, style: const TextStyle(fontSize: 12, color: mutedText)),
+                        if (voice.since != null)
+                          Elapsed(voice.since!, style: const TextStyle(fontSize: 12, color: mutedText)),
                         const SizedBox(width: 4),
                         const Icon(Icons.chevron_right, size: 18, color: mutedText),
                       ],
@@ -605,14 +654,21 @@ class DmCallPanel extends StatelessWidget {
       final voice = state.voice;
       final dm = state.dms.where((d) => d.channelId == channelId).firstOrNull;
       final inIt = dm != null && state.inCallOf(dm);
+      const no = false;
       final people = !inIt
-          ? [for (final u in dm?.inCall ?? const <User>[]) (id: u.id, name: u.username, speaking: false, muted: false)]
+          ? [
+              for (final u in dm?.inCall ?? const <User>[])
+                (id: u.id, name: u.username, speaking: no, muted: no, deafened: no, sharing: no),
+            ]
           : voice.connected
-          ? [for (final m in voice.members) (id: m.id, name: m.name, speaking: m.speaking, muted: m.muted)]
+          ? [
+              for (final m in voice.members)
+                (id: m.id, name: m.name, speaking: m.speaking, muted: m.muted, deafened: m.deafened, sharing: m.sharing),
+            ]
           : [
-              (id: state.user?.id ?? '', name: state.user?.username ?? '', speaking: false, muted: false),
+              (id: state.user?.id ?? '', name: state.user?.username ?? '', speaking: no, muted: no, deafened: no, sharing: no),
               for (final u in dm.inCall)
-                if (u.id != state.user?.id) (id: u.id, name: u.username, speaking: false, muted: false),
+                if (u.id != state.user?.id) (id: u.id, name: u.username, speaking: no, muted: no, deafened: no, sharing: no),
             ];
       final show = dm != null && (inIt || people.isNotEmpty);
       return AnimatedSize(
@@ -635,9 +691,10 @@ class DmCallPanel extends StatelessWidget {
                       Padding(
                         padding: const EdgeInsets.only(bottom: 12),
                         child: SizedBox(
-                          height: voice.screens.any((s) => !s.isYou)
+                          // A screen you watch is big; otherwise only the notes (yours, and Watch for each other).
+                          height: voice.screens.any((s) => !s.isYou && voice.isWatching(s.id))
                               ? (MediaQuery.sizeOf(context).height * .45).clamp(180.0, 520.0)
-                              : 48,
+                              : 56.0 * voice.screens.length,
                           child: SharedScreens(voice),
                         ),
                       ),
@@ -666,16 +723,17 @@ class DmCallPanel extends StatelessWidget {
                                         opacity: state.isBlocked(p.id) ? .35 : 1,
                                         child: Avatar(p.name, size: 56, speaking: p.speaking),
                                       ),
-                                      if (p.muted)
+                                      if (p.muted || p.deafened)
                                         Positioned(
                                           right: -4,
                                           bottom: -4,
                                           child: CircleAvatar(
                                             radius: 11,
                                             backgroundColor: railColor,
-                                            child: const Icon(Icons.mic_off, size: 14, color: danger),
+                                            child: Icon(p.deafened ? Icons.headset_off : Icons.mic_off, size: 14, color: danger),
                                           ),
                                         ),
+                                      if (p.sharing) const Positioned(left: -6, top: -4, child: LiveBadge(small: true)),
                                     ],
                                   ),
                                   const SizedBox(height: 6),
@@ -722,7 +780,9 @@ class DmCallPanel extends StatelessWidget {
                       )
                     else
                       Text(
-                        people.length == 1 ? '${people.first.name} is in a call' : '${people.length} people are in a call',
+                        people.length == 1
+                            ? '${people.first.name} is in a call'
+                            : '${people.length} people are in a call',
                         style: const TextStyle(color: mutedText),
                       ),
                     const SizedBox(height: 10),
@@ -733,7 +793,11 @@ class DmCallPanel extends StatelessWidget {
                           _RoundButton(
                             small: true,
                             icon: voice.micLive ? Icons.mic : Icons.mic_off,
-                            label: voice.serverMuted ? 'Muted by a moderator' : voice.micLive ? 'Mute' : 'Unmute',
+                            label: voice.serverMuted
+                                ? 'Muted by a moderator'
+                                : voice.micLive
+                                ? 'Mute'
+                                : 'Unmute',
                             active: !(voice.micLive),
                             onTap: voice.toggleMic,
                           ),
@@ -756,7 +820,13 @@ class DmCallPanel extends StatelessWidget {
                             ),
                           ],
                           const SizedBox(width: 12),
-                          _RoundButton(small: true, icon: Icons.call_end, label: 'Hang up', color: danger, onTap: voice.leave),
+                          _RoundButton(
+                            small: true,
+                            icon: Icons.call_end,
+                            label: 'Hang up',
+                            color: danger,
+                            onTap: voice.leave,
+                          ),
                         ],
                       )
                     else
@@ -826,7 +896,11 @@ Future<void> showVoicePersonMenu(
                   ),
                   Row(
                     children: [
-                      Icon(volume == 0 ? Icons.volume_off_rounded : Icons.volume_down_rounded, size: 18, color: mutedText),
+                      Icon(
+                        volume == 0 ? Icons.volume_off_rounded : Icons.volume_down_rounded,
+                        size: 18,
+                        color: mutedText,
+                      ),
                       Expanded(
                         child: Slider(
                           value: volume,
