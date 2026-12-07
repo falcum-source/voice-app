@@ -1,0 +1,141 @@
+// Slow mode (a wait between someone's messages in a channel) and a server's word filter.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../app.mjs';
+import { openDatabase } from '../db.mjs';
+import { liveKit } from '../livekit.mjs';
+import { hasBlockedWord, tidyBlockedWords } from '../word-filter.mjs';
+
+let server, base, db;
+before(async () => {
+  db = openDatabase(':memory:');
+  server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000 }).listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => { server.closeAllConnections(); server.close(); });
+
+async function api(method, path, { token, body } = {}) {
+  const response = await fetch(base + path, {
+    method, headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) },
+    ...(body && { body: JSON.stringify(body) }),
+  });
+  return { status: response.status, body: await response.json() };
+}
+async function person(username) {
+  const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
+  return { token: body.token, id: body.user.id, username: body.user.username };
+}
+async function server3(name) {
+  const [owner, member, mod] = [await person(`${name}o`), await person(`${name}m`), await person(`${name}d`)];
+  let group = (await api('POST', '/api/groups', { token: owner.token, body: { name } })).body.group;
+  for (const who of [member, mod]) await api('POST', '/api/groups/join', { token: who.token, body: { code: group.inviteCode } });
+  group = (await api('POST', `/api/groups/${group.id}/roles`, { token: owner.token, body: { name: 'Mods', permissions: ['manage_messages'] } })).body.group;
+  await api('PUT', `/api/groups/${group.id}/members/${mod.id}/roles`, { token: owner.token, body: { roleIds: [group.roles.find(r => r.name === 'Mods').id] } });
+  return { owner, member, mod, group, general: group.channels[0].id };
+}
+const detail = async (group, who) => (await api('GET', `/api/groups/${group.id}`, { token: who.token })).body.group;
+const say = (who, channel, text) => api('POST', `/api/channels/${channel}/messages`, { token: who.token, body: { text } });
+
+test('slow mode: set by channel managers, makes others wait, moderators exempt', async () => {
+  const { owner, member, mod, group, general } = await server3('slow');
+  // Only someone who can manage channels sets it, and only to one of the offered waits.
+  assert.equal((await api('PATCH', `/api/channels/${general}`, { token: member.token, body: { slowMode: 30 } })).status, 403);
+  assert.equal((await api('PATCH', `/api/channels/${general}`, { token: owner.token, body: { slowMode: 7 } })).status, 400);
+  assert.equal((await api('PATCH', `/api/channels/${general}`, { token: owner.token, body: { slowMode: 30 } })).status, 200);
+
+  const forMember = (await detail(group, member)).channels.find(c => c.id === general);
+  assert.equal(forMember.slowMode, 30);
+  assert.equal(forMember.slowModeExempt, undefined);
+  assert.equal((await detail(group, mod)).channels.find(c => c.id === general).slowModeExempt, true);
+
+  assert.equal((await say(member, general, 'one')).status, 200);
+  const refused = await say(member, general, 'two');
+  assert.equal(refused.status, 429);
+  assert.match(refused.body.error, /^Slow mode: you can send another message in (30|29) seconds\.$/);
+  // The channel's page says how long is left, so the app can count down after a restart.
+  const page = (await api('GET', `/api/channels/${general}/messages`, { token: member.token })).body.channel;
+  assert.equal(page.slowMode, 30);
+  assert.ok(page.slowModeLeft > 28000 && page.slowModeLeft <= 30000);
+
+  // Deleting the message doesn't start the wait again.
+  const last = db.prepare("SELECT id FROM messages WHERE text = 'one'").get();
+  await api('DELETE', `/api/messages/${last.id}`, { token: member.token });
+  assert.equal((await say(member, general, 'two')).status, 429);
+
+  assert.equal((await api('GET', `/api/channels/${general}/messages`, { token: mod.token })).body.channel.slowModeExempt, true);
+  // Moderators (and the owner) aren't held back.
+  for (const who of [mod, mod, owner, owner]) assert.equal((await say(who, general, 'calm down')).status, 200);
+
+  // Once the wait has passed, they can write again.
+  db.prepare('UPDATE messages SET created_at = created_at - 31000 WHERE id = ?').run(last.id);
+  assert.equal((await say(member, general, 'two')).status, 200);
+
+  // Turned off: no wait, and the channel no longer has it.
+  await api('PATCH', `/api/channels/${general}`, { token: owner.token, body: { slowMode: 0 } });
+  assert.equal((await say(member, general, 'three')).status, 200);
+  assert.equal((await detail(group, member)).channels.find(c => c.id === general).slowMode, undefined);
+});
+
+test('slow mode: longer waits read in minutes; only server channels have it', async () => {
+  const { owner, member, general } = await server3('slow2');
+  await api('PATCH', `/api/channels/${general}`, { token: owner.token, body: { slowMode: 900 } });
+  await say(member, general, 'hi');
+  assert.equal((await say(member, general, 'hi again')).body.error, 'Slow mode: you can send another message in 15 minutes.');
+
+  const friend = await person('slow2f');
+  await api('POST', '/api/friends', { token: member.token, body: { username: friend.username } });
+  await api('POST', `/api/friends/${member.id}/accept`, { token: friend.token });
+  const dm = (await api('POST', '/api/dms', { token: member.token, body: { userIds: [friend.id] } })).body.dm;
+  assert.notEqual((await api('PATCH', `/api/channels/${dm.channelId}`, { token: member.token, body: { slowMode: 5 } })).status, 200);
+});
+
+test('word filter: matching whole words and phrases, any case', () => {
+  const list = tidyBlockedWords(['  Darn ', 'darn', 'big   meanie', 'heck*', '*', ''], () => assert.fail('no error expected'));
+  assert.deepEqual(list, ['Darn', 'big meanie', 'heck*']);
+  assert.equal(hasBlockedWord('oh DARN it', list), true);
+  assert.equal(hasBlockedWord('darn!', list), true);
+  assert.equal(hasBlockedWord('darned', list), false);
+  assert.equal(hasBlockedWord('undarn', list), false);
+  assert.equal(hasBlockedWord('you big\n meanie', list), true);
+  assert.equal(hasBlockedWord('big meanies', list), false);
+  assert.equal(hasBlockedWord('heckin good', list), true);
+  assert.equal(hasBlockedWord('oh heck', list), true);
+  assert.equal(hasBlockedWord('check this', list), false);
+  assert.equal(hasBlockedWord('fine words', list), false);
+  assert.equal(hasBlockedWord('a.b (c)', ['a.b']), true);
+  assert.equal(hasBlockedWord('axb', ['a.b']), false);
+  assert.throws(() => tidyBlockedWords(['x'.repeat(61)], (status, message) => { throw new Error(message); }), /up to 60/);
+});
+
+test('word filter: set in server settings, stops new and edited messages from everyone', async () => {
+  const { owner, member, mod, group, general } = await server3('filter');
+  assert.deepEqual((await detail(group, owner)).settings.blockedWords, []);
+  assert.equal((await api('PATCH', `/api/groups/${group.id}/settings`, { token: member.token, body: { blockedWords: ['darn'] } })).status, 403);
+  const saved = await api('PATCH', `/api/groups/${group.id}/settings`, { token: owner.token, body: { blockedWords: ['Darn', 'big meanie'] } });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.body.group.settings.blockedWords, ['Darn', 'big meanie']);
+  // Saving other settings keeps the list.
+  await api('PATCH', `/api/groups/${group.id}/settings`, { token: owner.token, body: { levelsOn: true } });
+  assert.deepEqual((await detail(group, owner)).settings.blockedWords, ['Darn', 'big meanie']);
+
+  const refused = await say(member, general, 'oh darn');
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.error, 'That message has a word this server doesn’t allow.');
+  for (const who of [mod, owner]) assert.equal((await say(who, general, 'you BIG meanie')).status, 400);
+  assert.equal((await say(member, general, 'darned socks')).status, 200);
+
+  const sent = (await say(member, general, 'all fine')).body.message;
+  const edit = await api('PATCH', `/api/messages/${sent.id}`, { token: member.token, body: { text: 'all darn fine' } });
+  assert.equal(edit.status, 400);
+  assert.equal(edit.body.error, 'That message has a word this server doesn’t allow.');
+  assert.equal((await api('PATCH', `/api/messages/${sent.id}`, { token: member.token, body: { text: 'all good' } })).status, 200);
+
+  // The audit log says it changed, not what's in it.
+  const audit = (await api('POST', `/api/groups/${group.id}/channels`, { token: owner.token, body: { name: 'log', kind: 'audit' } })).body.channel.id;
+  await api('PATCH', `/api/groups/${group.id}/settings`, { token: owner.token, body: { blockedWords: [] } });
+  const lines = (await api('GET', `/api/channels/${audit}/messages`, { token: owner.token })).body.messages.map(m => m.text);
+  assert.ok(lines.some(line => line.includes('turned the word filter off')));
+  assert.ok(lines.every(line => !/darn/i.test(line)));
+  assert.equal((await say(member, general, 'oh darn')).status, 200);
+});

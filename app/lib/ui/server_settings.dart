@@ -59,6 +59,8 @@ class ServerSettingsScreen extends StatelessWidget {
             ),
           if (group.can(ServerPermission.manageServer))
             SettingsNavRow(icon: Icons.military_tech_outlined, title: 'Levels', onTap: () => open(const _LevelSettings())),
+          if (group.can(ServerPermission.manageServer))
+            SettingsNavRow(icon: Icons.block, title: 'Word filter', onTap: () => open(const _WordFilterSettings())),
         ]),
         if (!group.isOwner)
           const Padding(
@@ -785,6 +787,121 @@ class _LevelSettingsBodyState extends State<_LevelSettingsBody> {
             title: const Text('Reset everyone’s levels', style: TextStyle(color: danger)),
             subtitle: const Text('Everyone starts again from level 0', style: TextStyle(color: mutedText)),
             onTap: busy ? null : _reset,
+          ),
+        ]),
+      ],
+    );
+  }
+}
+
+/// The word filter: words and phrases the server's messages may not have. A message with one isn't sent, and its
+/// writer is told the server doesn't allow it (without the word being repeated back).
+class _WordFilterSettings extends StatelessWidget {
+  const _WordFilterSettings();
+
+  @override
+  Widget build(BuildContext context) => _ManagePage(
+    title: 'Word filter',
+    permission: ServerPermission.manageServer,
+    sections: (state, group) => [_WordFilterBody(key: ValueKey('words-${group.id}'), state: state, group: group)],
+  );
+}
+
+class _WordFilterBody extends StatefulWidget {
+  const _WordFilterBody({super.key, required this.state, required this.group});
+  final AppState state;
+  final Group group;
+
+  @override
+  State<_WordFilterBody> createState() => _WordFilterBodyState();
+}
+
+class _WordFilterBodyState extends State<_WordFilterBody> {
+  late final words = TextEditingController(text: _saved);
+  bool busy = false;
+
+  // The list as saved, one entry on each line (as it's edited).
+  String get _saved => (widget.group.settings?.blockedWords ?? const <String>[]).join('\n');
+  List<String> get _typed => [
+    for (final line in words.text.split('\n'))
+      if (line.trim().isNotEmpty) line.trim(),
+  ];
+
+  @override
+  void didUpdateWidget(_WordFilterBody old) {
+    super.didUpdateWidget(old);
+    final before = (old.group.settings?.blockedWords ?? const <String>[]).join('\n');
+    // Saved elsewhere (or on another device): show the new list unless you're editing it.
+    if (before != _saved && words.text.trim() == before) words.text = _saved;
+  }
+
+  @override
+  void dispose() {
+    words.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    setState(() => busy = true);
+    try {
+      final group = await widget.state.api.saveServerSettings(widget.group.id, {'blockedWords': _typed});
+      widget.state.setGroup(group);
+      // The server tidies the list (repeats dropped): show it as kept.
+      words.text = (group.settings?.blockedWords ?? const <String>[]).join('\n');
+      if (mounted) showMessage(context, 'Word filter saved');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final edited = _typed.join('\n') != _saved;
+    final count = widget.group.settings?.blockedWords.length ?? 0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SettingsSection('Blocked words and phrases', [
+          ListTile(
+            leading: const Icon(Icons.block),
+            title: Text(count == 0 ? 'Off' : '$count blocked'),
+            subtitle: const Text(
+              'A message (new or edited) with one of these isn’t sent, and its writer is told this server doesn’t '
+              'allow it. It applies to everyone here, moderators and the owner too.',
+              style: TextStyle(color: mutedText),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: words,
+                  minLines: 4,
+                  maxLines: 12,
+                  keyboardType: TextInputType.multiline,
+                  decoration: const InputDecoration(
+                    labelText: 'One word or phrase on each line',
+                    helperText:
+                        'Whole words, any case: “cat” stops “Cat!” but not “category”. Put * at the start or end to '
+                        'also stop longer words (“cat*” stops “category” too). Up to 200.',
+                    helperMaxLines: 4,
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+                if (edited)
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: FilledButton(onPressed: busy ? null : _save, child: const Text('Save')),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ]),
       ],

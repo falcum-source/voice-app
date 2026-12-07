@@ -372,6 +372,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   int? _mentionAt;
   int? _dismissedAt;
 
+  /// Slow mode: redraws the message box each second while it counts down to when you can send again.
+  Timer? _slowTick;
+
   ChannelChat get chat => widget.chat;
 
   @override
@@ -460,6 +463,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   @override
   void dispose() {
     _stopBrowserPictures?.call();
+    _slowTick?.cancel();
     _open.remove(this);
     HardwareKeyboard.instance.removeHandler(_typedAnywhere);
     WidgetsBinding.instance.removeObserver(this);
@@ -565,6 +569,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         );
       }
       return;
+    }
+    // Slow mode: nothing new goes until the wait is over (the Send button says how long). Each picture is a message of
+    // its own, so only one can go at a time.
+    if (editing == null && chat.slowModeLeft > Duration.zero) return;
+    if (editing == null && pictures.length > 1 && chat.slowMode > 0 && !chat.slowModeExempt) {
+      return showMessage(context, 'Slow mode is on here: send one picture or video at a time.');
     }
     final editingNow = editing;
     final answering = replyTo;
@@ -864,6 +874,54 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     ];
     suggestions = unique.take(8).toList();
     if (picked >= suggestions.length) picked = 0;
+  }
+
+  // ---------- Slow mode ----------
+  /// How long until you can send again in this channel; while there's a wait, the box is redrawn each second so the
+  /// countdown moves (and Send comes back when it ends).
+  Duration _slowWait() {
+    final left = chat.slowModeLeft;
+    if (left > Duration.zero && _slowTick == null) {
+      final step = left.inMilliseconds % 1000;
+      _slowTick = Timer(Duration(milliseconds: step == 0 ? 1000 : step), () {
+        _slowTick = null;
+        if (mounted) setState(() {});
+      });
+    }
+    return left;
+  }
+
+  /// A wait as the Send button shows it: "12s", or "4:05" from a minute up.
+  static String _waitLabel(Duration left) {
+    final seconds = (left.inMilliseconds / 1000).ceil();
+    if (seconds < 60) return '${seconds}s';
+    return '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+  }
+
+  /// Slow mode's setting as it reads in the message box: 30s, 5m, 1h.
+  static String _slowModeLabel(int seconds) =>
+      seconds < 60 ? '${seconds}s' : (seconds < 3600 ? '${seconds ~/ 60}m' : '${seconds ~/ 3600}h');
+
+  /// Above the message box in a slow-mode channel: that it's on, and how long until you can send again.
+  Widget _slowModeLine(Duration wait) {
+    final on = 'Slow mode is on (${_slowModeLabel(chat.slowMode)})';
+    final words = chat.slowModeExempt
+        ? '$on. It doesn’t apply to you.'
+        : wait > Duration.zero
+        ? '$on. You can send again in ${_waitLabel(wait)}.'
+        : on;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 8, 16, 0),
+      child: Row(
+        children: [
+          const Icon(Icons.timer_outlined, size: 15, color: mutedText),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(words, style: const TextStyle(fontSize: 12, color: mutedText, fontWeight: FontWeight.w600)),
+          ),
+        ],
+      ),
+    );
   }
 
   /// In a server where you're muted: until when, in place of "Message #channel".
@@ -1773,7 +1831,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             text: replyTo!.text,
           )
         : null;
-    final canSend = input.text.trim().isNotEmpty || (editing == null && attached.isNotEmpty);
+    final wait = editing == null ? _slowWait() : Duration.zero;
+    final canSend = wait == Duration.zero && (input.text.trim().isNotEmpty || (editing == null && attached.isNotEmpty));
     return Container(
       color: panelColor,
       child: SafeArea(
@@ -1819,6 +1878,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       ),
                     ),
             ),
+            if (chat.slowMode > 0 && editing == null) _slowModeLine(wait),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
               child: Row(
@@ -1890,7 +1950,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                           shape: const StadiumBorder(),
                           textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
                         ),
-                        child: Text(editing != null ? 'Save' : 'Send'),
+                        child: Text(editing != null ? 'Save' : (wait > Duration.zero ? _waitLabel(wait) : 'Send')),
                       ),
                     ),
                   ),
@@ -2566,9 +2626,11 @@ class _MessageRowState extends State<_MessageRow> {
                   child: m.failed
                       ? GestureDetector(
                           onTap: () => _failedMenu(context),
-                          child: const Text(
-                            'Not sent. Tap to try again',
-                            style: TextStyle(fontSize: 11.5, color: danger, fontWeight: FontWeight.w600),
+                          // Refused by the server (slow mode, the word filter...): its reason, so it's clear why.
+                          child: Text(
+                            m.failReason == null ? 'Not sent. Tap to try again' : 'Not sent: ${m.failReason}',
+                            textAlign: TextAlign.end,
+                            style: const TextStyle(fontSize: 11.5, color: danger, fontWeight: FontWeight.w600),
                           ),
                         )
                       : AnimatedSwitcher(
