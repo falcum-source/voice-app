@@ -99,14 +99,14 @@ flutter:
 flutter_launcher_icons:
   image_path: assets/icon/icon.png
   android: true
-  adaptive_icon_background: "#6D4CE8"
+  adaptive_icon_background: "#C2EE60"
   adaptive_icon_foreground: assets/icon/foreground.png
   ios: true
   remove_alpha_ios: true
   web:
     generate: true
-    background_color: "#0E0F14"
-    theme_color: "#8B5CF6"
+    background_color: "#111215"
+    theme_color: "#C9F569"
   windows:
     generate: true
     icon_size: 256
