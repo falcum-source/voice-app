@@ -88,7 +88,7 @@ class _UpdateScreenState extends State<UpdateScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Image.asset('assets/icon/icon.png', width: 88, height: 88),
+              Image.asset('assets/icon/icon_rounded.png', width: 88, height: 88),
               const SizedBox(height: 24),
               Text(status, style: const TextStyle(color: mutedText)),
               const SizedBox(height: 14),

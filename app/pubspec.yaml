@@ -70,6 +70,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icon/icon.png
+    - assets/icon/icon_rounded.png
 
   # To add assets to your application, add an assets section, like this:
   # assets:
@@ -116,6 +117,7 @@ flutter_launcher_icons:
     theme_color: "#C9F569"
   windows:
     generate: true
+    image_path: assets/icon/icon_rounded.png # rounded corners, like Windows apps have
     icon_size: 256
   macos:
     generate: true
