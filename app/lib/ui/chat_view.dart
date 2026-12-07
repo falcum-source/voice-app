@@ -21,6 +21,7 @@ import '../state.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'emoji_picker.dart';
+import 'link_card.dart';
 import 'home_screen.dart' show MembersButton;
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'theme.dart';
@@ -470,7 +471,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   // A server's owner can delete anyone's messages there; in DMs and group chats you delete only your own.
-  bool _canDeleteForAll(ChatMessage message) => message.mine || (chat.isServer && (widget.state.group?.isOwner ?? false));
+  bool _canDeleteForAll(ChatMessage message) => message.mine || (chat.isServer && (widget.state.group?.can(ServerPermission.manageMessages) ?? false));
 
   /// Sends a copy of the message (its words and picture) to another chat: a DM, a group chat or a channel of this
   /// server.
@@ -1490,6 +1491,7 @@ class _Bubble extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (m.text.isNotEmpty) _LinkText(m.text, color: ink),
+                          if (m.text.isNotEmpty && !m.pending) LinkCardList(api: chat.api, text: m.text),
                           if (m.editedAt != null)
                             Padding(
                               padding: const EdgeInsets.only(top: 2),

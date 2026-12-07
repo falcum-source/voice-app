@@ -276,3 +276,71 @@ test('a DM message reaches the other person at once, not at their next check', a
   const shown = (await api('GET', '/api/dms', { token: b.token })).body.dms.find(d => d.id === dm.id);
   assert.equal(shown.unread, 1);
 });
+
+test('role permissions: admins, kicks, bans, channels, messages, and who is above whom', async () => {
+  const [owner, admin, mod, joe, sam] = await Promise.all(['permowner', 'permadmin', 'permmod', 'permjoe', 'permsam'].map(n => signup(n)));
+  const { group } = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Perms' } })).body;
+  for (const u of [admin, mod, joe, sam]) await api('POST', '/api/groups/join', { token: u.token, body: { code: group.inviteCode } });
+  const role = (body) => api('POST', `/api/groups/${group.id}/roles`, { token: owner.token, body }).then(r => r.body.group.roles.at(-1));
+  const adminRole = await role({ name: 'Admin', color: 0xff0000, permissions: ['admin', 'nonsense'] });
+  const modRole = await role({ name: 'Mod', color: 0x00ff00, permissions: ['kick', 'manage_messages', 'manage_roles'] });
+  const memberRole = await role({ name: 'Member', color: 0x0000ff });
+  assert.deepEqual(adminRole.permissions, ['admin']);
+  const give = (who, ids, token = owner.token) => api('PUT', `/api/groups/${group.id}/members/${who.user.id}/roles`, { token, body: { roleIds: ids } });
+  await give(admin, [adminRole.id]);
+  await give(mod, [modRole.id]);
+
+  // What each sees about themselves.
+  const view = async u => (await api('GET', `/api/groups/${group.id}`, { token: u.token })).body.group;
+  assert.ok((await view(admin)).permissions.includes('ban'));
+  assert.ok((await view(admin)).settings);
+  assert.deepEqual((await view(mod)).permissions.sort(), ['kick', 'manage_messages', 'manage_roles']);
+  assert.equal((await view(mod)).settings, undefined);
+  assert.deepEqual((await view(joe)).permissions, []);
+
+  // Nobody without the permission; channels and rooms with Manage channels (an admin has it).
+  assert.equal((await api('POST', `/api/groups/${group.id}/channels`, { token: joe.token, body: { name: 'nope' } })).status, 403);
+  assert.equal((await api('POST', `/api/groups/${group.id}/channels`, { token: mod.token, body: { name: 'nope' } })).status, 403);
+  const made = await api('POST', `/api/groups/${group.id}/channels`, { token: admin.token, body: { name: 'admins' } });
+  assert.equal(made.status, 200);
+  assert.equal((await api('DELETE', `/api/channels/${made.body.channel.id}`, { token: admin.token })).status, 200);
+  assert.equal((await api('POST', `/api/groups/${group.id}/rooms`, { token: admin.token, body: { name: 'Games' } })).status, 200);
+  assert.equal((await api('PATCH', `/api/groups/${group.id}`, { token: admin.token, body: { name: 'Perms 2' } })).status, 200);
+  assert.equal((await api('PATCH', `/api/groups/${group.id}`, { token: mod.token, body: { name: 'Mine now' } })).status, 403);
+  assert.equal((await api('DELETE', `/api/groups/${group.id}`, { token: admin.token })).status, 403); // only the owner
+
+  // Deleting someone else's message: Manage messages.
+  const channelId = (await view(joe)).channels[0].id;
+  const said = (await api('POST', `/api/channels/${channelId}/messages`, { token: joe.token, body: { text: 'hi' } })).body.message;
+  assert.equal((await api('DELETE', `/api/messages/${said.id}`, { token: sam.token })).status, 403);
+  assert.equal((await api('DELETE', `/api/messages/${said.id}`, { token: mod.token })).status, 200);
+
+  // Roles: a mod only manages roles below their own, and only gives permissions they have.
+  assert.equal((await give(joe, [memberRole.id], mod.token)).status, 200);
+  assert.equal((await give(joe, [memberRole.id, modRole.id], mod.token)).status, 403); // their own role
+  assert.equal((await give(joe, [memberRole.id, adminRole.id], mod.token)).status, 403);
+  assert.equal((await api('PATCH', `/api/roles/${memberRole.id}`, { token: mod.token, body: { permissions: ['ban'] } })).status, 403);
+  assert.equal((await api('PATCH', `/api/roles/${memberRole.id}`, { token: mod.token, body: { permissions: ['kick'], color: 0x123456 } })).status, 200);
+  assert.equal((await api('PATCH', `/api/roles/${adminRole.id}`, { token: mod.token, body: { name: 'Gone' } })).status, 403);
+  assert.equal((await api('DELETE', `/api/roles/${modRole.id}`, { token: mod.token })).status, 403);
+  // Reordering only moves roles below theirs.
+  await api('PUT', `/api/groups/${group.id}/roles/order`, { token: mod.token, body: { roleIds: [memberRole.id, modRole.id, adminRole.id] } });
+  assert.deepEqual((await view(owner)).roles.map(r => r.name), ['Admin', 'Mod', 'Member']);
+  // The owner can still take roles away from anyone, and a mod can't touch the admin's roles.
+  assert.equal((await give(admin, [], mod.token)).status, 403);
+
+  // Kicking and banning: only people below you, never the owner; banning needs Ban members.
+  assert.equal((await api('DELETE', `/api/groups/${group.id}/members/${admin.user.id}`, { token: mod.token })).status, 403);
+  assert.equal((await api('DELETE', `/api/groups/${group.id}/members/${owner.user.id}`, { token: admin.token })).status, 403);
+  assert.equal((await api('DELETE', `/api/groups/${group.id}/members/${sam.user.id}?ban=1`, { token: mod.token })).status, 403);
+  assert.equal((await api('DELETE', `/api/groups/${group.id}/members/${sam.user.id}`, { token: mod.token })).status, 200);
+  await api('POST', '/api/groups/join', { token: sam.token, body: { code: group.inviteCode } });
+  assert.equal((await api('DELETE', `/api/groups/${group.id}/members/${sam.user.id}?ban=1`, { token: admin.token })).status, 200);
+  assert.equal((await api('POST', '/api/groups/join', { token: sam.token, body: { code: group.inviteCode } })).status, 403);
+  assert.equal((await api('GET', `/api/groups/${group.id}/bans`, { token: mod.token })).status, 403);
+  assert.deepEqual((await api('GET', `/api/groups/${group.id}/bans`, { token: admin.token })).body.bans.map(b => b.username), ['permsam']);
+  assert.deepEqual((await api('DELETE', `/api/groups/${group.id}/bans/${sam.user.id}`, { token: admin.token })).body.bans, []);
+  assert.equal((await api('POST', '/api/groups/join', { token: sam.token, body: { code: group.inviteCode } })).status, 200);
+  assert.equal((await api('POST', `/api/groups/${group.id}/members/${joe.user.id}/disconnect`, { token: mod.token })).status, 403);
+  assert.equal((await api('POST', `/api/groups/${group.id}/members/${joe.user.id}/disconnect`, { token: admin.token })).status, 200);
+});

@@ -28,7 +28,7 @@ export function pictureType(bytes) {
   if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
 }
 
-export function createChat({ db, fail, text, now, transaction, memberGroup, ownedGroup, titleOf = null, onDmActivity = () => {} }) {
+export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {} }) {
   const q = {
     channels: db.prepare('SELECT id, name FROM channels WHERE group_id = ? ORDER BY created_at, id'),
     channel: db.prepare('SELECT * FROM channels WHERE id = ?'),
@@ -231,7 +231,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
   // ---------- Routes ----------
   function routes(app, { auth, route, sendLimit, pictureLimit = (req, res, next) => next(), raw }) {
     app.post('/api/groups/:groupId/channels', auth, route(req => {
-      const group = ownedGroup(req);
+      const group = allowedGroup(req, 'manage_channels');
       if (q.channelCount.get(group.id).n >= MAX_CHANNELS) fail(400, `A server can have up to ${MAX_CHANNELS} text channels.`);
       const id = randomUUID();
       q.insertChannel.run(id, group.id, channelName(req.body.name), now());
@@ -240,14 +240,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
 
     app.patch('/api/channels/:channelId', auth, route(req => {
       const { channel, group } = channelFor(req);
-      ownedGroup(req, group.id);
+      allowedGroup(req, 'manage_channels', group.id);
       q.renameChannel.run(channelName(req.body.name), channel.id);
       bump(channel.id);
     }));
 
     app.delete('/api/channels/:channelId', auth, route(req => {
       const { channel, group } = channelFor(req);
-      ownedGroup(req, group.id);
+      allowedGroup(req, 'manage_channels', group.id);
       if (q.channelCount.get(group.id).n <= 1) fail(400, 'A server needs at least one text channel.');
       q.deleteChannel.run(channel.id);
       bump(channel.id);
@@ -370,13 +370,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
       return { message: shape([q.message.get(message.id)], req.user.id)[0] };
     }));
 
-    // Delete for everyone (your own messages; the group owner can do it to anyone's) or only for you.
+    // Delete for everyone (your own messages; in a server, someone with Manage messages can do it to anyone's) or only for you.
     app.delete('/api/messages/:messageId', auth, route(req => {
       const { message, group } = messageFor(req);
       const everyone = req.query.for !== 'me';
       if (everyone) {
-        // A server's owner can delete anyone's message there; in DMs and group chats only your own.
-        const moderator = group.kind === 'server' && group.owner_id === req.user.id;
+        // In a server, the owner and anyone allowed to manage messages can delete anyone's; in DMs and group chats only your own.
+        const moderator = group.kind === 'server' && can(group, req.user.id, 'manage_messages');
         if (message.user_id !== req.user.id && !moderator) fail(403, 'You can only delete your own messages for everyone.');
         transaction(() => {
           q.eraseMessage.run(message.id);
