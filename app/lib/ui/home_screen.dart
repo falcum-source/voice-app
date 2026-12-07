@@ -17,6 +17,7 @@ import 'custom_emoji.dart' show ServerAvatar;
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'friends_view.dart';
+import 'levels_view.dart';
 import 'loading.dart';
 import 'profile_card.dart' show canMoveIn, moveToRoom;
 import 'role_name.dart';
@@ -1399,6 +1400,8 @@ class GroupMenu extends StatelessWidget {
               }
             case 'settings':
               openServerSettings(context);
+            case 'levels':
+              await showLeaderboard(context, state, group);
             case final String updates when updates.startsWith('updates:'):
               final channel = group.channels.firstWhere((c) => c.id == updates.substring(8));
               final follow = channel.follow != true;
@@ -1453,6 +1456,11 @@ class GroupMenu extends StatelessWidget {
               ? const ListTile(leading: Icon(Icons.notifications_active_outlined), title: Text('Unmute server'))
               : const ListTile(leading: Icon(Icons.notifications_off_outlined), title: Text('Mute server')),
         ),
+        if (group.levels)
+          const PopupMenuItem(
+            value: 'levels',
+            child: ListTile(leading: Icon(Icons.military_tech_outlined), title: Text('Leaderboard')),
+          ),
         for (final c in group.channels.where((c) => c.kind == 'updates'))
           PopupMenuItem(
             value: 'updates:${c.id}',

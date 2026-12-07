@@ -341,6 +341,22 @@ class _ProfileCardState extends State<_ProfileCard> {
                       const SizedBox(height: 6),
                       Text('${p.joinedAt.day} ${_months[p.joinedAt.month - 1]} ${p.joinedAt.year}'),
                     ]),
+                    // Their level in the server they were clicked in, when it has levels on.
+                    if (widget.server?.members.where((m) => m.id == person.id).firstOrNull?.level case final level?
+                        when widget.server!.levels) ...[
+                      const SizedBox(height: 12),
+                      _box([
+                        const Text('LEVEL', style: _section),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Icon(Icons.military_tech, size: 18, color: accent),
+                            const SizedBox(width: 6),
+                            Text('Level $level in ${widget.server!.name}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                          ],
+                        ),
+                      ]),
+                    ],
                     // Their roles in the server they were clicked in (the member list doesn't show them).
                     if (widget.server?.members.where((m) => m.id == person.id).firstOrNull case final member?
                         when widget.server!.rolesOf(member).isNotEmpty) ...[

@@ -44,7 +44,7 @@ export function pictureType(bytes) {
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {},
   keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null,
-  rolePings = () => [], updateNotes = null, appTitle = 'Destinova', isAdmin = () => false }) {
+  rolePings = () => [], updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {} }) {
   const q = {
     channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles FROM channels WHERE group_id = ?
       ORDER BY position IS NULL, position, created_at, id`),
@@ -557,6 +557,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (group.kind !== 'server') onDmActivity(group.id, null);
       // In a server, whoever it pings hears about it at once (their app shows the mention and plays its sound).
       else onPing(pingedBy(channel, group, req.user.id, words, replyTo, roleTagged));
+      // Levels (if the server has them on): XP for writing, maybe a level-up.
+      if (group.kind === 'server') onServerMessage(group, channel, req.user);
       return { message: shape([q.message.get(id)], req.user.id, readsEncrypted(req))[0] };
     }));
 
