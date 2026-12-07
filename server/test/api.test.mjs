@@ -251,3 +251,21 @@ test('server roles, automatic roles, and join and leave messages', async () => {
   g = (await api('PATCH', `/api/groups/${group.id}/settings`, { token: owner.token, body: { welcomeChannelId: null } })).body.group;
   assert.equal(g.settings.welcomeChannelId, null);
 });
+
+test('a DM message reaches the other person at once, not at their next check', async () => {
+  const a = await signup('fasta');
+  const b = await signup('fastb');
+  await api('POST', '/api/friends', { token: a.token, body: { username: 'fastb' } });
+  await api('POST', `/api/friends/${a.user.id}/accept`, { token: b.token });
+  const { dm } = (await api('POST', '/api/dms', { token: a.token, body: { userIds: [b.user.id] } })).body;
+
+  const first = (await api('GET', '/api/calls', { token: b.token })).body;
+  const started = Date.now();
+  const waiting = api('GET', `/api/calls?mark=${first.mark}`, { token: b.token });
+  setTimeout(() => api('POST', `/api/channels/${dm.channelId}/messages`, { token: a.token, body: { text: 'hi' } }), 200);
+  const woke = (await waiting).body;
+  assert.ok(Date.now() - started < 5000, 'woken by the message');
+  assert.notEqual(woke.dms, first.dms);
+  const shown = (await api('GET', '/api/dms', { token: b.token })).body.dms.find(d => d.id === dm.id);
+  assert.equal(shown.unread, 1);
+});

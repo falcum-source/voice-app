@@ -27,11 +27,14 @@ class HomeScreen extends StatelessWidget {
       listenable: Listenable.merge([state, state.voice]),
       builder: (context, _) {
         final wide = MediaQuery.sizeOf(context).width >= 820;
+        state.wideLayout = wide;
         return wide ? _WideLayout(state) : _PhoneLayout(state);
       },
     );
   }
 }
+
+const double _membersWidth = 248;
 
 class _WideLayout extends StatelessWidget {
   const _WideLayout(this.state);
@@ -75,6 +78,22 @@ class _WideLayout extends StatelessWidget {
                 ? VoiceView(state)
                 : MembersView(state, group),
           ),
+          // The member list on the right, opened and closed with the members button in the channel's header.
+          if (!state.showFriends && group != null && (state.chat != null || inThisGroup))
+            ClipRect(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOut,
+                width: state.showMembers ? _membersWidth : 0,
+                color: panelColor,
+                child: OverflowBox(
+                  alignment: Alignment.centerLeft,
+                  minWidth: _membersWidth,
+                  maxWidth: _membersWidth,
+                  child: MembersView(state, group, showHeader: false),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -108,7 +127,7 @@ class _PhoneLayout extends StatelessWidget {
                           ? HomeSidebar(state)
                           : group == null
                           ? const NoGroupView()
-                          : RoomsPanel(state, group, onMembers: () => _openMembers(context, group)),
+                          : RoomsPanel(state, group, onMembers: () => openMembersPage(context, state)),
                     ),
                     if (state.voice.connected || state.voice.connecting)
                       VoiceStatusCard(
@@ -125,21 +144,44 @@ class _PhoneLayout extends StatelessWidget {
       ),
     );
   }
+}
 
-  void _openMembers(BuildContext context, Group group) => Navigator.push(
-    context,
-    MaterialPageRoute<void>(
-      builder: (_) => Scaffold(
-        appBar: AppBar(title: const Text('Members')),
-        body: ListenableBuilder(
-          listenable: state,
-          builder: (context, _) =>
-              state.group == null ? const SizedBox() : MembersView(state, state.group!, showHeader: false),
-        ),
-      ),
-    ),
+/// In a server channel's (or voice room's) header: shows or hides the member list on the right (PC/tablet), or opens
+/// the members page (phone).
+class MembersButton extends StatelessWidget {
+  const MembersButton(this.state, {super.key});
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: state,
+    builder: (context, _) {
+      final wide = MediaQuery.sizeOf(context).width >= 820;
+      final shown = wide && state.showMembers;
+      return IconButton(
+        tooltip: !wide ? 'Members' : (shown ? 'Hide members' : 'Show members'),
+        isSelected: shown,
+        icon: const Icon(Icons.people_alt_outlined),
+        selectedIcon: const Icon(Icons.people_alt, color: accent),
+        onPressed: wide ? state.toggleMembers : () => openMembersPage(context, state),
+      );
+    },
   );
 }
+
+/// On a phone: the open server's members as their own page.
+void openMembersPage(BuildContext context, AppState state) => Navigator.push(
+  context,
+  MaterialPageRoute<void>(
+    builder: (_) => Scaffold(
+      appBar: AppBar(title: const Text('Members')),
+      body: ListenableBuilder(
+        listenable: state,
+        builder: (context, _) => state.group == null ? const SizedBox() : MembersView(state, state.group!, showHeader: false),
+      ),
+    ),
+  ),
+);
 
 /// The column of group icons on the far left (PC/tablet).
 class GroupRail extends StatelessWidget {
@@ -159,9 +201,8 @@ class GroupRail extends StatelessWidget {
             selected: state.showFriends,
             tooltip: 'Home: friends and direct messages',
             onTap: state.openFriends,
-            child: Badge(
-              isLabelVisible: state.friends.incoming.length + state.dmUnread > 0,
-              label: Text('${state.friends.incoming.length + state.dmUnread}'),
+            child: _WithCount(
+              state.friends.incoming.length + state.dmUnread,
               child: CircleAvatar(
                 radius: 24,
                 backgroundColor: state.showFriends ? accent : cardColor,
@@ -348,8 +389,8 @@ class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
                     selected: false,
                     tooltip: s.dm.title,
                     onTap: () => openDm(context, state, s.dm),
-                    child: Badge(
-                      label: Text('${s.dm.unread}'),
+                    child: _WithCount(
+                      s.dm.unread,
                       child: DmAvatar(s.dm, myId: state.user?.id ?? '', size: 48),
                     ),
                   ),
@@ -1249,6 +1290,23 @@ class UserBar extends StatelessWidget {
 }
 
 /// The red count on a server's picture: messages there that @mention you or reply to you.
+/// A picture in the left bar with its red number in the bottom-right corner, like the servers have. Kept low so it
+/// stays inside the bar and isn't cut off at the top (the unread DMs grow in, which cuts off what sticks out above).
+class _WithCount extends StatelessWidget {
+  const _WithCount(this.count, {required this.child});
+  final int count;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    clipBehavior: Clip.none,
+    children: [
+      child,
+      if (count > 0) Positioned(right: -4, bottom: -4, child: _MentionCount(count)),
+    ],
+  );
+}
+
 class _MentionCount extends StatelessWidget {
   const _MentionCount(this.count);
   final int count;
