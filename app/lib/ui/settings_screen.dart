@@ -17,11 +17,7 @@ import 'glass_window.dart';
 import 'theme.dart';
 
 Color get _pageColor => railColor;
-Color get _cardColor => Appearance.instance.seeThrough && canSeeThrough
-    ? const Color(0x591B1C21)
-    : Appearance.instance.glassy
-    ? const Color(0x8C1B1C21)
-    : const Color(0xFF1B1C21);
+Color get _cardColor => Appearance.instance.glassy ? panelColor : const Color(0xFF1B1C21);
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -298,6 +294,33 @@ class AppearanceSettings extends StatelessWidget {
                 'Windows draws the blur itself, so the app doesn’t get any slower.\n$seeThroughKind',
               ),
               isThreeLine: true,
+            ),
+          if (look.glassy)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.opacity, size: 22),
+                      const SizedBox(width: 16),
+                      const Expanded(child: Text('How see-through', style: TextStyle(fontSize: 16))),
+                      Text('${(look.glassLevel * 100).round()}%', style: const TextStyle(color: mutedText)),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      const SizedBox(width: 38),
+                      const Text('Solid', style: TextStyle(fontSize: 12, color: mutedText)),
+                      Expanded(
+                        child: Slider(value: look.glassLevel, divisions: 20, onChanged: look.setGlassLevel),
+                      ),
+                      const Text('Clear', style: TextStyle(fontSize: 12, color: mutedText)),
+                    ],
+                  ),
+                ],
+              ),
             ),
           SwitchListTile(
             value: look.frosted,

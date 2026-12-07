@@ -59,7 +59,7 @@ class AppState extends ChangeNotifier {
       try {
         state.user = await state.api.me();
         await state.clearLeftoverVoice();
-        unawaited(state.refreshGroups(openFirst: true));
+        unawaited(state._restoreView());
         unawaited(state.loadBlocked());
         unawaited(state.loadFriends());
         unawaited(state.loadRecentEmojis().catchError((Object _) {}));
@@ -272,6 +272,7 @@ class AppState extends ChangeNotifier {
     showFriends = false;
     Avatars.instance.clear();
     await _prefs.remove('token');
+    await _prefs.remove('lastView');
     notifyListeners();
   }
 
@@ -329,6 +330,20 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// After a restart or page refresh: opens what you had open, a DM or group chat (on a phone, Home with your DMs),
+  /// Home, or else your last server.
+  Future<void> _restoreView() async {
+    final last = _prefs.getString('lastView');
+    if (last == null || last == 'server') return refreshGroups(openFirst: true);
+    showFriends = true;
+    notifyListeners();
+    await refreshGroups();
+    if (!last.startsWith('dm:') || !wideLayout) return;
+    await loadDms().catchError((Object _) {});
+    final dm = dms.where((d) => d.id == last.substring(3)).firstOrNull;
+    if (dm != null && showFriends && chat == null) openDmChat(dm); // unless you've opened something else meanwhile
+  }
+
   /// Groups already loaded, so switching back to one shows it at once while a fresh copy loads.
   final Map<String, Group> _seen = {};
   String? _opening;
@@ -362,6 +377,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     unawaited(voice.warmUp(api, g.rooms.map((r) => r.id)));
     await _prefs.setString('lastGroup', g.id);
+    await _prefs.setString('lastView', 'server');
     _poll?.cancel();
     // The other groups' unread dots.
     _poll = Timer.periodic(const Duration(seconds: 15), (_) => unawaited(refreshGroups().catchError((Object _) {})));
@@ -535,6 +551,7 @@ class AppState extends ChangeNotifier {
   /// Opens a DM or group chat (in Home, next to Friends).
   void openDmChat(DmChat dm) {
     showFriends = true;
+    unawaited(_prefs.setString('lastView', 'dm:${dm.id}'));
     // Opening it reads it: its count (and its picture under Home in the left bar) goes at once, not at the next poll.
     dms = [for (final d in dms) d.id == dm.id && d.unread > 0 ? d.read() : d];
     if (chat?.channelId != dm.channelId) {
@@ -695,6 +712,7 @@ class AppState extends ChangeNotifier {
   void openFriends() {
     _opening = null;
     showFriends = true;
+    unawaited(_prefs.setString('lastView', 'home'));
     closeChannel(notify: false);
     unawaited(loadDms().catchError((Object _) {}));
     notifyListeners();
