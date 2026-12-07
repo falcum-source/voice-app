@@ -1127,10 +1127,10 @@ class _MessageRowState extends State<_MessageRow> {
       child: Material(
         type: MaterialType.transparency,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
           decoration: BoxDecoration(
             color: const Color(0xFF1B1C20),
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(8),
             border: Border.all(color: _theirBorder),
             boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 10, offset: Offset(0, 3))],
           ),
@@ -1293,11 +1293,11 @@ class _ToolButton extends StatelessWidget {
     message: tooltip,
     preferBelow: false,
     child: InkWell(
-      borderRadius: BorderRadius.circular(7),
+      borderRadius: BorderRadius.circular(6),
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.all(7),
-        child: Icon(icon, size: 19, color: Colors.white70),
+        padding: const EdgeInsets.all(4),
+        child: Icon(icon, size: 15, color: Colors.white70),
       ),
     ),
   );
