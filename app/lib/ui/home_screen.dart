@@ -81,6 +81,9 @@ class _WideLayout extends StatelessWidget {
   }
 }
 
+/// Phones (and narrow windows): the same as the PC layout, without the main area. The servers and Home down the left,
+/// then the open server's channels and rooms (or, for Home, Friends and your DMs). A chat, the friends page, the
+/// members and the call open full screen on top.
 class _PhoneLayout extends StatelessWidget {
   const _PhoneLayout(this.state);
   final AppState state;
@@ -89,64 +92,53 @@ class _PhoneLayout extends StatelessWidget {
   Widget build(BuildContext context) {
     final group = state.group;
     return Scaffold(
-      appBar: AppBar(
-        title: Text(group?.name ?? appName, style: const TextStyle(fontWeight: FontWeight.w700)),
-        actions: [
-          IconButton(
-            tooltip: 'Messages',
-            icon: Badge(
-              isLabelVisible: state.dmUnread > 0,
-              label: Text('${state.dmUnread}'),
-              child: const Icon(Icons.chat_bubble_outline_rounded),
-            ),
-            onPressed: () => openMessagesScreen(context, state),
-          ),
-          IconButton(
-            tooltip: 'Friends',
-            icon: Badge(
-              isLabelVisible: state.friends.incoming.isNotEmpty,
-              label: Text('${state.friends.incoming.length}'),
-              child: const Icon(Icons.person_add_alt_1_outlined),
-            ),
-            onPressed: () => openFriendsScreen(context, state),
-          ),
-          if (group != null)
-            IconButton(
-              tooltip: 'Members',
-              icon: const Icon(Icons.people_alt_outlined),
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(
-                  builder: (_) => Scaffold(
-                    appBar: AppBar(title: const Text('Members')),
-                    body: MembersView(state, group, showHeader: false),
-                  ),
+      backgroundColor: railColor,
+      body: SafeArea(
+        bottom: false,
+        child: Row(
+          children: [
+            GroupRail(state),
+            Expanded(
+              child: ColoredBox(
+                color: panelColor,
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: state.showFriends
+                          ? HomeSidebar(state)
+                          : group == null
+                          ? const NoGroupView()
+                          : RoomsPanel(state, group, onMembers: () => _openMembers(context, group)),
+                    ),
+                    if (state.voice.connected || state.voice.connecting)
+                      VoiceStatusCard(
+                        state,
+                        onOpen: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => VoiceScreen(state))),
+                      ),
+                    SafeArea(top: false, child: UserBar(state)),
+                  ],
                 ),
               ),
             ),
-          if (group != null) GroupMenu(state, group),
-        ],
-      ),
-      drawer: Drawer(
-        backgroundColor: railColor,
-        child: SafeArea(child: GroupList(state, onPicked: () => Navigator.pop(context))),
-      ),
-      body: group == null ? const NoGroupView() : RoomsPanel(state, group, showHeader: false),
-      bottomNavigationBar: SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (state.voice.connected || state.voice.connecting)
-              VoiceStatusCard(
-                state,
-                onOpen: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => VoiceScreen(state))),
-              ),
-            ColoredBox(color: panelColor, child: UserBar(state)),
           ],
         ),
       ),
     );
   }
+
+  void _openMembers(BuildContext context, Group group) => Navigator.push(
+    context,
+    MaterialPageRoute<void>(
+      builder: (_) => Scaffold(
+        appBar: AppBar(title: const Text('Members')),
+        body: ListenableBuilder(
+          listenable: state,
+          builder: (context, _) =>
+              state.group == null ? const SizedBox() : MembersView(state, state.group!, showHeader: false),
+        ),
+      ),
+    ),
+  );
 }
 
 /// The column of group icons on the far left (PC/tablet).
@@ -501,10 +493,13 @@ class GroupList extends StatelessWidget {
 
 /// The group's text channels, then its voice rooms with the people in each.
 class RoomsPanel extends StatelessWidget {
-  const RoomsPanel(this.state, this.group, {super.key, this.showHeader = true});
+  const RoomsPanel(this.state, this.group, {super.key, this.showHeader = true, this.onMembers});
   final AppState state;
   final Group group;
   final bool showHeader;
+
+  /// On phones, where the members aren't shown beside the channels: opens them.
+  final VoidCallback? onMembers;
 
   @override
   Widget build(BuildContext context) {
@@ -528,6 +523,8 @@ class RoomsPanel extends StatelessWidget {
                     style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
                   ),
                 ),
+                if (onMembers != null)
+                  IconButton(tooltip: 'Members', icon: const Icon(Icons.people_alt_outlined), onPressed: onMembers),
                 GroupMenu(state, group),
               ],
             ),

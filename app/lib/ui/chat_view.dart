@@ -1580,7 +1580,28 @@ class _TypingRow extends StatefulWidget {
 }
 
 class _TypingRowState extends State<_TypingRow> with SingleTickerProviderStateMixin {
-  late final dots = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100))..repeat();
+  // Only runs while someone is typing: a running animation redraws the whole page every frame (very slow on phones).
+  late final dots = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100));
+
+  @override
+  void initState() {
+    super.initState();
+    _run();
+  }
+
+  @override
+  void didUpdateWidget(_TypingRow old) {
+    super.didUpdateWidget(old);
+    _run();
+  }
+
+  void _run() {
+    if (widget.names.isEmpty) {
+      dots.stop();
+    } else if (!dots.isAnimating) {
+      dots.repeat();
+    }
+  }
 
   @override
   void dispose() {
