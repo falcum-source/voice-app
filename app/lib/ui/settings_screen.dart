@@ -29,8 +29,9 @@ class SettingsScreen extends StatelessWidget {
               onChanged: (on) async {
                 await state.setGameAudio(on);
                 if (context.mounted && isAndroid) showMessage(context, 'Close and reopen the app for this to take effect.');
-                if (context.mounted && isIOS && state.voice.connected)
+                if (context.mounted && isIOS && state.voice.connected) {
                   showMessage(context, 'Takes effect the next time you join a room.');
+                }
               },
               secondary: const Icon(Icons.sports_esports_outlined),
               title: const Text('Game audio mode'),
