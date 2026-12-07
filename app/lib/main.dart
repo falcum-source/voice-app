@@ -102,7 +102,7 @@ class _UpdateScreenState extends State<UpdateScreen> {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
-      builder: (context, child) => WindowFrame(child: child!),
+      builder: (context, child) => AppBackground(child: WindowFrame(child: child!)),
       home: Scaffold(
         backgroundColor: railColor,
         body: Center(

@@ -57,6 +57,7 @@ class Appearance extends ChangeNotifier {
   bool seeThrough = false; // the Windows app's window shows what's behind it (see glass_window.dart)
   String glassStyle = 'clear'; // ...in which of the glassStyles (see glass_window.dart)
   double glassLevel = .5; // how see-through the glass is: 0 nearly solid, 1 nearly clear
+  double glassTint = .5; // how dark the see-through window's tint is, from [glassLevel] (see _apply)
   SharedPreferences? _prefs;
 
   /// Whether the panels are see-through: frosted glass, or the see-through window.
@@ -197,20 +198,29 @@ class Appearance extends ChangeNotifier {
     accent = accentColor;
     // Dark text on light accents, white on dark ones; tinted with the accent so it doesn't look grey.
     accentInk = accent.computeLuminance() > .35 ? Color.lerp(Colors.black, accent, .14)! : Colors.white;
-    // In frosted glass, the panels are see-through so the glow behind the app shows through them.
-    // In the glass looks every part is a dark tint over what's behind, as see-through as the slider says.
-    // The main area's tint: from nearly solid to nearly clear. Over Windows' own milky glass (acrylic, Mica) it stays
-    // darker, as less tint there only lets more of Windows' grey layer through, not more of what's behind.
-    final milky = seeThrough && canSeeThrough && isMilkyGlass(glassStyle);
-    final see = milky ? (.85 - .45 * glassLevel) : (.85 - .80 * glassLevel).clamp(.05, .95);
     Color tint(int rgb, double alpha) => Color(rgb).withValues(alpha: alpha.clamp(0, .96));
-    railColor = glass ? tint(0xFF0B0C0F, see + .12) : const Color(0xFF111215);
-    panelColor = glass ? tint(0xFF111216, see + .05) : const Color(0xFF151619);
-    surfaceColor = glass ? tint(0xFF16181C, see) : const Color(0xFF191B20);
+    if (seeThrough && canSeeThrough) {
+      // See-through window: the slider's tint is drawn once, behind everything (see AppBackground). The panels lie
+      // on top of each other (the page on the panel on the rail), so each only adds a faint shade: with a full tint
+      // each, they added up to nearly solid black. Over Windows' own milky glass (acrylic, Mica) the tint stays
+      // darker, as less of it there only lets more of Windows' grey layer through, not more of what's behind.
+      glassTint = isMilkyGlass(glassStyle) ? .8 - .4 * glassLevel : .75 - .72 * glassLevel;
+      railColor = tint(0xFF0B0C0F, .14);
+      panelColor = tint(0xFF111216, .07);
+      surfaceColor = const Color(0x00000000);
+    } else {
+      // In frosted glass, the panels are see-through so the glow behind the app shows through them, each a dark
+      // tint as see-through as the slider says.
+      final see = (.80 - .72 * glassLevel).clamp(.06, .95);
+      glassTint = see;
+      railColor = glass ? tint(0xFF0B0C0F, see + .12) : const Color(0xFF111215);
+      panelColor = glass ? tint(0xFF111216, see + .05) : const Color(0xFF151619);
+      surfaceColor = glass ? tint(0xFF16181C, see) : const Color(0xFF191B20);
+    }
     // Dialogs and menus stay nearly solid, so what's behind doesn't show through their words.
     dialogColor = glass ? const Color(0xF21E2026) : const Color(0xFF1E2026);
     cardColor = Color.alphaBlend(accent.withValues(alpha: .1), const Color(0xFF1C1E22));
-    if (glass) cardColor = cardColor.withValues(alpha: (see + .2).clamp(.3, .9));
+    if (glass) cardColor = cardColor.withValues(alpha: (glassTint * .6 + .2).clamp(.2, .9));
   }
 }
 
@@ -247,11 +257,7 @@ class AppBackground extends StatelessWidget {
               children: [
                 Positioned.fill(
                   child: ColoredBox(
-                    color: !clear
-                        ? const Color(0xFF07080A)
-                        : isMilkyGlass(look.glassStyle)
-                        ? const Color(0x80000000)
-                        : const Color(0x33000000),
+                    color: clear ? Colors.black.withValues(alpha: look.glassTint) : const Color(0xFF07080A),
                   ),
                 ),
                 glow(const Alignment(-1, -1.1), hue(0, .6 * glow0), 1.2),
