@@ -863,11 +863,12 @@ class _RearrangeableState<T> extends State<_Rearrangeable<T>> {
   @override
   Widget build(BuildContext context) {
     final items = _items;
-    if (!widget.enabled)
+    if (!widget.enabled) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [for (final i in items) widget.builder(i)],
       );
+    }
     return ReorderableListView(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),

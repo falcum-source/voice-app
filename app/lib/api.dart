@@ -67,7 +67,12 @@ class Role {
     this.animated = false,
     this.icon,
     this.iconPicture,
+    this.platform,
   });
+
+  /// Set for a platform role ('windows', 'android' or 'browser'): kept up to date by the server, given to everyone in
+  /// the server who uses that app. It gives no permissions and can't be given, taken or deleted by hand.
+  final String? platform;
 
   /// Shown next to its members' names: an emoji, or a picture ([iconPicture] is its version, to fetch it by).
   final String? icon;
@@ -96,8 +101,18 @@ class Role {
     animated: json['animated'] == true,
     icon: json['icon'] as String?,
     iconPicture: json['iconPicture'] as String?,
+    platform: json['platform'] as String?,
   );
 }
+
+/// Which app this is, sent with every request ('windows', 'android', 'web' or 'other').
+final String platformName = kIsWeb
+    ? 'web'
+    : switch (defaultTargetPlatform) {
+        TargetPlatform.windows => 'windows',
+        TargetPlatform.android => 'android',
+        _ => 'other',
+      };
 
 /// What a role can let its members do in a server. Admin is all of them; deleting the server stays the owner's.
 abstract final class ServerPermission {
@@ -732,6 +747,8 @@ class Api {
       ..headers['content-type'] = 'application/json'
       // Tells the server this app can open encrypted messages (older apps get a note to update instead).
       ..headers['x-e2ee'] = '1'
+      // Which app this is, for the platform roles (see the server's app.mjs).
+      ..headers['x-platform'] = platformName
       ..headers.addAll({if (token != null) 'authorization': 'Bearer $token'});
     if (body != null) request.body = jsonEncode(body);
     late http.Response response;
@@ -964,6 +981,9 @@ class Api {
       'animated': animated,
     }),
   );
+  /// Site admins: turns a server's platform roles (Windows, Android, Browser) on or off.
+  Future<Group> setPlatformRoles(String groupId, bool on) =>
+      _groupFrom(_send('PUT', '/api/groups/$groupId/platform-roles', {'on': on}));
 
   /// A role's icon: an emoji, a picture (PNG, JPEG, WebP or GIF bytes), or none.
   Future<Group> setRoleEmoji(String roleId, String emoji) =>
