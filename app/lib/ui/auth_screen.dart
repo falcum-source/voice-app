@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../main.dart';
+import 'password_field.dart';
 import 'theme.dart';
 
 /// Which step of signing in the screen shows.
@@ -131,11 +132,10 @@ class _AuthScreenState extends State<AuthScreen> {
       decoration: const InputDecoration(labelText: '6-digit code'),
       onSubmitted: (_) => submit(),
     );
-    final passwordField = TextField(
+    final passwordField = PasswordField(
       controller: password,
-      obscureText: true,
       autofillHints: [step == _Step.signIn ? AutofillHints.password : AutofillHints.newPassword],
-      decoration: InputDecoration(labelText: step == _Step.reset ? 'New password' : 'Password'),
+      label: step == _Step.reset ? 'New password' : 'Password',
       onSubmitted: (_) => submit(),
     );
     final emailField = TextField(

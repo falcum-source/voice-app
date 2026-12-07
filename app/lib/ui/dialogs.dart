@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../state.dart';
+import 'password_field.dart';
 import 'theme.dart';
 
 Future<String?> askText(
@@ -24,14 +25,15 @@ Future<String?> askText(
 
       return AlertDialog(
         title: Text(title),
-        content: TextField(
-          controller: field,
-          autofocus: true,
-          obscureText: obscure,
-          textCapitalization: capitalize ? TextCapitalization.characters : TextCapitalization.sentences,
-          decoration: InputDecoration(labelText: label),
-          onSubmitted: (_) => done(),
-        ),
+        content: obscure
+            ? PasswordField(controller: field, label: label, autofocus: true, onSubmitted: (_) => done())
+            : TextField(
+                controller: field,
+                autofocus: true,
+                textCapitalization: capitalize ? TextCapitalization.characters : TextCapitalization.sentences,
+                decoration: InputDecoration(labelText: label),
+                onSubmitted: (_) => done(),
+              ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
           FilledButton(onPressed: done, child: Text(action)),
