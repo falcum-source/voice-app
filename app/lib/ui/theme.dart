@@ -3,20 +3,26 @@ import 'package:material_ui/material_ui.dart';
 /// The app's name as people see it.
 const appName = 'Destinova';
 
-const accent = Color(0xFF8B5CF6);
-const speakingGreen = Color(0xFF3BD67F);
+// The same colours as the dashboard's default look: lime green on near-black greys.
+const accent = Color(0xFFC9F569);
+const accentInk = Color(0xFF182509); // text and icons on the green
+const speakingGreen = Color(0xFFC9F569);
 const danger = Color(0xFFF0475A);
-const railColor = Color(0xFF0E0F14);
-const panelColor = Color(0xFF16171D);
-const surfaceColor = Color(0xFF1D1E26);
-const cardColor = Color(0xFF262833);
-const mutedText = Color(0xFF9A9DAE);
+const railColor = Color(0xFF111215);
+const panelColor = Color(0xFF151619);
+const surfaceColor = Color(0xFF191B20);
+const cardColor = Color(0xFF22281C);
+const mutedText = Color(0xFFB6BBC5);
 
 ThemeData buildTheme() {
-  final scheme = ColorScheme.fromSeed(
-    seedColor: accent,
-    brightness: Brightness.dark,
-  ).copyWith(primary: accent, onPrimary: Colors.white, surface: surfaceColor, error: danger);
+  final scheme = ColorScheme.fromSeed(seedColor: accent, brightness: Brightness.dark).copyWith(
+    primary: accent,
+    onPrimary: accentInk,
+    secondaryContainer: cardColor,
+    onSecondaryContainer: accent,
+    surface: surfaceColor,
+    error: danger,
+  );
   return ThemeData(
     colorScheme: scheme,
     scaffoldBackgroundColor: surfaceColor,

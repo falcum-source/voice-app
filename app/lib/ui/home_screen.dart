@@ -160,7 +160,7 @@ class GroupRail extends StatelessWidget {
                               child: CircleAvatar(
                                 radius: 9,
                                 backgroundColor: speakingGreen,
-                                child: Icon(Icons.volume_up, size: 12, color: Colors.black),
+                                child: Icon(Icons.volume_up, size: 12, color: accentInk),
                               ),
                             ),
                         ],
@@ -683,7 +683,7 @@ class UserBar extends StatelessWidget {
     return Container(
       height: 60,
       padding: const EdgeInsets.symmetric(horizontal: 8),
-      color: const Color(0xFF111217),
+      color: railColor,
       child: Row(
         children: [
           Avatar(name, size: 36),

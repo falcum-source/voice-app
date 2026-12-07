@@ -226,7 +226,7 @@ class VoiceStatusCard extends StatelessWidget {
         ? 'Reconnecting…'
         : 'Voice connected';
     return Material(
-      color: const Color(0xFF15161B),
+      color: railColor,
       child: InkWell(
         onTap: onOpen ?? (voice.groupId != state.group?.id && voice.groupId != null ? () => state.openGroup(voice.groupId!) : null),
         child: Padding(

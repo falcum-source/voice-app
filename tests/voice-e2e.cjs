@@ -121,6 +121,10 @@ const token = page => page.evaluate(() => JSON.parse(localStorage.getItem('flutt
     console.log('ERROR', error.message.split('\n')[0]);
     if (SHOTS) for (const [n, p] of [['a', a], ['b', b]]) if (p) await p.screenshot({ path: `${SHOTS}/fail-${n}.png` }).catch(() => {});
   } finally {
+    for (const p of [a, b]) {
+      const t = p && await token(p).catch(() => null);
+      if (t) await fetch(BASE + '/api/me', { method: 'DELETE', headers: { authorization: 'Bearer ' + t, 'content-type': 'application/json' }, body: JSON.stringify({ password: 'password123' }) }).catch(() => {});
+    }
     await browser.close();
   }
   console.log(failures.length ? `\n${failures.length} check(s) failed` : '\nAll checks passed');
