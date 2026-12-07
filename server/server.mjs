@@ -9,6 +9,7 @@ import { openDatabase, startBackups } from './db.mjs';
 import { liveKit } from './livekit.mjs';
 import { mailer } from './mail.mjs';
 import { pictureScanner } from './scanner.mjs';
+import { REVIEW_ACCOUNT } from './review-account.mjs';
 
 const env = process.env;
 // Kept outside the deployment folder by default, so a redeploy never wipes accounts and groups.
@@ -53,6 +54,8 @@ const app = createApp({
   updateNotes: readUpdateNotes(),
   // Everyone is put in this server (an invite code or link) for now; AUTO_JOIN_INVITE= (empty) turns it off.
   autoJoinInvite: env.AUTO_JOIN_INVITE ?? 'DN4BPG92',
+  // The account app reviewers sign in with, the only one made without an email (see review-account.mjs).
+  reviewAccount: REVIEW_ACCOUNT,
 });
 const port = Number(env.PORT) || 8080;
 app.listen(port, () => {

@@ -77,7 +77,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, reviewAccount = null, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3 }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -692,6 +692,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const suspended = moderation.suspension(user);
     if (suspended) fail(403, suspended);
     q.deleteOldSessions.run(now() - SESSION_DAYS * 864e5);
+    if (reviewAccount && user.username.toLowerCase() === reviewAccount.username.toLowerCase()) noteReviewLogin(req);
     return { token: startSession(user.id), user: publicUser(user) };
   }));
 
@@ -1988,6 +1989,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     };
   }));
 
+  // The app review account's sign-ins (see noteReviewLogin below).
+  app.get('/api/admin/review-logins', auth, route(req => {
+    if (!moderation.isAdmin(req.user)) fail(403, 'Admins only.');
+    return {
+      username: reviewAccount?.username ?? null,
+      logins: db.prepare('SELECT at, platform FROM review_logins ORDER BY id DESC LIMIT 20').all()
+        .map(l => ({ at: new Date(l.at).toISOString(), platform: l.platform })),
+    };
+  }));
+
   // How many people signed up and use Destinova. "Online" is whose app is open now; "active" is who used it in that
   // time (a sign-in is marked used at most once an hour, so it's close, not exact).
   const statsQ = { count: (sql, ...args) => db.prepare(sql).get(...args).n };
@@ -2177,6 +2188,21 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       syncPlatformRoles(group.id);
       groupChanged(group.id);
     }
+  }
+
+  // ---------- The app review account (see review-account.mjs) ----------
+  // Its sign-ins (when, and which app) are shown to the admins in the moderation tab, so they can see when a reviewer
+  // tried the app. Only the newest 100 are kept.
+  function noteReviewLogin(req) {
+    const platform = String(req.get('x-platform') ?? '').slice(0, 20) || (/^Mozilla\//.test(req.get('user-agent') ?? '') ? 'web' : null);
+    db.prepare('INSERT INTO review_logins (at, platform) VALUES (?, ?)').run(now(), platform);
+    db.prepare('DELETE FROM review_logins WHERE id <= (SELECT id FROM review_logins ORDER BY id DESC LIMIT 1 OFFSET 100)').run();
+  }
+  // Made once, without an email code, if neither its name nor its email is taken.
+  if (reviewAccount && !q.userByName.get(reviewAccount.username) && !q.userByEmail.get(reviewAccount.email)) {
+    const id = randomUUID();
+    q.insertUser.run(id, reviewAccount.email, reviewAccount.username, reviewAccount.password, now(), now());
+    joinEveryoneServer(id);
   }
 
   return app;

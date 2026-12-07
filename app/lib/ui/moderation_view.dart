@@ -20,9 +20,13 @@ class ModerationScreen extends StatefulWidget {
 class _ModerationScreenState extends State<ModerationScreen> {
   bool all = false;
   late Future<List<Map<String, dynamic>>> reports = _load();
+  late Future<Map<String, dynamic>> reviewLogins = AppScope.of(context).api.reviewLogins();
 
   Future<List<Map<String, dynamic>>> _load() => AppScope.of(context).api.moderationQueue(all: all);
-  void _reload() => setState(() => reports = _load());
+  void _reload() => setState(() {
+    reports = _load();
+    reviewLogins = AppScope.of(context).api.reviewLogins();
+  });
 
   @override
   Widget build(BuildContext context) => SettingsPage(
@@ -66,7 +70,45 @@ class _ModerationScreenState extends State<ModerationScreen> {
           return Column(children: [for (final r in list) _ReportCard(r, key: ValueKey(r['id']), onDone: _reload)]);
         },
       ),
+      _ReviewLogins(reviewLogins),
     ],
+  );
+}
+
+/// When the app review account (the one Apple's reviewers sign in with) signed in, and from which app.
+class _ReviewLogins extends StatelessWidget {
+  const _ReviewLogins(this.future);
+  final Future<Map<String, dynamic>> future;
+
+  static String _app(String? platform) => switch (platform) {
+    'ios' => 'iPhone',
+    'android' => 'Android',
+    'windows' => 'Windows',
+    'macos' => 'Mac',
+    'web' || 'browser' => 'Browser',
+    _ => 'Unknown app',
+  };
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+    future: future,
+    builder: (context, snapshot) {
+      final data = snapshot.data;
+      // Older servers don't have it; nothing to show then.
+      if (data == null || data['username'] == null) return const SizedBox.shrink();
+      final logins = (data['logins'] as List).cast<Map<String, dynamic>>();
+      return SettingsSection('App review account (${data['username']})', [
+        if (logins.isEmpty)
+          const ListTile(leading: Icon(Icons.login), title: Text('Hasn’t signed in yet.'))
+        else
+          for (final l in logins)
+            ListTile(
+              leading: const Icon(Icons.login),
+              title: Text('Signed in on ${_app(l['platform'] as String?)}'),
+              subtitle: Text(_when(DateTime.parse(l['at'] as String).millisecondsSinceEpoch)),
+            ),
+      ]);
+    },
   );
 }
 

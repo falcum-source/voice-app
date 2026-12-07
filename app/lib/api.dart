@@ -105,12 +105,14 @@ class Role {
   );
 }
 
-/// Which app this is, sent with every request ('windows', 'android', 'web' or 'other').
+/// Which app this is, sent with every request ('windows', 'android', 'ios', 'macos', 'web' or 'other').
 final String platformName = kIsWeb
     ? 'web'
     : switch (defaultTargetPlatform) {
         TargetPlatform.windows => 'windows',
         TargetPlatform.android => 'android',
+        TargetPlatform.iOS => 'ios',
+        TargetPlatform.macOS => 'macos',
         _ => 'other',
       };
 
@@ -1258,6 +1260,9 @@ class Api {
     for (final r in (await _send('GET', '/api/admin/reports${all ? '?all=1' : ''}'))['reports'] as List)
       r as Map<String, dynamic>,
   ];
+
+  /// For admins: the app review account's name and its newest sign-ins (`at`, `platform`), newest first.
+  Future<Map<String, dynamic>> reviewLogins() => _send('GET', '/api/admin/review-logins');
 
   /// For admins: how many people signed up, are online, active and in voice (see the server's /api/admin/stats).
   Future<Map<String, dynamic>> adminStats() => _send('GET', '/api/admin/stats');

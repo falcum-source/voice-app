@@ -436,6 +436,12 @@ export function openDatabase(dataDir) {
       follow INTEGER NOT NULL,
       PRIMARY KEY (channel_id, user_id)
     )`);
+  // When the app review account (review-account.mjs) signed in, and from which app, for the admins' moderation tab.
+  db.exec(`CREATE TABLE IF NOT EXISTS review_logins (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      at INTEGER NOT NULL,
+      platform TEXT
+    )`);
   return db;
 }
 

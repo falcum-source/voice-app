@@ -1,0 +1,9 @@
+// The app review account: the one account made without an email address. Apple (and Google) need a sign-in to
+// review the app, so every server makes this account when it starts, if no one has that name yet. Its email is a
+// placeholder that can't get mail (.invalid), so no code is sent for it and its password can't be reset by email.
+// Only the password's hash is kept here; the password itself goes in App Store Connect's review information.
+export const REVIEW_ACCOUNT = {
+  username: 'applereview',
+  email: 'applereview@review.invalid',
+  password: 'scrypt$_Hri4kB0w9rHju6CLomGJA$l3KIacnquPe8vFkE4h_HE41mpXEfnpjXgySRqNzQZqK9fsnjVimvn0N-vCwiPoKcVD3cY_oAbzssKGK0LR2bJw',
+};
