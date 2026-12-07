@@ -227,6 +227,12 @@ test('server roles, automatic roles, and join and leave messages', async () => {
   assert.deepEqual(g.roles.map(r => [r.name, r.auto]), [['Member', true], ['Mod', false]]);
   assert.equal((await api('POST', `/api/groups/${group.id}/roles`, { token: joiner.token, body: { name: 'Sneaky' } })).status, 404);
 
+  // A role can be kept off profiles (hidden) and kept from colouring names (plain); leaving them out keeps them.
+  g = (await api('PATCH', `/api/roles/${mod.id}`, { token: owner.token, body: { hidden: true, plain: true } })).body.group;
+  assert.deepEqual(g.roles.map(r => [r.name, r.hidden ?? false, r.plain ?? false]), [['Member', false, false], ['Mod', true, true]]);
+  g = (await api('PATCH', `/api/roles/${mod.id}`, { token: owner.token, body: { name: 'Mod', plain: false } })).body.group;
+  assert.deepEqual([g.roles[1].hidden, g.roles[1].plain], [true, undefined]);
+
   // Join and leave messages in #general.
   await api('PATCH', `/api/groups/${group.id}/settings`, { token: owner.token,
     body: { welcomeChannelId: general, welcomeText: 'Hi {user}, welcome to {server}', goodbyeChannelId: general } });

@@ -376,12 +376,15 @@ class _ProfileCardState extends State<_ProfileCard> {
                     ],
                     // Their roles in the server they were clicked in (the member list doesn't show them).
                     if (widget.server?.members.where((m) => m.id == person.id).firstOrNull case final member?
-                        when widget.server!.rolesOf(member).isNotEmpty) ...[
+                        when widget.server!.rolesOf(member).any((r) => !r.hidden)) ...[
                       const SizedBox(height: 12),
                       _box([
                         const Text('ROLES', style: _section),
                         const SizedBox(height: 8),
-                        Wrap(spacing: 6, runSpacing: 6, children: [for (final r in widget.server!.rolesOf(member)) RoleChip(r)]),
+                        Wrap(spacing: 6, runSpacing: 6, children: [
+                          for (final r in widget.server!.rolesOf(member))
+                            if (!r.hidden) RoleChip(r),
+                        ]),
                       ]),
                     ],
                     if (p.mutualServers.isNotEmpty) ...[

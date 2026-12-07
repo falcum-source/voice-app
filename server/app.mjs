@@ -499,9 +499,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     dropRoleIcon: db.prepare('DELETE FROM role_icons WHERE role_id = ?'),
     role: db.prepare('SELECT * FROM roles WHERE id = ?'),
     roleCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS top FROM roles WHERE group_id = ?'),
-    insertRole: db.prepare(`INSERT INTO roles (id, group_id, name, color, position, auto, created_at, permissions, color2, animated)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-    updateRole: db.prepare('UPDATE roles SET name = ?, color = ?, auto = ?, permissions = ?, color2 = ?, animated = ? WHERE id = ?'),
+    insertRole: db.prepare(`INSERT INTO roles (id, group_id, name, color, position, auto, created_at, permissions, color2, animated,
+      hidden, plain) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    updateRole: db.prepare(`UPDATE roles SET name = ?, color = ?, auto = ?, permissions = ?, color2 = ?, animated = ?, hidden = ?,
+      plain = ? WHERE id = ?`),
     take: db.prepare('DELETE FROM member_roles WHERE role_id = ? AND user_id = ?'),
     bans: db.prepare('SELECT u.id, u.username FROM bans b JOIN users u ON u.id = b.user_id WHERE b.group_id = ? ORDER BY u.username COLLATE NOCASE'),
     unban: db.prepare('DELETE FROM bans WHERE group_id = ? AND user_id = ?'),
@@ -577,6 +578,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const roleJson = r => ({ id: r.id, name: r.name, color: r.color, auto: r.auto === 1, permissions: permsOf(r),
     ...(r.platform && { platform: r.platform }),
     ...(r.color2 != null && { color2: r.color2, animated: r.animated === 1 }),
+    // hidden: not shown on profiles; plain: doesn't colour names.
+    ...(r.hidden === 1 && { hidden: true }),
+    ...(r.plain === 1 && { plain: true }),
     ...(r.icon && { icon: r.icon }),
     // The picture's version: it changes when a new one is put up, so apps know to fetch it again.
     ...(r.icon_at && { iconPicture: r.icon_at.toString(36) }) });
@@ -970,7 +974,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       q.insertMember.run(id, req.user.id, now());
       const roleIds = plan.roles.map((role, i) => {
         const roleId = randomUUID();
-        rq.insertRole.run(roleId, id, role.name, roleColor(role.color ?? 0x99aab5), i + 1, 0, now(), role.permissions.join(','), null, 0);
+        rq.insertRole.run(roleId, id, role.name, roleColor(role.color ?? 0x99aab5), i + 1, 0, now(), role.permissions.join(','), null, 0, 0, role.color ? 0 : 1);
         return roleId;
       });
       const ids = list => list && list.map(i => roleIds[i]);
@@ -1500,7 +1504,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     mustHavePerms(group, req, perms);
     const roleName = text(req.body.name, { max: 32, name: 'Role name' });
     rq.insertRole.run(randomUUID(), group.id, roleName, roleColor(req.body.color), top + 1,
-      req.body.auto ? 1 : 0, now(), perms.join(','), secondColor(req.body.color2), req.body.animated ? 1 : 0);
+      req.body.auto ? 1 : 0, now(), perms.join(','), secondColor(req.body.color2), req.body.animated ? 1 : 0,
+      req.body.hidden ? 1 : 0, req.body.plain ? 1 : 0);
     audit(group, req, `made the role ${roleName}`);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
@@ -1530,6 +1535,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       // Left out (as older apps do): kept. null: back to one colour.
       req.body.color2 === undefined ? role.color2 : secondColor(req.body.color2),
       req.body.animated == null ? role.animated : req.body.animated ? 1 : 0,
+      // Left out (as older apps do): kept.
+      req.body.hidden == null ? role.hidden : req.body.hidden ? 1 : 0,
+      req.body.plain == null ? role.plain : req.body.plain ? 1 : 0,
       role.id,
     );
     groupChanged(group.id);
@@ -1752,7 +1760,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (n + PLATFORMS.length > MAX_ROLES) fail(400, `A server can have up to ${MAX_ROLES} roles.`);
       transaction(() => PLATFORMS.forEach(([platform, name, color], i) => {
         const id = randomUUID();
-        rq.insertRole.run(id, group.id, name, color, top + 1 + i, 0, now(), '', null, 0);
+        rq.insertRole.run(id, group.id, name, color, top + 1 + i, 0, now(), '', null, 0, 0, 0);
         pq.setPlatform.run(platform, id);
       }));
       syncPlatformRoles(group.id);

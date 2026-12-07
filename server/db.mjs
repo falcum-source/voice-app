@@ -221,6 +221,11 @@ export function openDatabase(dataDir) {
     db.exec('ALTER TABLE roles ADD COLUMN color2 INTEGER');
     db.exec('ALTER TABLE roles ADD COLUMN animated INTEGER NOT NULL DEFAULT 0');
   }
+  // hidden: the role isn't shown on its members' profiles. plain: it doesn't colour their names (the next role down does).
+  if (!db.prepare('PRAGMA table_info(roles)').all().some(column => column.name === 'hidden')) {
+    db.exec('ALTER TABLE roles ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0');
+    db.exec('ALTER TABLE roles ADD COLUMN plain INTEGER NOT NULL DEFAULT 0');
+  }
   // A role's icon, shown next to its members' names: an emoji (icon) or a small picture (role_icons).
   if (!db.prepare('PRAGMA table_info(roles)').all().some(column => column.name === 'icon')) {
     db.exec('ALTER TABLE roles ADD COLUMN icon TEXT');
