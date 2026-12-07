@@ -186,6 +186,10 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'picture_id')) {
     db.exec('ALTER TABLE messages ADD COLUMN picture_id TEXT REFERENCES pictures(id) ON DELETE SET NULL');
   }
+  // Videos are sent the same way as pictures, and kept with them (video = 1).
+  if (!db.prepare('PRAGMA table_info(pictures)').all().some(column => column.name === 'video')) {
+    db.exec('ALTER TABLE pictures ADD COLUMN video INTEGER NOT NULL DEFAULT 0');
+  }
   // Server roles: named and coloured, given to members by the owner (or automatically when someone joins).
   db.exec(`CREATE TABLE IF NOT EXISTS roles (
       id TEXT PRIMARY KEY,
@@ -220,6 +224,11 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(roles)').all().some(column => column.name === 'color2')) {
     db.exec('ALTER TABLE roles ADD COLUMN color2 INTEGER');
     db.exec('ALTER TABLE roles ADD COLUMN animated INTEGER NOT NULL DEFAULT 0');
+  }
+  // hidden: the role isn't shown on its members' profiles. plain: it doesn't colour their names (the next role down does).
+  if (!db.prepare('PRAGMA table_info(roles)').all().some(column => column.name === 'hidden')) {
+    db.exec('ALTER TABLE roles ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0');
+    db.exec('ALTER TABLE roles ADD COLUMN plain INTEGER NOT NULL DEFAULT 0');
   }
   // A role's icon, shown next to its members' names: an emoji (icon) or a small picture (role_icons).
   if (!db.prepare('PRAGMA table_info(roles)').all().some(column => column.name === 'icon')) {
@@ -331,8 +340,8 @@ export function openDatabase(dataDir) {
     db.exec('ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0');
   }
   // Profile: a short "about me" (bio), a banner colour, and the app's settings that follow you to every device
-  // (settings: JSON, such as the accent colour).
-  for (const [column, type] of [['bio', 'TEXT'], ['banner_color', 'INTEGER'], ['settings', 'TEXT']]) {
+  // (settings: JSON, such as the accent colour), and the style of their profile card (card_style; NULL: the plain one).
+  for (const [column, type] of [['bio', 'TEXT'], ['banner_color', 'INTEGER'], ['settings', 'TEXT'], ['card_style', 'TEXT']]) {
     if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
   }
   // A banner picture across the top of a profile card (like profile pictures, kept apart from users).
@@ -471,7 +480,39 @@ export function openDatabase(dataDir) {
     ['level_text', "TEXT NOT NULL DEFAULT ''"], ['level_announce', 'INTEGER NOT NULL DEFAULT 1']]) {
     if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === column)) db.exec(`ALTER TABLE server_settings ADD COLUMN ${column} ${type}`);
   }
+  // Everyone's name ends in # and 4 digits (ana#4821): the name is what people see, and the whole thing is how they're
+  // added as a friend, so names don't have to be unique. Accounts from before get theirs here. The two accounts with
+  // an .invalid email (Deleted user, the app review account) keep a plain name.
+  const untagged = db.prepare("SELECT id, username FROM users WHERE instr(username, '#') = 0 AND id != 'deleted' AND email NOT LIKE '%.invalid'").all();
+  if (untagged.length) {
+    const retag = db.prepare('UPDATE users SET username = ? WHERE id = ?');
+    db.exec('BEGIN');
+    try {
+      for (const user of untagged) retag.run(handleFor(db, user.username), user.id);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
   return db;
+}
+
+// The name part of a username (what's shown everywhere): "ana" for "ana#4821".
+export const shownName = username => String(username ?? '').replace(/#\d{4}$/, '');
+
+// A free username for `name`: name#tag, keeping `keepTag` when nobody else has name#keepTag, else 4 random digits.
+// Returns null when all 9999 are taken.
+export function handleFor(db, name, keepTag = null, selfId = '') {
+  const taken = db.prepare('SELECT 1 FROM users WHERE username = ? AND id != ?');
+  const free = tag => !taken.get(`${name}#${tag}`, selfId);
+  if (keepTag && free(keepTag)) return `${name}#${keepTag}`;
+  const tagOf = n => String(n).padStart(4, '0');
+  for (let i = 0; i < 40; i++) {
+    const tag = tagOf(1 + Math.floor(Math.random() * 9999));
+    if (free(tag)) return `${name}#${tag}`;
+  }
+  const used = new Set(db.prepare('SELECT username FROM users WHERE username LIKE ? ESCAPE \'\\\'')
+    .all(name.replace(/[\\%_]/g, '\\$&') + '#____').map(u => u.username.slice(-4)));
+  for (let n = 1; n <= 9999; n++) if (!used.has(tagOf(n))) return `${name}#${tagOf(n)}`;
+  return null;
 }
 
 // A full copy of the database every day in DATA_DIR/backups (the last 14 are kept).

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 import { REVIEW_ACCOUNT } from '../review-account.mjs';
 
@@ -22,7 +22,7 @@ test('the review account is made once and can sign in', async () => {
   let s = await start(db, REVIEW_ACCOUNT);
   const login = await s.api('/api/login', { login: 'applereview', password: 'W2a3m-cWkk3-Xsooy-Fp2Xb' });
   assert.equal(login.status, 200);
-  assert.equal(login.body.user.username, 'applereview');
+  assert.equal(shownName(login.body.user.username), 'applereview');
   s.stop();
   s = await start(db, REVIEW_ACCOUNT);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM users WHERE username = ?').get('applereview').n, 1);
@@ -31,14 +31,16 @@ test('the review account is made once and can sign in', async () => {
   s.stop();
 });
 
-test('someone who already has the name keeps it', async () => {
+test('someone else called applereview keeps their account, and the review account still signs in by name', async () => {
   const db = openDatabase(':memory:');
   let s = await start(db, null);
-  await s.api('/api/signup', { email: 'mine@example.com', username: 'applereview', password: 'password123' });
+  const mine = (await s.api('/api/signup', { email: 'mine@example.com', username: 'applereview', password: 'password123' })).body;
   s.stop();
   s = await start(db, REVIEW_ACCOUNT);
-  assert.equal((await s.api('/api/login', { login: 'applereview', password: 'password123' })).status, 200);
-  assert.equal((await s.api('/api/login', { login: 'applereview', password: 'W2a3m-cWkk3-Xsooy-Fp2Xb' })).status, 401);
+  // Theirs has a # number; the review account's plain name is the one that signs in with only the name.
+  assert.equal((await s.api('/api/login', { login: mine.user.username, password: 'password123' })).status, 200);
+  assert.equal((await s.api('/api/login', { login: 'mine@example.com', password: 'password123' })).status, 200);
+  assert.equal((await s.api('/api/login', { login: 'applereview', password: 'W2a3m-cWkk3-Xsooy-Fp2Xb' })).status, 200);
   s.stop();
 });
 
@@ -60,7 +62,7 @@ test('admins see when the review account signed in, and from which app', async (
   await call('POST', '/api/login', { body: { login: 'applereview', password: 'wrong-password' }, platform: 'ios' });
   await call('POST', '/api/login', { body: { login: 'someone', password: 'password123' }, platform: 'android' });
   const seen = (await call('GET', '/api/admin/review-logins', { token: boss.token })).body;
-  assert.equal(seen.username, 'applereview');
+  assert.equal(shownName(seen.username), 'applereview');
   assert.deepEqual(seen.logins.map(l => l.platform), ['ios']);
   assert.equal((await call('GET', '/api/admin/review-logins', { token: other.token })).status, 403);
   } finally { server.closeAllConnections(); server.close(); }

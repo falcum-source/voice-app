@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
 let server, base;
@@ -22,7 +22,7 @@ async function api(method, path, { token, body } = {}) {
 }
 async function person(username) {
   const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
-  return { token: body.token, id: body.user.id, username };
+  return { token: body.token, id: body.user.id, username: body.user.username };
 }
 async function befriend(a, b) {
   await api('POST', '/api/friends', { token: a.token, body: { username: b.username } });
@@ -87,14 +87,14 @@ test('DMs, group chats, profile cards', async () => {
   await api('POST', '/api/groups/join', { token: dee.token, body: { code: squad.inviteCode } });
   await api('POST', '/api/groups/join', { token: ben.token, body: { code: squad.inviteCode } });
   const card = (await api('GET', `/api/users/${cy.id}`, { token: ana.token })).body;
-  assert.equal(card.user.username, 'cy');
+  assert.equal(shownName(card.user.username), 'cy');
   assert.ok(card.user.joinedAt > 0);
   assert.deepEqual(card.mutualServers.map(s => s.name), ['Squad']);
   assert.equal(card.friend, 'friends');
   const deeCard = (await api('GET', `/api/users/${dee.id}`, { token: ana.token })).body;
   assert.equal(deeCard.friend, null);
   assert.deepEqual(deeCard.mutualFriends, []);
-  assert.deepEqual((await api('GET', `/api/users/${ben.id}`, { token: cy.token })).body.mutualFriends.map(u => u.username), ['ana']);
+  assert.deepEqual((await api('GET', `/api/users/${ben.id}`, { token: cy.token })).body.mutualFriends.map(u => shownName(u.username)), ['ana']);
   // Sharing a server is enough to DM someone.
   assert.equal((await api('POST', '/api/dms', { token: ana.token, body: { userIds: [dee.id] } })).status, 200);
   // Only the server's owner manages it.

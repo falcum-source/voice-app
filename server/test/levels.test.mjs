@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 import { levelOf, xpForLevel } from '../levels.mjs';
 
@@ -83,8 +83,8 @@ test('levels: off until turned on, XP per message, level-ups, rewards and the le
 
   await send(cy);
   board = (await api('GET', `/api/groups/${group.id}/levels`, { token: cy.token })).body.levels;
-  assert.deepEqual(board.people.map(p => [p.username, p.xp, p.level, p.rank]), [['lben', 100, 1, 1], ['lcy', 20, 0, 2]]);
-  assert.equal(board.me.username, 'lcy');
+  assert.deepEqual(board.people.map(p => [shownName(p.username), p.xp, p.level, p.rank]), [['lben', 100, 1, 1], ['lcy', 20, 0, 2]]);
+  assert.equal(shownName(board.me.username), 'lcy');
   assert.equal(board.me.rank, 2);
   assert.equal(board.me.into, 20);
   assert.equal(board.me.next, 100);

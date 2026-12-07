@@ -57,7 +57,7 @@ class _CallCard extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        '${call.fromName} is calling…',
+                        '${shownName(call.fromName)} is calling…',
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
                       ),

@@ -24,6 +24,9 @@ class User {
   final String username;
   final String? email;
 
+  /// What people see ([username] without its #tag).
+  String get name => shownName(username);
+
   /// 'online', 'dnd' (do not disturb) or 'offline'; null where the server doesn't say. For you, the one you chose.
   final String? status;
   User withStatus(String status) =>
@@ -60,6 +63,10 @@ class User {
   };
 }
 
+/// The name people see: a username without the # and 4 numbers people add you by ("ana" for "ana#4821").
+String shownName(String username) => username.replaceAll(_tag, '');
+final _tag = RegExp(r'#\d{4}\b');
+
 /// A server role: a name and a colour, given to members by the owner, or to everyone who joins when [auto].
 class Role {
   Role(
@@ -73,7 +80,15 @@ class Role {
     this.icon,
     this.iconPicture,
     this.platform,
+    this.hidden = false,
+    this.plain = false,
   });
+
+  /// Not shown on its members' profiles.
+  final bool hidden;
+
+  /// Doesn't colour its members' names: their next role down that does, does.
+  final bool plain;
 
   /// Set for a platform role ('windows', 'android' or 'browser'): kept up to date by the server, given to everyone in
   /// the server who uses that app. It gives no permissions and can't be given, taken or deleted by hand.
@@ -107,6 +122,8 @@ class Role {
     icon: json['icon'] as String?,
     iconPicture: json['iconPicture'] as String?,
     platform: json['platform'] as String?,
+    hidden: json['hidden'] == true,
+    plain: json['plain'] == true,
   );
 }
 
@@ -599,10 +616,10 @@ class Group {
     return member == null ? null : rolesOf(member).where((r) => r.hasIcon).firstOrNull;
   }
 
-  /// Someone's highest role, whose colours their name shows in; null with none.
+  /// Someone's highest role that colours names (not [Role.plain]), whose colours their name shows in; null with none.
   Role? topRoleOf(String userId) {
     final member = members.where((m) => m.id == userId).firstOrNull;
-    return member == null ? null : rolesOf(member).firstOrNull;
+    return member == null ? null : rolesOf(member).where((r) => !r.plain).firstOrNull;
   }
 
   final String id;
@@ -706,13 +723,16 @@ class ChatMessage {
   bool pending;
   bool failed;
 
-  /// The picture sent with it, if any.
+  /// The picture (or video, [ChatPicture.video]) sent with it, if any.
   ChatPicture? picture;
 
   /// While your picture is still sending: its bytes, shown straight away.
   final OutgoingPicture? outgoing;
 
   bool get hasPicture => picture != null || outgoing != null;
+
+  /// What's sent with it is a video.
+  bool get hasVideo => picture?.video ?? outgoing?.video ?? false;
 
   String? get myReaction => reactions.where((r) => r.mine).firstOrNull?.emoji;
 
@@ -728,7 +748,11 @@ class ChatMessage {
     deleted: json['deleted'] == true,
     replyTo: json['replyTo'] == null ? null : ReplyPreview.fromJson(json['replyTo'] as Map<String, dynamic>),
     reactions: [for (final r in json['reactions'] as List? ?? []) Reaction.fromJson(r as Map<String, dynamic>)],
-    picture: json['picture'] == null ? null : ChatPicture.fromJson(json['picture'] as Map<String, dynamic>),
+    picture: json['picture'] != null
+        ? ChatPicture.fromJson(json['picture'] as Map<String, dynamic>)
+        : json['video'] != null
+        ? ChatPicture.fromJson(json['video'] as Map<String, dynamic>, video: true)
+        : null,
     kind: json['kind'] as String?,
     forwarded: json['forwarded'] == true,
   );
@@ -736,21 +760,25 @@ class ChatMessage {
 
 /// A picture sent in a chat, and its size (to save its space before it has loaded).
 class ChatPicture {
-  ChatPicture(this.id, this.width, this.height, {this.chatId, this.enc});
+  ChatPicture(this.id, this.width, this.height, {this.chatId, this.enc, this.video = false});
   final String id;
   final int width;
   final int height;
+
+  /// A video, not a picture (fetched the same way).
+  final bool video;
 
   /// For an end-to-end encrypted picture: its conversation and the key version it was locked with.
   final String? chatId;
   final int? enc;
 
-  factory ChatPicture.fromJson(Map<String, dynamic> json) => ChatPicture(
+  factory ChatPicture.fromJson(Map<String, dynamic> json, {bool video = false}) => ChatPicture(
     json['id'] as String,
     (json['width'] as num).toInt(),
     (json['height'] as num).toInt(),
     chatId: json['chat'] as String?,
     enc: (json['enc'] as num?)?.toInt(),
+    video: video,
   );
 }
 
@@ -761,6 +789,22 @@ class OutgoingPicture {
   final String type;
   final int width;
   final int height;
+
+  /// A video (video/mp4, video/quicktime or video/webm), not a picture.
+  bool get video => type.startsWith('video/');
+}
+
+/// The most a video sent in a chat can be.
+const maxVideoBytes = 25 * 1024 * 1024;
+
+/// What kind of video some bytes are (MP4, MOV or WebM), from their first bytes; null for anything else.
+String? videoTypeOf(Uint8List bytes) {
+  if (bytes.length < 12) return null;
+  if (String.fromCharCodes(bytes.sublist(4, 8)) == 'ftyp') {
+    return String.fromCharCodes(bytes.sublist(8, 12)) == 'qt  ' ? 'video/quicktime' : 'video/mp4';
+  }
+  if (bytes[0] == 0x1a && bytes[1] == 0x45 && bytes[2] == 0xdf && bytes[3] == 0xa3) return 'video/webm';
+  return null;
 }
 
 /// How far someone else has read in a channel.
@@ -970,6 +1014,11 @@ class Api {
 
   Future<void> saveSettings(Map<String, dynamic> settings) => _send('PUT', '/api/me/settings', {'settings': settings});
 
+  /// A new name (what people see). Gives you as you are now: the #tag stays unless someone else has the new name
+  /// with it.
+  Future<User> setName(String name) async =>
+      User.fromJson((await _send('PUT', '/api/me/name', {'name': name.trim()}))['user'] as Map<String, dynamic>);
+
   Future<ProfileLook> setProfile({required String bio, int? bannerColor}) async => ProfileLook.fromJson(
     (await _send('PUT', '/api/me/profile', {'bio': bio, 'bannerColor': bannerColor}))['profile']
         as Map<String, dynamic>,
@@ -979,6 +1028,9 @@ class Api {
   /// is now (with the new banner's version).
   Future<ProfileLook> setBanner(Uint8List bytes, String type) async =>
       _lookFrom(await _bytes('PUT', '/api/me/banner', body: bytes, type: type, timeout: const Duration(seconds: 90)));
+  Future<ProfileLook> setCardStyle(String? style) async => ProfileLook.fromJson(
+    (await _send('PUT', '/api/me/card-style', {'style': style}))['profile'] as Map<String, dynamic>,
+  );
   Future<ProfileLook> removeBanner() async => _lookFrom(await _bytes('DELETE', '/api/me/banner'));
   ProfileLook _lookFrom(Uint8List? body) {
     try {
@@ -1089,8 +1141,12 @@ class Api {
     List<String> permissions = const [],
     int? color2,
     bool animated = false,
+    bool hidden = false,
+    bool plain = false,
   }) => _groupFrom(
     _send('POST', '/api/groups/$groupId/roles', {
+      'hidden': hidden,
+      'plain': plain,
       'name': name,
       'color': color,
       'auto': auto,
@@ -1110,8 +1166,12 @@ class Api {
     List<String>? permissions,
     required int? color2,
     bool animated = false,
+    bool? hidden,
+    bool? plain,
   }) => _groupFrom(
     _send('PATCH', '/api/roles/$roleId', {
+      'hidden': ?hidden,
+      'plain': ?plain,
       'name': ?name,
       'color': ?color,
       'auto': ?auto,
@@ -1284,6 +1344,53 @@ class Api {
   /// Whether your microphone is off or you're deafened in a room's voice, for the people who aren't in it.
   Future<void> voiceState(String roomId, {required bool micOff, required bool deafened}) =>
       _send('POST', '/api/rooms/$roomId/state', {'micOff': micOff, 'deafened': deafened});
+
+  // ---------- Music in voice rooms (see music.dart) ----------
+
+  /// The room's music: its queue and where the song is up to. With [mark], the server holds the answer until it
+  /// changes (up to 25 seconds); closing [client] stops the wait.
+  Future<RoomMusic> music(String roomId, {String mark = '', http.Client? client}) async => RoomMusic.fromJson(
+    await _send(
+      'GET',
+      '/api/rooms/$roomId/music?mark=${Uri.encodeQueryComponent(mark)}',
+      null,
+      const Duration(seconds: 40),
+      client,
+    ),
+    baseUrl,
+  );
+
+  /// Adds a song (an audio file's bytes) to the end of the room's queue; it plays at once if nothing is playing.
+  Future<RoomMusic> addSong(String roomId, String title, Uint8List bytes) async {
+    final body = await _bytes(
+      'POST',
+      '/api/rooms/$roomId/music?title=${Uri.encodeQueryComponent(title)}',
+      body: bytes,
+      type: 'application/octet-stream',
+      timeout: const Duration(minutes: 3),
+    );
+    return RoomMusic.fromJson(jsonDecode(utf8.decode(body ?? Uint8List(0))) as Map<String, dynamic>, baseUrl);
+  }
+
+  /// 'pause', 'resume', 'skip' (the song [songId], if it's still the one playing), 'seek' (to [position]) or 'remove'
+  /// (the song [songId] from the queue).
+  Future<RoomMusic> musicControl(String roomId, String action, {String? songId, Duration? position}) async =>
+      RoomMusic.fromJson(
+        await _send('POST', '/api/rooms/$roomId/music/control', {
+          'action': action,
+          'songId': ?songId,
+          if (position != null) 'position': position.inMilliseconds,
+        }),
+        baseUrl,
+      );
+
+  /// This app has loaded the song and knows how long it is (the server then starts the next one on time).
+  Future<void> songLoaded(String roomId, String songId, Duration length) =>
+      _send('POST', '/api/rooms/$roomId/music/loaded', {'songId': songId, 'duration': length.inMilliseconds});
+
+  /// This app played the song to its end.
+  Future<void> songEnded(String roomId, String songId) =>
+      _send('POST', '/api/rooms/$roomId/music/ended', {'songId': songId});
 
   Future<void> addToGroup(String groupId, String userId) =>
       _send('POST', '/api/groups/$groupId/members', {'userId': userId});
@@ -1526,19 +1633,20 @@ class Api {
     return ChatMessage.fromJson(message);
   }
 
-  /// Uploads a picture to send in a channel; the message that sends it names the returned id.
+  /// Uploads a picture (or a video) to send in a channel; the message that sends it names the returned id.
   Future<ChatPicture> uploadPicture(String channelId, OutgoingPicture picture) async {
     final lock = await _lockFor(channelId);
+    final what = picture.video ? 'video' : 'picture';
     final body = await _bytes(
       'POST',
-      '/api/channels/$channelId/pictures?width=${picture.width}&height=${picture.height}${lock == null ? '' : '&enc=${lock.$2.$2}'}',
+      '/api/channels/$channelId/${what}s?width=${picture.width}&height=${picture.height}${lock == null ? '' : '&enc=${lock.$2.$2}'}',
       body: lock == null ? picture.bytes : await e2ee.encryptBytes(lock.$1, lock.$2, picture.bytes),
       type: lock == null ? picture.type : 'application/octet-stream',
-      timeout: const Duration(minutes: 2),
+      timeout: Duration(minutes: picture.video ? 10 : 2),
     );
-    final json = (jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)['picture'] as Map<String, dynamic>;
+    final json = (jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)[what] as Map<String, dynamic>;
     if (lock != null) json['chat'] = lock.$1;
-    return ChatPicture.fromJson(json);
+    return ChatPicture.fromJson(json, video: picture.video);
   }
 
   /// A picture sent in a chat (null when it's gone).
@@ -1558,7 +1666,11 @@ class Api {
   Future<Uint8List?> linkImage(String path) => _bytes('GET', path);
 
   Future<Uint8List?> picture(ChatPicture picture) async {
-    final bytes = await _bytes('GET', '/api/pictures/${picture.id}', timeout: const Duration(minutes: 1));
+    final bytes = await _bytes(
+      'GET',
+      '/api/pictures/${picture.id}',
+      timeout: Duration(minutes: picture.video ? 10 : 1),
+    );
     final (chatId, enc) = (picture.chatId, picture.enc);
     if (bytes == null || chatId == null || enc == null) return bytes;
     return e2ee.openPicture(chatId, enc, bytes);
@@ -1633,14 +1745,18 @@ class MyReport {
 
 /// How someone's profile card looks: their bio, banner colour, and banner picture (its version; null without one).
 class ProfileLook {
-  const ProfileLook({this.bio = '', this.bannerColor, this.banner});
+  const ProfileLook({this.bio = '', this.bannerColor, this.banner, this.cardStyle});
   final String bio;
   final int? bannerColor;
   final String? banner;
+
+  /// The card's style by name (see cardStyles); null for the plain one.
+  final String? cardStyle;
   factory ProfileLook.fromJson(Map<String, dynamic> json) => ProfileLook(
     bio: json['bio'] as String? ?? '',
     bannerColor: (json['bannerColor'] as num?)?.toInt(),
     banner: json['banner'] as String?,
+    cardStyle: json['cardStyle'] as String?,
   );
 }
 
@@ -1847,4 +1963,57 @@ class InviteInfo {
     members: (j['members'] as num).toInt(),
     joined: j['joined'] == true,
   );
+}
+
+/// A song in a voice room's queue.
+class Song {
+  Song(this.id, this.title, this.by, this.url, {this.length});
+  final String id;
+  final String title;
+
+  /// Who added it.
+  final User by;
+
+  /// Where the players fetch the file (no sign-in needed: the address has a key).
+  final String url;
+
+  /// How long it is, once an app in the room has loaded it.
+  final Duration? length;
+}
+
+/// A voice room's music: the queue (the first song is the one playing) and where that song is up to.
+class RoomMusic {
+  RoomMusic({required this.mark, required this.queue, required this.position, required this.paused, DateTime? at})
+    : at = at ?? DateTime.now();
+  final String mark;
+  final List<Song> queue;
+
+  /// How far into the first song the room was when the answer arrived ([at]).
+  final Duration position;
+  final bool paused;
+  final DateTime at;
+
+  Song? get current => queue.firstOrNull;
+
+  /// Where the first song is up to now.
+  Duration get positionNow => paused ? position : position + DateTime.now().difference(at);
+
+  factory RoomMusic.fromJson(Map<String, dynamic> json, String baseUrl) {
+    final base = baseUrl.replaceAll(RegExp(r'/$'), '');
+    return RoomMusic(
+      mark: json['mark'] as String? ?? '',
+      queue: [
+        for (final s in (json['queue'] as List? ?? []).cast<Map<String, dynamic>>())
+          Song(
+            s['id'] as String,
+            s['title'] as String? ?? 'Untitled',
+            User.fromJson(s['by'] as Map<String, dynamic>),
+            base + (s['url'] as String),
+            length: s['duration'] is num ? Duration(milliseconds: (s['duration'] as num).toInt()) : null,
+          ),
+      ],
+      position: Duration(milliseconds: (json['position'] as num? ?? 0).toInt()),
+      paused: json['paused'] == true,
+    );
+  }
 }

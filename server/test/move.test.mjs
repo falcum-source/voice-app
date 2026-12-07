@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 
 // A LiveKit stand-in: who is in which room, and who was taken out.
 const inRoom = new Map(); // LiveKit room → Set(user ids)
@@ -41,7 +41,7 @@ async function api(method, path, { token, body } = {}) {
 }
 async function person(username) {
   const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
-  return { token: body.token, id: body.user.id, username };
+  return { token: body.token, id: body.user.id, username: body.user.username };
 }
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -85,6 +85,6 @@ test('moving people between voice rooms', async () => {
   await wait(300);
   assert.deepEqual(removed, [['room_' + second.id, cy.id]]);
 
-  const lines = (await api('GET', `/api/channels/${log}/messages`, { token: ana.token })).body.messages.map(m => `${m.username} ${m.text}`);
+  const lines = (await api('GET', `/api/channels/${log}/messages`, { token: ana.token })).body.messages.map(m => `${shownName(m.username)} ${m.text}`);
   assert.deepEqual(lines.filter(l => l.includes('moved')), [`mvben moved mvcy from ${first.name} to Lounge`, 'mvana moved mvcy from Lounge to ' + first.name]);
 });

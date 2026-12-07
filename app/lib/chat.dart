@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api.dart';
 import 'live.dart';
 import 'pictures.dart';
+import 'video_source.dart';
 
 class ChannelChat extends ChangeNotifier {
   ChannelChat(
@@ -206,7 +207,9 @@ class ChannelChat extends ChangeNotifier {
           : ReplyPreview(
               id: replyTo.id,
               username: replyTo.username,
-              text: replyTo.text.isEmpty && replyTo.hasPicture ? '📷 Photo' : replyTo.text,
+              text: replyTo.text.isEmpty && replyTo.hasPicture
+                  ? (replyTo.hasVideo ? '🎬 Video' : '📷 Photo')
+                  : replyTo.text,
               mine: replyTo.mine,
             ),
       pending: true,
@@ -232,7 +235,14 @@ class ChannelChat extends ChangeNotifier {
       final outgoing = temp.outgoing;
       if (outgoing != null && temp.picture == null) temp.picture = await api.uploadPicture(channelId, outgoing);
       final saved = await api.sendMessage(channelId, temp.text, replyTo: replyId, pictureId: temp.picture?.id);
-      if (outgoing != null && saved.picture != null) Pictures.instance.put(saved.picture!.id, outgoing.bytes);
+      if (outgoing != null && saved.picture != null) {
+        // Kept here, so it shows (or plays) without downloading it again.
+        if (outgoing.video) {
+          unawaited(keepVideo(saved.picture!.id, outgoing.bytes));
+        } else {
+          Pictures.instance.put(saved.picture!.id, outgoing.bytes);
+        }
+      }
       final arrived = messages.any((m) => m.id == saved.id);
       messages = [
         for (final m in messages)
@@ -323,7 +333,7 @@ class ChannelChat extends ChangeNotifier {
     if (message.failed) return null;
     final seen = [
       for (final r in reads)
-        if (r.seq >= message.seq) r.username,
+        if (r.seq >= message.seq) shownName(r.username),
     ];
     if (seen.isEmpty) return 'Sent';
     if (members > 2 && seen.length >= members - 1) return 'Seen by everyone';

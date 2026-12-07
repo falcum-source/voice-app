@@ -208,7 +208,7 @@ class _AuthScreenState extends State<AuthScreen> {
                           TextField(
                             controller: login,
                             autofillHints: const [AutofillHints.username],
-                            decoration: const InputDecoration(labelText: 'Email or username'),
+                            decoration: const InputDecoration(labelText: 'Email or name#number'),
                           ),
                           const SizedBox(height: 12),
                           passwordField,
@@ -219,7 +219,11 @@ class _AuthScreenState extends State<AuthScreen> {
                           TextField(
                             controller: username,
                             autofillHints: const [AutofillHints.newUsername],
-                            decoration: const InputDecoration(labelText: 'Username'),
+                            decoration: const InputDecoration(
+                              labelText: 'Name',
+                              helperText: 'What people see. You get a # number too (like name#4821): friends add you with it.',
+                              helperMaxLines: 2,
+                            ),
                           ),
                           const SizedBox(height: 12),
                           passwordField,

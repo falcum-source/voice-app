@@ -26,7 +26,7 @@ async function api(method, path, { token, body, old = false } = {}) {
 }
 async function person(username) {
   const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
-  return { token: body.token, id: body.user.id, username };
+  return { token: body.token, id: body.user.id, username: body.user.username };
 }
 async function befriend(a, b) {
   await api('POST', '/api/friends', { token: a.token, body: { username: b.username } });

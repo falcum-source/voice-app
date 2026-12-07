@@ -8,6 +8,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart' show DesktopCapturerSource;
 import 'package:livekit_client/livekit_client.dart' show ScreenSelectDialog, VideoTrackRenderer, VideoViewFit;
 import 'package:material_ui/material_ui.dart';
 
+import '../api.dart' show shownName;
 import '../voice.dart';
 import 'theme.dart';
 
@@ -159,7 +160,7 @@ class _ScreenTile extends StatelessWidget {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(6)),
-              child: Text('${screen.name}’s screen', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              child: Text('${shownName(screen.name)}’s screen', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
             ),
           ),
           // Stop watching: the screen goes back to a Watch bar.
@@ -246,7 +247,7 @@ class _FullScreen extends StatelessWidget {
                       onPressed: () => Navigator.pop(context),
                     ),
                     const SizedBox(width: 10),
-                    Text('${screen.name}’s screen', style: const TextStyle(fontWeight: FontWeight.w600)),
+                    Text('${shownName(screen.name)}’s screen', style: const TextStyle(fontWeight: FontWeight.w600)),
                   ],
                 ),
               ),

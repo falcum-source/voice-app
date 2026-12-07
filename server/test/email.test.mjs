@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
 const outbox = [];
@@ -37,14 +37,14 @@ test('sign-up needs the emailed code', async () => {
 
   // No account until the code is entered.
   assert.equal((await api('POST', '/api/login', { body: { login: 'newbie', password: 'password123' } })).status, 401);
-  // Someone else can't grab the username while it's waiting.
-  assert.equal((await api('POST', '/api/signup', { body: { email: 'other@example.com', username: 'NEWBIE', password: 'password123' } })).status, 409);
+  // Names don't have to be unique: someone else can sign up with the same one (each gets their own # number).
+  assert.equal((await api('POST', '/api/signup', { body: { email: 'other@example.com', username: 'NEWBIE', password: 'password123' } })).status, 200);
 
   const wrong = code === '000000' ? '111111' : '000000';
   assert.equal((await api('POST', '/api/signup/verify', { body: { email: 'new@example.com', code: wrong } })).status, 400);
   const done = await api('POST', '/api/signup/verify', { body: { email: 'new@example.com', code: code.slice(0, 3) + ' ' + code.slice(3) } });
   assert.equal(done.status, 200);
-  assert.equal(done.body.user.username, 'newbie');
+  assert.equal(shownName(done.body.user.username), 'newbie');
   assert.equal((await api('GET', '/api/me', { token: done.body.token })).body.user.email, 'new@example.com');
 
   // The code can't be used twice, and the email is now taken.

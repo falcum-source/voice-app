@@ -2,10 +2,12 @@
 // their picture on their banner (a picture or colour they chose), their name and bio, when they joined, the servers
 // and friends you share, and what you can do: message them, add them as a friend, block or report them. A server's
 // owner can also remove or ban them from that server, and a group chat's owner can remove them from it.
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../state.dart';
+import 'card_styles.dart';
 import 'chat_view.dart';
 import 'dialogs.dart';
 import 'profile_banner.dart';
@@ -83,7 +85,7 @@ class _Action extends _After {
 }
 
 Future<void> _act(BuildContext context, AppState state, User person, String action, {Group? server, DmChat? groupChat}) async {
-  final name = person.username;
+  final name = person.name;
   switch (action) {
     case 'unfriend':
       if (await confirm(context, title: 'Remove $name?', message: 'You can send a new request later.', action: 'Remove')) {
@@ -198,7 +200,7 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
 Future<void> moveToRoom(BuildContext context, AppState state, Group server, User person, VoiceRoom to) async {
   await state.api.moveMember(server.id, person.id, to.id);
   if (state.group?.id == server.id) await state.reloadGroup(quiet: true);
-  if (context.mounted) showMessage(context, '${person.username} was moved to ${to.name}');
+  if (context.mounted) showMessage(context, '${person.name} was moved to ${to.name}');
 }
 
 /// Whether you can move [personId] to another of [server]'s voice rooms: they're in one, there's another, you have
@@ -234,6 +236,70 @@ class _ProfileCardState extends State<_ProfileCard> {
   void initState() {
     super.initState();
     _load();
+    state.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    state.removeListener(_changed);
+    super.dispose();
+  }
+
+  // Your own card shows the status you just picked.
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  /// Your own card: choose your status.
+  Widget _statusPicker() {
+    final status = state.user?.status ?? 'online';
+    return _box([
+      const Text('STATUS', style: _section),
+      const SizedBox(height: 4),
+      for (final (value, hint) in const [
+        ('online', null),
+        ('dnd', 'People see you’re busy'),
+        ('offline', 'You look offline to everyone else'),
+      ])
+        Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: value == status
+                ? null
+                : () async {
+                    try {
+                      await state.setStatus(value);
+                    } catch (e) {
+                      if (mounted) showError(context, e);
+                    }
+                  },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              decoration: BoxDecoration(
+                color: value == status ? Colors.white10 : null,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: [
+                  StatusDot(value, size: 12),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(statusLook(value).$2, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        if (hint != null) Text(hint, style: const TextStyle(fontSize: 12, color: mutedText)),
+                      ],
+                    ),
+                  ),
+                  if (value == status) Icon(Icons.check, size: 18, color: accent),
+                ],
+              ),
+            ),
+          ),
+        ),
+    ]);
   }
 
   Future<void> _load() async {
@@ -262,8 +328,14 @@ class _ProfileCardState extends State<_ProfileCard> {
   Widget build(BuildContext context) {
     final person = widget.person;
     final p = profile;
-    return Material(
-      color: panelColor,
+    final style = cardStyleOf(p?.look.cardStyle);
+    final banner = ProfileBanner.colorOf(person.username, p?.look);
+    _boxColor = style.box(banner);
+    return StyledCard(
+      style: style,
+      banner: banner,
+      child: Material(
+      type: MaterialType.transparency,
       child: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -280,14 +352,14 @@ class _ProfileCardState extends State<_ProfileCard> {
                     top: 70,
                     child: Container(
                       padding: const EdgeInsets.all(5),
-                      decoration: BoxDecoration(color: panelColor, shape: BoxShape.circle),
+                      decoration: BoxDecoration(color: style.top(banner), shape: BoxShape.circle),
                       child: GifsPlay(
                         playing: true,
                         child: Avatar(
                           person.username,
                           size: 84,
                           status: isMe ? state.user?.status ?? 'online' : p?.user.status,
-                          statusRing: panelColor,
+                          statusRing: style.top(banner),
                         ),
                       ),
                     ),
@@ -305,7 +377,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                     children: [
                       Flexible(
                         child: Text(
-                          person.username,
+                          person.name,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
                         ),
@@ -318,6 +390,16 @@ class _ProfileCardState extends State<_ProfileCard> {
                         const _Chip('Owner', icon: Icons.star_rounded),
                     ],
                   ),
+                  // Small, under the name: their name with its # number, what people add them with (tap to copy).
+                  // The only place it shows.
+                  if (person.username != person.name)
+                    GestureDetector(
+                      onTap: () {
+                        Clipboard.setData(ClipboardData(text: person.username));
+                        showMessage(context, 'Copied ${person.username}');
+                      },
+                      child: Text(person.username, style: const TextStyle(color: mutedText, fontSize: 13)),
+                    ),
                   const SizedBox(height: 16),
                   if (error != null)
                     Text(error!, style: const TextStyle(color: danger))
@@ -328,6 +410,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                     )
                   else ...[
                     if (!isMe) ...[_buttons(p), const SizedBox(height: 18)],
+                    if (isMe) ...[_statusPicker(), const SizedBox(height: 12)],
                     if (p.look.bio.isNotEmpty) ...[
                       _box([
                         const Text('ABOUT ME', style: _section),
@@ -359,12 +442,15 @@ class _ProfileCardState extends State<_ProfileCard> {
                     ],
                     // Their roles in the server they were clicked in (the member list doesn't show them).
                     if (widget.server?.members.where((m) => m.id == person.id).firstOrNull case final member?
-                        when widget.server!.rolesOf(member).isNotEmpty) ...[
+                        when widget.server!.rolesOf(member).any((r) => !r.hidden)) ...[
                       const SizedBox(height: 12),
                       _box([
                         const Text('ROLES', style: _section),
                         const SizedBox(height: 8),
-                        Wrap(spacing: 6, runSpacing: 6, children: [for (final r in widget.server!.rolesOf(member)) RoleChip(r)]),
+                        Wrap(spacing: 6, runSpacing: 6, children: [
+                          for (final r in widget.server!.rolesOf(member))
+                            if (!r.hidden) RoleChip(r),
+                        ]),
                       ]),
                     ],
                     if (p.mutualServers.isNotEmpty) ...[
@@ -392,7 +478,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                             dense: true,
                             contentPadding: EdgeInsets.zero,
                             leading: Avatar(f.username, size: 32),
-                            title: Text(f.username, overflow: TextOverflow.ellipsis),
+                            title: Text(f.name, overflow: TextOverflow.ellipsis),
                             onTap: () => Navigator.pop(context, _OpenProfile(f)),
                           ),
                       ]),
@@ -404,18 +490,22 @@ class _ProfileCardState extends State<_ProfileCard> {
           ],
         ),
       ),
+      ),
     );
   }
+
+  /// The boxes' colour in the card's style.
+  Color _boxColor = railColor;
 
   Widget _box(List<Widget> children) => Container(
     width: double.infinity,
     padding: const EdgeInsets.all(14),
-    decoration: BoxDecoration(color: railColor, borderRadius: BorderRadius.circular(12)),
+    decoration: BoxDecoration(color: _boxColor, borderRadius: BorderRadius.circular(12)),
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
   );
 
   Widget _buttons(Profile p) {
-    final name = widget.person.username;
+    final name = widget.person.name;
     final Widget friendButton = switch (p.friend) {
       'friends' => OutlinedButton.icon(
         onPressed: busy ? null : () => Navigator.pop(context, _Action('unfriend')),

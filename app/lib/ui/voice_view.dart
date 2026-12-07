@@ -9,6 +9,7 @@ import '../track_volume.dart' show maxPersonVolume;
 import '../voice.dart' show VoiceController;
 import 'chat_view.dart' show ChatScreen;
 import 'dialogs.dart';
+import 'music_bar.dart';
 import 'home_screen.dart' show MembersButton;
 import 'role_name.dart';
 import 'screen_share.dart';
@@ -70,9 +71,7 @@ class VoiceView extends StatelessWidget {
                               Padding(
                                 padding: const EdgeInsets.only(right: 14),
                                 child: GestureDetector(
-                                  onTap: m.isYou
-                                      ? null
-                                      : () => personMenu(
+                                  onTap: () => personMenu(
                                           context,
                                           state,
                                           User(m.id, m.name),
@@ -95,7 +94,7 @@ class VoiceView extends StatelessWidget {
                                         const SizedBox(height: 6),
                                         if (m.sharing) ...[const LiveBadge(small: true), const SizedBox(height: 2)],
                                         Text(
-                                          m.name,
+                                          shownName(m.name),
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
                                             fontSize: 12,
@@ -141,9 +140,7 @@ class VoiceView extends StatelessWidget {
                                 onMenu: m.isYou
                                     ? null
                                     : (at) => showVoicePersonMenu(context, state, at, id: m.id, name: m.name),
-                                onTap: m.isYou
-                                    ? null
-                                    : () => personMenu(
+                                onTap: () => personMenu(
                                         context,
                                         state,
                                         User(m.id, m.name),
@@ -157,6 +154,8 @@ class VoiceView extends StatelessWidget {
                   ],
                 ),
         ),
+        // A server's room: music everyone in it hears (see music.dart).
+        if (voice.connected && !voice.dmCall) MusicBar(state.music),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
           child: Row(
@@ -746,7 +745,7 @@ class DmCallPanel extends StatelessWidget {
                                   ),
                                   const SizedBox(height: 6),
                                   Text(
-                                    p.name,
+                                    shownName(p.name),
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       fontSize: 12,
@@ -789,7 +788,7 @@ class DmCallPanel extends StatelessWidget {
                     else
                       Text(
                         people.length == 1
-                            ? '${people.first.name} is in a call'
+                            ? '${shownName(people.first.name)} is in a call'
                             : '${people.length} people are in a call',
                         style: const TextStyle(color: mutedText),
                       ),

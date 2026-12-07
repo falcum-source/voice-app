@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
 let server, base;
@@ -22,7 +22,7 @@ async function api(method, path, { token, body } = {}) {
 }
 async function person(username) {
   const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
-  return { token: body.token, id: body.user.id, username };
+  return { token: body.token, id: body.user.id, username: body.user.username };
 }
 const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 7)]);
 const upload = (channelId, token, bytes = png) => fetch(`${base}/api/channels/${channelId}/pictures?width=640&height=480`, {
@@ -85,7 +85,7 @@ test('the audit log keeps a deleted picture for moderators, and lists who joins 
   await api('DELETE', `/api/messages/${sent.id}`, { token: ben.token });
 
   const lines = (await api('GET', `/api/channels/${log}/messages`, { token: ana.token })).body.messages;
-  assert.deepEqual(lines.map(m => `${m.username} ${m.text}`), [
+  assert.deepEqual(lines.map(m => `${shownName(m.username)} ${m.text}`), [
     'audana made the audit log #log',
     `audben joined with the invite code ${group.inviteCode}`, `audcy joined with the invite code ${group.inviteCode}`,
     'audcy left the server', 'audben deleted their own message in #general: “look” (with a picture)',

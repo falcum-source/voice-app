@@ -7,6 +7,7 @@
 // someone reading or typing) or 25 seconds pass. The marks are kept in memory, so this suits one running server.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { liveEntries } from './live.mjs';
+import { shownName } from './db.mjs';
 
 export const reactionEmojis = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
 // One emoji, as people see it: a picture character with its skin tone, variation and joined parts (👍🏽, ❤️, 👨‍👩‍👧),
@@ -21,6 +22,7 @@ const MAX_TEXT = 2000;
 const TYPING_MS = 6000;
 const WAIT_MS = 25000;
 export const MAX_PICTURE_BYTES = 6 * 1024 * 1024;
+export const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 // What a reply quotes in place of a message the viewer can't see.
 export const HIDDEN_TEXT = 'Message hidden';
 // What kind of picture some bytes are (PNG, JPEG, WebP or GIF), from their first bytes; undefined for anything else.
@@ -40,6 +42,12 @@ export function pictureType(bytes) {
   if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
   if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+}
+
+// What kind of video some bytes are (MP4, MOV or WebM), from their first bytes; undefined for anything else.
+export function videoType(bytes) {
+  if (bytes.subarray(4, 8).toString('latin1') === 'ftyp') return bytes.subarray(8, 12).toString('latin1') === 'qt  ' ? 'video/quicktime' : 'video/mp4';
+  if (bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))) return 'video/webm';
 }
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {},
@@ -75,8 +83,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       (SELECT emoji FROM recent_emojis WHERE user_id = ? ORDER BY used_at DESC LIMIT 20)`),
     insertMessage: db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, enc, forwarded) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     memberNames: db.prepare('SELECT u.id, u.username FROM members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ?'),
-    insertPicture: db.prepare('INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
-    pictureInfo: db.prepare('SELECT id, channel_id, user_id, width, height, attached, enc FROM pictures WHERE id = ?'),
+    insertPicture: db.prepare('INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, video) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    pictureInfo: db.prepare('SELECT id, channel_id, user_id, width, height, attached, enc, video FROM pictures WHERE id = ?'),
+    isVideo: db.prepare('SELECT video FROM pictures WHERE id = ?'),
     pictureFile: db.prepare('SELECT image, type, channel_id FROM pictures WHERE id = ?'),
     attachPicture: db.prepare('UPDATE pictures SET attached = 1 WHERE id = ?'),
     dropPicture: db.prepare('DELETE FROM pictures WHERE id = ?'),
@@ -99,7 +108,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       ON CONFLICT(channel_id, user_id) DO UPDATE SET seq = MAX(seq, excluded.seq), at = excluded.at WHERE excluded.seq > seq`),
     readSeq: db.prepare('SELECT seq FROM channel_reads WHERE channel_id = ? AND user_id = ?'),
     // Unread: messages by others after the newest one you've seen (not deleted, not from someone you blocked).
-    unread: db.prepare(`SELECT c.id, (SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND m.user_id != ?
+    // Your own messages aren't unread, except an update's notes: they're posted in the server owner's name, and the
+    // owner should see them light up too.
+    unread: db.prepare(`SELECT c.id, (SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND (m.user_id != ? OR m.kind = 'update')
         AND m.deleted = 0 AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0)
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id) LIMIT 100)) AS n
       FROM channels c WHERE c.group_id = ?`),
@@ -119,7 +130,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // The updates channels you follow that have an update you haven't read.
     newUpdates: db.prepare(`SELECT c.id FROM channels c JOIN channel_follows f ON f.channel_id = c.id AND f.user_id = ? AND f.follow = 1
       WHERE c.group_id = ? AND c.kind = 'updates' AND EXISTS (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND m.kind = 'update'
-        AND m.deleted = 0 AND m.user_id != ? AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0))`),
+        AND m.deleted = 0 AND (m.user_id != ? OR m.kind = 'update') AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0))`),
     notePing: db.prepare('INSERT OR IGNORE INTO message_pings (message_id, user_id) VALUES (?, ?)'),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
     firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
@@ -205,14 +216,27 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const p = q.pictureInfo.get(id);
     return p ? { id: p.id, width: p.width, height: p.height, ...(p.enc && { enc: p.enc }) } : undefined;
   };
-  // A message that is only a picture reads "Photo" where there's no room to show it.
-  const preview = row => row.text || (row.picture_id ? '📷 Photo' : '');
+  // The error for an upload that's too big, as the server's other errors are.
+  const tooBig = message => {
+    try {
+      fail(413, message);
+    } catch (error) {
+      return error;
+    }
+  };
+  const isVideo = pictureId => q.isVideo.get(pictureId)?.video === 1;
+  // A message's picture or video: as `picture`, or as `video` (so apps from before videos don't try to show one as a
+  // picture).
+  const attachment = pictureId => ({ [isVideo(pictureId) ? 'video' : 'picture']: pictureShape(pictureId) });
+  // A message that is only a picture reads "Photo" where there's no room to show it ("Video" for a video).
+  const preview = row => row.text || (row.picture_id ? (isVideo(row.picture_id) ? '🎬 Video' : '📷 Photo') : '');
   // An encrypted message's words: for apps that can open them, the scrambled words and the key version (the app
   // makes its own preview); for older apps, a note to update.
   const words = (row, encrypted, max) => {
     if (!row.enc) return { text: preview(row).slice(0, max) };
     if (!encrypted) return { text: LOCKED_TEXT };
-    return { text: '', cipher: row.text, enc: row.enc, ...(row.picture_id && { hasPicture: true }) };
+    return { text: '', cipher: row.text, enc: row.enc,
+      ...(row.picture_id && (isVideo(row.picture_id) ? { hasVideo: true } : { hasPicture: true })) };
   };
   // A reply to a message the viewer can't see (its writer is blocked, or they deleted it for themselves) doesn't quote it.
   const replyPreview = (row, viewerId, encrypted) => {
@@ -240,7 +264,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       ...(row.edited_at && { editedAt: row.edited_at }),
       ...(row.deleted && { deleted: true }),
       ...(row.reply_to && { replyTo: replyPreview(q.message.get(row.reply_to), viewerId, encrypted) }),
-      ...(row.picture_id && !row.deleted && (encrypted || !row.enc) && { picture: pictureShape(row.picture_id) }),
+      ...(row.picture_id && !row.deleted && (encrypted || !row.enc) && attachment(row.picture_id)),
       reactions: row.deleted ? [] : reactions.get(row.id) ?? [],
       ...(row.kind && { kind: row.kind }),
       ...(row.forwarded && !row.deleted && { forwarded: true }),
@@ -300,12 +324,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   function quoteOf(message) {
     const words = message.enc ? '' : String(message.text ?? '').replace(/\s+/g, ' ').trim();
     const cut = words.length > 150 ? `${words.slice(0, 150)}…` : words;
-    return `${cut ? `: “${cut}”` : ''}${message.picture_id ? (cut ? ' (with a picture)' : ' (a picture)') : ''}`;
+    const what = message.picture_id && isVideo(message.picture_id) ? 'video' : 'picture';
+    return `${cut ? `: “${cut}”` : ''}${message.picture_id ? (cut ? ` (with a ${what})` : ` (a ${what})`) : ''}`;
   }
   // A line in each of the server's audit logs. With `picture`: a copy of that picture goes with it (kept there after
   // the original is deleted).
   const copyPicture = db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, attached)
-    SELECT ?, ?, user_id, image, type, width, height, created_at, 1 FROM pictures WHERE id = ? AND enc IS NULL`);
+    SELECT ?, ?, user_id, image, type, width, height, created_at, 1 FROM pictures WHERE id = ? AND enc IS NULL AND video = 0`);
   function audit(groupId, actorId, words, { picture = null } = {}) {
     for (const { id } of q.auditChannels.all(groupId)) {
       const copy = picture ? randomUUID() : null;
@@ -347,7 +372,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     }
     const named = new Set([...String(words ?? '').matchAll(/(?<![\w@])@([A-Za-z0-9_.]+)/g)]
       .map(m => m[1].replace(/\.+$/, '').toLowerCase()));
-    if (named.size) for (const m of q.memberNames.all(group.id)) if (named.has(m.username.toLowerCase())) ids.add(m.id);
+    if (named.size) for (const m of q.memberNames.all(group.id)) if (named.has(shownName(m.username).toLowerCase())) ids.add(m.id);
     ids.delete(senderId);
     // Someone who blocked the sender isn't pinged by them (their messages are hidden from them anyway).
     return [...ids].filter(id => access(channel, group, id).view && !q.blocked.get(id, senderId));
@@ -358,7 +383,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // a notification. (In DMs and group chats every message is for you, so the unread count is shown.)
   // With `tags`, also how many of them @name you (the rest only reply to you), for the app's notification choices.
   function mentionCounts(groupId, userId, visible = new Set(visibleChannels(groupId, userId).map(c => c.id)), tags = null) {
-    const username = q.usernameOf.get(userId)?.username;
+    const username = shownName(q.usernameOf.get(userId)?.username);
     const counts = new Map();
     if (!username) return counts;
     const named = new RegExp(`(?<![\\w@])@${username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_]|\\.[A-Za-z0-9_])`, 'i');
@@ -581,8 +606,28 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const size = value => Math.min(Math.max(Math.round(Number(value) || 0), 1), 20000);
       const id = randomUUID();
       q.dropUnsent.run(now() - 24 * 3600e3);
-      q.insertPicture.run(id, channel.id, req.user.id, bytes, type, size(req.query.width), size(req.query.height), now(), enc);
+      q.insertPicture.run(id, channel.id, req.user.id, bytes, type, size(req.query.width), size(req.query.height), now(), enc, 0);
       return { picture: pictureShape(id) };
+    }));
+
+    // A video to send (MP4, MOV or WebM, up to 25 MB), like a picture: its raw bytes, with its size as ?width=&height=
+    // (the app's guess when it can't tell). Sending a message with the returned id then shows it in the chat. Videos
+    // aren't checked for sexual content (the checker reads pictures only); people can report them.
+    app.post('/api/channels/:channelId/videos', auth, pictureLimit, (req, res, next) =>
+      raw({ type: () => true, limit: MAX_VIDEO_BYTES })(req, res, error =>
+        next(error?.type === 'entity.too.large' ? tooBig('Videos can be up to 25 MB.') : error)),
+    route(req => {
+      const { channel, group } = channelFor(req, req.params.channelId, { send: true });
+      notMuted(group, req.user.id);
+      const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
+      const type = enc ? (bytes.length > 28 ? 'application/octet-stream' : undefined) : bytes.length ? videoType(bytes) : undefined;
+      if (!type) fail(400, 'Choose an MP4, MOV or WebM video.');
+      const size = value => Math.min(Math.max(Math.round(Number(value) || 0), 1), 20000);
+      const id = randomUUID();
+      q.dropUnsent.run(now() - 24 * 3600e3);
+      q.insertPicture.run(id, channel.id, req.user.id, bytes, type, size(req.query.width), size(req.query.height), now(), enc, 1);
+      return { video: pictureShape(id) };
     }));
 
     // A picture sent in a chat you're in. It never changes, so the app (and browser) may keep it.
@@ -645,7 +690,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         // Every message deleted in a server shows in its audit log, with what it said (cut short) and its picture,
         // which only the audit log's readers (moderators) can still see.
         if (group.kind === 'server' && !message.kind) {
-          const whose = message.user_id === req.user.id ? 'their own message' : `a message by ${q.usernameOf.get(message.user_id)?.username ?? 'someone'}`;
+          const whose = message.user_id === req.user.id ? 'their own message' : `a message by ${shownName(q.usernameOf.get(message.user_id)?.username ?? 'someone')}`;
           audit(group.id, req.user.id, `deleted ${whose} in #${channel.name}${quoteOf(message)}`, { picture: message.picture_id });
         }
         erase(message);

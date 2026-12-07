@@ -72,7 +72,7 @@ Future<void> openAppLink(BuildContext context, AppState state, AppLink link, {Ob
         return;
       }
       if (friend == 'friends') {
-        showMessage(context, 'You and ${user.username} are already friends.');
+        showMessage(context, 'You and ${user.name} are already friends.');
         return;
       }
       final go = await showAppDialog<bool>(context: context, builder: (_) => _AskDialog.friend(user, friend));
@@ -100,12 +100,12 @@ class _AskDialog extends StatelessWidget {
 
   factory _AskDialog.friend(User user, String? friend) => _AskDialog(
     picture: Avatar(user.username, size: 72),
-    title: user.username,
+    title: user.name,
     text: friend == 'incoming'
-        ? '${user.username} already sent you a friend request.'
+        ? '${user.name} already sent you a friend request.'
         : friend == 'outgoing'
-        ? 'You already sent ${user.username} a friend request.'
-        : '${user.username} invited you to be friends.',
+        ? 'You already sent ${user.name} a friend request.'
+        : '${user.name} invited you to be friends.',
     action: friend == 'incoming' ? 'Accept' : 'Send friend request',
   );
 
@@ -262,7 +262,7 @@ class _AppLinkCardState extends State<AppLinkCard> {
     } else if (data is (User, String?)) {
       final (user, friend) = data;
       picture = Avatar(user.username, size: 48);
-      title = user.username;
+      title = user.name;
       text = friend == 'you' ? 'Your friend link' : 'Wants to be friends';
       switch (friend) {
         case 'you':

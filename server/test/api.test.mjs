@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit, signToken } from '../livekit.mjs';
 
 const lkUrl = process.env.LIVEKIT_TEST_URL || 'ws://127.0.0.1:7880';
@@ -32,13 +32,13 @@ const signup = (name, email = name + '@example.com') =>
 test('sign up, sign in, sign out', async () => {
   const made = await signup('alice');
   assert.ok(made.token);
-  assert.equal(made.user.username, 'alice');
+  assert.equal(shownName(made.user.username), 'alice');
   assert.equal((await api('POST', '/api/signup', { body: { email: 'ALICE@example.com', username: 'x2', password: 'password123' } })).status, 409);
   assert.equal((await api('POST', '/api/signup', { body: { email: 'b@example.com', username: 'bob', password: 'short' } })).status, 400);
   assert.equal((await api('POST', '/api/login', { body: { login: 'alice', password: 'wrong-password' } })).status, 401);
   const login = await api('POST', '/api/login', { body: { login: 'Alice@Example.com', password: 'password123' } });
   assert.equal(login.status, 200);
-  assert.equal((await api('GET', '/api/me', { token: login.body.token })).body.user.username, 'alice');
+  assert.equal(shownName((await api('GET', '/api/me', { token: login.body.token })).body.user.username), 'alice');
   await api('POST', '/api/logout', { token: login.body.token });
   assert.equal((await api('GET', '/api/me', { token: login.body.token })).status, 401);
   assert.equal((await api('GET', '/api/me', { token: made.token })).status, 200);
@@ -89,7 +89,7 @@ test('voice pass is only for members and only for that room', async () => {
   assert.equal(pass.url, lkUrl);
   const claims = JSON.parse(Buffer.from(pass.token.split('.')[1], 'base64url'));
   assert.equal(claims.sub, a.user.id);
-  assert.equal(claims.name, 'voicea');
+  assert.equal(shownName(claims.name), 'voicea');
   assert.equal(claims.video.room, 'room_' + roomId);
   assert.ok(claims.exp - claims.nbf <= 15 * 60 + 10);
 });
@@ -119,7 +119,7 @@ test('blocking, reporting, admin review and account deletion', async () => {
   const them = await signup('troll');
   const admin = await signup('admin', 'admin@example.com');
   await api('POST', `/api/blocks/${them.user.id}`, { token: me.token });
-  assert.deepEqual((await api('GET', '/api/blocks', { token: me.token })).body.blocked.map(u => u.username), ['troll']);
+  assert.deepEqual((await api('GET', '/api/blocks', { token: me.token })).body.blocked.map(u => shownName(u.username)), ['troll']);
   await api('DELETE', `/api/blocks/${them.user.id}`, { token: me.token });
   assert.deepEqual((await api('GET', '/api/blocks', { token: me.token })).body.blocked, []);
 
@@ -127,7 +127,7 @@ test('blocking, reporting, admin review and account deletion', async () => {
   assert.equal((await api('GET', '/api/admin/reports', { token: me.token })).status, 403);
   const reports = (await api('GET', '/api/admin/reports', { token: admin.token })).body.reports;
   assert.equal(reports.length, 1);
-  assert.equal(reports[0].target.username, 'troll');
+  assert.equal(shownName(reports[0].target.username), 'troll');
   await api('POST', `/api/admin/reports/${reports[0].id}/resolve`, { token: admin.token });
   assert.equal((await api('GET', '/api/admin/reports', { token: admin.token })).body.reports.length, 0);
 
@@ -174,7 +174,7 @@ test('someone with a group open hears straight away when another person joins or
 test('calling someone in a DM rings them until they answer, decline or the caller hangs up', async () => {
   const a = await signup('callera');
   const b = await signup('calleeb');
-  await api('POST', '/api/friends', { token: a.token, body: { username: 'calleeb' } });
+  await api('POST', '/api/friends', { token: a.token, body: { username: b.user.username } });
   await api('POST', `/api/friends/${a.user.id}/accept`, { token: b.token });
   const { dm } = (await api('POST', '/api/dms', { token: a.token, body: { userIds: [b.user.id] } })).body;
 
@@ -186,7 +186,7 @@ test('calling someone in a DM rings them until they answer, decline or the calle
   setTimeout(() => api('POST', `/api/dms/${dm.id}/call/joined`, { token: a.token }), 200);
   const rang = (await waiting).body;
   assert.equal(rang.calls.length, 1);
-  assert.equal(rang.calls[0].from.username, 'callera');
+  assert.equal(shownName(rang.calls[0].from.username), 'callera');
   assert.equal(rang.calls[0].chatId, dm.id);
   assert.deepEqual((await api('GET', '/api/calls', { token: a.token })).body.calls, [], 'the caller isn\'t rung');
 
@@ -209,7 +209,7 @@ test('calling someone in a DM rings them until they answer, decline or the calle
   const { messages } = (await api('GET', `/api/channels/${dm.channelId}/messages`, { token: b.token })).body;
   const notes = messages.filter(m => m.kind === 'call');
   assert.equal(notes.length, 2);
-  assert.equal(notes[0].username, 'callera');
+  assert.equal(shownName(notes[0].username), 'callera');
   assert.equal(notes.at(-1).text, 'started a call that nobody answered');
 });
 
@@ -226,6 +226,12 @@ test('server roles, automatic roles, and join and leave messages', async () => {
   const [member, mod] = g.roles;
   assert.deepEqual(g.roles.map(r => [r.name, r.auto]), [['Member', true], ['Mod', false]]);
   assert.equal((await api('POST', `/api/groups/${group.id}/roles`, { token: joiner.token, body: { name: 'Sneaky' } })).status, 404);
+
+  // A role can be kept off profiles (hidden) and kept from colouring names (plain); leaving them out keeps them.
+  g = (await api('PATCH', `/api/roles/${mod.id}`, { token: owner.token, body: { hidden: true, plain: true } })).body.group;
+  assert.deepEqual(g.roles.map(r => [r.name, r.hidden ?? false, r.plain ?? false]), [['Member', false, false], ['Mod', true, true]]);
+  g = (await api('PATCH', `/api/roles/${mod.id}`, { token: owner.token, body: { name: 'Mod', plain: false } })).body.group;
+  assert.deepEqual([g.roles[1].hidden, g.roles[1].plain], [true, undefined]);
 
   // Join and leave messages in #general.
   await api('PATCH', `/api/groups/${group.id}/settings`, { token: owner.token,
@@ -262,7 +268,7 @@ test('server roles, automatic roles, and join and leave messages', async () => {
 test('a DM message reaches the other person at once, not at their next check', async () => {
   const a = await signup('fasta');
   const b = await signup('fastb');
-  await api('POST', '/api/friends', { token: a.token, body: { username: 'fastb' } });
+  await api('POST', '/api/friends', { token: a.token, body: { username: b.user.username } });
   await api('POST', `/api/friends/${a.user.id}/accept`, { token: b.token });
   const { dm } = (await api('POST', '/api/dms', { token: a.token, body: { userIds: [b.user.id] } })).body;
 
@@ -280,7 +286,7 @@ test('a DM message reaches the other person at once, not at their next check', a
 test('a friend changing their status reaches you at once, even without a DM', async () => {
   const a = await signup('statusa');
   const b = await signup('statusb');
-  await api('POST', '/api/friends', { token: a.token, body: { username: 'statusb' } });
+  await api('POST', '/api/friends', { token: a.token, body: { username: b.user.username } });
   await api('POST', `/api/friends/${a.user.id}/accept`, { token: b.token });
 
   const first = (await api('GET', '/api/calls', { token: b.token })).body;
@@ -355,7 +361,7 @@ test('role permissions: admins, kicks, bans, channels, messages, and who is abov
   assert.equal((await api('DELETE', `/api/groups/${group.id}/members/${sam.user.id}?ban=1`, { token: admin.token })).status, 200);
   assert.equal((await api('POST', '/api/groups/join', { token: sam.token, body: { code: group.inviteCode } })).status, 403);
   assert.equal((await api('GET', `/api/groups/${group.id}/bans`, { token: mod.token })).status, 403);
-  assert.deepEqual((await api('GET', `/api/groups/${group.id}/bans`, { token: admin.token })).body.bans.map(b => b.username), ['permsam']);
+  assert.deepEqual((await api('GET', `/api/groups/${group.id}/bans`, { token: admin.token })).body.bans.map(b => shownName(b.username)), ['permsam']);
   assert.deepEqual((await api('DELETE', `/api/groups/${group.id}/bans/${sam.user.id}`, { token: admin.token })).body.bans, []);
   assert.equal((await api('POST', '/api/groups/join', { token: sam.token, body: { code: group.inviteCode } })).status, 200);
   assert.equal((await api('POST', `/api/groups/${group.id}/members/${joe.user.id}/disconnect`, { token: mod.token })).status, 403);
@@ -379,7 +385,7 @@ test('invite links and friend links', async () => {
   const { code } = (await api('GET', '/api/me/friend-link', { token: owner.token })).body;
   assert.equal((await api('GET', '/api/me/friend-link', { token: owner.token })).body.code, code);
   const seen = (await api('GET', `/api/friend-links/${code}`, { token: guest.token })).body;
-  assert.deepEqual([seen.user.username, seen.friend], ['linkowner', null]);
+  assert.deepEqual([shownName(seen.user.username), seen.friend], ['linkowner', null]);
   assert.equal((await api('GET', `/api/friend-links/${code}`, { token: owner.token })).body.friend, 'you');
   const asked = (await api('POST', `/api/friend-links/${code.toLowerCase()}`, { token: guest.token })).body;
   assert.match(asked.message, /Friend request sent to linkowner/);

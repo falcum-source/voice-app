@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
 let server, base;
@@ -22,7 +22,7 @@ async function api(method, path, { token, body } = {}) {
 }
 async function person(username) {
   const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
-  return { token: body.token, id: body.user.id, username };
+  return { token: body.token, id: body.user.id, username: body.user.username };
 }
 
 test('a deleted account’s messages stay, from "Deleted user", and no one can sign in as or add that', async () => {
@@ -37,7 +37,7 @@ test('a deleted account’s messages stay, from "Deleted user", and no one can s
   const messages = (await api('GET', `/api/channels/${channel}/messages`, { token: ana.token })).body.messages;
   const kept = messages.find(m => m.id === said.id);
   assert.equal(kept.text, 'still here');
-  assert.equal(kept.username, 'Deleted user');
+  assert.equal(shownName(kept.username), 'Deleted user');
   assert.equal(kept.mine, false);
 
   assert.equal((await api('POST', '/api/login', { body: { login: 'Deleted user', password: '' } })).status, 401);

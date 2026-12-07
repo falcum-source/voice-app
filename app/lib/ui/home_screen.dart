@@ -1241,7 +1241,7 @@ class _RoomTile extends StatelessWidget {
               children: [
                 Avatar(p.name, size: 22),
                 const SizedBox(width: 8),
-                Text(p.name, style: const TextStyle(fontSize: 14, color: Colors.white)),
+                Text(shownName(p.name), style: const TextStyle(fontSize: 14, color: Colors.white)),
               ],
             ),
           ),
@@ -1316,7 +1316,7 @@ class _RoomTile extends StatelessWidget {
                   Expanded(
                     child: state.isBlocked(p.id)
                         ? Text(
-                            p.name,
+                            shownName(p.name),
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
                               fontSize: 14,
@@ -1860,19 +1860,32 @@ class MembersView extends StatelessWidget {
           memberCount(group),
           style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600, fontSize: 13),
         ),
-        // Online people under their highest role (in the roles' order), then those without one, then everyone
-        // offline; each in name order, as the server lists them.
-        for (final (title, color, people) in _sections())
+        // The owner first, then online people under their highest role (in the roles' order, highest first), then
+        // those without one, then everyone offline; each in name order, as the server lists them.
+        for (final (title, color, people, role) in _sections())
           if (people.isNotEmpty) ...[
-            const SizedBox(height: 14),
-            Text(
-              '${title.toUpperCase()} — ${people.length}',
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: color ?? mutedText,
-                fontWeight: FontWeight.w700,
-                fontSize: 12,
-                letterSpacing: .8,
+            const SizedBox(height: 16),
+            // Like Discord: the role's icon (a crown for the owner, a dot in its colour otherwise), its name and how
+            // many are in it.
+            Padding(
+              padding: const EdgeInsets.only(left: 4),
+              child: Row(
+                children: [
+                  if (role != null && role.hasIcon)
+                    RoleIcon(role, size: 14)
+                  else if (title == 'Owner' && role == null)
+                    Icon(Icons.workspace_premium_rounded, size: 15, color: accent)
+                  else if (color != null)
+                    Container(width: 9, height: 9, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+                  if (role?.hasIcon == true || color != null || (title == 'Owner' && role == null)) const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      '$title — ${people.length}',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 13),
+                    ),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 4),
@@ -1884,23 +1897,40 @@ class MembersView extends StatelessWidget {
     );
   }
 
-  /// The member list's parts: (title, its colour, who is in it).
-  List<(String, Color?, List<User>)> _sections() {
-    // Platform roles (Windows, Android, browser) say which app someone uses, not who they are: not a section.
-    final roles = group.roles.where((r) => r.platform == null).toList();
+  /// The member list's parts: (title, its colour, who is in it, the role it's for).
+  ///
+  /// The owner is above every role, so they come first: under their highest role when that's the server's highest
+  /// role anyway, else under "Owner".
+  List<(String, Color?, List<User>, Role?)> _sections() {
+    // Platform roles (Windows, Android, browser) say which app someone uses, not who they are: not a section. Nor are
+    // roles kept off profiles (hidden).
+    final roles = group.roles.where((r) => r.platform == null && !r.hidden).toList();
+    Color? colorOf(Role role) => role.plain || role.color == 0 ? null : Color(0xFF000000 | role.color);
     final online = group.members.where((m) => m.status != 'offline').toList();
     final placed = <String>{};
-    final sections = <(String, Color?, List<User>)>[];
+    final sections = <(String, Color?, List<User>, Role?)>[];
+    final owner = online.where((m) => m.id == group.ownerId).firstOrNull;
+    if (owner != null) {
+      placed.add(owner.id);
+      final top = roles.firstOrNull;
+      if (top != null && owner.roleIds.contains(top.id)) {
+        // Their role is the highest: the owner heads its section, with anyone else who has it.
+        sections.add((top.name, colorOf(top), [owner, for (final m in online) if (m != owner && m.roleIds.contains(top.id)) m], top));
+        placed.addAll(sections.last.$3.map((m) => m.id));
+      } else {
+        sections.add(('Owner', null, [owner], null));
+      }
+    }
     for (final role in roles) {
       final people = [
         for (final m in online)
           if (!placed.contains(m.id) && m.roleIds.contains(role.id)) m,
       ];
       placed.addAll(people.map((m) => m.id));
-      sections.add((role.name, role.color == 0 ? null : Color(0xFF000000 | role.color), people));
+      sections.add((role.name, colorOf(role), people, role));
     }
-    sections.add(('Online', null, [for (final m in online) if (!placed.contains(m.id)) m]));
-    sections.add(('Offline', null, group.members.where((m) => m.status == 'offline').toList()));
+    sections.add(('Online', null, [for (final m in online) if (!placed.contains(m.id)) m], null));
+    sections.add(('Offline', null, group.members.where((m) => m.status == 'offline').toList(), null));
     return sections;
   }
 
@@ -1934,8 +1964,8 @@ class MembersView extends StatelessWidget {
                 // Their roles show on their profile card (tap them), not here.
                 subtitle: state.isBlocked(m.id) ? const Text('Blocked', style: TextStyle(color: danger)) : null,
                 trailing: m.id == state.user?.id ? null : const Icon(Icons.more_vert),
-                onTap: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
-                onLongPress: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
+                onTap: () => personMenu(context, state, m, server: group),
+                onLongPress: () => personMenu(context, state, m, server: group),
               ),
             ),
           );
@@ -2000,99 +2030,43 @@ class UserBar extends StatelessWidget {
         color: railColor,
         child: Row(
           children: [
-            // Press your picture or name to choose your status.
+            // Press your picture or name for your profile card, where you choose your status.
             Expanded(
-              // Opens above the bar (not over it), so your picture and name stay in view.
-              child: MenuAnchor(
-                alignmentOffset: const Offset(0, 6),
-                style: MenuStyle(
-                  // The same look as the app's other menus, outline included.
-                  backgroundColor: WidgetStatePropertyAll(Theme.of(context).popupMenuTheme.color ?? cardColor),
-                  surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
-                  padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 6)),
-                  shape: WidgetStatePropertyAll(
-                    RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      side: const BorderSide(color: lineColor),
-                    ),
-                  ),
-                ),
-                menuChildren: [
-                  for (final (value, hint) in const [
-                    ('online', null),
-                    ('dnd', 'People see you’re busy'),
-                    ('offline', 'You look offline to everyone else'),
-                  ])
-                    MenuItemButton(
-                      style: ButtonStyle(
-                        padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 16, vertical: 10)),
-                        backgroundColor: WidgetStatePropertyAll(value == status ? Colors.white10 : null),
-                      ),
-                      onPressed: () async {
-                        try {
-                          await state.setStatus(value);
-                        } catch (e) {
-                          if (context.mounted) showError(context, e);
-                        }
-                      },
-                      child: SizedBox(
-                        width: 220,
-                        child: Row(
-                          children: [
-                            StatusDot(value, size: 12),
-                            const SizedBox(width: 12),
-                            Flexible(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(statusLook(value).$2, style: const TextStyle(fontWeight: FontWeight.w600)),
-                                  if (hint != null) Text(hint, style: const TextStyle(fontSize: 12, color: mutedText)),
-                                ],
+              child: Tooltip(
+                message: 'Your profile and status',
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: state.user == null ? null : () => personMenu(context, state, state.user!, server: state.group),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(
+                      children: [
+                        Avatar(name, size: 36, status: status, statusRing: railColor),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                shownName(name),
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.w700),
                               ),
-                            ),
-                          ],
+                              Text(
+                                voice.connected
+                                    ? 'In voice'
+                                    : isPhone && state.gameAudio
+                                    ? 'Game audio on'
+                                    : statusLook(status).$2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11, color: mutedText),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
+                      ],
                     ),
-                ],
-                builder: (context, menu, child) => Tooltip(
-                  message: 'Set your status',
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: () => menu.isOpen ? menu.close() : menu.open(),
-                    child: child,
-                  ),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Row(
-                    children: [
-                      Avatar(name, size: 36, status: status, statusRing: railColor),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              name,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontWeight: FontWeight.w700),
-                            ),
-                            Text(
-                              voice.connected
-                                  ? 'In voice'
-                                  : isPhone && state.gameAudio
-                                  ? 'Game audio on'
-                                  : statusLook(status).$2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 11, color: mutedText),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
                   ),
                 ),
               ),

@@ -58,6 +58,8 @@ const app = createApp({
   reviewAccount: REVIEW_ACCOUNT,
   // Lets Claude read the tickets (GET /api/admin/tickets with this key); off without it.
   ticketsKey: env.TICKETS_KEY?.trim() || null,
+  // Songs queued in voice rooms (see music.mjs); emptied at each start, since the queues are kept in memory.
+  musicDir: join(dataDir, 'music'),
 });
 const port = Number(env.PORT) || 8080;
 app.listen(port, () => {

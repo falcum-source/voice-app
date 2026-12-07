@@ -1,7 +1,7 @@
 // A server's settings: its name, icon and emojis, roles (made, coloured, ordered, given permissions, given to people, or given to everyone
 // who joins), bans, the messages posted when someone joins or leaves, and levels. The owner sees all of it; others see the
 // parts their roles' permissions let them manage.
-import 'package:flutter/foundation.dart' show Uint8List;
+import 'package:flutter/foundation.dart' show Uint8List, TargetPlatform, defaultTargetPlatform;
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -301,16 +301,8 @@ class _RoleSettings extends StatelessWidget {
       final me = state.user?.id ?? '';
       bool mine(int i) => i >= 0 && i < group.roles.length && group.canManageRole(me, group.roles[i]);
       return [
-        SettingsSection('Roles — ${group.roles.length} · highest first', [
-          for (final (i, role) in group.roles.indexed)
-            _RoleRow(
-              state,
-              group,
-              role,
-              canEdit: mine(i),
-              canMoveUp: mine(i) && mine(i - 1),
-              canMoveDown: mine(i) && mine(i + 1),
-            ),
+        SettingsSection('Roles — ${group.roles.length} · highest first · drag to reorder', [
+          if (group.roles.isNotEmpty) _RoleList(state, group, mine),
           ListTile(
             leading: Icon(Icons.add, color: accent),
             title: Text(
@@ -369,6 +361,8 @@ class _RoleSettings extends StatelessWidget {
         permissions: made.permissions,
         color2: made.color2,
         animated: made.animated,
+        hidden: made.hidden,
+        plain: made.plain,
       );
       state.setGroup(after);
       final newRole = after.roles.where((r) => !before.contains(r.id)).firstOrNull;
@@ -410,7 +404,7 @@ class _MuteSettings extends StatelessWidget {
     try {
       await state.api.unmuteMember(group.id, user.id);
       await state.reloadGroup();
-      if (context.mounted) showMessage(context, '${user.username} can write and talk again');
+      if (context.mounted) showMessage(context, '${user.name} can write and talk again');
     } catch (e) {
       if (context.mounted) showError(context, e);
     }
@@ -435,7 +429,7 @@ class _MuteSettings extends StatelessWidget {
             for (final u in muted)
               ListTile(
                 leading: Avatar(u.username, size: 36),
-                title: Text(u.username, style: const TextStyle(fontWeight: FontWeight.w600)),
+                title: Text(u.name, style: const TextStyle(fontWeight: FontWeight.w600)),
                 subtitle: Text('Until ${_until(u.mutedUntil!)}'),
                 trailing: TextButton(
                   // Only people below you in the roles, as the server allows.
@@ -482,7 +476,7 @@ class _BanSettingsState extends State<_BanSettings> {
   Future<void> _unban(AppState state, Group group, User user) async {
     if (!await confirm(
       context,
-      title: 'Unban ${user.username}?',
+      title: 'Unban ${user.name}?',
       message: 'They can join ${group.name} again with an invite code.',
       action: 'Unban',
     )) {
@@ -521,7 +515,7 @@ class _BanSettingsState extends State<_BanSettings> {
           for (final u in bans!)
             ListTile(
               leading: Avatar(u.username, size: 36),
-              title: Text(u.username, style: const TextStyle(fontWeight: FontWeight.w600)),
+              title: Text(u.name, style: const TextStyle(fontWeight: FontWeight.w600)),
               trailing: TextButton(onPressed: () => _unban(state, group, u), child: const Text('Unban')),
             ),
       ]),
@@ -876,15 +870,107 @@ String _platformLabel(String platform) => switch (platform) {
   _ => 'the website',
 };
 
+/// The server's roles, highest first. Roles you can manage are dragged by their handle to change the order (who is
+/// above whom: the member list, names' colours, and who can kick, ban or mute whom); roles above yours stay put.
+class _RoleList extends StatefulWidget {
+  const _RoleList(this.state, this.group, this.mine);
+  final AppState state;
+  final Group group;
+  final bool Function(int index) mine;
+
+  @override
+  State<_RoleList> createState() => _RoleListState();
+}
+
+class _RoleListState extends State<_RoleList> {
+  /// The order just dragged into, shown until the server answers.
+  List<Role>? moved;
+
+  Future<void> _move(int from, int to) async {
+    if (from == to) return;
+    final roles = [...widget.group.roles];
+    roles.insert(to, roles.removeAt(from));
+    setState(() => moved = roles);
+    try {
+      widget.state.setGroup(await widget.state.api.orderRoles(widget.group.id, [for (final r in roles) r.id]));
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => moved = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final roles = moved ?? widget.group.roles;
+    final touch = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+    return ReorderableListView(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      buildDefaultDragHandles: false,
+      onReorderItem: _move,
+      proxyDecorator: (child, _, _) =>
+          Material(color: cardColor, elevation: 6, borderRadius: BorderRadius.circular(10), child: child),
+      children: [
+        for (final (i, role) in roles.indexed)
+          Column(
+            key: ValueKey(role.id),
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (i > 0) const Divider(height: 1, indent: 56),
+              _RoleRow(
+                widget.state,
+                widget.group,
+                role,
+                canEdit: widget.mine(i),
+                canMoveUp: widget.mine(i) && widget.mine(i - 1),
+                canMoveDown: widget.mine(i) && widget.mine(i + 1),
+                handle: widget.mine(i) && roles.length > 1
+                    ? Tooltip(
+                        message: 'Drag to move it up or down',
+                        child: touch
+                            ? ReorderableDelayedDragStartListener(index: i, child: const _DragHandle())
+                            : ReorderableDragStartListener(index: i, child: const _DragHandle()),
+                      )
+                    : null,
+              ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+class _DragHandle extends StatelessWidget {
+  const _DragHandle();
+
+  @override
+  Widget build(BuildContext context) => const MouseRegion(
+    cursor: SystemMouseCursors.grab,
+    child: Padding(padding: EdgeInsets.all(8), child: Icon(Icons.drag_indicator, color: mutedText)),
+  );
+}
+
 /// A role in the list: its colour, name, whether it's automatic, and a menu to edit, move or delete it.
 class _RoleRow extends StatelessWidget {
-  const _RoleRow(this.state, this.group, this.role, {required this.canEdit, required this.canMoveUp, required this.canMoveDown});
+  const _RoleRow(
+    this.state,
+    this.group,
+    this.role, {
+    required this.canEdit,
+    required this.canMoveUp,
+    required this.canMoveDown,
+    this.handle,
+  });
   final AppState state;
   final Group group;
   final Role role;
   final bool canEdit;
   final bool canMoveUp;
   final bool canMoveDown;
+
+  /// What to drag it by, when it can be moved.
+  final Widget? handle;
 
   @override
   Widget build(BuildContext context) {
@@ -915,7 +1001,11 @@ class _RoleRow extends StatelessWidget {
               message: 'Above your highest role',
               child: Icon(Icons.lock_outline, color: mutedText, size: 20),
             )
-          : PopupMenuButton<String>(
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ?handle,
+                PopupMenuButton<String>(
               tooltip: 'Role options',
               onSelected: (choice) => switch (choice) {
                 'edit' => _edit(context),
@@ -949,6 +1039,8 @@ class _RoleRow extends StatelessWidget {
                   ),
               ],
             ),
+              ],
+            ),
     );
   }
 
@@ -964,6 +1056,8 @@ class _RoleRow extends StatelessWidget {
         permissions: changed.permissions,
         color2: changed.color2,
         animated: changed.animated,
+        hidden: changed.hidden,
+        plain: changed.plain,
       );
       state.setGroup(after);
       if (changed.icon != null) state.setGroup(await _saveIcon(state, after, role.id, changed.icon));
@@ -1010,6 +1104,8 @@ typedef RoleChoice = ({
   bool auto,
   List<String> permissions,
   RoleIconChoice? icon,
+  bool hidden,
+  bool plain,
 });
 
 /// A new icon for a role: an emoji, a picture (its bytes and type), or with all three null, none. Null in [RoleChoice]
@@ -1093,6 +1189,8 @@ class _RolePageState extends State<_RolePage> {
     }
   }
   late var auto = widget.role?.auto ?? false;
+  late var hidden = widget.role?.hidden ?? false;
+  late var plain = widget.role?.plain ?? false;
   late final perms = {...?widget.role?.permissions};
 
   bool get _new => widget.role == null;
@@ -1117,6 +1215,8 @@ class _RolePageState extends State<_RolePage> {
           if (perms.contains(p.$1)) p.$1,
       ],
       icon: icon,
+      hidden: hidden,
+      plain: plain,
     ));
   }
 
@@ -1363,6 +1463,22 @@ class _RolePageState extends State<_RolePage> {
                 ),
               ],
             ),
+          ),
+        ]),
+        SettingsSection('Display', [
+          SwitchListTile(
+            value: !plain,
+            onChanged: (on) => setState(() => plain = !on),
+            secondary: const Icon(Icons.palette_outlined),
+            title: const Text('Colour names'),
+            subtitle: const Text('Off: people with this role keep the colour of their next role down, or none.'),
+          ),
+          SwitchListTile(
+            value: !hidden,
+            onChanged: (on) => setState(() => hidden = !on),
+            secondary: const Icon(Icons.badge_outlined),
+            title: const Text('Show on profiles'),
+            subtitle: const Text('Off: the role isn’t listed on its members’ profiles. It still works as usual.'),
           ),
         ]),
         SettingsSection('New members', [
@@ -1649,7 +1765,7 @@ class _MemberRow extends StatelessWidget {
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
-                  child: Text('${member.username}’s roles', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                  child: Text('${member.name}’s roles', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
                 ),
                 Flexible(
                   child: ListView(

@@ -39,6 +39,7 @@ import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'theme.dart';
 import 'tickets_view.dart';
+import 'video_view.dart';
 import 'window_active.dart';
 
 // Bubbles are dark with a thin outline; yours have a green tint.
@@ -408,6 +409,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     // Ctrl+V: words paste as always; a copied picture (and nothing to type) is added to the message.
     if (_isPaste(event)) unawaited(_pasteClipboard());
+    // Up in an empty message box: edit your last message, as in other chat apps.
+    if (event.logicalKey == LogicalKeyboardKey.arrowUp && input.text.isEmpty && editing == null && attached.isEmpty) {
+      final last = chat.messages.where(_editable).lastOrNull;
+      if (last != null) {
+        _startEdit(last);
+        return KeyEventResult.handled;
+      }
+    }
     if (event.logicalKey == LogicalKeyboardKey.escape && (editing != null || replyTo != null)) {
       _cancelCompose();
       return KeyEventResult.handled;
@@ -419,6 +428,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     return KeyEventResult.ignored;
   }
+
+  /// Puts one of your messages in the message box to change it (Enter saves, Escape stops).
+  void _startEdit(ChatMessage message) {
+    setState(() {
+      replyTo = null;
+      editing = message;
+      input.text = message.text;
+      input.selection = TextSelection.collapsed(offset: input.text.length);
+    });
+    focus.requestFocus();
+  }
+
+  /// Whether a message is one of yours that can be changed.
+  static bool _editable(ChatMessage m) => m.mine && !m.deleted && m.kind == null && !m.pending && !m.failed;
 
   void _cancelCompose() {
     setState(() {
@@ -480,24 +503,31 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   // ---------- Pictures ----------
   static const _maxAttached = 10;
-  static final _pictureFile = RegExp(r'\.(png|jpe?g|gif|webp|bmp)$', caseSensitive: false);
+  static final _pictureFile = RegExp(r'\.(png|jpe?g|gif|webp|bmp|mp4|m4v|mov|webm)$', caseSensitive: false);
+
+  /// A picked, pasted or dropped file's bytes; refused straight away when it's bigger than anything that can be sent
+  /// (so a long video isn't read into memory first).
+  static Future<Uint8List> _read(XFile file) async {
+    if (await file.length() > maxVideoBytes) throw ApiException(413, 'Videos can be up to 25 MB.');
+    return file.readAsBytes();
+  }
 
   Future<void> _pickPictures() async {
     final room = _maxAttached - attached.length;
     if (room <= 0) return showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
     List<XFile> files;
     try {
-      // Phones and browsers make big photos smaller here already; preparePicture does the rest.
+      // Phones and browsers make big photos smaller here already; preparePicture does the rest. Videos go as they are.
       final picker = ImagePicker();
       files = room == 1
-          ? [?await picker.pickImage(source: ImageSource.gallery, maxWidth: 2048, maxHeight: 2048, imageQuality: 85)]
-          : await picker.pickMultiImage(limit: room, maxWidth: 2048, maxHeight: 2048, imageQuality: 85);
+          ? [?await picker.pickMedia(maxWidth: 2048, maxHeight: 2048, imageQuality: 85)]
+          : await picker.pickMultipleMedia(limit: room, maxWidth: 2048, maxHeight: 2048, imageQuality: 85);
     } catch (e) {
-      if (mounted) showError(context, 'Couldn’t open your pictures.');
+      if (mounted) showError(context, 'Couldn’t open your pictures and videos.');
       return;
     }
     if (files.isEmpty || !mounted) return;
-    await _addPictures([for (final file in files) file.readAsBytes()], 0);
+    await _addPictures([for (final file in files) _read(file)], 0);
   }
 
   /// Whether pictures can go into the message box now (not while editing, nor where you can't write).
@@ -516,7 +546,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// weren't pictures came with them.
   Future<void> _addPictures(List<Future<Uint8List>> pictures, int others) async {
     if (!mounted || (pictures.isEmpty && others == 0) || !_canAttach()) return;
-    if (pictures.isEmpty) return showMessage(context, 'Only pictures can be sent here (PNG, JPEG, WebP, GIF or BMP).');
+    if (pictures.isEmpty) {
+      return showMessage(context, 'Only pictures and videos can be sent here (PNG, JPEG, WebP, GIF, BMP, MP4, MOV or WebM).');
+    }
     if (attached.length >= _maxAttached) {
       return showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
     }
@@ -528,7 +560,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         break;
       }
       try {
-        final picture = await preparePicture(await bytes);
+        final read = await bytes;
+        // A video goes as it is (up to 25 MB), with its size from its own header (else wide, as most are).
+        final videoType = videoTypeOf(read);
+        if (videoType != null && read.length > maxVideoBytes) throw ApiException(413, 'Videos can be up to 25 MB.');
+        final (videoWidth, videoHeight) = videoType == null ? (0, 0) : videoSizeOf(read) ?? (1280, 720);
+        final picture = videoType != null
+            ? OutgoingPicture(read, videoType, videoWidth, videoHeight)
+            : await preparePicture(read);
         if (!mounted) return;
         if (attached.length >= _maxAttached) {
           tooMany = true;
@@ -536,7 +575,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         }
         setState(() => attached.add(picture));
       } catch (e) {
-        if (mounted) showError(context, e is ApiException ? e : 'That picture couldn’t be opened.');
+        if (mounted) showError(context, e is ApiException ? e : 'That picture or video couldn’t be opened.');
       }
     }
     if (!mounted) return;
@@ -544,7 +583,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (tooMany) {
       showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
     } else if (others > 0) {
-      showMessage(context, 'Only the pictures were added (PNG, JPEG, WebP or GIF).');
+      showMessage(context, 'Only the pictures and videos were added.');
     }
     focus.requestFocus();
   }
@@ -563,7 +602,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       final pictureFiles = files.where(_pictureFile.hasMatch).toList();
       if (pictureFiles.isNotEmpty) {
         await _addPictures([
-          for (final path in pictureFiles) XFile(path).readAsBytes(),
+          for (final path in pictureFiles) _read(XFile(path)),
         ], files.length - pictureFiles.length);
         return;
       }
@@ -582,7 +621,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (kIsWeb) return;
     final files = details.files.whereType<DropItemFile>().toList();
     final pictures = files.where((f) => _pictureFile.hasMatch(f.name) || _pictureFile.hasMatch(f.path)).toList();
-    unawaited(_addPictures([for (final file in pictures) file.readAsBytes()], details.files.length - pictures.length));
+    unawaited(_addPictures([for (final file in pictures) _read(file)], details.files.length - pictures.length));
   }
 
   /// A Gboard-style keyboard sending a picture or GIF (from its clipboard strip or its GIFs) on a phone.
@@ -634,10 +673,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     int order(User a, User b) {
       final starts =
-          (b.username.toLowerCase().startsWith(typed) ? 1 : 0) - (a.username.toLowerCase().startsWith(typed) ? 1 : 0);
+          (b.name.toLowerCase().startsWith(typed) ? 1 : 0) - (a.name.toLowerCase().startsWith(typed) ? 1 : 0);
       if (starts != 0) return starts;
       final recent = (rank[a.username.toLowerCase()] ?? 1 << 30).compareTo(rank[b.username.toLowerCase()] ?? 1 << 30);
-      return recent != 0 ? recent : a.username.toLowerCase().compareTo(b.username.toLowerCase());
+      return recent != 0 ? recent : a.name.toLowerCase().compareTo(b.name.toLowerCase());
     }
 
     // A site admin can also @mention the platform roles (only theirs ping anyone).
@@ -646,7 +685,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         : const <Role>[];
     suggestions = [
       ...roles,
-      ...(_people.where((p) => p.username.toLowerCase().contains(typed)).toList()..sort(order)),
+      ...(_people.where((p) => p.name.toLowerCase().contains(typed)).toList()..sort(order)),
     ].take(6).toList();
     if (picked >= suggestions.length) picked = 0;
   }
@@ -878,7 +917,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (command.name == 'unban') {
         // Banned people aren't members: they're looked up in the server's bans.
         final banned = (await api.bans(group.id))
-            .where((u) => u.username.toLowerCase() == name.toLowerCase())
+            .where((u) => u.username.toLowerCase() == name.toLowerCase() || u.name.toLowerCase() == name.toLowerCase())
             .firstOrNull;
         if (banned == null) throw '$name isn’t banned from ${group.name}.';
         final left = await api.unban(group.id, banned.id);
@@ -891,7 +930,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         }
         return true;
       }
-      final who = group.members.where((m) => m.username.toLowerCase() == name.toLowerCase()).firstOrNull;
+      final who =
+          (group.members.where((m) => m.username.toLowerCase() == name.toLowerCase()).firstOrNull ??
+          group.members.where((m) => m.name.toLowerCase() == name.toLowerCase()).firstOrNull);
       if (who == null) throw 'There’s nobody called $name in this server.';
       if (who.id == chat.myId) throw 'You can’t ${command.name} yourself.';
       if (!group.outranks(chat.myId, who.id)) {
@@ -901,20 +942,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       switch (command.name) {
         case 'kick':
           await api.removeMember(group.id, who.id);
-          done = 'Kicked ${who.username}.';
+          done = 'Kicked ${who.name}.';
         case 'ban':
           await api.removeMember(group.id, who.id, ban: true);
-          done = 'Banned ${who.username}.';
+          done = 'Banned ${who.name}.';
         case 'mute':
           final minutes = args.length > 1 ? _minutesIn(args[1]) : 10;
           if (minutes == null) throw 'Say how long, like 10m, 2h or 1d (up to 28 days).';
           final until = await api.muteMember(group.id, who.id, minutes);
           final today = DateUtils.isSameDay(until, DateTime.now());
-          done = 'Muted ${who.username} until ${today ? '' : '${until.day}/${until.month} '}${_clock(until)}.';
+          done = 'Muted ${who.name} until ${today ? '' : '${until.day}/${until.month} '}${_clock(until)}.';
         case 'unmute':
-          if (!who.muted) throw '${who.username} isn’t muted.';
+          if (!who.muted) throw '${who.name} isn’t muted.';
           await api.unmuteMember(group.id, who.id);
-          done = '${who.username} can write and talk again.';
+          done = '${who.name} can write and talk again.';
         default:
           return false;
       }
@@ -930,7 +971,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   Group? get _group => chat.isServer ? widget.state.group : null;
 
   void _accept(Object suggestion) => switch (suggestion) {
-    User person => _mention(person.username),
+    User person => _mention(person.name),
     Role role => _mention(role.name),
     CustomEmoji emoji => _putEmoji(emoji),
     _NamedEmoji emoji => _putStandard(emoji.emoji),
@@ -1052,13 +1093,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           await Clipboard.setData(ClipboardData(text: message.text));
           if (mounted) showMessage(context, 'Copied');
         case _HoldAction.edit:
-          setState(() {
-            replyTo = null;
-            editing = message;
-            input.text = message.text;
-            input.selection = TextSelection.collapsed(offset: input.text.length);
-          });
-          focus.requestFocus();
+          _startEdit(message);
         case _HoldAction.delete:
           await _delete(message, canDeleteForAll);
         case _HoldAction.report:
@@ -1083,13 +1118,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       content: encrypted ? message.text : null,
     );
     final picture = message.picture;
-    if (wantsPicture && picture != null) {
+    // A video is too big to go with a report: the admins see the words, and can ask.
+    if (wantsPicture && picture != null && !picture.video) {
       final bytes = await Pictures.instance.load(api, picture);
       if (bytes != null) await api.reportPicture(reportId, bytes).catchError((Object _) {});
     }
     final failed = await draft.sendScreenshots(api, reportId);
     if (!mounted) return;
-    final person = message.username;
+    final person = shownName(message.username);
     if (await confirm(
           context,
           title: 'Report sent',
@@ -1119,9 +1155,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     OutgoingPicture? picture;
     final sent = message.picture;
     if (sent != null) {
-      final bytes = await Pictures.instance.load(api, sent);
-      if (bytes == null) throw ApiException(404, 'That picture couldn’t be loaded.');
-      picture = OutgoingPicture(bytes, pictureType(bytes) ?? 'image/png', sent.width, sent.height);
+      final bytes = sent.video ? await api.picture(sent) : await Pictures.instance.load(api, sent);
+      if (bytes == null) throw ApiException(404, 'That ${sent.video ? 'video' : 'picture'} couldn’t be loaded.');
+      picture = OutgoingPicture(
+        bytes,
+        sent.video ? videoTypeOf(bytes) ?? 'video/mp4' : pictureType(bytes) ?? 'image/png',
+        sent.width,
+        sent.height,
+      );
     }
     final uploaded = picture == null ? null : await api.uploadPicture(to.$1, picture);
     await api.sendMessage(to.$1, message.text, pictureId: uploaded?.id, forwarded: true);
@@ -1169,7 +1210,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             for (final r in message.reactions)
               ListTile(
                 leading: EmojiGlyph(r.emoji, size: 26, group: _group),
-                title: Text(r.users.join(', ')),
+                title: Text(r.users.map(shownName).join(', ')),
                 subtitle: r.mine ? const Text('Tap to take yours off', style: TextStyle(color: mutedText)) : null,
                 onTap: r.mine
                     ? () {
@@ -1325,6 +1366,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             focus.requestFocus();
           },
           onReactions: () => _showReactions(m),
+          onEdit: _editable(m) ? () => _startEdit(m) : null,
           onForward: () => _forward(m).catchError((Object e) {
             if (mounted) showError(context, e);
           }),
@@ -1522,7 +1564,24 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               children: [
                 ClipRRect(
                   borderRadius: BorderRadius.circular(10),
-                  child: Image.memory(picture.bytes, width: 74, height: 74, fit: BoxFit.cover),
+                  child: picture.video
+                      ? Container(
+                          width: 74,
+                          height: 74,
+                          color: Colors.black,
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.play_circle_outline, color: Colors.white, size: 28),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${(picture.bytes.length / (1024 * 1024)).toStringAsFixed(1)} MB',
+                                style: const TextStyle(color: Colors.white70, fontSize: 11),
+                              ),
+                            ],
+                          ),
+                        )
+                      : Image.memory(picture.bytes, width: 74, height: 74, fit: BoxFit.cover),
                 ),
                 Positioned(
                   top: -6,
@@ -1593,7 +1652,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         : replyTo != null
         ? (
             icon: Icons.reply,
-            title: 'Replying to ${replyTo!.mine ? 'yourself' : replyTo!.username}',
+            title: 'Replying to ${replyTo!.mine ? 'yourself' : shownName(replyTo!.username)}',
             text: replyTo!.text,
           )
         : null;
@@ -1650,7 +1709,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 children: [
                   _RoundButton(
                     icon: Icons.add,
-                    tooltip: 'Send pictures',
+                    tooltip: 'Send pictures or videos',
                     onPressed: editing == null && !preparing ? _pickPictures : null,
                   ),
                   const SizedBox(width: 8),
@@ -1978,7 +2037,7 @@ class _AuditLine extends StatelessWidget {
                   TextSpan(
                     children: [
                       TextSpan(
-                        text: message.username,
+                        text: shownName(message.username),
                         style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white),
                       ),
                       TextSpan(text: ' ${message.text}'),
@@ -2044,7 +2103,7 @@ class _CallNotice extends StatelessWidget {
                 TextSpan(
                   children: [
                     TextSpan(
-                      text: message.mine ? 'You' : message.username,
+                      text: message.mine ? 'You' : shownName(message.username),
                       style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
                     ),
                     TextSpan(text: ' ${message.text}'),
@@ -2155,6 +2214,7 @@ class _MessageRow extends StatefulWidget {
     required this.receipt,
     required this.onHold,
     required this.onReply,
+    this.onEdit,
     required this.onReactions,
     required this.onForward,
     required this.onDelete,
@@ -2169,6 +2229,9 @@ class _MessageRow extends StatefulWidget {
   final String? receipt;
   final Future<void> Function(ChatMessage, GlobalKey, {bool reactOnly}) onHold;
   final VoidCallback onReply;
+
+  /// Your own message: changes it (null for others' messages).
+  final VoidCallback? onEdit;
   final VoidCallback onReactions;
   final VoidCallback onForward;
   final VoidCallback onDelete;
@@ -2293,6 +2356,7 @@ class _MessageRowState extends State<_MessageRow> {
                   'React',
                   () => widget.onHold(m, bubbleKey, reactOnly: true),
                 ),
+              if (widget.onEdit != null) _ToolButton(Icons.edit_outlined, 'Edit', widget.onEdit!),
               if (!m.deleted) _ToolButton(Icons.undo_rounded, 'Reply', widget.onReply),
               if (!m.deleted) _ToolButton(Icons.redo_rounded, 'Forward', widget.onForward),
               _ToolButton(Icons.delete_outline_rounded, 'Delete', widget.onDelete),
@@ -2514,7 +2578,7 @@ class _Bubble extends StatelessWidget {
     final mentionsMe =
         !mine &&
         !m.deleted &&
-        (_mentions(m.text, chat.myName) || myPlatformRoles.any((r) => _mentions(m.text, r.name)));
+        (_mentions(m.text, shownName(chat.myName)) || myPlatformRoles.any((r) => _mentions(m.text, r.name)));
     const ink = Colors.white;
     const r = Radius.circular(14);
 
@@ -2547,7 +2611,7 @@ class _Bubble extends StatelessWidget {
       // A picture on its own (no words, no reply) shows bare, without a bubble around it.
       final bare = picture && !words && m.replyTo == null;
       body = bare
-          ? _PictureView(m, api: chat.api)
+          ? (m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api))
           : Container(
               padding: picture ? const EdgeInsets.all(3) : textPad,
               decoration: BoxDecoration(
@@ -2571,7 +2635,7 @@ class _Bubble extends StatelessWidget {
                         group: chat.isServer ? AppScope.of(context).group : null,
                       ),
                     ),
-                  if (picture) _PictureView(m, api: chat.api),
+                  if (picture) m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api),
                   if (words)
                     Padding(
                       padding: picture ? textPad.copyWith(top: 6) : EdgeInsets.zero,
@@ -2958,8 +3022,8 @@ class _TypingRowState extends State<_TypingRow> with SingleTickerProviderStateMi
     final names = widget.names;
     final label = switch (names.length) {
       0 => '',
-      1 => '${names[0]} is typing',
-      2 => '${names[0]} and ${names[1]} are typing',
+      1 => '${shownName(names[0])} is typing',
+      2 => '${shownName(names[0])} and ${shownName(names[1])} are typing',
       _ => 'Several people are typing',
     };
     return AnimatedSize(
@@ -3721,7 +3785,7 @@ class _ForwardDialogState extends State<_ForwardDialog> {
       for (final friend in newFriends)
         ListTile(
           leading: Avatar(friend.username, size: 34),
-          title: Text(friend.username, overflow: TextOverflow.ellipsis),
+          title: Text(friend.name, overflow: TextOverflow.ellipsis),
           onTap: () async {
             try {
               final dm = await widget.state.api.startDm([friend.id]);

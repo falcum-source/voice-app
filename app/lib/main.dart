@@ -47,6 +47,7 @@ Future<void> main() async {
 Future<AppState> prepare() async {
   final state = await AppState.load();
   await Sounds.instance.init(); // before the audio engine, whose settings must win
+  await state.music.init(); // the same
   await startAudioEngine(gameAudio: state.gameAudio);
   return state;
 }

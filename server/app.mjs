@@ -5,6 +5,7 @@
 import express from 'express';
 import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
@@ -13,7 +14,9 @@ import { createLinks } from './links.mjs';
 import { fetchTemplate, planImport, templateCode } from './discord-import.mjs';
 import { legalRoutes } from './legal.mjs';
 import { createModeration } from './moderation.mjs';
+import { handleFor, shownName } from './db.mjs';
 import { liveEntries } from './live.mjs';
+import { createMusic, audioType, songTitle, MAX_SONG_BYTES } from './music.mjs';
 import { voiceState } from './livekit.mjs';
 import { levelOf, XP_PER_MESSAGE } from './levels.mjs';
 
@@ -79,7 +82,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, musicDir = null }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -160,7 +163,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     deleteBlock: db.prepare('DELETE FROM blocks WHERE user_id = ? AND blocked_id = ?'),
     userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
     userByName: db.prepare('SELECT 1 FROM users WHERE username = ?'),
-    pendingByName: db.prepare('SELECT 1 FROM pending_signups WHERE username = ? COLLATE NOCASE AND email != ? AND expires_at > ?'),
+    // Everyone with this name, whatever their #tag (for signing in with only the name).
+    usersNamed: db.prepare("SELECT * FROM users WHERE username LIKE ? ESCAPE '\\' LIMIT 2"),
+    rename: db.prepare('UPDATE users SET username = ? WHERE id = ?'),
     putPending: db.prepare(`INSERT INTO pending_signups (email, username, password, code_hash, expires_at, attempts, terms_at) VALUES (?, ?, ?, ?, ?, 0, ?)
       ON CONFLICT(email) DO UPDATE SET username = excluded.username, password = excluded.password, code_hash = excluded.code_hash,
       expires_at = excluded.expires_at, attempts = 0, terms_at = excluded.terms_at`),
@@ -200,7 +205,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     putBanner: db.prepare(`INSERT INTO banners (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     dropBanner: db.prepare('DELETE FROM banners WHERE user_id = ?'),
-    profileOf: db.prepare('SELECT bio, banner_color FROM users WHERE id = ?'),
+    profileOf: db.prepare('SELECT bio, banner_color, card_style FROM users WHERE id = ?'),
+    setCardStyle: db.prepare('UPDATE users SET card_style = ? WHERE id = ?'),
     setProfile: db.prepare('UPDATE users SET bio = ?, banner_color = ? WHERE id = ?'),
     settingsOf: db.prepare('SELECT settings FROM users WHERE id = ?'),
     setSettings: db.prepare('UPDATE users SET settings = ? WHERE id = ?'),
@@ -298,6 +304,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     people: db.prepare(`SELECT u.username, p.platform, p.last_at FROM user_platforms p JOIN users u ON u.id = p.user_id
       ORDER BY u.username COLLATE NOCASE, p.platform`),
   };
+  // Apps before 0.1.1 don't say which they are, so people still on one aren't known yet. What the server already knows
+  // counts too: Android crash reports, and the platform a ticket was opened from.
+  {
+    const known = db.prepare(`INSERT OR IGNORE INTO user_platforms (user_id, platform, last_at)
+      SELECT user_id, 'android', MAX(created_at) FROM crash_reports WHERE platform = 'android' AND user_id IS NOT NULL GROUP BY user_id
+      UNION ALL
+      SELECT user_id, lower(platform), MAX(created_at) FROM tickets WHERE lower(platform) IN ('android', 'windows') GROUP BY user_id, lower(platform)`)
+      .run().changes;
+    if (known) for (const { group_id } of db.prepare('SELECT DISTINCT group_id FROM roles WHERE platform IS NOT NULL').all()) syncPlatformRoles(group_id);
+  }
   const platformWritten = new Map(); // `user:platform` → when it was last written (at most once an hour each)
   function notePlatform(userId, platform) {
     if (!platform) return;
@@ -484,9 +500,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     dropRoleIcon: db.prepare('DELETE FROM role_icons WHERE role_id = ?'),
     role: db.prepare('SELECT * FROM roles WHERE id = ?'),
     roleCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS top FROM roles WHERE group_id = ?'),
-    insertRole: db.prepare(`INSERT INTO roles (id, group_id, name, color, position, auto, created_at, permissions, color2, animated)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-    updateRole: db.prepare('UPDATE roles SET name = ?, color = ?, auto = ?, permissions = ?, color2 = ?, animated = ? WHERE id = ?'),
+    insertRole: db.prepare(`INSERT INTO roles (id, group_id, name, color, position, auto, created_at, permissions, color2, animated,
+      hidden, plain) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    updateRole: db.prepare(`UPDATE roles SET name = ?, color = ?, auto = ?, permissions = ?, color2 = ?, animated = ?, hidden = ?,
+      plain = ? WHERE id = ?`),
     take: db.prepare('DELETE FROM member_roles WHERE role_id = ? AND user_id = ?'),
     bans: db.prepare('SELECT u.id, u.username FROM bans b JOIN users u ON u.id = b.user_id WHERE b.group_id = ? ORDER BY u.username COLLATE NOCASE'),
     unban: db.prepare('DELETE FROM bans WHERE group_id = ? AND user_id = ?'),
@@ -562,6 +579,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const roleJson = r => ({ id: r.id, name: r.name, color: r.color, auto: r.auto === 1, permissions: permsOf(r),
     ...(r.platform && { platform: r.platform }),
     ...(r.color2 != null && { color2: r.color2, animated: r.animated === 1 }),
+    // hidden: not shown on profiles; plain: doesn't colour names.
+    ...(r.hidden === 1 && { hidden: true }),
+    ...(r.plain === 1 && { plain: true }),
     ...(r.icon && { icon: r.icon }),
     // The picture's version: it changes when a new one is put up, so apps know to fetch it again.
     ...(r.icon_at && { iconPicture: r.icon_at.toString(36) }) });
@@ -580,7 +600,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       levelRoles: lq.rewards.all(groupId).map(r => ({ level: r.level, roleId: r.role_id })),
     };
   }
-  const fill = (template, user, group) => template.replaceAll('{user}', user.username).replaceAll('{server}', group.name);
+  const fill = (template, user, group) => template.replaceAll('{user}', shownName(user.username)).replaceAll('{server}', group.name);
 
   function memberJoined(group, user) {
     for (const r of rq.autoRoles.all(group.id)) rq.give.run(r.id, group.id, user.id);
@@ -622,6 +642,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Enter a valid email address.');
     return email;
   };
+  // A name: what people see (2–24 letters, numbers, dots and underscores; the same name can belong to several people).
+  const validName = value => {
+    const name = text(value, { min: 2, max: 24, name: 'Name' });
+    if (!/^[A-Za-z0-9_.]+$/.test(name)) fail(400, 'Names can use letters, numbers, dots and underscores.');
+    return name;
+  };
+  // The username for a new name: name#tag (4 random digits). `keepTag` is kept when it's free with that name.
+  const newHandle = (name, keepTag = null, selfId = '') =>
+    handleFor(db, name, keepTag, selfId) ?? fail(409, 'Too many people have that name. Try another one.');
+  const likeName = name => name.replace(/[\\%_]/g, '\\$&') + '#____';
   const validPassword = value => {
     const password = String(value ?? '');
     if (password.length < 8 || password.length > 200) fail(400, 'Passwords must be at least 8 characters.');
@@ -630,19 +660,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   app.post('/api/signup', signLimit, sendLimit, route(async req => {
     const email = validEmail(req.body.email);
-    const username = text(req.body.username, { min: 2, max: 24, name: 'Username' });
-    if (!/^[A-Za-z0-9_.]+$/.test(username)) fail(400, 'Usernames can use letters, numbers, dots and underscores.');
+    const username = validName(req.body.username);
     const password = validPassword(req.body.password);
     // Apps since the terms of use say so when they were accepted; older apps showed only the community rules.
     const termsAt = req.body.acceptedTerms === true ? now() : null;
     if (q.userByEmail.get(email)) fail(409, 'There is already an account with that email. Sign in, or reset your password.');
-    if (q.userByName.get(username) || q.pendingByName.get(username, email, now())) fail(409, 'That username is taken.');
     if (!mail.ready) {
       const hashed = await hashPassword(password);
-      // Checked again: the same name or email may have signed up while the password was being hashed (a double tap).
-      if (q.userByEmail.get(email) || q.userByName.get(username)) fail(409, 'That email or username was just taken.');
+      // Checked again: the same email may have signed up while the password was being hashed (a double tap).
+      if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
       const id = randomUUID();
-      q.insertUser.run(id, email, username, hashed, now(), termsAt);
+      q.insertUser.run(id, email, newHandle(username), hashed, now(), termsAt);
       joinEveryoneServer(id, { welcome: true });
       return { token: startSession(id), user: publicUser(q.userById.get(id)) };
     }
@@ -670,10 +698,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       q.pendingTry.run(email);
       fail(400, 'That code isn’t right.');
     }
-    if (q.userByEmail.get(email) || q.userByName.get(pending.username)) fail(409, 'That email or username was just taken.');
+    if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
     const id = randomUUID();
     transaction(() => {
-      q.insertUser.run(id, email, pending.username, pending.password, now(), pending.terms_at);
+      q.insertUser.run(id, email, newHandle(shownName(pending.username)), pending.password, now(), pending.terms_at);
       q.dropPending.run(email, now());
     });
     joinEveryoneServer(id, { welcome: true });
@@ -690,7 +718,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       const code = newCode();
       q.putReset.run(user.id, hashToken(code), now() + CODE_MINUTES * 60e3);
       await mail.send(codeEmail({
-        to: email, subject: `${code} is your Destinova reset code`, heading: `Hi ${user.username}, here’s the code to choose a new password.`,
+        to: email, subject: `${code} is your Destinova reset code`, heading: `Hi ${shownName(user.username)}, here’s the code to choose a new password.`,
         code, note: `The code works for ${CODE_MINUTES} minutes. If you didn’t ask for this, you can ignore this email: your password stays the same.`,
       })).catch(error => console.error('Reset email failed:', error.message));
     }
@@ -745,18 +773,27 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!adminEmails.includes(email.toLowerCase())) {
       fail(403, 'Only the admin’s live account works on this test site. Make a new account here instead.');
     }
-    if (q.userByEmail.get(email.toLowerCase()) || q.userByName.get(username)) {
-      fail(409, 'This test site already has an account with that name or email. Sign in with that one.');
+    if (q.userByEmail.get(email.toLowerCase())) {
+      fail(409, 'This test site already has an account with that email. Sign in with that one.');
     }
+    // The same name#tag as on the live site when it's free here.
+    const [name, tag] = [shownName(username), /#(\d{4})$/.exec(username)?.[1] ?? null];
+    if (!/^[A-Za-z0-9_.]{2,24}$/.test(name)) return null;
     const id = randomUUID();
-    q.insertUser.run(id, email.toLowerCase(), username, await hashPassword(password), now(), now());
-    return q.userByLogin.get(email.toLowerCase(), username);
+    q.insertUser.run(id, email.toLowerCase(), newHandle(name, tag), await hashPassword(password), now(), now());
+    return q.userByLogin.get(email.toLowerCase(), email.toLowerCase());
   }
 
   app.post('/api/login', signLimit, route(async req => {
     const login = String(req.body.login ?? '').trim();
     const password = String(req.body.password ?? '');
     let user = login && q.userByLogin.get(login.toLowerCase(), login);
+    // Only the name (without #tag) works too, while only one person has it.
+    if (!user && /^[A-Za-z0-9_.]{2,24}$/.test(login)) {
+      const named = q.usersNamed.all(likeName(login));
+      if (named.length === 1) user = named[0];
+      else if (named.length > 1) fail(401, `More than one person is called ${login}. Sign in with your email, or your name with its # number (like ${login}#1234).`);
+    }
     if (!user && login && password && accountsFrom) user = await accountFromLive(login, password);
     const ok = user && await checkPassword(password, user.password);
     if (!ok) fail(401, 'Wrong email/username or password.');
@@ -813,6 +850,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // The app makes a still picture small and square before sending it, as the raw image bytes (PNG, JPEG or WebP).
   // GIFs are sent as they are, so they stay animated. Up to 5 MB either way.
   const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+  const MAX_BANNER_BYTES = 10 * 1024 * 1024;
   const avatarBody = express.raw({ type: () => true, limit: MAX_AVATAR_BYTES });
   const readAvatar = (req, res, next) => avatarBody(req, res, error =>
     next(error?.type === 'entity.too.large' ? new ApiError(413, 'Profile pictures can be up to 5 MB.') : error));
@@ -839,6 +877,20 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }));
   app.delete('/api/me/avatar', auth, route(req => { q.dropAvatar.run(req.user.id); }));
 
+  // A new name. The #tag stays the same when nobody else has the new name with it; otherwise you get a new one.
+  app.put('/api/me/name', auth, limiter(10, 3600e3, req => req.user.id), route(req => {
+    const me = q.userById.get(req.user.id);
+    if (me.email.endsWith('invalid')) fail(403, 'This account’s name can’t be changed.');
+    const name = validName(req.body?.name);
+    const tag = /#(\d{4})$/.exec(me.username)?.[1] ?? null;
+    const username = newHandle(name, tag, me.id);
+    if (username !== me.username) {
+      q.rename.run(username, me.id);
+      presenceChanged(me.id);
+    }
+    return { user: publicUser(q.userById.get(me.id)) };
+  }));
+
   // Anyone signed in can see anyone's picture, by username (the app shows people by name everywhere). The answer has
   // an ETag, so the app's regular re-checks get a short "not modified" instead of the whole picture again.
   app.get('/api/avatars/:username', auth, (req, res, next) => {
@@ -857,8 +909,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const row = q.profileOf.get(userId) ?? {};
     const bannerAt = q.bannerAt.get(userId)?.updated_at;
     return { ...(row.bio && { bio: row.bio }), ...(row.banner_color != null && { bannerColor: row.banner_color }),
-      ...(bannerAt && { banner: bannerAt.toString(36) }) };
+      ...(bannerAt && { banner: bannerAt.toString(36) }), ...(row.card_style && { cardStyle: row.card_style }) };
   }
+  // The style of your profile card: one of the app's styles by name (apps show ones they don't know as the plain
+  // card), or null for the plain one.
+  app.put('/api/me/card-style', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
+    const style = req.body?.style ?? null;
+    if (style !== null && !(typeof style === 'string' && /^[a-z0-9-]{1,24}$/.test(style))) fail(400, 'Unknown card style.');
+    q.setCardStyle.run(style === 'plain' ? null : style, req.user.id);
+    return { profile: profileShape(req.user.id) };
+  }));
   app.put('/api/me/profile', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
     const bio = String(req.body?.bio ?? '').replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     if ([...bio].length > 190) fail(400, 'Your bio can be up to 190 characters.');
@@ -867,9 +927,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     q.setProfile.run(bio || null, color ?? null, req.user.id);
     return { profile: profileShape(req.user.id) };
   }));
-  // A banner picture: like a profile picture (PNG, JPEG, WebP or GIF, up to 5 MB), made wide by the app.
+  // A banner picture: like a profile picture (PNG, JPEG, WebP or GIF), made wide by the app, but up to 10 MB, as
+  // moving banners (GIFs, animated WebP) go up as they are and wide ones are often big.
+  const bannerBody = express.raw({ type: () => true, limit: MAX_BANNER_BYTES });
+  const readBanner = (req, res, next) => bannerBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Banners can be up to 10 MB.') : error));
   app.put('/api/me/banner', auth, limiter(30, 3600e3, req => req.user.id),
-    readAvatar, route(async req => {
+    readBanner, route(async req => {
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const type = bytes.length && imageType(bytes);
       if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
@@ -924,7 +988,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       q.insertMember.run(id, req.user.id, now());
       const roleIds = plan.roles.map((role, i) => {
         const roleId = randomUUID();
-        rq.insertRole.run(roleId, id, role.name, roleColor(role.color ?? 0x99aab5), i + 1, 0, now(), role.permissions.join(','), null, 0);
+        rq.insertRole.run(roleId, id, role.name, roleColor(role.color ?? 0x99aab5), i + 1, 0, now(), role.permissions.join(','), null, 0, 0, role.color ? 0 : 1);
         return roleId;
       });
       const ids = list => list && list.map(i => roleIds[i]);
@@ -985,6 +1049,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const rooms = q.rooms.all(group.id);
     q.deleteGroup.run(group.id);
     groupChanged(group.id);
+    for (const room of rooms) music.clear(room.id);
     await Promise.all(rooms.map(room => liveKit.removeAll(voiceRoom(room.id))));
   }));
 
@@ -1007,7 +1072,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // A line in the server's audit log channels (if it has any): what [req]'s person did.
   const audit = (group, req, words) => { if (group.kind === 'server') chat.audit(group.id, req.user.id, words); };
-  const nameOf = id => q.userById.get(id)?.username ?? 'someone';
+  const nameOf = id => shownName(q.userById.get(id)?.username ?? 'someone');
   const forHowLong = minutes => minutes < 60 ? `${minutes} minute${minutes === 1 ? '' : 's'}`
     : minutes < 48 * 60 ? `${Math.round(minutes / 60)} hour${Math.round(minutes / 60) === 1 ? '' : 's'}` : `${Math.round(minutes / 1440)} days`;
 
@@ -1027,7 +1092,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       return gone;
     });
     if (left && removed) memberLeft(group, removed);
-    audit(group, req, `${ban ? 'banned' : 'kicked'} ${removed.username}`);
+    audit(group, req, `${ban ? 'banned' : 'kicked'} ${shownName(removed.username)}`);
     await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
     groupChanged(group.id);
   }));
@@ -1147,11 +1212,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = memberGroup(req);
     const friend = q.userById.get(String(req.body.userId ?? ''));
     if (!friend || !q.isFriend.get(req.user.id, friend.id)) fail(404, 'You can only add your friends.');
-    if (q.banned.get(group.id, friend.id)) fail(403, `${friend.username} was banned from this server.`);
-    if (q.member.get(group.id, friend.id)) fail(400, `${friend.username} is already in ${group.name}.`);
+    if (q.banned.get(group.id, friend.id)) fail(403, `${shownName(friend.username)} was banned from this server.`);
+    if (q.member.get(group.id, friend.id)) fail(400, `${shownName(friend.username)} is already in ${group.name}.`);
     if (q.insertMember.run(group.id, friend.id, now()).changes) {
       memberJoined(group, friend);
-      audit(group, req, `added ${friend.username} to the server`);
+      audit(group, req, `added ${shownName(friend.username)} to the server`);
     }
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
@@ -1175,23 +1240,24 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // A friend request to `other`, or friends at once when they already asked you.
   function askFriend(me, other) {
     if (other.id === me.id) fail(400, 'That’s you!');
-    if (q.isFriend.get(me.id, other.id)) fail(400, `You’re already friends with ${other.username}.`);
-    if (q.blocks.all(me.id).some(u => u.id === other.id)) fail(400, `Unblock ${other.username} first (Settings).`);
+    if (q.isFriend.get(me.id, other.id)) fail(400, `You’re already friends with ${shownName(other.username)}.`);
+    if (q.blocks.all(me.id).some(u => u.id === other.id)) fail(400, `Unblock ${shownName(other.username)} first (Settings).`);
     if (q.request.get(other.id, me.id)) {
       befriend(me.id, other.id);
-      return { ...friendList(me.id), message: `You and ${other.username} are now friends.` };
+      return { ...friendList(me.id), message: `You and ${shownName(other.username)} are now friends.` };
     }
     if (q.outgoingCount.get(me.id).n >= MAX_PENDING) fail(400, 'You have too many requests waiting. Cancel some first.');
     // Someone who blocked you never sees your request, but you aren't told that.
     if (!q.blockedEither.get(other.id, me.id, other.id, me.id)) q.insertRequest.run(me.id, other.id, now());
-    return { ...friendList(me.id), message: `Friend request sent to ${other.username}.` };
+    return { ...friendList(me.id), message: `Friend request sent to ${shownName(other.username)}.` };
   }
   const friendLimit = limiter(60, 3600e3, req => req.user.id);
 
   app.post('/api/friends', auth, friendLimit, route(req => {
-    const name = String(req.body.username ?? '').trim().replace(/^@/, '');
+    const name = String(req.body.username ?? '').trim().replace(/^@/, '').replace(/\s*#\s*/, '#');
+    if (/^[A-Za-z0-9_.]+$/.test(name)) fail(400, `Add the # and 4 numbers after the name, like ${name}#1234. They can see theirs on the Friends page.`);
     const other = name && q.userByUsername.get(name);
-    if (!other) fail(404, `No one is called “${name}”. Check the spelling.`);
+    if (!other) fail(404, `No one is called “${name}”. Check the name and the number.`);
     return askFriend(req.user, other);
   }));
 
@@ -1260,7 +1326,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // text channel, with the same texting as servers. Whoever starts a group chat owns it and can remove people; anyone
   // in it can rename it and add their friends.
   const chatTitle = (group, viewerId) => {
-    const others = q.members.all(group.id).filter(m => m.id !== viewerId).map(m => m.username);
+    const others = q.members.all(group.id).filter(m => m.id !== viewerId).map(m => shownName(m.username));
     if (group.kind === 'dm') return others[0] ?? 'Deleted account';
     return group.name || others.join(', ') || 'Just you';
   };
@@ -1304,10 +1370,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const ids = [...new Set((Array.isArray(req.body.userIds) ? req.body.userIds : []).map(String))].filter(id => id !== me);
     if (!ids.length) fail(400, 'Choose who to message.');
     const people = ids.map(id => q.userById.get(id) ?? fail(404, 'That person was not found.'));
-    for (const person of people) if (blockedEither(me, person.id)) fail(403, `You can’t message ${person.username}.`);
+    for (const person of people) if (blockedEither(me, person.id)) fail(403, `You can’t message ${shownName(person.username)}.`);
     if (people.length === 1 && !req.body.group) {
       const [other] = people;
-      if (!q.isFriend.get(me, other.id) && !q.sharesAny.get(other.id, me)) fail(403, `Add ${other.username} as a friend to message them.`);
+      if (!q.isFriend.get(me, other.id) && !q.sharesAny.get(other.id, me)) fail(403, `Add ${shownName(other.username)} as a friend to message them.`);
       const found = q.directWith.get(me, other.id);
       if (found) return { dm: dmSummary(found, me, readsEncrypted(req)) };
       const id = randomUUID();
@@ -1320,7 +1386,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       return { dm: dmSummary(q.group.get(id), me, readsEncrypted(req)) };
     }
     if (people.length + 1 > MAX_GROUP_CHAT) fail(400, `A group chat can have up to ${MAX_GROUP_CHAT} people.`);
-    for (const person of people) if (!q.isFriend.get(me, person.id)) fail(403, `You can only add friends to a group chat (${person.username} isn’t one yet).`);
+    for (const person of people) if (!q.isFriend.get(me, person.id)) fail(403, `You can only add friends to a group chat (${shownName(person.username)} isn’t one yet).`);
     const id = randomUUID();
     transaction(() => {
       q.insertChat.run(id, chatName(req.body.name), me, 'chat-' + randomUUID(), now(), 'group');
@@ -1344,7 +1410,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = groupChat(req);
     const friend = q.userById.get(String(req.body.userId ?? ''));
     if (!friend || !q.isFriend.get(req.user.id, friend.id)) fail(404, 'You can only add your friends.');
-    if (q.member.get(group.id, friend.id)) fail(400, `${friend.username} is already in this group chat.`);
+    if (q.member.get(group.id, friend.id)) fail(400, `${shownName(friend.username)} is already in this group chat.`);
     if (q.memberCount.get(group.id).n >= MAX_GROUP_CHAT) fail(400, `A group chat can have up to ${MAX_GROUP_CHAT} people.`);
     q.insertMember.run(group.id, friend.id, now());
     chat.changed(chat.firstChannel(group.id));
@@ -1452,7 +1518,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     mustHavePerms(group, req, perms);
     const roleName = text(req.body.name, { max: 32, name: 'Role name' });
     rq.insertRole.run(randomUUID(), group.id, roleName, roleColor(req.body.color), top + 1,
-      req.body.auto ? 1 : 0, now(), perms.join(','), secondColor(req.body.color2), req.body.animated ? 1 : 0);
+      req.body.auto ? 1 : 0, now(), perms.join(','), secondColor(req.body.color2), req.body.animated ? 1 : 0,
+      req.body.hidden ? 1 : 0, req.body.plain ? 1 : 0);
     audit(group, req, `made the role ${roleName}`);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
@@ -1482,6 +1549,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       // Left out (as older apps do): kept. null: back to one colour.
       req.body.color2 === undefined ? role.color2 : secondColor(req.body.color2),
       req.body.animated == null ? role.animated : req.body.animated ? 1 : 0,
+      // Left out (as older apps do): kept.
+      req.body.hidden == null ? role.hidden : req.body.hidden ? 1 : 0,
+      req.body.plain == null ? role.plain : req.body.plain ? 1 : 0,
       role.id,
     );
     groupChanged(group.id);
@@ -1704,7 +1774,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (n + PLATFORMS.length > MAX_ROLES) fail(400, `A server can have up to ${MAX_ROLES} roles.`);
       transaction(() => PLATFORMS.forEach(([platform, name, color], i) => {
         const id = randomUUID();
-        rq.insertRole.run(id, group.id, name, color, top + 1 + i, 0, now(), '', null, 0);
+        rq.insertRole.run(id, group.id, name, color, top + 1 + i, 0, now(), '', null, 0, 0, 0);
         pq.setPlatform.run(platform, id);
       }));
       syncPlatformRoles(group.id);
@@ -1835,6 +1905,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     allowedGroup(req, 'manage_channels', group.id);
     if (q.roomCount.get(group.id).n <= 1) fail(400, 'A server needs at least one voice room.');
     q.deleteRoom.run(room.id);
+    music.clear(room.id);
     await liveKit.removeAll(voiceRoom(room.id));
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
@@ -1886,6 +1957,64 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     liveKit.forget(voiceRoom(room.id));
     groupChanged(group.id);
   }));
+
+  // ---------- Music in voice rooms (see music.mjs) ----------
+  // Anyone in the server who may talk (not muted) adds songs and plays, pauses or skips them for the whole room.
+  const music = createMusic({
+    now, dir: musicDir ?? `${tmpdir()}/destinova-music-${randomBytes(6).toString('hex')}`,
+    occupied: async roomId => {
+      if (!liveKit.ready) return null;
+      return ((await liveKit.occupants([voiceRoom(roomId)])).get(voiceRoom(roomId)) ?? []).length > 0;
+    },
+  });
+  function musicRoom(req, { control = false } = {}) {
+    const { room, group } = roomFor(req);
+    if (control && mutedUntil(group.id, req.user.id) != null) fail(403, 'You’re muted in this server.');
+    return room;
+  }
+  const musicState = roomId => ({ ...music.state(roomId), now: now() });
+  // The room's queue and where the song is up to; with `mark`, waits until that changes.
+  app.get('/api/rooms/:roomId/music', auth, route(async req => {
+    const room = musicRoom(req);
+    await music.wait(room.id, typeof req.query.mark === 'string' ? req.query.mark : null, req);
+    return musicState(room.id);
+  }));
+  // A song for the queue: the file's bytes, with ?title= (its name).
+  const songBody = express.raw({ type: () => true, limit: MAX_SONG_BYTES });
+  app.post('/api/rooms/:roomId/music', auth, limiter(20, 60e3, req => req.user.id), songBody, route(req => {
+    const room = musicRoom(req, { control: true });
+    const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const type = bytes.length ? audioType(bytes) : undefined;
+    if (!type) fail(400, 'Choose an MP3, M4A, OGG, FLAC, WAV or WebM audio file.');
+    const song = music.add(room.id, { bytes, type, title: songTitle(req.query.title), by: { id: req.user.id, username: req.user.username } });
+    if (!song) fail(400, 'The queue is full. Wait for a few songs to finish.');
+    return musicState(room.id);
+  }));
+  app.post('/api/rooms/:roomId/music/control', auth, limiter(120, 60e3, req => req.user.id), route(req => {
+    const room = musicRoom(req, { control: true });
+    const { action, songId, position } = req.body;
+    if (!['pause', 'resume', 'skip', 'seek', 'remove'].includes(action)) fail(400, 'Unknown music action.');
+    music.control(room.id, { action, songId: typeof songId === 'string' ? songId : undefined, position });
+    return musicState(room.id);
+  }));
+  // The app has loaded the song (its length, in ms) or played it to the end.
+  app.post('/api/rooms/:roomId/music/loaded', auth, route(req => {
+    const room = musicRoom(req);
+    music.duration(room.id, String(req.body.songId ?? ''), req.body.duration);
+  }));
+  app.post('/api/rooms/:roomId/music/ended', auth, route(req => {
+    const room = musicRoom(req);
+    music.ended(room.id, String(req.body.songId ?? ''));
+  }));
+  // The song's file. Its address has a key only the room's apps are given, so players (which can't sign in) can fetch
+  // it; it supports ranges, so they can jump within it.
+  app.get('/api/music/:songId/:key', (req, res, next) => {
+    const file = music.file(req.params.songId, req.params.key);
+    if (!file) return next(new ApiError(404, 'That song isn’t playing any more.'));
+    res.sendFile(file.path, { headers: { 'content-type': file.type, 'cache-control': 'private, max-age=3600' } }, error => {
+      if (error && !res.headersSent) next(error);
+    });
+  });
 
   // ---------- Calls in DMs and group chats ----------
   // Each DM and group chat has its own voice room. Whoever starts a call rings the others: their apps wait on
@@ -2165,6 +2294,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     transaction(() => {
       for (const r of reports) {
         if (!r || typeof r !== 'object') continue;
+        // Older Android apps also sent Android clearing the app from memory while it was off screen: not a crash.
+        if (/^(LOW_MEMORY|SIGNALED)$/.test(r.reason) && /in the background(?! with voice)/.test(r.description ?? '')) continue;
         insert.run(now(), Number.isFinite(r.at) ? r.at : null, userId, crashText(body.platform, 20) ?? 'unknown',
           crashText(body.appVersion, 40), crashText(body.device, 120), crashText(body.os, 80),
           crashText(r.reason, 40) ?? 'unknown', crashText(r.description, 2000), crashText(r.trace, 20000));
@@ -2252,7 +2383,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (!t || t.until < now()) fail(404, 'That download link has expired. Ask for a new one in the app.');
       const data = exportOf(t.userId);
       res.set({ 'content-type': 'application/json; charset=utf-8',
-        'content-disposition': `attachment; filename="destinova-data-${data.account.username}.json"` })
+        'content-disposition': `attachment; filename="destinova-data-${shownName(data.account.username)}.json"` })
         .send(JSON.stringify(data, null, 2));
     } catch (error) {
       next(error);
@@ -2338,7 +2469,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     app.get('/add/:code', (req, res) => {
       const other = q.userByFriendCode.get(codeOf(req.params.code, 'add'));
       res.set('cache-control', 'no-cache').type('html').send(other
-        ? page(`Add ${other.username} on Destinova`, `${other.username} wants to be friends on Destinova.`)
+        ? page(`Add ${shownName(other.username)} on Destinova`, `${shownName(other.username)} wants to be friends on Destinova.`)
         : page('Destinova', 'This friend link doesn’t work anymore.'));
     });
     app.get('/download', (_req, res) => res.set('cache-control', 'no-cache').type('html')
@@ -2368,7 +2499,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = code && q.groupByCode.get(code);
     if (!group || userId === 'deleted' || q.banned.get(group.id, userId)) return null;
     if (!q.insertMember.run(group.id, userId, now()).changes) return null;
-    if (welcome) memberJoined(group, q.userById.get(userId));
+    if (welcome) {
+      memberJoined(group, q.userById.get(userId));
+      chat.audit(group.id, userId, 'joined (new account, put in this server automatically)');
+    }
     else for (const r of rq.autoRoles.all(group.id)) rq.give.run(r.id, group.id, userId);
     return group;
   }
@@ -2405,6 +2539,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }
   // Made once, without an email code, if neither its name nor its email is taken.
   if (reviewAccount && !q.userByName.get(reviewAccount.username) && !q.userByEmail.get(reviewAccount.email)) {
+    // It keeps its plain name (no #tag), so the name in App Store Connect always signs in.
     const id = randomUUID();
     q.insertUser.run(id, reviewAccount.email, reviewAccount.username, reviewAccount.password, now(), now());
     joinEveryoneServer(id);

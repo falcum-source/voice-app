@@ -15,6 +15,7 @@ import 'live.dart';
 import 'settings_sync.dart';
 import 'avatars.dart';
 import 'chat.dart';
+import 'music.dart';
 import 'voice.dart';
 
 /// The server the phone and PC apps talk to. A different one can be set when building:
@@ -40,6 +41,11 @@ class AppState extends ChangeNotifier {
         return reloadGroup(quiet: true);
       }),
     );
+    // The music of the server voice room you're in plays while you're connected (not in DM calls), quiet when deafened.
+    voice.addListener(() {
+      music.follow(voice.connected && !voice.dmCall ? voice.roomId : null);
+      music.deafened = voice.deafened;
+    });
     Avatars.instance.api = api;
     alerts = Alerts(_prefs)
       ..quiet = (() => user?.status == 'dnd')
@@ -95,6 +101,8 @@ class AppState extends ChangeNotifier {
     state.voice.voiceVolume = prefs.getDouble('voiceVolume') ?? VoiceController.defaultVoiceVolume;
     state.voice.onVoiceVolumeChanged = (volume) => prefs.setDouble('voiceVolume', volume);
     state.voice.outputId = prefs.getString('speakerDevice');
+    state.music.volume = prefs.getDouble('musicVolume') ?? MusicController.defaultVolume;
+    state.music.onVolumeChanged = (volume) => prefs.setDouble('musicVolume', volume);
     final window = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
     if (window != null) state.wideLayout = window.physicalSize.width / window.devicePixelRatio >= 820;
     if (state.api.token != null) {
@@ -220,6 +228,9 @@ class AppState extends ChangeNotifier {
   final Api api;
   late final SettingsSync settingsSync;
   final voice = VoiceController();
+
+  /// The shared music of the voice room you're in (see music.dart).
+  late final music = MusicController(api);
   User? user;
 
   /// Whether you're one of Destinova's admins: Settings then has the moderation queue.
@@ -440,6 +451,19 @@ class AppState extends ChangeNotifier {
       await api.setAvatar(bytes, type);
     }
     Avatars.instance.put(user!.username, bytes);
+    notifyListeners();
+  }
+
+  /// A new name for you. Your picture moves with you (it's looked up by your username, which changes with it).
+  Future<void> setName(String name) async {
+    final before = user;
+    if (before == null) return;
+    final now = await api.setName(name);
+    if (now.username != before.username) {
+      Avatars.instance.put(now.username, Avatars.instance.of(before.username).value);
+    }
+    user = User(now.id, now.username, email: now.email ?? before.email, status: before.status);
+    _save();
     notifyListeners();
   }
 

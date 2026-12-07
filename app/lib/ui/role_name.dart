@@ -165,8 +165,8 @@ class MemberName extends StatelessWidget {
     final role = group?.topRoleOf(userId);
     final iconRole = group?.iconRoleOf(userId);
     final text = role == null
-        ? Text(name, overflow: overflow, style: fallback == null ? style : (style ?? const TextStyle()).copyWith(color: fallback))
-        : RoleName.of(name, role, style: style, overflow: overflow);
+        ? Text(shownName(name), overflow: overflow, style: fallback == null ? style : (style ?? const TextStyle()).copyWith(color: fallback))
+        : RoleName.of(shownName(name), role, style: style, overflow: overflow);
     if (iconRole == null) return text;
     final size = (style?.fontSize ?? 14) * 1.2;
     return Row(

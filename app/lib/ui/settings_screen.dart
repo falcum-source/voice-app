@@ -18,6 +18,7 @@ import '../banners.dart';
 import '../main.dart';
 import '../state.dart';
 import '../updater.dart';
+import 'card_styles.dart';
 import 'crash_reports_view.dart';
 import 'moderation_view.dart';
 import 'picture_framer.dart';
@@ -542,7 +543,7 @@ class _Preview extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(name, style: TextStyle(fontWeight: FontWeight.w700, color: accent)),
+                    Text(shownName(name), style: TextStyle(fontWeight: FontWeight.w700, color: accent)),
                     const SizedBox(height: 2),
                     const Text('Anyone up for a game tonight? Jump in voice when you’re on!'),
                   ],
@@ -658,7 +659,7 @@ class SafetySettings extends StatelessWidget {
           for (final person in state.blocked)
             ListTile(
               leading: Avatar(person.username, size: 32),
-              title: Text(person.username),
+              title: Text(person.name),
               trailing: TextButton(
                 onPressed: () => state.setBlocked(person.id, false).catchError((Object e) {
                   if (context.mounted) showError(context, e);
@@ -953,7 +954,7 @@ class _ProfileState extends State<_Profile> {
     if (file == null) return;
     final chosen = await file.readAsBytes();
     Rect? area;
-    if (!isGif(chosen) && mounted) {
+    if (!isMovingBanner(chosen) && mounted) {
       try {
         area = await framePicture(context, chosen, aspect: bannerAspect);
       } catch (_) {
@@ -994,7 +995,7 @@ class _ProfileState extends State<_Profile> {
 
   // The saved bio and colour stay as they were; only the banner picture changed.
   ProfileLook _withBanner(String? version) =>
-      ProfileLook(bio: look?.bio ?? '', bannerColor: look?.bannerColor, banner: version);
+      ProfileLook(bio: look?.bio ?? '', bannerColor: look?.bannerColor, banner: version, cardStyle: look?.cardStyle);
 
   /// Saves the banner colour straight away (with the bio as it's saved, not as it's being typed).
   Future<void> _setColor(Color? color) async {
@@ -1004,19 +1005,40 @@ class _ProfileState extends State<_Profile> {
     if (value == before.bannerColor) return;
     final tap = ++_colorTaps;
     final api = AppScope.of(context).api;
-    setState(() => look = ProfileLook(bio: before.bio, bannerColor: value, banner: before.banner));
+    setState(() => look = ProfileLook(bio: before.bio, bannerColor: value, banner: before.banner, cardStyle: before.cardStyle));
     try {
       await _inTurn(() async {
         if (tap != _colorTaps) return; // tapped again since: that tap saves its colour
         final saved = await api.setProfile(bio: (look ?? before).bio, bannerColor: value);
         _savedColor = saved.bannerColor;
         if (mounted && tap == _colorTaps) {
-          setState(() => look = ProfileLook(bio: saved.bio, bannerColor: saved.bannerColor, banner: look?.banner));
+          setState(() => look = ProfileLook(bio: saved.bio, bannerColor: saved.bannerColor, banner: look?.banner, cardStyle: look?.cardStyle));
         }
       });
     } catch (e) {
       if (mounted && tap == _colorTaps) {
-        setState(() => look = ProfileLook(bio: (look ?? before).bio, bannerColor: _savedColor, banner: look?.banner));
+        setState(() => look = ProfileLook(bio: (look ?? before).bio, bannerColor: _savedColor, banner: look?.banner, cardStyle: look?.cardStyle));
+        showError(context, e);
+      }
+    }
+  }
+
+  /// Saves the card's style straight away; puts the old one back if that fails.
+  Future<void> _setCardStyle(CardStyle style) async {
+    final before = look;
+    if (before == null) return;
+    final value = style.plain ? null : style.id;
+    if (value == before.cardStyle) return;
+    final api = AppScope.of(context).api;
+    ProfileLook styled(ProfileLook l, String? s) =>
+        ProfileLook(bio: l.bio, bannerColor: l.bannerColor, banner: l.banner, cardStyle: s);
+    setState(() => look = styled(before, value));
+    try {
+      final saved = await _inTurn(() => api.setCardStyle(value));
+      if (mounted && look?.cardStyle == value) setState(() => look = styled(look!, saved.cardStyle));
+    } catch (e) {
+      if (mounted) {
+        setState(() => look = styled(look ?? before, before.cardStyle));
         showError(context, e);
       }
     }
@@ -1033,7 +1055,7 @@ class _ProfileState extends State<_Profile> {
         // The colour as last tapped (a colour save waiting behind this one sends the same).
         final saved = await api.setProfile(bio: text, bannerColor: (look ?? before).bannerColor);
         _savedColor = saved.bannerColor;
-        if (mounted) setState(() => look = ProfileLook(bio: saved.bio, bannerColor: look?.bannerColor, banner: look?.banner));
+        if (mounted) setState(() => look = ProfileLook(bio: saved.bio, bannerColor: look?.bannerColor, banner: look?.banner, cardStyle: look?.cardStyle));
         return saved;
       });
       if (!mounted) return;
@@ -1060,6 +1082,10 @@ class _ProfileState extends State<_Profile> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            const Text('NAME', style: _label),
+            const SizedBox(height: 8),
+            const _NameEditor(),
+            const SizedBox(height: 24),
             // A live preview of your profile card: the banner, your picture on it, your name and bio as you type it.
             const Text('PREVIEW', style: _label),
             const SizedBox(height: 8),
@@ -1145,6 +1171,27 @@ class _ProfileState extends State<_Profile> {
                 ],
               ),
               const SizedBox(height: 24),
+              const Text('CARD STYLE', style: _label),
+              const SizedBox(height: 4),
+              const Text(
+                'How your profile card looks to everyone who opens it.',
+                style: TextStyle(color: mutedText, fontSize: 13),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 10,
+                children: [
+                  for (final style in cardStyles)
+                    CardStyleSample(
+                      style: style,
+                      banner: ProfileBanner.colorOf(name, look),
+                      selected: cardStyleOf(look.cardStyle) == style,
+                      onTap: () => _setCardStyle(style),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 24),
               const Text('ABOUT ME', style: _label),
               const SizedBox(height: 8),
               TextField(
@@ -1182,14 +1229,19 @@ class _ProfileState extends State<_Profile> {
 
   Widget _preview(String name, String userId, bool hasPicture) {
     final text = bio.text.trim();
+    final style = cardStyleOf(look?.cardStyle);
+    final banner = ProfileBanner.colorOf(name, look);
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: panelColor,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: Colors.white10),
       ),
-      child: Column(
+      child: StyledCard(
+        style: style,
+        banner: banner,
+        radius: 14,
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SizedBox(
@@ -1207,7 +1259,7 @@ class _ProfileState extends State<_Profile> {
                       onTap: busy ? null : _choose,
                       child: Container(
                         padding: const EdgeInsets.all(4),
-                        decoration: BoxDecoration(color: panelColor, shape: BoxShape.circle),
+                        decoration: BoxDecoration(color: style.top(banner), shape: BoxShape.circle),
                         child: Stack(
                           clipBehavior: Clip.none,
                           children: [
@@ -1243,14 +1295,14 @@ class _ProfileState extends State<_Profile> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+                Text(shownName(name), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
                 // Always here, so the page doesn't jump as you start typing (the real card leaves it out when empty).
                 ...[
                   const SizedBox(height: 12),
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(color: railColor, borderRadius: BorderRadius.circular(12)),
+                    decoration: BoxDecoration(color: style.box(banner), borderRadius: BorderRadius.circular(12)),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -1267,7 +1319,75 @@ class _ProfileState extends State<_Profile> {
             ),
           ),
         ],
+        ),
       ),
+    );
+  }
+}
+
+/// Your name: what everyone sees (it doesn't have to be unique). The # number people add you with stays the same
+/// when it can, and shows only on your profile card.
+class _NameEditor extends StatefulWidget {
+  const _NameEditor();
+
+  @override
+  State<_NameEditor> createState() => _NameEditorState();
+}
+
+class _NameEditorState extends State<_NameEditor> {
+  late final name = TextEditingController(text: AppScope.of(context).user?.name ?? '');
+  bool saving = false;
+
+  @override
+  void dispose() {
+    name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final state = AppScope.of(context);
+    if (saving || name.text.trim() == state.user?.name) return;
+    setState(() => saving = true);
+    try {
+      await state.setName(name.text);
+      if (!mounted) return;
+      name.text = state.user?.name ?? name.text;
+      showMessage(context, 'Name saved.');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final user = AppScope.of(context).user;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: name,
+                autocorrect: false,
+                maxLength: 24,
+                decoration: const InputDecoration(labelText: 'Your name', counterText: ''),
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => _save(),
+              ),
+            ),
+            const SizedBox(width: 10),
+            FilledButton(
+              onPressed: saving || name.text.trim().isEmpty || name.text.trim() == user?.name ? null : _save,
+              child: saving
+                  ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Text('Save'),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

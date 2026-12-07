@@ -362,7 +362,7 @@ class _TicketRow extends StatelessWidget {
                             _Badge(kindName, kindColor, icon: kindIcon),
                             _Badge(statusName, statusColor),
                             Text(
-                              '#${ticket.number} · ${ticket.authorName} · ${_ago(ticket.updatedAt)}',
+                              '#${ticket.number} · ${shownName(ticket.authorName)} · ${_ago(ticket.updatedAt)}',
                               style: const TextStyle(fontSize: 12, color: mutedText),
                             ),
                           ],
@@ -727,7 +727,7 @@ class _TicketScreenState extends State<TicketScreen> {
                   else
                     _Badge(statusName, statusColor),
                   Text(
-                    '#${ticket.number} · opened by ${ticket.authorName} ${_ago(ticket.createdAt)}'
+                    '#${ticket.number} · opened by ${shownName(ticket.authorName)} ${_ago(ticket.createdAt)}'
                     '${ticket.appVersion == null ? '' : ' · ${ticket.appVersion}'}'
                     '${ticket.platform == null ? '' : ' on ${ticket.platform}'}'
                     '${ticket.editedAt == null ? '' : ' · edited ${_ago(ticket.editedAt!)}'}',
@@ -773,7 +773,7 @@ class _TicketScreenState extends State<TicketScreen> {
           const SizedBox(width: 8),
           Flexible(
             child: Text(
-              '${r.authorName} set it to $name · ${_ago(r.at)}',
+              '${shownName(r.authorName)} set it to $name · ${_ago(r.at)}',
               style: const TextStyle(fontSize: 13, color: mutedText),
             ),
           ),
@@ -797,7 +797,7 @@ class _TicketScreenState extends State<TicketScreen> {
                 TextSpan(
                   children: [
                     TextSpan(
-                      text: r.authorName,
+                      text: shownName(r.authorName),
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                     TextSpan(

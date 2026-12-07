@@ -25,13 +25,13 @@ async function api(method, path, { token, body, raw } = {}) {
 }
 async function person(username) {
   const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
-  return { token: body.token, id: body.user.id, username };
+  return { token: body.token, id: body.user.id, username: body.user.username };
 }
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
 test('bio, banner colour and banner picture show on the card', async () => {
   const [ana, ben] = [await person('pana'), await person('pben')];
-  await api('POST', '/api/friends', { token: ana.token, body: { username: 'pben' } });
+  await api('POST', '/api/friends', { token: ana.token, body: { username: ben.username } });
   assert.equal((await api('PUT', '/api/me/profile', { token: ana.token, body: { bio: 'x'.repeat(191) } })).status, 400);
   const saved = await api('PUT', '/api/me/profile', { token: ana.token, body: { bio: '  Hi there  ', bannerColor: 0xFF336699 } });
   assert.deepEqual(saved.body.profile, { bio: 'Hi there', bannerColor: 0xFF336699 });
@@ -46,6 +46,27 @@ test('bio, banner colour and banner picture show on the card', async () => {
   await api('DELETE', '/api/me/banner', { token: ana.token });
   assert.equal((await api('GET', `/api/users/${ana.id}`, { token: ben.token })).body.user.banner, undefined);
   assert.equal((await api('GET', '/api/me', { token: ana.token })).body.profile.bio, 'Hi there');
+
+  // A moving banner goes up as it is, even when it's bigger than a profile picture can be.
+  const gif = Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(6 * 1024 * 1024)]);
+  const moving = await api('PUT', '/api/me/banner', { token: ana.token, raw: gif });
+  assert.equal(moving.status, 200);
+  const fetched = await fetch(`${base}/api/banners/${ana.id}`, { headers: { authorization: 'Bearer ' + ben.token } });
+  assert.equal(fetched.headers.get('content-type'), 'image/gif');
+  assert.equal((await api('PUT', '/api/me/banner', { token: ana.token, raw: Buffer.concat([gif, gif]) })).status, 413);
+});
+
+test('a profile card style shows on the card', async () => {
+  const [ana, ben] = [await person('cana'), await person('cben')];
+  await api('POST', '/api/friends', { token: ana.token, body: { username: ben.username } });
+  assert.equal((await api('PUT', '/api/me/card-style', { token: ana.token, body: { style: 'Not One!' } })).status, 400);
+  const styled = await api('PUT', '/api/me/card-style', { token: ana.token, body: { style: 'neon' } });
+  assert.equal(styled.body.profile.cardStyle, 'neon');
+  // Saving the bio and colour leaves it be.
+  await api('PUT', '/api/me/profile', { token: ana.token, body: { bio: 'Hi' } });
+  assert.equal((await api('GET', `/api/users/${ana.id}`, { token: ben.token })).body.user.cardStyle, 'neon');
+  await api('PUT', '/api/me/card-style', { token: ana.token, body: { style: null } });
+  assert.equal((await api('GET', `/api/users/${ana.id}`, { token: ben.token })).body.user.cardStyle, undefined);
 });
 
 test('settings follow the account', async () => {

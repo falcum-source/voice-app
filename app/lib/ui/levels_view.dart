@@ -116,7 +116,7 @@ class _LevelRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  me ? '${entry.username} (you)' : entry.username,
+                  shownName(me ? '${entry.username} (you)' : entry.username),
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontWeight: FontWeight.w700),
                 ),

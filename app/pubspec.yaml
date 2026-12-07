@@ -54,6 +54,9 @@ dependencies:
   win32_registry: ^3.0.3 # reading Windows' transparency setting (see-through window)
   cryptography: ^2.9.0
   flutter_local_notifications: ^23.0.4
+  file_selector: ^1.1.0
+  video_player: ^2.10.0 # videos sent in chats
+  video_player_win: ^3.2.0 # video_player on Windows (draws into a texture; doesn't touch the see-through window)
 
 dev_dependencies:
   flutter_test:

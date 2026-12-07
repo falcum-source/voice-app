@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
-import { openDatabase } from '../db.mjs';
+import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
 let server, base;
@@ -25,7 +25,7 @@ async function api(method, path, { token, body, platform } = {}) {
 }
 async function person(username) {
   const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
-  return { token: body.token, id: body.user.id, username };
+  return { token: body.token, id: body.user.id, username: body.user.username };
 }
 const rolesOf = (group, who) => api('GET', `/api/groups/${group.id}`, { token: who.token }).then(r => r.body.group);
 const mentionsIn = async (group, who) => (await api('GET', '/api/groups', { token: who.token })).body.groups.find(g => g.id === group.id).mentions;
@@ -66,7 +66,7 @@ test('platform roles fill themselves and only a site admin can ping them', async
   assert.equal(await mentionsIn(group, ben), 0);
 
   const stats = await api('GET', '/api/admin/platforms', { token: boss.token });
-  assert.deepEqual(stats.body.people.filter(p => p.username !== 'boss').map(p => [p.username, p.platform]), [['pana', 'android'], ['pben', 'windows']]);
+  assert.deepEqual(stats.body.people.filter(p => p.username !== 'boss').map(p => [shownName(p.username), p.platform]), [['pana', 'android'], ['pben', 'windows']]);
   assert.equal((await api('GET', '/api/admin/platforms', { token: ana.token })).status, 403);
 
   // Off again: the roles go.
