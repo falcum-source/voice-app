@@ -37,6 +37,7 @@ class User {
     roleIds: [for (final r in json['roleIds'] as List? ?? []) r as String],
     status: json['status'] as String?,
   );
+  Map<String, dynamic> toJson() => {'id': id, 'username': username, 'email': email, 'roleIds': roleIds, 'status': status};
 }
 
 /// A server role: a name and a colour, given to members by the owner, or to everyone who joins when [auto].
@@ -145,6 +146,14 @@ class GroupSummary {
     mentions: (json['mentions'] as num?)?.toInt() ?? 0,
     icon: json['icon'] as String?,
   );
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'isOwner': isOwner,
+    'unread': unread,
+    'mentions': mentions,
+    'icon': icon,
+  };
 }
 
 /// One of a server's own emojis, written :name: in messages and reactions.
