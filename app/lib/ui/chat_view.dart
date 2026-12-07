@@ -20,6 +20,8 @@ import '../pictures.dart';
 import '../state.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
+import 'emoji_picker.dart';
+import 'home_screen.dart' show MembersButton;
 import 'theme.dart';
 
 // Bubbles are dark with a thin outline; yours have a green tint.
@@ -98,6 +100,7 @@ class _ChatActions extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([state, state.voice]),
     builder: (context, _) {
+      if (chat.isServer) return MembersButton(state);
       final dm = state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
       if (dm == null) return const SizedBox();
       final other = dm.other(state.user?.id ?? '');
@@ -274,6 +277,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (scroll.hasClients && scroll.offset > 0) {
       unawaited(scroll.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut));
     }
+    widget.state.usedEmojis(emojisIn(words));
     if (pictures.isEmpty) return chat.send(words, replyTo: answering);
     // Each picture is a message of its own; the words (and the reply) go with the first.
     for (var i = 0; i < pictures.length; i++) {
@@ -376,8 +380,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     focus.requestFocus();
   }
 
+  /// Reacts (or, with your current reaction, takes it off). A new reaction counts as a recently used emoji.
+  Future<void> _react(ChatMessage message, String emoji) async {
+    if (message.myReaction != emoji) widget.state.usedEmojis([emoji]);
+    await chat.react(message, emoji);
+  }
+
   // ---------- Holding a message ----------
-  Future<void> _hold(ChatMessage message, GlobalKey bubbleKey) async {
+  /// Lifts the message out with your reactions above it and its actions below; with [reactOnly] (the React button),
+  /// only the reactions.
+  Future<void> _hold(ChatMessage message, GlobalKey bubbleKey, {bool reactOnly = false}) async {
     if (message.pending || message.failed || heldId != null) return;
     final box = bubbleKey.currentContext?.findRenderObject() as RenderBox?;
     if (box == null || !box.attached) return;
@@ -385,12 +397,18 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     unawaited(HapticFeedback.mediumImpact());
     final canDeleteForAll = _canDeleteForAll(message);
     final actions = <_HoldAction>[
-      if (!message.deleted) _HoldAction.reply,
-      if (!message.deleted) _HoldAction.forward,
-      if (message.text.isNotEmpty) _HoldAction.copy,
-      if (message.mine && !message.deleted) _HoldAction.edit,
-      _HoldAction.delete,
+      if (!reactOnly) ...[
+        if (!message.deleted) _HoldAction.reply,
+        if (!message.deleted) _HoldAction.forward,
+        if (message.text.isNotEmpty) _HoldAction.copy,
+        if (message.mine && !message.deleted) _HoldAction.edit,
+        _HoldAction.delete,
+      ],
     ];
+    // Your current reaction stays in the bar (to take it off), even if it's not one of your recent ones.
+    final mine = message.myReaction;
+    final recent = widget.state.recentEmojis;
+    final emojis = mine == null || recent.contains(mine) ? recent : [mine, ...recent.take(recent.length - 1)];
     setState(() => heldId = message.id);
     final picked = await Navigator.of(context).push<Object>(
       PageRouteBuilder<Object>(
@@ -403,6 +421,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           rect: rect,
           mine: message.mine,
           reactions: message.deleted ? null : message.myReaction ?? '',
+          emojis: emojis,
           actions: actions,
           bubble: _Bubble(message, chat: chat, lifted: true),
         ),
@@ -412,8 +431,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     setState(() => heldId = null);
     try {
       switch (picked) {
+        case _moreEmoji:
+          final emoji = await pickEmoji(context);
+          if (emoji != null) await _react(message, emoji);
         case String emoji:
-          await chat.react(message, emoji);
+          await _react(message, emoji);
         case _HoldAction.reply:
           setState(() {
             editing = null;
@@ -1031,7 +1053,7 @@ class _MessageRow extends StatefulWidget {
   final bool endsRun;
   final bool hidden;
   final String? receipt;
-  final Future<void> Function(ChatMessage, GlobalKey) onHold;
+  final Future<void> Function(ChatMessage, GlobalKey, {bool reactOnly}) onHold;
   final VoidCallback onReply;
   final VoidCallback onReactions;
   final VoidCallback onForward;
@@ -1127,17 +1149,18 @@ class _MessageRowState extends State<_MessageRow> {
       child: Material(
         type: MaterialType.transparency,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
           decoration: BoxDecoration(
             color: const Color(0xFF1B1C20),
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(8),
             border: Border.all(color: _theirBorder),
             boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 10, offset: Offset(0, 3))],
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (!m.deleted) _ToolButton(Icons.sentiment_satisfied_outlined, 'React', () => widget.onHold(m, bubbleKey)),
+              if (!m.deleted)
+                _ToolButton(Icons.sentiment_satisfied_outlined, 'React', () => widget.onHold(m, bubbleKey, reactOnly: true)),
               if (!m.deleted) _ToolButton(Icons.undo_rounded, 'Reply', widget.onReply),
               if (!m.deleted) _ToolButton(Icons.redo_rounded, 'Forward', widget.onForward),
               _ToolButton(Icons.delete_outline_rounded, 'Delete', widget.onDelete),
@@ -1166,7 +1189,7 @@ class _MessageRowState extends State<_MessageRow> {
                 showWhenUnlinked: false,
                 targetAnchor: Alignment.topRight,
                 followerAnchor: Alignment.bottomRight,
-                offset: Offset(mine ? 0 : 36, 8),
+                offset: Offset(mine ? 0 : 36, 4),
                 child: tools,
               ),
             ),
@@ -1191,57 +1214,57 @@ class _MessageRowState extends State<_MessageRow> {
       child: GifsPlay(
         playing: hovering,
         child: Padding(
-        padding: EdgeInsets.fromLTRB(10, widget.startsRun ? 8 : 2, 10, widget.endsRun ? 2 : 0),
-        child: Column(
-          crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-          children: [
-            if (!mine && widget.startsRun && widget.chat.kind != 'dm')
-              Padding(
-                padding: const EdgeInsets.only(left: 48, bottom: 3),
-                child: GestureDetector(
-                  onTap: () => _profile(context, User(m.userId, m.username)),
-                  onSecondaryTap: () => _profile(context, User(m.userId, m.username)),
-                  child: Text(
-                    m.username,
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: nameColor(m.username)),
+          padding: EdgeInsets.fromLTRB(10, widget.startsRun ? 8 : 2, 10, widget.endsRun ? 2 : 0),
+          child: Column(
+            crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+            children: [
+              if (!mine && widget.startsRun && widget.chat.kind != 'dm')
+                Padding(
+                  padding: const EdgeInsets.only(left: 48, bottom: 3),
+                  child: GestureDetector(
+                    onTap: () => _profile(context, User(m.userId, m.username)),
+                    onSecondaryTap: () => _profile(context, User(m.userId, m.username)),
+                    child: Text(
+                      m.username,
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: nameColor(m.username)),
+                    ),
                   ),
                 ),
+              Row(
+                mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (!mine) ...[avatar, const SizedBox(width: 6)],
+                  if (mine) ...[time, const SizedBox(width: 8)],
+                  Flexible(
+                    child: CompositedTransformTarget(link: toolsLink, child: bubble),
+                  ),
+                  if (!mine) ...[const SizedBox(width: 8), time],
+                ],
               ),
-            Row(
-              mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                if (!mine) ...[avatar, const SizedBox(width: 6)],
-                if (mine) ...[time, const SizedBox(width: 8)],
-                Flexible(
-                  child: CompositedTransformTarget(link: toolsLink, child: bubble),
+              if (widget.receipt != null || m.failed)
+                Padding(
+                  padding: const EdgeInsets.only(top: 3, right: 4),
+                  child: m.failed
+                      ? GestureDetector(
+                          onTap: () => _failedMenu(context),
+                          child: const Text(
+                            'Not sent. Tap to try again',
+                            style: TextStyle(fontSize: 11.5, color: danger, fontWeight: FontWeight.w600),
+                          ),
+                        )
+                      : AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 200),
+                          child: Text(
+                            widget.receipt!,
+                            key: ValueKey(widget.receipt),
+                            style: const TextStyle(fontSize: 11.5, color: mutedText, fontWeight: FontWeight.w600),
+                          ),
+                        ),
                 ),
-                if (!mine) ...[const SizedBox(width: 8), time],
-              ],
-            ),
-            if (widget.receipt != null || m.failed)
-              Padding(
-                padding: const EdgeInsets.only(top: 3, right: 4),
-                child: m.failed
-                    ? GestureDetector(
-                        onTap: () => _failedMenu(context),
-                        child: const Text(
-                          'Not sent. Tap to try again',
-                          style: TextStyle(fontSize: 11.5, color: danger, fontWeight: FontWeight.w600),
-                        ),
-                      )
-                    : AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 200),
-                        child: Text(
-                          widget.receipt!,
-                          key: ValueKey(widget.receipt),
-                          style: const TextStyle(fontSize: 11.5, color: mutedText, fontWeight: FontWeight.w600),
-                        ),
-                      ),
-              ),
-          ],
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -1296,11 +1319,11 @@ class _ToolButton extends StatelessWidget {
     message: tooltip,
     preferBelow: false,
     child: InkWell(
-      borderRadius: BorderRadius.circular(7),
+      borderRadius: BorderRadius.circular(6),
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.all(7),
-        child: Icon(icon, size: 19, color: Colors.white70),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+        child: Icon(icon, size: 17, color: Colors.white70),
       ),
     ),
   );
@@ -1668,6 +1691,21 @@ class _TypingRowState extends State<_TypingRow> with SingleTickerProviderStateMi
 }
 
 // ---------- The held message ----------
+/// What the + in the reactions bar pops with: open every emoji.
+const _moreEmoji = '+';
+
+/// Every emoji in some text, in order (as the server counts them for your recent ones).
+// (Put together from parts: the analyzer doesn't know Unicode emoji properties, which Dart and browsers do.)
+final _emojiPattern = RegExp(
+  [
+    r'\p{Regional_Indicator}{2}',
+    r'[0-9#*]\uFE0F?\u20E3',
+    r'\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]*(?:\u200D\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]*)*',
+  ].join('|'),
+  unicode: true,
+);
+List<String> emojisIn(String text) => [for (final m in _emojiPattern.allMatches(text)) m[0]!];
+
 enum _HoldAction {
   reply('Reply', Icons.undo_rounded),
   forward('Forward', Icons.redo_rounded),
@@ -1688,6 +1726,7 @@ class _HoldLayer extends StatelessWidget {
     required this.rect,
     required this.mine,
     required this.reactions,
+    required this.emojis,
     required this.actions,
     required this.bubble,
   });
@@ -1697,6 +1736,9 @@ class _HoldLayer extends StatelessWidget {
 
   /// Your current reaction ('' for none); null when the message can't be reacted to.
   final String? reactions;
+
+  /// The emoji in the bar (your recent ones), with a + after them for any other.
+  final List<String> emojis;
   final List<_HoldAction> actions;
   final Widget bubble;
 
@@ -1711,7 +1753,7 @@ class _HoldLayer extends StatelessWidget {
     final padding = MediaQuery.paddingOf(context);
     final top0 = padding.top + 12, bottom0 = screen.height - padding.bottom - 12;
     final barH = reactions == null ? 0.0 : _barHeight + _gap;
-    final menuH = actions.length * _itemHeight + 12 + _gap;
+    final menuH = actions.isEmpty ? 0.0 : actions.length * _itemHeight + 12 + _gap;
     final h = rect.height;
 
     // As on an iPhone: the message stays where it was, with the reactions above and the menu below; near the bottom
@@ -1744,7 +1786,7 @@ class _HoldLayer extends StatelessWidget {
       curve: const Interval(.1, 1, curve: _spring),
       reverseCurve: Curves.easeIn,
     );
-    final barWidth = reactionEmojis.length * 44.0 + 12;
+    final barWidth = (emojis.length + 1) * 44.0 + 12;
 
     return Material(
       type: MaterialType.transparency,
@@ -1797,24 +1839,65 @@ class _HoldLayer extends StatelessWidget {
                 alignment: mine ? Alignment.bottomRight : Alignment.bottomLeft,
                 child: FadeTransition(
                   opacity: animation,
-                  child: Container(
-                    height: _barHeight,
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF2B2E36),
-                      borderRadius: BorderRadius.circular(26),
-                      boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 18, offset: Offset(0, 6))],
+                  child: Glass(
+                    radius: 26,
+                    child: Container(
+                      height: _barHeight,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i <= emojis.length; i++)
+                            _ReactionChoice(
+                              emoji: i < emojis.length ? emojis[i] : null,
+                              picked: i < emojis.length && emojis[i] == reactions,
+                              animation: CurvedAnimation(
+                                parent: animation,
+                                curve: Interval(math.min(.2 + i * .07, .6), 1, curve: _spring),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
-                    child: Row(
+                  ),
+                ),
+              ),
+            ),
+          if (actions.isNotEmpty)
+            Positioned(
+              left: side(_menuWidth),
+              top: menuTop,
+              width: _menuWidth,
+              child: ScaleTransition(
+                scale: springy,
+                alignment: Alignment(mine ? 1 : -1, menuAbove ? 1 : -1),
+                child: FadeTransition(
+                  opacity: animation,
+                  child: Glass(
+                    radius: 16,
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        for (var i = 0; i < reactionEmojis.length; i++)
-                          _ReactionChoice(
-                            emoji: reactionEmojis[i],
-                            picked: reactionEmojis[i] == reactions,
-                            animation: CurvedAnimation(
-                              parent: animation,
-                              curve: Interval(math.min(.2 + i * .07, .6), 1, curve: _spring),
+                        for (final a in actions)
+                          InkWell(
+                            onTap: () => Navigator.pop(context, a),
+                            child: SizedBox(
+                              height: _itemHeight,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 16),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        a.label,
+                                        style: TextStyle(fontSize: 15.5, color: a == _HoldAction.delete ? danger : Colors.white),
+                                      ),
+                                    ),
+                                    Icon(a.icon, size: 20, color: a == _HoldAction.delete ? danger : Colors.white70),
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
                       ],
@@ -1823,52 +1906,6 @@ class _HoldLayer extends StatelessWidget {
                 ),
               ),
             ),
-          Positioned(
-            left: side(_menuWidth),
-            top: menuTop,
-            width: _menuWidth,
-            child: ScaleTransition(
-              scale: springy,
-              alignment: Alignment(mine ? 1 : -1, menuAbove ? 1 : -1),
-              child: FadeTransition(
-                opacity: animation,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF2B2E36),
-                    borderRadius: BorderRadius.circular(14),
-                    boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 18, offset: Offset(0, 6))],
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (final a in actions)
-                        InkWell(
-                          onTap: () => Navigator.pop(context, a),
-                          child: SizedBox(
-                            height: _itemHeight,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 16),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      a.label,
-                                      style: TextStyle(fontSize: 15.5, color: a == _HoldAction.delete ? danger : Colors.white),
-                                    ),
-                                  ),
-                                  Icon(a.icon, size: 20, color: a == _HoldAction.delete ? danger : Colors.white70),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
         ],
       ),
     );
@@ -1878,7 +1915,9 @@ class _HoldLayer extends StatelessWidget {
 /// One emoji in the reactions bar: springs in, and gives a little bounce when picked.
 class _ReactionChoice extends StatefulWidget {
   const _ReactionChoice({required this.emoji, required this.picked, required this.animation});
-  final String emoji;
+
+  /// Null for the + that opens every emoji.
+  final String? emoji;
   final bool picked;
   final Animation<double> animation;
 
@@ -1901,7 +1940,7 @@ class _ReactionChoiceState extends State<_ReactionChoice> with SingleTickerProvi
     setState(() => chosen = true);
     unawaited(HapticFeedback.selectionClick());
     await bounce.forward();
-    if (mounted) Navigator.pop(context, widget.emoji);
+    if (mounted) Navigator.pop(context, widget.emoji ?? _moreEmoji);
   }
 
   @override
@@ -1913,7 +1952,7 @@ class _ReactionChoiceState extends State<_ReactionChoice> with SingleTickerProvi
         animation: bounce,
         builder: (context, child) => Transform.scale(scale: 1 + .45 * math.sin(math.pi * bounce.value), child: child),
         child: Tooltip(
-          message: widget.picked ? 'Take it off' : 'React ${widget.emoji}',
+          message: widget.emoji == null ? 'More emoji' : (widget.picked ? 'Take it off' : 'React ${widget.emoji}'),
           child: InkResponse(
             onTap: _pick,
             radius: 22,
@@ -1926,7 +1965,9 @@ class _ReactionChoiceState extends State<_ReactionChoice> with SingleTickerProvi
                 shape: BoxShape.circle,
                 color: picked ? accent.withValues(alpha: .28) : Colors.transparent,
               ),
-              child: Text(widget.emoji, style: const TextStyle(fontSize: 26)),
+              child: widget.emoji == null
+                  ? const Icon(Icons.add_rounded, size: 26, color: Colors.white)
+                  : Text(widget.emoji!, style: const TextStyle(fontSize: 26)),
             ),
           ),
         ),

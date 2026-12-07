@@ -202,7 +202,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
 
   // The text channels of servers, DMs and group chats: any of them you're in.
   const chat = createChat({ db, fail, text, now, transaction, memberGroup: (...a) => memberOfAny(...a), ownedGroup: (...a) => ownedGroup(...a),
-    titleOf: (...a) => chatTitle(...a) });
+    titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a) });
 
   function memberOfAny(req, groupId) {
     const group = q.group.get(groupId);
@@ -900,7 +900,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     for (const wake of entry.waiters) wake();
     entry.waiters.clear();
   }
-  const ringChanged = chatId => { for (const m of q.members.all(chatId)) callsChanged(m.id); };
+  // Your DMs and group chats changed (a new message, or you read one): wakes your /api/calls wait, whose answer's
+  // `dms` then differs, so the app reloads the DM list right away instead of at its next 8-second check.
+  function dmsChanged(chatId, userId) {
+    for (const id of userId ? [userId] : q.members.all(chatId).map(m => m.id)) {
+      let entry = userLive.get(id);
+      if (!entry) userLive.set(id, entry = { version: 0, waiters: new Set() });
+      entry.dms = (entry.dms ?? 0) + 1;
+      callsChanged(id);
+    }
+  }
+    const ringChanged = chatId => { for (const m of q.members.all(chatId)) callsChanged(m.id); };
   function stopRinging(chatId) {
     const ring = ringing.get(chatId);
     if (!ring) return;
@@ -981,7 +991,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
       if (!group || blockedEither(me, ring.from.id)) continue;
       calls.push({ chatId, title: chatTitle(group, me), isGroup: group.kind === 'group', from: ring.from, at: ring.at });
     }
-    return { calls, mark: nextMark };
+    return { calls, mark: nextMark, dms: `${callsBoot}.${userLive.get(me)?.dms ?? 0}` };
   }));
 
   // ---------- Text channels ----------

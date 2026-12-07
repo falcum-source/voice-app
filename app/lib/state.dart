@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
@@ -44,6 +45,9 @@ class AppState extends ChangeNotifier {
       autoGain: prefs.getBool('autoGain') ?? true,
     );
     state.downloadBarClosed = prefs.getBool('downloadBarClosed') ?? false;
+    state.showMembers = prefs.getBool('showMembers') ?? true;
+    final window = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
+    if (window != null) state.wideLayout = window.physicalSize.width / window.devicePixelRatio >= 820;
     if (state.api.token != null) {
       try {
         state.user = await state.api.me();
@@ -51,6 +55,7 @@ class AppState extends ChangeNotifier {
         unawaited(state.refreshGroups(openFirst: true));
         unawaited(state.loadBlocked());
         unawaited(state.loadFriends());
+        unawaited(state.loadRecentEmojis().catchError((Object _) {}));
         unawaited(state.loadDms().catchError((Object _) {}));
         unawaited(state._watchCalls());
       } on ApiException catch (e) {
@@ -109,6 +114,27 @@ class AppState extends ChangeNotifier {
   /// Your DMs and group chats, newest first.
   List<DmChat> dms = [];
 
+  /// The 5 emoji in your reactions bar: the ones you used last (reacting, or in messages), newest first, topped up
+  /// with the usual ones until you've used 5. Kept on the server, so every device shows the same.
+  List<String> recentEmojis = defaultEmojis;
+  static const defaultEmojis = ['❤️', '👍', '😂', '😮', '😢'];
+
+  Future<void> loadRecentEmojis() async {
+    _setRecent(await api.recentEmojis());
+    notifyListeners();
+  }
+
+  /// Puts emoji you just used at the front (the server records them too).
+  void usedEmojis(Iterable<String> emojis) {
+    if (emojis.isEmpty) return;
+    _setRecent([...emojis.toList().reversed, ...recentEmojis]);
+    notifyListeners();
+  }
+
+  void _setRecent(List<String> used) => recentEmojis = [
+    ...{...used, ...defaultEmojis},
+  ].take(5).toList();
+
   /// The DM or group chat that's open (its chat is [chat]).
   DmChat? get openDm => chat == null || chat!.isServer ? null : dms.where((d) => d.channelId == chat!.channelId).firstOrNull;
   int get dmUnread => dms.fold(0, (n, d) => n + (d.channelId == chat?.channelId ? 0 : d.unread));
@@ -117,6 +143,18 @@ class AppState extends ChangeNotifier {
   /// True while the Friends page is open instead of a group (PC/tablet layout).
   bool showFriends = false;
   bool gameAudio = true;
+
+  /// Set by the home screen: true when the PC/tablet layout (chat beside the lists) is showing.
+  bool wideLayout = false;
+
+  /// The member list on the right of a server (PC/tablet), opened and closed with the members button.
+  bool showMembers = true;
+
+  Future<void> toggleMembers() async {
+    showMembers = !showMembers;
+    notifyListeners();
+    await _prefs.setBool('showMembers', showMembers);
+  }
 
   /// The website's "Get the app" bar stays away once closed.
   bool downloadBarClosed = false;
@@ -159,6 +197,7 @@ class AppState extends ChangeNotifier {
     await refreshGroups(openFirst: true);
     await loadBlocked();
     await loadFriends();
+    unawaited(loadRecentEmojis().catchError((Object _) {}));
     await loadDms().catchError((Object _) {});
     unawaited(_watchCalls());
   }
@@ -206,6 +245,7 @@ class AppState extends ChangeNotifier {
     incomingCalls = [];
     blocked = [];
     friends = Friends.empty();
+    recentEmojis = defaultEmojis;
     showFriends = false;
     Avatars.instance.clear();
     await _prefs.remove('token');
@@ -272,6 +312,11 @@ class AppState extends ChangeNotifier {
     if (group?.id != g.id || !(chat?.isServer ?? true)) closeChannel(notify: false);
     group = g;
     showFriends = false;
+    // On a PC or tablet the server opens on the channel you had open there last time (or its first one).
+    if (wideLayout && chat == null && g.channels.isNotEmpty) {
+      final last = _prefs.getString('lastChannel.${g.id}');
+      openChannel(g.channels.firstWhere((c) => c.id == last, orElse: () => g.channels.first));
+    }
     notifyListeners();
     unawaited(voice.warmUp(api, g.rooms.map((r) => r.id)));
     await _prefs.setString('lastGroup', g.id);
@@ -338,6 +383,9 @@ class AppState extends ChangeNotifier {
 
   /// Opens one of the server's text channels.
   void openChannel(TextChannel channel) {
+    if (group?.channels.any((c) => c.id == channel.id) ?? false) {
+      unawaited(_prefs.setString('lastChannel.${group!.id}', channel.id));
+    }
     if (chat?.channelId == channel.id) return;
     _leaveChat();
     chat = ChannelChat(api, channel.id, channelName: channel.name, myId: user!.id, myName: user!.username);

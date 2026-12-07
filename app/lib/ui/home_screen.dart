@@ -27,11 +27,14 @@ class HomeScreen extends StatelessWidget {
       listenable: Listenable.merge([state, state.voice]),
       builder: (context, _) {
         final wide = MediaQuery.sizeOf(context).width >= 820;
+        state.wideLayout = wide;
         return wide ? _WideLayout(state) : _PhoneLayout(state);
       },
     );
   }
 }
+
+const double _membersWidth = 248;
 
 class _WideLayout extends StatelessWidget {
   const _WideLayout(this.state);
@@ -75,6 +78,22 @@ class _WideLayout extends StatelessWidget {
                 ? VoiceView(state)
                 : MembersView(state, group),
           ),
+          // The member list on the right, opened and closed with the members button in the channel's header.
+          if (!state.showFriends && group != null && (state.chat != null || inThisGroup))
+            ClipRect(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOut,
+                width: state.showMembers ? _membersWidth : 0,
+                color: panelColor,
+                child: OverflowBox(
+                  alignment: Alignment.centerLeft,
+                  minWidth: _membersWidth,
+                  maxWidth: _membersWidth,
+                  child: MembersView(state, group, showHeader: false),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -108,7 +127,7 @@ class _PhoneLayout extends StatelessWidget {
                           ? HomeSidebar(state)
                           : group == null
                           ? const NoGroupView()
-                          : RoomsPanel(state, group, onMembers: () => _openMembers(context, group)),
+                          : RoomsPanel(state, group, onMembers: () => openMembersPage(context, state)),
                     ),
                     if (state.voice.connected || state.voice.connecting)
                       VoiceStatusCard(
@@ -125,21 +144,44 @@ class _PhoneLayout extends StatelessWidget {
       ),
     );
   }
+}
 
-  void _openMembers(BuildContext context, Group group) => Navigator.push(
-    context,
-    MaterialPageRoute<void>(
-      builder: (_) => Scaffold(
-        appBar: AppBar(title: const Text('Members')),
-        body: ListenableBuilder(
-          listenable: state,
-          builder: (context, _) =>
-              state.group == null ? const SizedBox() : MembersView(state, state.group!, showHeader: false),
-        ),
-      ),
-    ),
+/// In a server channel's (or voice room's) header: shows or hides the member list on the right (PC/tablet), or opens
+/// the members page (phone).
+class MembersButton extends StatelessWidget {
+  const MembersButton(this.state, {super.key});
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: state,
+    builder: (context, _) {
+      final wide = MediaQuery.sizeOf(context).width >= 820;
+      final shown = wide && state.showMembers;
+      return IconButton(
+        tooltip: !wide ? 'Members' : (shown ? 'Hide members' : 'Show members'),
+        isSelected: shown,
+        icon: const Icon(Icons.people_alt_outlined),
+        selectedIcon: const Icon(Icons.people_alt, color: accent),
+        onPressed: wide ? state.toggleMembers : () => openMembersPage(context, state),
+      );
+    },
   );
 }
+
+/// On a phone: the open server's members as their own page.
+void openMembersPage(BuildContext context, AppState state) => Navigator.push(
+  context,
+  MaterialPageRoute<void>(
+    builder: (_) => Scaffold(
+      appBar: AppBar(title: const Text('Members')),
+      body: ListenableBuilder(
+        listenable: state,
+        builder: (context, _) => state.group == null ? const SizedBox() : MembersView(state, state.group!, showHeader: false),
+      ),
+    ),
+  ),
+);
 
 /// The column of group icons on the far left (PC/tablet).
 class GroupRail extends StatelessWidget {
@@ -159,9 +201,8 @@ class GroupRail extends StatelessWidget {
             selected: state.showFriends,
             tooltip: 'Home: friends and direct messages',
             onTap: state.openFriends,
-            child: Badge(
-              isLabelVisible: state.friends.incoming.length + state.dmUnread > 0,
-              label: Text('${state.friends.incoming.length + state.dmUnread}'),
+            child: _WithCount(
+              state.friends.incoming.length + state.dmUnread,
               child: CircleAvatar(
                 radius: 24,
                 backgroundColor: state.showFriends ? accent : cardColor,
@@ -348,8 +389,8 @@ class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
                     selected: false,
                     tooltip: s.dm.title,
                     onTap: () => openDm(context, state, s.dm),
-                    child: Badge(
-                      label: Text('${s.dm.unread}'),
+                    child: _WithCount(
+                      s.dm.unread,
                       child: DmAvatar(s.dm, myId: state.user?.id ?? '', size: 48),
                     ),
                   ),
@@ -1029,22 +1070,7 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
 }
 
 Future<void> showAddGroup(BuildContext context, AppState state) async {
-  final choice = await showDialog<String>(
-    context: context,
-    builder: (context) => SimpleDialog(
-      title: const Text('Add a server'),
-      children: [
-        SimpleDialogOption(
-          onPressed: () => Navigator.pop(context, 'join'),
-          child: const ListTile(leading: Icon(Icons.vpn_key_outlined), title: Text('Join with an invite code')),
-        ),
-        SimpleDialogOption(
-          onPressed: () => Navigator.pop(context, 'create'),
-          child: const ListTile(leading: Icon(Icons.add_circle_outline), title: Text('Create a new server')),
-        ),
-      ],
-    ),
-  );
+  final choice = await showDialog<String>(context: context, builder: (context) => const _AddServerDialog());
   if (!context.mounted || choice == null) return;
   try {
     if (choice == 'join') {
@@ -1057,6 +1083,110 @@ Future<void> showAddGroup(BuildContext context, AppState state) async {
   } catch (e) {
     if (context.mounted) showError(context, e);
   }
+}
+
+/// "Add a server": two big choices, joining one with an invite code or making your own.
+class _AddServerDialog extends StatelessWidget {
+  const _AddServerDialog();
+
+  @override
+  Widget build(BuildContext context) => Dialog(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 440),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 20, 16, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Expanded(
+                  child: Text('Add a server', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                ),
+                IconButton(
+                  tooltip: 'Close',
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close, color: mutedText),
+                ),
+              ],
+            ),
+            const Padding(
+              padding: EdgeInsets.only(right: 8, bottom: 20),
+              child: Text(
+                'A server is where you and your friends hang out: text channels to chat and voice rooms to talk.',
+                style: TextStyle(color: mutedText, height: 1.35),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Column(
+                children: [
+                  _AddServerChoice(
+                    icon: Icons.add_rounded,
+                    title: 'Create my own',
+                    text: 'Start a new server and invite your friends.',
+                    onTap: () => Navigator.pop(context, 'create'),
+                  ),
+                  const SizedBox(height: 10),
+                  _AddServerChoice(
+                    icon: Icons.link_rounded,
+                    title: 'Join a server',
+                    text: 'Got an invite code from a friend? Enter it here.',
+                    onTap: () => Navigator.pop(context, 'join'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _AddServerChoice extends StatelessWidget {
+  const _AddServerChoice({required this.icon, required this.title, required this.text, required this.onTap});
+  final IconData icon;
+  final String title;
+  final String text;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: railColor,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: lineColor)),
+    clipBehavior: Clip.antiAlias,
+    child: InkWell(
+      onTap: onTap,
+      hoverColor: Colors.white.withValues(alpha: .04),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(color: accent.withValues(alpha: .14), shape: BoxShape.circle),
+              child: Icon(icon, color: accent),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                  const SizedBox(height: 2),
+                  Text(text, style: const TextStyle(color: mutedText, fontSize: 13)),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded, color: mutedText),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 /// The group's members; tap someone to block, report or (for owners) remove them.
@@ -1249,6 +1379,23 @@ class UserBar extends StatelessWidget {
 }
 
 /// The red count on a server's picture: messages there that @mention you or reply to you.
+/// A picture in the left bar with its red number in the bottom-right corner, like the servers have. Kept low so it
+/// stays inside the bar and isn't cut off at the top (the unread DMs grow in, which cuts off what sticks out above).
+class _WithCount extends StatelessWidget {
+  const _WithCount(this.count, {required this.child});
+  final int count;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    clipBehavior: Clip.none,
+    children: [
+      child,
+      if (count > 0) Positioned(right: -4, bottom: -4, child: _MentionCount(count)),
+    ],
+  );
+}
+
 class _MentionCount extends StatelessWidget {
   const _MentionCount(this.count);
   final int count;

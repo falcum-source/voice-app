@@ -135,7 +135,7 @@ class _TitleBarState extends State<_TitleBar> with WindowListener {
                     const SizedBox(width: 12),
                     ClipRRect(
                       borderRadius: BorderRadius.circular(4),
-                      child: Image.asset('assets/icon/icon.png', width: 18, height: 18),
+                      child: Image.asset('assets/icon/icon_rounded.png', width: 18, height: 18),
                     ),
                     const SizedBox(width: 9),
                     const Text(
