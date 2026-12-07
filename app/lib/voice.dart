@@ -12,6 +12,7 @@ import 'api.dart';
 import 'audio_mode.dart';
 import 'noise_filter.dart';
 import 'sounds.dart';
+import 'track_volume.dart';
 
 class VoiceMember {
   VoiceMember({required this.id, required this.name, required this.speaking, required this.muted, required this.isYou});
@@ -529,6 +530,36 @@ class VoiceController extends ChangeNotifier {
         } else {
           publication.disable();
         }
+      }
+    }
+    _applyVolumes();
+    // A new person's sound starts playing a moment after they're subscribed to; set their volume then too.
+    Future.delayed(const Duration(milliseconds: 600), _applyVolumes);
+  }
+
+  /// How loud each person plays for you, by user id (1 as they come). Kept on this device by [onVolumesChanged].
+  Map<String, double> volumes = {};
+  void Function(Map<String, double> volumes)? onVolumesChanged;
+
+  double volumeOf(String userId) => (volumes[userId] ?? 1).clamp(0.0, maxPersonVolume);
+
+  void setVolume(String userId, double volume) {
+    if ((volume - 1).abs() < .01) {
+      volumes.remove(userId);
+    } else {
+      volumes[userId] = volume;
+    }
+    _applyVolumes();
+    notifyListeners();
+    onVolumesChanged?.call(volumes);
+  }
+
+  void _applyVolumes() {
+    for (final person in _room?.remoteParticipants.values ?? const <RemoteParticipant>[]) {
+      for (final publication in person.audioTrackPublications) {
+        final track = publication.track;
+        if (track == null) continue;
+        unawaited(setTrackVolume(track, volumeOf(person.identity)).catchError((Object e) => debugPrint('Volume: $e')));
       }
     }
   }

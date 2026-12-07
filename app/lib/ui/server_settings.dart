@@ -437,134 +437,175 @@ class _RoleRow extends StatelessWidget {
 /// A role's name, colour, whether newcomers get it and its permissions, as chosen in [editRole].
 typedef RoleChoice = ({String name, int color, bool auto, List<String> permissions});
 
-/// Asks for a role's name, colour, whether everyone who joins gets it, and what it lets people do. Null when cancelled.
-/// Permissions you don't have yourself can't be switched (the owner has them all).
-Future<RoleChoice?> editRole(BuildContext context, {required Group group, Role? role}) {
-  final name = TextEditingController(text: role?.name ?? '');
-  var color = role?.color ?? roleColors[3];
-  var auto = role?.auto ?? false;
-  final perms = {...?role?.permissions};
-  return showAppDialog<RoleChoice>(
-    context: context,
-    builder: (context) => StatefulBuilder(
-      builder: (context, setState) {
-        void save() {
-          final words = name.text.trim();
-          if (words.isEmpty) return;
-          Navigator.pop(context, (
-            name: words,
-            color: color,
-            auto: auto,
-            permissions: [
-              for (final p in ServerPermission.all)
-                if (perms.contains(p.$1)) p.$1,
-            ],
-          ));
-        }
+/// Opens a page for a role's name, colour, whether everyone who joins gets it, and what it lets people do. Null when
+/// left without saving. Permissions you don't have yourself can't be switched (the owner has them all).
+Future<RoleChoice?> editRole(BuildContext context, {required Group group, Role? role}) =>
+    Navigator.push<RoleChoice>(context, MaterialPageRoute(builder: (_) => _RolePage(group: group, role: role)));
 
-        final custom = !roleColors.contains(color);
-        Widget swatch(int c, {Widget? child, VoidCallback? onTap, String? label}) => Semantics(
-          button: true,
-          selected: c == color,
-          label: label ?? '#${c.toRadixString(16).padLeft(6, '0')}',
-          child: InkWell(
-            customBorder: const CircleBorder(),
-            onTap: onTap ?? () => setState(() => color = c),
-            child: Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                color: roleColor(c),
-                shape: BoxShape.circle,
-                border: Border.all(color: c == color ? Colors.white : Colors.transparent, width: 3),
-              ),
-              child: child ?? (c == color ? Icon(Icons.check, size: 18, color: _inkOn(c)) : null),
-            ),
-          ),
-        );
-        final admin = perms.contains(ServerPermission.admin);
+class _RolePage extends StatefulWidget {
+  const _RolePage({required this.group, this.role});
+  final Group group;
+  final Role? role;
 
-        return AlertDialog(
-          title: Text(role == null ? 'Create a role' : 'Edit role'),
-          content: SizedBox(
-            width: 420,
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.only(top: 8),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextField(
-                    controller: name,
-                    autofocus: role == null,
-                    maxLength: 32,
-                    textCapitalization: TextCapitalization.words,
-                    decoration: const InputDecoration(labelText: 'Role name'),
-                    onChanged: (_) => setState(() {}),
-                    onSubmitted: (_) => save(),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text('Colour', style: TextStyle(color: mutedText, fontSize: 13)),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      for (final c in roleColors) swatch(c),
-                      // Any colour: opens a picker. Shows the custom colour once one is chosen.
-                      Tooltip(
-                        message: 'Custom colour',
-                        child: swatch(
-                          custom ? color : 0x2B2D31,
-                          label: 'Custom colour',
-                          child: Icon(Icons.colorize, size: 16, color: custom ? _inkOn(color) : Colors.white70),
-                          onTap: () async {
-                            final picked = await pickColor(context, color);
-                            if (picked != null) setState(() => color = picked);
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: auto,
-                    onChanged: (on) => setState(() => auto = on),
-                    title: const Text('Give to everyone who joins'),
-                    subtitle: const Text('New members get this role automatically.'),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'PERMISSIONS',
-                    style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
-                  ),
-                  for (final (p, title, about) in ServerPermission.all)
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      // Administrator turns everything on; the others show as on (and fixed) while it is.
-                      value: perms.contains(p) || (admin && p != ServerPermission.admin),
-                      onChanged: !group.can(p) || (admin && p != ServerPermission.admin)
-                          ? null
-                          : (on) => setState(() => on ? perms.add(p) : perms.remove(p)),
-                      title: Text(title),
-                      subtitle: Text(
-                        group.can(p) ? about : '$about You don’t have this permission, so you can’t give it.',
-                        style: const TextStyle(fontSize: 12.5),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-            FilledButton(onPressed: name.text.trim().isEmpty ? null : save, child: Text(role == null ? 'Create' : 'Save')),
-          ],
-        );
-      },
+  @override
+  State<_RolePage> createState() => _RolePageState();
+}
+
+class _RolePageState extends State<_RolePage> {
+  late final name = TextEditingController(text: widget.role?.name ?? '');
+  late var color = widget.role?.color ?? roleColors[3];
+  late var auto = widget.role?.auto ?? false;
+  late final perms = {...?widget.role?.permissions};
+
+  bool get _new => widget.role == null;
+
+  @override
+  void dispose() {
+    name.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final words = name.text.trim();
+    if (words.isEmpty) return;
+    Navigator.pop(context, (
+      name: words,
+      color: color,
+      auto: auto,
+      permissions: [
+        for (final p in ServerPermission.all)
+          if (perms.contains(p.$1)) p.$1,
+      ],
+    ));
+  }
+
+  Widget _swatch(int c, {Widget? child, VoidCallback? onTap, String? label}) => Semantics(
+    button: true,
+    selected: c == color,
+    label: label ?? '#${c.toRadixString(16).padLeft(6, '0')}',
+    child: InkWell(
+      customBorder: const CircleBorder(),
+      onTap: onTap ?? () => setState(() => color = c),
+      child: Container(
+        width: 36,
+        height: 36,
+        decoration: BoxDecoration(
+          color: roleColor(c),
+          shape: BoxShape.circle,
+          border: Border.all(color: c == color ? Colors.white : Colors.transparent, width: 3),
+        ),
+        child: child ?? (c == color ? Icon(Icons.check, size: 20, color: _inkOn(c)) : null),
+      ),
     ),
   );
+
+  @override
+  Widget build(BuildContext context) {
+    final group = widget.group;
+    final custom = !roleColors.contains(color);
+    final admin = perms.contains(ServerPermission.admin);
+    final ready = name.text.trim().isNotEmpty;
+    final words = name.text.trim();
+    return SettingsPage(
+      title: _new ? 'Create a role' : 'Edit ${widget.role!.name}',
+      actions: [
+        Padding(
+          padding: const EdgeInsets.only(right: 12),
+          child: FilledButton(onPressed: ready ? _save : null, child: Text(_new ? 'Create' : 'Save')),
+        ),
+      ],
+      children: [
+        // How it looks: a name in the role's colour, as it shows in chats and the member list.
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 4, 4, 20),
+          child: Row(
+            children: [
+              CircleAvatar(radius: 12, backgroundColor: roleColor(color)),
+              const SizedBox(width: 12),
+              Flexible(
+                child: Text(
+                  words.isEmpty ? 'New role' : words,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: roleColor(color), fontWeight: FontWeight.w800, fontSize: 22),
+                ),
+              ),
+            ],
+          ),
+        ),
+        SettingsSection('Name', [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+            child: TextField(
+              controller: name,
+              autofocus: _new,
+              maxLength: 32,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(labelText: 'Role name', hintText: 'e.g. Moderator'),
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => _save(),
+            ),
+          ),
+        ]),
+        SettingsSection('Colour · names show in their highest role’s colour', [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                for (final c in roleColors) _swatch(c),
+                // Any colour: opens a picker. Shows the custom colour once one is chosen.
+                Tooltip(
+                  message: 'Custom colour',
+                  child: _swatch(
+                    custom ? color : 0x2B2D31,
+                    label: 'Custom colour',
+                    child: Icon(Icons.colorize, size: 18, color: custom ? _inkOn(color) : Colors.white70),
+                    onTap: () async {
+                      final picked = await pickColor(context, color);
+                      if (picked != null) setState(() => color = picked);
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ]),
+        SettingsSection('New members', [
+          SwitchListTile(
+            value: auto,
+            onChanged: (on) => setState(() => auto = on),
+            secondary: const Icon(Icons.person_add_alt_1_outlined),
+            title: const Text('Give to everyone who joins'),
+            subtitle: const Text('New members get this role automatically.'),
+          ),
+        ]),
+        SettingsSection('Permissions', [
+          for (final (p, title, about) in ServerPermission.all)
+            SwitchListTile(
+              // Administrator turns everything on; the others show as on (and fixed) while it is.
+              value: perms.contains(p) || (admin && p != ServerPermission.admin),
+              onChanged: !group.can(p) || (admin && p != ServerPermission.admin)
+                  ? null
+                  : (on) => setState(() => on ? perms.add(p) : perms.remove(p)),
+              title: Text(title),
+              subtitle: Text(
+                group.can(p) ? about : '$about You don’t have this permission, so you can’t give it.',
+                style: const TextStyle(fontSize: 12.5),
+              ),
+            ),
+        ]),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 24),
+          child: FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+            onPressed: ready ? _save : null,
+            child: Text(_new ? 'Create role' : 'Save changes'),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 /// Black or white, whichever shows up on this colour.

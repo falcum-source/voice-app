@@ -119,10 +119,16 @@ class VoiceSettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-    final processing = state.voice.processing;
+    // Built again on every change (a list made once would keep showing the settings as they were when it opened).
     return SettingsPage(
       title: 'Voice & audio',
-      children: [
+      builder: () => _items(context, state),
+    );
+  }
+
+  List<Widget> _items(BuildContext context, AppState state) {
+    final processing = state.voice.processing;
+    return [
         // Game audio mode only does anything in the phone apps, so the PC app and website don't show it.
         if (isPhone)
           SettingsSection('Your game', [
@@ -221,8 +227,7 @@ class VoiceSettings extends StatelessWidget {
             subtitle: const Text('Turns your microphone up when you’re quiet. Can make you hiss and sound flat, so it’s off by default.'),
           ),
         ]),
-      ],
-    );
+      ];
   }
 }
 
@@ -537,8 +542,11 @@ class SafetySettings extends StatelessWidget {
 /// A settings page: its title in the bar, and its sections down the middle. [builder], when given, makes them afresh
 /// whenever the app's state changes.
 class SettingsPage extends StatelessWidget {
-  const SettingsPage({super.key, required this.title, this.children = const [], this.builder});
+  const SettingsPage({super.key, required this.title, this.children = const [], this.builder, this.actions});
   final String title;
+
+  /// Buttons on the right of the top bar, such as Save.
+  final List<Widget>? actions;
   final List<Widget> children;
   final List<Widget> Function()? builder;
 
@@ -547,7 +555,7 @@ class SettingsPage extends StatelessWidget {
     final state = AppScope.of(context);
     return Scaffold(
       backgroundColor: _pageColor,
-      appBar: AppBar(title: Text(title), backgroundColor: _pageColor),
+      appBar: AppBar(title: Text(title), backgroundColor: _pageColor, actions: actions),
       body: LayoutBuilder(
         builder: (context, box) => ListenableBuilder(
           listenable: state,
