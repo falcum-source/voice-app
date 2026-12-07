@@ -26,18 +26,46 @@ Future<void> main() async {
   if (kIsWeb) await BrowserContextMenu.disableContextMenu();
   await setUpWindow();
   await Appearance.instance.load();
-  if (canAutoUpdate) {
-    final server = (await SharedPreferences.getInstance()).getString('server') ?? builtInServer;
-    runApp(UpdateScreen(server: server, onUpToDate: start));
-  } else {
-    await start();
+  if (!canAutoUpdate) return launch(await prepare());
+  // The Windows app: asks whether there's a newer version while it gets ready, at the same time. The answer
+  // normally comes at once: a newer version is installed first (like Discord), else the app opens. If the server is
+  // slow to answer, the app opens anyway, and a newer version found later is downloaded quietly and offered with a
+  // "Restart" bar (never closing the app on its own, for example during a call).
+  runApp(const UpdateScreen());
+  final server = (await SharedPreferences.getInstance()).getString('server') ?? builtInServer;
+  var answered = false;
+  final checking = findUpdate(server).whenComplete(() => answered = true);
+  final preparing = prepare();
+  await Future.any([checking, Future<void>.delayed(const Duration(milliseconds: 1500))]);
+  if (answered) {
+    final update = await checking;
+    if (update != null) {
+      runApp(UpdateScreen(key: ValueKey(update.version), update: update, onFailed: () async => launch(await preparing)));
+      return;
+    }
+    return launch(await preparing);
+  }
+  final state = await preparing;
+  launch(state);
+  final update = await checking;
+  if (update == null) return;
+  try {
+    final path = await downloadUpdate(update);
+    if (path != null) state.updateDownloaded(update.version, path);
+  } catch (e) {
+    debugPrint('Update download failed: $e'); // the next start tries again
   }
 }
 
-Future<void> start() async {
+/// Everything the app needs before it opens (quick: signed in, it opens on what was saved and loads the rest after).
+Future<AppState> prepare() async {
   final state = await AppState.load();
   await Sounds.instance.init(); // before the audio engine, whose settings must win
   await startAudioEngine(gameAudio: state.gameAudio);
+  return state;
+}
+
+void launch(AppState state) {
   hangUpOnExit(state);
   Appearance.instance.addListener(state.alerts.refreshTitle);
   final app = DestinovaApp(state);
@@ -48,42 +76,37 @@ Future<void> start() async {
   }
 }
 
-/// Shown for a moment when the Windows app starts: checks for a newer version and installs it first, like Discord.
+/// Shown while the Windows app starts: its icon, and when there's a newer version, its download (then it installs).
 class UpdateScreen extends StatefulWidget {
-  const UpdateScreen({super.key, required this.server, required this.onUpToDate});
-  final String server;
-  final Future<void> Function() onUpToDate;
+  const UpdateScreen({super.key, this.update, this.onFailed});
+  final AvailableUpdate? update;
+
+  /// The update couldn't be installed (offline, damaged download…): open this version instead.
+  final Future<void> Function()? onFailed;
   @override
   State<UpdateScreen> createState() => _UpdateScreenState();
 }
 
 class _UpdateScreenState extends State<UpdateScreen> {
-  String status = 'Checking for updates…';
   double? progress;
 
   @override
   void initState() {
     super.initState();
-    run();
+    if (widget.update != null) unawaited(run(widget.update!));
   }
 
-  Future<void> run() async {
-    final update = await findUpdate(widget.server);
-    if (update != null) {
-      setState(() {
-        status = 'Downloading update ${update.version}…';
-        progress = 0;
+  Future<void> run(AvailableUpdate update) async {
+    setState(() => progress = 0);
+    try {
+      final path = await downloadUpdate(update, (p) {
+        if (mounted) setState(() => progress = p);
       });
-      try {
-        await installUpdate(update, (p) {
-          if (mounted) setState(() => progress = p);
-        });
-      } catch (e) {
-        // Couldn't update (offline, damaged download…): open this version instead.
-        debugPrint('Update failed: $e');
-      }
+      if (path != null) await runUpdate(path);
+    } catch (e) {
+      debugPrint('Update failed: $e');
     }
-    await widget.onUpToDate();
+    await widget.onFailed?.call();
   }
 
   @override
@@ -99,13 +122,15 @@ class _UpdateScreenState extends State<UpdateScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Image.asset('assets/icon/icon_rounded.png', width: 88, height: 88),
-              const SizedBox(height: 24),
-              Text(status, style: const TextStyle(color: mutedText)),
-              const SizedBox(height: 14),
-              SizedBox(
-                width: 220,
-                child: LinearProgressIndicator(value: progress, color: accent, backgroundColor: cardColor),
-              ),
+              if (widget.update case final update?) ...[
+                const SizedBox(height: 24),
+                Text('Downloading update ${update.version}…', style: const TextStyle(color: mutedText)),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: 220,
+                  child: LinearProgressIndicator(value: progress, color: accent, backgroundColor: cardColor),
+                ),
+              ],
             ],
           ),
         ),
@@ -141,7 +166,19 @@ class DestinovaApp extends StatelessWidget {
         // On the website, a bar along the top offers the apps until it's closed.
         // The "… is calling" popup sits above every page.
         builder: (context, child) => _sized(context, AppBackground(child: !kIsWeb
-            ? WindowFrame(child: _withCalls(child!))
+            ? WindowFrame(
+                child: ListenableBuilder(
+                  listenable: state,
+                  builder: (context, _) => Column(
+                    children: [
+                      // A newer version, downloaded in the background: installs when you restart.
+                      if (state.updateReady case final version?)
+                        UpdateBar(version: version, onRestart: state.restartToUpdate),
+                      Expanded(child: _withCalls(child!)),
+                    ],
+                  ),
+                ),
+              )
             : ListenableBuilder(
                 listenable: state,
                 builder: (context, _) => OverlayHost(child: Column(

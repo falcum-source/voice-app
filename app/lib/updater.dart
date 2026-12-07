@@ -1,6 +1,8 @@
 // Auto-update for the Windows app, like Discord: on every start it asks the server which version is newest
 // (/downloads/latest.json, written by each GitHub build). If it's newer than this copy, it downloads the
 // installer, checks its fingerprint (SHA-256), runs it silently and closes; the installer reopens the new version.
+// The app doesn't wait long for the answer (see main.dart): one that comes late is downloaded in the background and
+// offered with a "Restart" bar instead.
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -49,6 +51,9 @@ Future<AvailableUpdate?> findUpdate(String server) async {
   }
 }
 
-/// Downloads and starts the installer, then closes the app. Returns only if something went wrong.
-Future<void> installUpdate(AvailableUpdate update, void Function(double progress) onProgress) =>
-    install.downloadAndRun(update.url, update.sha256, onProgress);
+/// Downloads the installer (checking its fingerprint). Returns where it was saved, to [runUpdate] it.
+Future<String?> downloadUpdate(AvailableUpdate update, [void Function(double progress)? onProgress]) =>
+    install.download(update.url, update.sha256, onProgress ?? (_) {});
+
+/// Starts a downloaded installer and closes the app; the installer reopens the new version.
+Future<void> runUpdate(String path) => install.run(path);

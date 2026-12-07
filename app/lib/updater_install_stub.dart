@@ -1,2 +1,3 @@
 // The browser version never installs anything.
-Future<void> downloadAndRun(Uri url, String sha256, void Function(double progress) onProgress) async {}
+Future<String?> download(Uri url, String sha256, void Function(double progress) onProgress) async => null;
+Future<void> run(String path) async {}
