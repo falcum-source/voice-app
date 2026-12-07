@@ -36,6 +36,16 @@ test('an update is posted once in every updates channel, and a new update after 
   // A new updates channel gets the newest notes at once; only moderators can write in it.
   assert.deepEqual((await posts()).map(m => [m.username, m.text]), [['updana', 'Destinova 0.1.300\n\n## Added\n- Tickets']]);
   assert.equal((await s.api('POST', `/api/channels/${channel}/messages`, { token: ben.token, body: { text: 'hi' } })).status, 403);
+  // Nobody is asked yet; following counts an unread update once, and reading it clears it.
+  const channelOf = async () => (await s.api('GET', `/api/groups/${group.id}`, { token: ben.token })).body.group.channels.find(c => c.id === channel);
+  const updatesFor = async () => (await s.api('GET', '/api/groups', { token: ben.token })).body.groups.find(g => g.id === group.id).updates ?? 0;
+  assert.equal((await channelOf()).follow, null);
+  assert.equal(await updatesFor(), 0);
+  assert.equal((await s.api('PUT', `/api/channels/${channel}/follow`, { token: ben.token, body: { follow: true } })).status, 200);
+  assert.equal((await channelOf()).follow, true);
+  assert.equal(await updatesFor(), 1);
+  await s.api('POST', `/api/channels/${channel}/read`, { token: ben.token, body: {} });
+  assert.equal(await updatesFor(), 0);
   s.stop();
 
   // Restarting with the same notes doesn't post them again; new notes are posted.
@@ -44,5 +54,12 @@ test('an update is posted once in every updates channel, and a new update after 
   s.stop();
   s = await start(db, { id: 'two', version: '0.1.301', text: '## Fixed\n- Crash' });
   assert.deepEqual((await posts()).map(m => m.text), ['Destinova 0.1.300\n\n## Added\n- Tickets', 'Destinova 0.1.301\n\n## Fixed\n- Crash']);
+  assert.equal(await updatesFor(), 1);
+  // A third update while the second is unread doesn't count twice (no second notification).
+  s.stop();
+  s = await start(db, { id: 'three', version: '0.1.302', text: 'More' });
+  assert.equal(await updatesFor(), 1);
+  await s.api('PUT', `/api/channels/${channel}/follow`, { token: ben.token, body: { follow: false } });
+  assert.equal(await updatesFor(), 0);
   s.stop();
 });

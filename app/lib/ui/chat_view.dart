@@ -1224,6 +1224,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
               child: Text(chat.error!, style: const TextStyle(fontSize: 13)),
             ),
+          // An updates channel, the first time: whether to get a notification for each update.
+          if (_updatesChannel?.follow == null && _updatesChannel != null)
+            _FollowUpdatesBar(widget.state, _updatesChannel!),
           // A tickets channel shows its tickets instead of messages (tickets_view.dart).
           if (_isTickets)
             Expanded(child: TicketsView(widget.state, chat, key: ValueKey('tickets:${chat.channelId}')))
@@ -1267,6 +1270,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       ),
     );
   }
+
+  TextChannel? get _updatesChannel => chat.isServer
+      ? widget.state.group?.channels.where((c) => c.id == chat.channelId && c.kind == 'updates').firstOrNull
+      : null;
 
   bool get _isTickets =>
       chat.isServer && widget.state.group?.channels.any((c) => c.id == chat.channelId && c.kind == 'tickets') == true;
@@ -1743,6 +1750,55 @@ class _TimeLine extends StatelessWidget {
         _when(at),
         style: const TextStyle(fontSize: 12, color: mutedText, fontWeight: FontWeight.w600),
       ),
+    ),
+  );
+}
+
+/// At the top of an updates channel until answered: a notification for each new update, or not. Changed later in the
+/// server's menu.
+class _FollowUpdatesBar extends StatelessWidget {
+  const _FollowUpdatesBar(this.state, this.channel);
+  final AppState state;
+  final TextChannel channel;
+
+  Future<void> _choose(BuildContext context, bool follow) async {
+    try {
+      await state.api.followUpdates(channel.id, follow);
+      await state.reloadGroup(quiet: true);
+      if (context.mounted) {
+        showMessage(
+          context,
+          follow
+              ? 'You\'ll get a notification for each new update. Change it in the server\'s menu.'
+              : 'No notifications for updates. Turn them on in the server\'s menu.',
+        );
+      }
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    color: accent.withValues(alpha: .14),
+    padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+    child: Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.notifications_active_outlined, size: 18, color: accent),
+            const SizedBox(width: 8),
+            const Text('Want a notification each time there\'s a new update?', style: TextStyle(fontSize: 13.5)),
+          ],
+        ),
+        TextButton(onPressed: () => _choose(context, false), child: const Text('No thanks')),
+        FilledButton(onPressed: () => _choose(context, true), child: const Text('Yes, notify me')),
+      ],
     ),
   );
 }
