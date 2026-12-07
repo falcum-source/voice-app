@@ -226,7 +226,7 @@ class AppState extends ChangeNotifier {
     final last = _prefs.getString('lastGroup');
     if (group != null && !groups.any((g) => g.id == group!.id)) {
       group = null;
-      closeChannel(notify: false);
+      if (chat?.isServer ?? false) closeChannel(notify: false);
     }
     notifyListeners();
     if (openFirst && group == null && groups.isNotEmpty) {
@@ -420,7 +420,8 @@ class AppState extends ChangeNotifier {
     _seen[id] = fresh;
     if (group?.id == id) group = fresh;
     final open = chat;
-    if (open != null && group?.id == id) {
+    // Only a server's own channel can vanish from it; an open DM (on Home) is left alone.
+    if (open != null && open.isServer && group?.id == id) {
       final channel = fresh.channels.where((c) => c.id == open.channelId).firstOrNull;
       if (channel == null) {
         closeChannel(notify: false);
