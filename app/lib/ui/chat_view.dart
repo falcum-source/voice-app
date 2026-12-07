@@ -474,7 +474,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   // ---------- Pictures ----------
   static const _maxAttached = 10;
-  static final _pictureFile = RegExp(r'\.(png|jpe?g|gif|webp)$', caseSensitive: false);
+  static final _pictureFile = RegExp(r'\.(png|jpe?g|gif|webp|bmp)$', caseSensitive: false);
 
   Future<void> _pickPictures() async {
     final room = _maxAttached - attached.length;
@@ -510,7 +510,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// weren't pictures came with them.
   Future<void> _addPictures(List<Future<Uint8List>> pictures, int others) async {
     if (!mounted || (pictures.isEmpty && others == 0) || !_canAttach()) return;
-    if (pictures.isEmpty) return showMessage(context, 'Only pictures can be sent here (PNG, JPEG, WebP or GIF).');
+    if (pictures.isEmpty) return showMessage(context, 'Only pictures can be sent here (PNG, JPEG, WebP, GIF or BMP).');
     if (attached.length >= _maxAttached) return showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
     setState(() => preparing = true);
     var tooMany = false;
