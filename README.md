@@ -44,6 +44,10 @@ family chat:
 - **Typing:** "ana is typing" with bouncing dots. Unread channels are bold with a count, and servers get a dot.
 - **Replies, editing, deleting** for everyone (your own; owners can delete anyone's) or only for you. Blocked people's
   messages are hidden.
+- **Pictures:** the + beside the message box sends up to 10 at a time (the words go with the first). Big photos are
+  made smaller first; GIFs stay animated. Tap one to see it full size. Pictures are kept in the database, 6 MB at most.
+- **@mentions** in servers and group chats: typing @ lists the people there, whoever is typing or messaged most recently
+  first (↑ ↓ and Enter or Tab pick one on a computer). Mentions show in green, and messages that mention you stand out.
 - New messages show at once: the app asks for a channel's news and the server answers as soon as something changes.
 
 **Safety, which app stores require for public chat apps:**

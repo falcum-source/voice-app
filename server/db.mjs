@@ -155,6 +155,21 @@ export function openDatabase(dataDir) {
     db.exec("ALTER TABLE groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'server'");
   }
   db.exec(`CREATE INDEX IF NOT EXISTS groups_by_kind ON groups(kind)`);
+  // Pictures sent in chats. Uploaded first, then attached to the message that sends them (picture_id).
+  db.exec(`CREATE TABLE IF NOT EXISTS pictures (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      image BLOB NOT NULL,
+      type TEXT NOT NULL,
+      width INTEGER NOT NULL,
+      height INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      attached INTEGER NOT NULL DEFAULT 0
+    )`);
+  if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'picture_id')) {
+    db.exec('ALTER TABLE messages ADD COLUMN picture_id TEXT REFERENCES pictures(id) ON DELETE SET NULL');
+  }
   // Groups made before text channels existed get a "general" channel.
   db.exec(`INSERT INTO channels (id, group_id, name, created_at)
     SELECT lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' ||

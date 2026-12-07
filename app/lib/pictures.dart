@@ -1,0 +1,88 @@
+// Pictures sent in chats: getting one ready to send (big photos are made smaller), and keeping the ones already
+// downloaded so scrolling back doesn't load them again.
+import 'dart:async';
+import 'dart:math';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'api.dart';
+
+/// The pictures loaded lately, by id (the newest [_keep] of them).
+class Pictures {
+  Pictures._();
+  static final instance = Pictures._();
+  static const _keep = 80;
+
+  final _loaded = <String, Future<Uint8List?>>{};
+
+  Future<Uint8List?> load(Api api, String id) {
+    final had = _loaded.remove(id);
+    final picture = had ?? api.picture(id).catchError((Object _) => null);
+    _loaded[id] = picture;
+    // A failed download is tried again next time.
+    if (had == null) unawaited(picture.then((bytes) => bytes == null ? _loaded.remove(id) : null));
+    while (_loaded.length > _keep) {
+      _loaded.remove(_loaded.keys.first);
+    }
+    return picture;
+  }
+
+  /// One you just sent: it's already here, so it needn't be downloaded.
+  void put(String id, Uint8List bytes) => _loaded[id] = Future.value(bytes);
+}
+
+/// What kind of picture [bytes] are, from their first bytes (null if not a PNG, JPEG, WebP or GIF).
+String? pictureType(Uint8List bytes) {
+  bool starts(List<int> sig, [int at = 0]) =>
+      bytes.length >= at + sig.length && [for (var i = 0; i < sig.length; i++) bytes[at + i] == sig[i]].every((b) => b);
+  if (starts('GIF8'.codeUnits)) return 'image/gif';
+  if (starts([0x89, 0x50, 0x4e, 0x47])) return 'image/png';
+  if (starts([0xff, 0xd8, 0xff])) return 'image/jpeg';
+  if (starts('RIFF'.codeUnits) && starts('WEBP'.codeUnits, 8)) return 'image/webp';
+  return null;
+}
+
+const _maxBytes = 6 * 1024 * 1024; // what the server takes
+const _keepAsIs = 2 * 1024 * 1024;
+
+/// Gets a picture ready to send. Small enough ones (and GIFs, so they stay animated) are sent as they are; bigger
+/// ones are drawn again at most 1600 pixels across.
+Future<OutgoingPicture> preparePicture(Uint8List bytes) async {
+  final type = pictureType(bytes);
+  if (type == null) throw ApiException(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+  final (width, height) = await _sizeOf(bytes);
+  if (type == 'image/gif' || (bytes.length <= _keepAsIs && max(width, height) <= 2560)) {
+    if (bytes.length > _maxBytes) throw ApiException(413, 'That picture is too big (6 MB at most).');
+    return OutgoingPicture(bytes, type, width, height);
+  }
+  for (final side in const [1600, 1280, 1024]) {
+    final scale = min(1.0, side / max(width, height));
+    final w = max(1, (width * scale).round());
+    final h = max(1, (height * scale).round());
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    final codec = await ui.instantiateImageCodecWithSize(
+      buffer,
+      getTargetSize: (_, _) => ui.TargetImageSize(width: w, height: h),
+    );
+    final image = (await codec.getNextFrame()).image;
+    final png = (await image.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+    image.dispose();
+    codec.dispose();
+    if (png.length <= _maxBytes) return OutgoingPicture(png, 'image/png', w, h);
+  }
+  throw ApiException(413, 'That picture is too big (6 MB at most).');
+}
+
+/// A picture's width and height (of its first frame, for a GIF).
+Future<(int, int)> _sizeOf(Uint8List bytes) async {
+  try {
+    final codec = await ui.instantiateImageCodec(bytes);
+    final image = (await codec.getNextFrame()).image;
+    final size = (image.width, image.height);
+    image.dispose();
+    codec.dispose();
+    return size;
+  } catch (_) {
+    throw ApiException(400, 'That picture couldn’t be opened.');
+  }
+}

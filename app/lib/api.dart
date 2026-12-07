@@ -132,6 +132,8 @@ class ChatMessage {
     this.reactions = const [],
     this.pending = false,
     this.failed = false,
+    this.picture,
+    this.outgoing,
   });
   final String id;
 
@@ -149,6 +151,14 @@ class ChatMessage {
   bool pending;
   bool failed;
 
+  /// The picture sent with it, if any.
+  ChatPicture? picture;
+
+  /// While your picture is still sending: its bytes, shown straight away.
+  final OutgoingPicture? outgoing;
+
+  bool get hasPicture => picture != null || outgoing != null;
+
   String? get myReaction => reactions.where((r) => r.mine).firstOrNull?.emoji;
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
@@ -163,7 +173,28 @@ class ChatMessage {
     deleted: json['deleted'] == true,
     replyTo: json['replyTo'] == null ? null : ReplyPreview.fromJson(json['replyTo'] as Map<String, dynamic>),
     reactions: [for (final r in json['reactions'] as List? ?? []) Reaction.fromJson(r as Map<String, dynamic>)],
+    picture: json['picture'] == null ? null : ChatPicture.fromJson(json['picture'] as Map<String, dynamic>),
   );
+}
+
+/// A picture sent in a chat, and its size (to save its space before it has loaded).
+class ChatPicture {
+  ChatPicture(this.id, this.width, this.height);
+  final String id;
+  final int width;
+  final int height;
+
+  factory ChatPicture.fromJson(Map<String, dynamic> json) =>
+      ChatPicture(json['id'] as String, (json['width'] as num).toInt(), (json['height'] as num).toInt());
+}
+
+/// A picture you're about to send, made ready by preparePicture.
+class OutgoingPicture {
+  OutgoingPicture(this.bytes, this.type, this.width, this.height);
+  final Uint8List bytes;
+  final String type;
+  final int width;
+  final int height;
 }
 
 /// How far someone else has read in a channel.
@@ -276,14 +307,20 @@ class Api {
   }
 
   /// Sends raw bytes (or nothing) and gets raw bytes back; for pictures. A 404 answer gives null.
-  Future<Uint8List?> _bytes(String method, String path, {Uint8List? body, String? type}) async {
+  Future<Uint8List?> _bytes(
+    String method,
+    String path, {
+    Uint8List? body,
+    String? type,
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
     final request = http.Request(method, uri)
       ..headers.addAll({if (token != null) 'authorization': 'Bearer $token', 'content-type': ?type});
     if (body != null) request.bodyBytes = body;
     late http.Response response;
     try {
-      response = await http.Response.fromStream(await request.send().timeout(const Duration(seconds: 30)));
+      response = await http.Response.fromStream(await request.send().timeout(timeout));
     } catch (_) {
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
     }
@@ -448,10 +485,30 @@ class Api {
     );
   }
 
-  Future<ChatMessage> sendMessage(String channelId, String text, {String? replyTo}) async => ChatMessage.fromJson(
-    (await _send('POST', '/api/channels/$channelId/messages', {'text': text, 'replyTo': ?replyTo}))['message']
-        as Map<String, dynamic>,
-  );
+  Future<ChatMessage> sendMessage(String channelId, String text, {String? replyTo, String? pictureId}) async =>
+      ChatMessage.fromJson(
+        (await _send('POST', '/api/channels/$channelId/messages', {
+              'text': text,
+              'replyTo': ?replyTo,
+              'pictureId': ?pictureId,
+            }))['message']
+            as Map<String, dynamic>,
+      );
+
+  /// Uploads a picture to send in a channel; the message that sends it names the returned id.
+  Future<ChatPicture> uploadPicture(String channelId, OutgoingPicture picture) async {
+    final body = await _bytes(
+      'POST',
+      '/api/channels/$channelId/pictures?width=${picture.width}&height=${picture.height}',
+      body: picture.bytes,
+      type: picture.type,
+      timeout: const Duration(minutes: 2),
+    );
+    return ChatPicture.fromJson((jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)['picture'] as Map<String, dynamic>);
+  }
+
+  /// A picture sent in a chat (null when it's gone).
+  Future<Uint8List?> picture(String id) => _bytes('GET', '/api/pictures/$id', timeout: const Duration(minutes: 1));
   Future<void> markRead(String channelId, int seq) => _send('POST', '/api/channels/$channelId/read', {'seq': seq});
   Future<void> setTyping(String channelId, bool typing) => _send('POST', '/api/channels/$channelId/typing', {'typing': typing});
   Future<void> editMessage(String messageId, String text) => _send('PATCH', '/api/messages/$messageId', {'text': text});

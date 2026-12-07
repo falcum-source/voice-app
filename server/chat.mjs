@@ -13,6 +13,14 @@ const PAGE = 50;
 const MAX_TEXT = 2000;
 const TYPING_MS = 6000;
 const WAIT_MS = 25000;
+export const MAX_PICTURE_BYTES = 6 * 1024 * 1024;
+// What kind of picture some bytes are (PNG, JPEG, WebP or GIF), from their first bytes; undefined for anything else.
+export function pictureType(bytes) {
+  if (/^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('latin1'))) return 'image/gif';
+  if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+}
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, ownedGroup, titleOf = null }) {
   const q = {
@@ -29,7 +37,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
       ORDER BY m.seq DESC LIMIT ?`),
     message: db.prepare('SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?'),
-    insertMessage: db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    insertMessage: db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+    insertPicture: db.prepare('INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
+    pictureInfo: db.prepare('SELECT id, channel_id, user_id, width, height, attached FROM pictures WHERE id = ?'),
+    pictureFile: db.prepare('SELECT image, type, channel_id FROM pictures WHERE id = ?'),
+    attachPicture: db.prepare('UPDATE pictures SET attached = 1 WHERE id = ?'),
+    dropPicture: db.prepare('DELETE FROM pictures WHERE id = ?'),
+    // Pictures uploaded but never sent (the app was closed in between) are cleared out after a day.
+    dropUnsent: db.prepare('DELETE FROM pictures WHERE attached = 0 AND created_at < ?'),
     editMessage: db.prepare('UPDATE messages SET text = ?, edited_at = ? WHERE id = ?'),
     eraseMessage: db.prepare("UPDATE messages SET text = '', deleted = 1, edited_at = NULL WHERE id = ?"),
     hide: db.prepare('INSERT OR IGNORE INTO hidden_messages (user_id, message_id) VALUES (?, ?)'),
@@ -52,7 +67,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
       FROM channels c WHERE c.group_id = ?`),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
     firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
-    last: db.prepare(`SELECT m.text, m.deleted, m.created_at, m.user_id, u.username FROM messages m JOIN users u ON u.id = m.user_id
+    last: db.prepare(`SELECT m.text, m.deleted, m.picture_id, m.created_at, m.user_id, u.username FROM messages m JOIN users u ON u.id = m.user_id
       WHERE m.channel_id = ? AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
       ORDER BY m.seq DESC LIMIT 1`),
@@ -102,10 +117,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
   }
 
   // ---------- Shapes sent to the app ----------
+  const pictureShape = id => {
+    const p = q.pictureInfo.get(id);
+    return p ? { id: p.id, width: p.width, height: p.height } : undefined;
+  };
+  // A message that is only a picture reads "Photo" where there's no room to show it.
+  const preview = row => row.text || (row.picture_id ? '📷 Photo' : '');
   const replyPreview = (row, viewerId) => {
     if (!row) return { deleted: true };
     if (row.deleted) return { id: row.id, username: row.username, deleted: true };
-    return { id: row.id, userId: row.user_id, username: row.username, text: row.text.slice(0, 200), mine: row.user_id === viewerId };
+    return { id: row.id, userId: row.user_id, username: row.username, text: preview(row).slice(0, 200), mine: row.user_id === viewerId };
   };
   function shape(rows, viewerId) {
     const reactions = new Map();
@@ -123,6 +144,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
       ...(row.edited_at && { editedAt: row.edited_at }),
       ...(row.deleted && { deleted: true }),
       ...(row.reply_to && { replyTo: replyPreview(q.message.get(row.reply_to), viewerId) }),
+      ...(row.picture_id && !row.deleted && { picture: pictureShape(row.picture_id) }),
       reactions: row.deleted ? [] : reactions.get(row.id) ?? [],
     }));
   }
@@ -153,12 +175,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
   function lastMessage(channelId, viewerId) {
     const row = channelId && q.last.get(channelId, viewerId, viewerId);
     if (!row) return null;
-    return { text: row.deleted ? '' : row.text.slice(0, 120), deleted: Boolean(row.deleted), at: row.created_at,
+    return { text: row.deleted ? '' : preview(row).slice(0, 120), deleted: Boolean(row.deleted), at: row.created_at,
       username: row.username, mine: row.user_id === viewerId };
   }
 
   // ---------- Routes ----------
-  function routes(app, { auth, route, sendLimit }) {
+  function routes(app, { auth, route, sendLimit, pictureLimit = (req, res, next) => next(), raw }) {
     app.post('/api/groups/:groupId/channels', auth, route(req => {
       const group = ownedGroup(req);
       if (q.channelCount.get(group.id).n >= MAX_CHANNELS) fail(400, `A server can have up to ${MAX_CHANNELS} text channels.`);
@@ -211,7 +233,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
         fail(403, 'You can’t message this person.');
       }
       const words = String(req.body.text ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
-      if (!words) fail(400, 'Write a message first.');
+      let picture = null;
+      if (req.body.pictureId) {
+        picture = q.pictureInfo.get(String(req.body.pictureId));
+        if (!picture || picture.channel_id !== channel.id || picture.user_id !== req.user.id || picture.attached) {
+          fail(404, 'That picture didn’t upload. Try sending it again.');
+        }
+      }
+      if (!words && !picture) fail(400, 'Write a message first.');
       if (words.length > MAX_TEXT) fail(400, `Messages can be up to ${MAX_TEXT} characters.`);
       let replyTo = null;
       if (req.body.replyTo) {
@@ -221,7 +250,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
       }
       const id = randomUUID();
       transaction(() => {
-        q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now());
+        q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now(), picture?.id ?? null);
+        if (picture) q.attachPicture.run(picture.id);
         const { seq } = q.message.get(id);
         q.markRead.run(channel.id, req.user.id, seq, now());
       });
@@ -229,6 +259,32 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
       bump(channel.id);
       return { message: shape([q.message.get(id)], req.user.id)[0] };
     }));
+
+    // A picture to send: its raw bytes (PNG, JPEG, WebP or GIF), with its size as ?width=&height=. The app makes big
+    // photos smaller first. Sending a message with the returned id then shows it in the chat.
+    app.post('/api/channels/:channelId/pictures', auth, pictureLimit, raw({ type: () => true, limit: MAX_PICTURE_BYTES }), route(req => {
+      const { channel } = channelFor(req);
+      const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const type = bytes.length ? pictureType(bytes) : undefined;
+      if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+      const size = value => Math.min(Math.max(Math.round(Number(value) || 0), 1), 20000);
+      const id = randomUUID();
+      q.dropUnsent.run(now() - 24 * 3600e3);
+      q.insertPicture.run(id, channel.id, req.user.id, bytes, type, size(req.query.width), size(req.query.height), now());
+      return { picture: pictureShape(id) };
+    }));
+
+    // A picture sent in a chat you're in. It never changes, so the app (and browser) may keep it.
+    app.get('/api/pictures/:pictureId', auth, (req, res, next) => {
+      try {
+        const picture = q.pictureFile.get(req.params.pictureId);
+        if (!picture) fail(404, 'That picture is gone.');
+        channelFor(req, picture.channel_id);
+        res.set({ 'content-type': picture.type, 'cache-control': 'private, max-age=31536000, immutable' }).end(Buffer.from(picture.image));
+      } catch (error) {
+        next(error);
+      }
+    });
 
     // You have seen the channel up to message `seq` (the newest one when left out).
     app.post('/api/channels/:channelId/read', auth, route(req => {
@@ -253,7 +309,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
       if (message.user_id !== req.user.id) fail(403, 'You can only edit your own messages.');
       if (message.deleted) fail(400, 'That message was deleted.');
       const words = String(req.body.text ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
-      if (!words) fail(400, 'Write something, or delete the message instead.');
+      if (!words && !message.picture_id) fail(400, 'Write something, or delete the message instead.');
       if (words.length > MAX_TEXT) fail(400, `Messages can be up to ${MAX_TEXT} characters.`);
       if (words !== message.text) q.editMessage.run(words, now(), message.id);
       bump(message.channel_id);
@@ -268,7 +324,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
         // A server's owner can delete anyone's message there; in DMs and group chats only your own.
         const moderator = group.kind === 'server' && group.owner_id === req.user.id;
         if (message.user_id !== req.user.id && !moderator) fail(403, 'You can only delete your own messages for everyone.');
-        transaction(() => { q.eraseMessage.run(message.id); q.dropReactions.run(message.id); });
+        transaction(() => {
+          q.eraseMessage.run(message.id);
+          q.dropReactions.run(message.id);
+          if (message.picture_id) q.dropPicture.run(message.picture_id);
+        });
       } else {
         q.hide.run(req.user.id, message.id);
       }
