@@ -140,7 +140,9 @@ The iPhone build is checked on demand (Run workflow → "Also check the iPhone b
   Run workflow → tick "release", and "apps" for the apps too). Test apps can be built without "release": they talk to
   the test server. Hostinger setup for the test site: a second Node.js website for `test.destinovacall.com`, deployed
   from the `deploy-test` branch, with the same environment settings as the live one except its own `DATA_DIR` (so
-  test data never mixes with real accounts).
+  test data never mixes with real accounts), and `ACCOUNTS_FROM=https://destinovacall.com` so people can sign in there
+  with their live account (the live site checks the password, then the same account is made on the test site;
+  nothing else comes over).
 - **Store accounts:** Google Play ($25 once) and Apple Developer ($99/year). Apple builds come from GitHub's Mac machines and install through TestFlight.
 - **Android release key:** release builds are currently signed with a debug key, which is fine for testing but not for the Play Store.
 - **Legal pages:** done (`/privacy`, `/terms`), once `LEGAL_EMAIL` is set. Have them

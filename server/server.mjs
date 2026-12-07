@@ -31,6 +31,8 @@ const app = createApp({
   legal: { name: env.LEGAL_NAME?.trim(), address: env.LEGAL_ADDRESS?.trim(), email: env.LEGAL_EMAIL?.trim() },
   adminEmails: (env.ADMIN_EMAILS ?? '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean),
   trustProxy: env.TRUST_PROXY === '1',
+  // On the test site: the live site's address, so people can sign in there with their live account (see app.mjs).
+  accountsFrom: env.ACCOUNTS_FROM?.trim() || null,
   // Checks pictures for sexual content before they're shown (see scanner.mjs); only with SCAN_PICTURES=1.
   scanner,
 });

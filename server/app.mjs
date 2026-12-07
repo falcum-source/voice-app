@@ -73,7 +73,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3 }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -553,10 +553,40 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { token: startSession(user.id), user: publicUser(user) };
   }));
 
+  // The test site (accountsFrom = the live site's address): someone without an account here can sign in with their
+  // live one. The live site checks the name and password; if they're right, the same account (name, email and
+  // password) is made here. Nothing else comes over: servers, friends and messages stay separate.
+  async function accountFromLive(login, password) {
+    let answer;
+    try {
+      const response = await fetch(`${accountsFrom.replace(/\/$/, '')}/api/login`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login, password }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) return null;
+      answer = await response.json();
+    } catch {
+      return null;
+    }
+    // The sign-in the live site just made isn't needed.
+    fetch(`${accountsFrom.replace(/\/$/, '')}/api/logout`, { method: 'POST', headers: { authorization: 'Bearer ' + answer.token } })
+      .catch(() => {});
+    const { username, email } = answer.user ?? {};
+    if (typeof username !== 'string' || typeof email !== 'string') return null;
+    if (q.userByEmail.get(email.toLowerCase()) || q.userByName.get(username)) {
+      fail(409, 'This test site already has an account with that name or email. Sign in with that one.');
+    }
+    const id = randomUUID();
+    q.insertUser.run(id, email.toLowerCase(), username, await hashPassword(password), now(), now());
+    return q.userByLogin.get(email.toLowerCase(), username);
+  }
+
   app.post('/api/login', signLimit, route(async req => {
     const login = String(req.body.login ?? '').trim();
-    const user = login && q.userByLogin.get(login.toLowerCase(), login);
-    const ok = user && await checkPassword(String(req.body.password ?? ''), user.password);
+    const password = String(req.body.password ?? '');
+    let user = login && q.userByLogin.get(login.toLowerCase(), login);
+    if (!user && login && password && accountsFrom) user = await accountFromLive(login, password);
+    const ok = user && await checkPassword(password, user.password);
     if (!ok) fail(401, 'Wrong email/username or password.');
     const suspended = moderation.suspension(user);
     if (suspended) fail(403, suspended);
