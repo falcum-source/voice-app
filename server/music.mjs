@@ -17,6 +17,8 @@ import { liveEntries } from './live.mjs';
 export const MAX_SONG_BYTES = 25 * 1024 * 1024;
 export const MAX_QUEUE = 30;
 const WAIT_MS = 25000;
+// How long a soundboard play stays in the room's state: long enough for every waiting app to hear of it.
+const PLAY_KEEP_MS = 10000;
 
 // What kind of audio some bytes are, from their first bytes (undefined for anything else).
 export function audioType(bytes) {
@@ -46,6 +48,7 @@ export function createMusic({ now = () => Date.now(), dir, occupied = async () =
   mkdirSync(dir, { recursive: true });
   const rooms = new Map(); // room id → { queue: [song], startedAt, pausedAt, timer, empty }
   const songs = new Map(); // song id → { song, roomId }
+  const plays = new Map(); // room id → soundboard sounds played in the last few seconds (see soundboard.mjs)
   const lives = liveEntries(now);
   const boot = randomBytes(4).toString('hex');
   const markOf = roomId => `${boot}.${lives.value(roomId)}`;
@@ -94,8 +97,17 @@ export function createMusic({ now = () => Date.now(), dir, occupied = async () =
     startFirst(roomId, room);
   }
 
+  // The room's recent soundboard plays, dropping old ones.
+  function recentPlays(roomId) {
+    const recent = (plays.get(roomId) ?? []).filter(play => now() - play.at < PLAY_KEEP_MS);
+    if (recent.length) plays.set(roomId, recent);
+    else plays.delete(roomId);
+    return recent;
+  }
+
   function state(roomId) {
     const room = rooms.get(roomId);
+    const played = recentPlays(roomId);
     const queue = (room?.queue ?? []).map(song => ({
       id: song.id, title: song.title, by: song.by, url: `/api/music/${song.id}/${song.key}`,
       ...(song.duration && { duration: song.duration }),
@@ -104,11 +116,14 @@ export function createMusic({ now = () => Date.now(), dir, occupied = async () =
       mark: markOf(roomId),
       queue,
       ...(queue.length && { position: position(room), paused: room.pausedAt != null }),
+      // Only there when a sound was played lately, so the answers apps from before the soundboard get don't change.
+      ...(played.length && { soundboard: played }),
     };
   }
 
   // Rooms with music that nobody is in any more lose it (once `occupied` has said so `idleChecks` times in a row).
   async function sweep() {
+    for (const roomId of [...plays.keys()]) recentPlays(roomId);
     for (const [roomId, room] of rooms) {
       const inRoom = await occupied(roomId).catch(() => null);
       if (inRoom == null) continue; // voice isn't set up, or didn't answer: leave it be
@@ -155,6 +170,12 @@ export function createMusic({ now = () => Date.now(), dir, occupied = async () =
       if (room.queue.length === 1) startFirst(roomId, room);
       else changed(roomId);
       return song;
+    },
+    // A soundboard sound was played in the room: every app waiting on the room's music hears of it now. `play` is
+    // { id, soundId, name, emoji, url, by }; it's kept (with when it was played) for a few seconds.
+    played(roomId, play) {
+      plays.set(roomId, [...recentPlays(roomId), { ...play, at: now() }].slice(-20));
+      changed(roomId);
     },
     // pause, resume, skip (the song playing, if it's `songId`), seek (to `position` ms), remove (a song in the queue).
     control(roomId, { action, songId, position: to }) {
