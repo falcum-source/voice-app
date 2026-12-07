@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show WidgetsBinding;
+import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
@@ -46,6 +47,8 @@ class AppState extends ChangeNotifier {
     );
     state.downloadBarClosed = prefs.getBool('downloadBarClosed') ?? false;
     state.showMembers = prefs.getBool('showMembers') ?? true;
+    state.voice.inputId = prefs.getString('micDevice');
+    state.voice.outputId = prefs.getString('speakerDevice');
     final window = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
     if (window != null) state.wideLayout = window.physicalSize.width / window.devicePixelRatio >= 820;
     if (state.api.token != null) {
@@ -263,6 +266,23 @@ class AppState extends ChangeNotifier {
     await _prefs.setBool('noiseSuppression', next.noiseSuppression);
     await _prefs.setBool('echoCancellation', next.echoCancellation);
     await _prefs.setBool('autoGain', next.autoGain);
+    notifyListeners();
+  }
+
+  /// The name of the picked microphone ([input]) or speakers/headphones, or null for the system's default.
+  String? audioDeviceName({required bool input}) => _prefs.getString(input ? 'micDeviceName' : 'speakerDeviceName');
+
+  /// Picks the microphone ([input]) or the speakers/headphones; null goes back to the system's default.
+  Future<void> setAudioDevice({required bool input, MediaDevice? device}) async {
+    await voice.setDevice(input: input, device: device);
+    final (id, name) = input ? ('micDevice', 'micDeviceName') : ('speakerDevice', 'speakerDeviceName');
+    if (device == null) {
+      await _prefs.remove(id);
+      await _prefs.remove(name);
+    } else {
+      await _prefs.setString(id, device.deviceId);
+      await _prefs.setString(name, device.label.isEmpty ? 'Unnamed device' : device.label);
+    }
     notifyListeners();
   }
 

@@ -2,12 +2,14 @@
 import 'dart:math';
 
 import 'package:image_picker/image_picker.dart';
+import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../audio_mode.dart';
 import '../avatars.dart';
 import '../main.dart';
+import '../state.dart';
 import '../updater.dart';
 import 'dialogs.dart';
 import 'theme.dart';
@@ -136,6 +138,8 @@ class VoiceSettings extends StatelessWidget {
               isThreeLine: true,
             ),
           ]),
+        // Phones switch by themselves (headphones, Bluetooth, speaker), so only PCs and browsers choose.
+        if (!isPhone) _Section('Devices', [_DeviceTile(input: true, state: state), _DeviceTile(input: false, state: state)]),
         _Section('Microphone', [
           SwitchListTile(
             value: processing.noiseSuppression,
@@ -161,6 +165,78 @@ class VoiceSettings extends StatelessWidget {
         ]),
       ],
     );
+  }
+}
+
+/// The microphone or the speakers/headphones in use; tap to pick another.
+class _DeviceTile extends StatelessWidget {
+  const _DeviceTile({required this.input, required this.state});
+  final bool input;
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: state,
+    builder: (context, _) => ListTile(
+      leading: Icon(input ? Icons.mic_none_outlined : Icons.headphones_outlined),
+      title: Text(input ? 'Microphone' : 'Speakers or headphones'),
+      subtitle: Text(state.audioDeviceName(input: input) ?? 'System default', overflow: TextOverflow.ellipsis),
+      trailing: const Icon(Icons.chevron_right, color: mutedText),
+      onTap: () => _pick(context),
+    ),
+  );
+
+  Future<void> _pick(BuildContext context) async {
+    final devices = state.voice.devices(input: input);
+    final chosen = input ? state.voice.inputId : state.voice.outputId;
+    final picked = await showDialog<(MediaDevice?,)>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(input ? 'Microphone' : 'Speakers or headphones'),
+        children: [
+          FutureBuilder(
+            future: devices,
+            builder: (context, list) {
+              if (!list.hasData && !list.hasError) {
+                return const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Center(child: CircularProgressIndicator()),
+                );
+              }
+              final found = list.data ?? [];
+              Widget option(MediaDevice? device, String name) => ListTile(
+                leading: Icon(
+                  (device?.deviceId) == chosen ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                  color: (device?.deviceId) == chosen ? accent : mutedText,
+                ),
+                title: Text(name),
+                onTap: () => Navigator.pop(context, (device,)),
+              );
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  option(null, 'System default'),
+                  for (final d in found) option(d, d.label.isEmpty ? 'Unnamed device' : d.label),
+                  if (found.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
+                      child: Text(
+                        input
+                            ? 'No microphones found. Plug one in, or allow this site to use your microphone.'
+                            : 'This browser can’t choose where sound plays. Change it in your computer’s sound settings, '
+                                  'or use Chrome or Edge.',
+                        style: const TextStyle(color: mutedText),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+    if (picked == null) return;
+    await state.setAudioDevice(input: input, device: picked.$1);
   }
 }
 
