@@ -158,7 +158,15 @@ class CustomEmoji {
 
 /// A text channel in a group, with how many messages you haven't seen yet.
 class TextChannel {
-  TextChannel(this.id, this.name, {this.unread = 0, this.mentions = 0});
+  TextChannel(
+    this.id,
+    this.name, {
+    this.unread = 0,
+    this.mentions = 0,
+    this.canSend = true,
+    this.viewRoles,
+    this.sendRoles,
+  });
   final String id;
   final String name;
   final int unread;
@@ -166,11 +174,21 @@ class TextChannel {
   /// How many of the unread messages @mention you or reply to you.
   final int mentions;
 
+  /// Whether you can send messages here (a channel can be read-only for some roles).
+  final bool canSend;
+
+  /// Only for those who can manage channels: the roles that can see it / send messages in it, or null for everyone.
+  final List<String>? viewRoles;
+  final List<String>? sendRoles;
+
   factory TextChannel.fromJson(Map<String, dynamic> json) => TextChannel(
     json['id'] as String,
     json['name'] as String,
     unread: (json['unread'] as num?)?.toInt() ?? 0,
     mentions: (json['mentions'] as num?)?.toInt() ?? 0,
+    canSend: json['canSend'] as bool? ?? true,
+    viewRoles: (json['viewRoles'] as List?)?.cast<String>(),
+    sendRoles: (json['sendRoles'] as List?)?.cast<String>(),
   );
 }
 
@@ -865,6 +883,15 @@ class Api {
   Future<void> addChannel(String groupId, String name) => _send('POST', '/api/groups/$groupId/channels', {'name': name});
   Future<void> renameChannel(String channelId, String name) => _send('PATCH', '/api/channels/$channelId', {'name': name});
   Future<void> deleteChannel(String channelId) => _send('DELETE', '/api/channels/$channelId');
+
+  /// Who can see a channel and send messages in it: role ids, or null for everyone.
+  Future<void> setChannelAccess(String channelId, {List<String>? viewRoles, List<String>? sendRoles}) =>
+      _send('PATCH', '/api/channels/$channelId', {'viewRoles': viewRoles, 'sendRoles': sendRoles});
+
+  /// The order a server's channels / voice rooms are listed in.
+  Future<void> reorderChannels(String groupId, List<String> ids) =>
+      _send('PUT', '/api/groups/$groupId/channels/order', {'ids': ids});
+  Future<void> reorderRooms(String groupId, List<String> ids) => _send('PUT', '/api/groups/$groupId/rooms/order', {'ids': ids});
 
   /// Waits on the server until one of [marks] (by key: 'calls', `group:ID`, `channel:ID`) is out of date, or about
   /// 25 seconds pass, and gives the current marks (null for something that can't be followed). Closing [client]

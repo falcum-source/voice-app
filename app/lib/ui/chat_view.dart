@@ -991,6 +991,29 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   );
 
   Widget _composer() {
+    // A channel only some roles can write in: no message box, just why.
+    final here = _group?.channels.where((c) => c.id == chat.channelId).firstOrNull;
+    if (here != null && !here.canSend) {
+      return Container(
+        color: panelColor,
+        width: double.infinity,
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 18),
+            child: Row(
+              children: [
+                const Icon(Icons.lock_outline, size: 18, color: mutedText),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text('You can’t send messages in #${here.name}.', style: const TextStyle(color: mutedText)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     final banner = editing != null
         ? (icon: Icons.edit_outlined, title: 'Editing message', text: editing!.text)
         : replyTo != null
