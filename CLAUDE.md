@@ -36,9 +36,10 @@ The user relies on it and it has broken before. When changing anything near it:
   `setBackgroundColor`, `setTitleBarStyle`, `setAsFrameless`, `setHasShadow` or full screen after startup, and if one
   is ever needed, call `ReapplyGlass` (re-send the glass from Dart) right after.
 - A new plugin with Windows code: check it doesn't set any of the above.
-- Don't change the window's style (`WS_OVERLAPPEDWINDOW` in `win32_window.cpp`): taking `WS_SYSMENU` off (to hide
-  Windows' own caption buttons) turned the glass solid grey in test builds 224-256. Any change to the window itself
-  (styles, frame, `WM_NCCALCSIZE`) needs the user's OK first and a test app for them to try before anything else.
+- The window has no system menu (`kWindowStyle` in `win32_window.cpp`), so Windows doesn't draw its own caption
+  buttons behind the see-through title bar. Keep `WS_SYSMENU` off; Alt+F4 is handled there (`SC_CLOSE`).
+- The glass has gone grey on some test builds and not others with the same window code, so it isn't always the code.
+  Don't change the window itself (styles, frame, `WM_NCCALCSIZE`) to fix it without the user's OK and a test app.
 - The default glass style is Windows acrylic (where Windows has it, else Clear; `defaultGlassStyle`). "Clear" on
   Windows 11 is accent 4 with `extend` false. Don't change those values, the default or the tints in
   `Appearance._apply` / `AppBackground` (theme.dart) without the user asking. Keep the "Glass grey or not showing?"
