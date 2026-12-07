@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../updater.dart' show appVersion;
 import 'theme.dart';
 
 bool get hasCustomTitleBar => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
@@ -142,7 +143,7 @@ class _TitleBarState extends State<_TitleBar> with WindowListener {
                       'Destinova',
                       style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white70, letterSpacing: .3),
                     ),
-                    // The test app says so, so it's never mistaken for the normal one.
+                    // The test app says so, and which version it is, so it's never mistaken for the normal one.
                     if (isTestApp) ...[
                       const SizedBox(width: 8),
                       Container(
@@ -153,6 +154,14 @@ class _TitleBarState extends State<_TitleBar> with WindowListener {
                           style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: Color(0xFF1E1236), letterSpacing: .6),
                         ),
                       ),
+                      // Which test build this is, so it's always clear which one is being tried.
+                      if (appVersion.isNotEmpty) ...[
+                        const SizedBox(width: 7),
+                        const Text(
+                          appVersion,
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white54, letterSpacing: .3),
+                        ),
+                      ],
                     ],
                   ],
                 ),

@@ -25,6 +25,18 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  // Puts the see-through glass the app last asked for back on the window (Windows sometimes drops it).
+  void ReapplyGlass();
+
+  // The see-through glass the app last asked for (see SetGlass in flutter_window.cpp).
+  struct Glass {
+    bool set = false;
+    int accent = 0;
+    DWORD tint = 0;
+    int backdrop = 1;
+    bool extend = false;
+  } glass_;
+
   // The project to run.
   flutter::DartProject project_;
 
