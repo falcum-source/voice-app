@@ -161,8 +161,14 @@ class ChannelChat extends ChangeNotifier {
     unawaited(api.markRead(channelId, newest).catchError((Object _) {}));
   }
 
-  Future<void> loadOlder() async {
+  /// When loading older messages last failed: they aren't asked for again by themselves for a while after.
+  DateTime? _olderFailed;
+
+  /// Loads the page of messages before the oldest one shown. [auto]: asked for because the top of the chat came into
+  /// view rather than by scrolling, so not again straight after a failure.
+  Future<void> loadOlder({bool auto = false}) async {
     if (loadingOlder || !more || !loaded) return;
+    if (auto && _olderFailed != null && DateTime.now().difference(_olderFailed!) < const Duration(seconds: 15)) return;
     final first = messages.where((m) => m.seq > 0).firstOrNull;
     if (first == null) return;
     loadingOlder = true;
@@ -172,8 +178,10 @@ class ChannelChat extends ChangeNotifier {
       final have = messages.map((m) => m.id).toSet();
       messages = [...page.messages.where((m) => !have.contains(m.id)), ...messages];
       more = page.more;
+      _olderFailed = null;
     } catch (_) {
       // Tried again on the next scroll.
+      _olderFailed = DateTime.now();
     } finally {
       loadingOlder = false;
       notifyListeners();

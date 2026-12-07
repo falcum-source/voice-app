@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../main.dart' show AppScope;
 import 'theme.dart';
+import 'window_active.dart';
 
 /// Pictures fetched so far: each is fetched once however often it shows. A failed one is tried again next time.
 final _pictures = <String, Future<Uint8List?>>{};
@@ -35,7 +36,9 @@ class CustomEmojiImage extends StatelessWidget {
         child: FutureBuilder(
           future: _cached('emoji:${emoji.id}', () => api.emojiImage(emoji.id)),
           builder: (context, got) =>
-              got.data == null ? const SizedBox.shrink() : Image.memory(got.data!, fit: BoxFit.contain, gaplessPlayback: true),
+              got.data == null
+                ? const SizedBox.shrink()
+                : WhileActive(child: Image.memory(got.data!, fit: BoxFit.contain, gaplessPlayback: true)),
         ),
       ),
     );
@@ -113,7 +116,7 @@ class ServerAvatar extends StatelessWidget {
       dimension: size,
       child: Padding(
         padding: const EdgeInsets.all(2),
-        child: ClipOval(child: Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)),
+        child: ClipOval(child: WhileActive(child: Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true))),
       ),
     );
     if (picture != null) return show(picture!);

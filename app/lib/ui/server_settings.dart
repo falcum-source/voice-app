@@ -48,6 +48,8 @@ class ServerSettingsScreen extends StatelessWidget {
           ],
           if (group.can(ServerPermission.ban))
             SettingsNavRow(icon: Icons.gavel, title: 'Bans', onTap: () => open(const _BanSettings())),
+          if (group.can(ServerPermission.mute))
+            SettingsNavRow(icon: Icons.volume_off_outlined, title: 'Muted', onTap: () => open(const _MuteSettings())),
           if (group.can(ServerPermission.manageServer))
             SettingsNavRow(
               icon: Icons.waving_hand_outlined,
@@ -372,6 +374,57 @@ class _MemberSettings extends StatelessWidget {
   );
 }
 
+/// Who's muted (/mute), until when, with a button to let each write and talk again.
+class _MuteSettings extends StatelessWidget {
+  const _MuteSettings();
+
+  static String _two(int n) => n.toString().padLeft(2, '0');
+  static String _until(DateTime t) =>
+      '${DateUtils.isSameDay(t, DateTime.now()) ? '' : '${t.day}/${t.month} '}${_two(t.hour)}:${_two(t.minute)}';
+
+  Future<void> _unmute(BuildContext context, AppState state, Group group, User user) async {
+    try {
+      await state.api.unmuteMember(group.id, user.id);
+      await state.reloadGroup();
+      if (context.mounted) showMessage(context, '${user.username} can write and talk again');
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _ManagePage(
+    title: 'Muted',
+    permission: ServerPermission.mute,
+    sections: (state, group) {
+      final me = state.user?.id ?? '';
+      final muted = group.members.where((m) => m.muted).toList()..sort((a, b) => a.mutedUntil!.compareTo(b.mutedUntil!));
+      return [
+        SettingsSection('Muted — ${muted.length}', [
+          if (muted.isEmpty)
+            const ListTile(
+              leading: Icon(Icons.check_circle_outline),
+              title: Text('Nobody is muted'),
+              subtitle: Text('Mute someone from their profile card, or with /mute @name 10m in a channel.'),
+            )
+          else
+            for (final u in muted)
+              ListTile(
+                leading: Avatar(u.username, size: 36),
+                title: Text(u.username, style: const TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text('Until ${_until(u.mutedUntil!)}'),
+                trailing: TextButton(
+                  // Only people below you in the roles, as the server allows.
+                  onPressed: group.outranks(me, u.id) ? () => _unmute(context, state, group, u) : null,
+                  child: const Text('Unmute'),
+                ),
+              ),
+        ]),
+      ];
+    },
+  );
+}
+
 /// Who's banned, with a button to let each back in.
 class _BanSettings extends StatefulWidget {
   const _BanSettings();
@@ -438,7 +491,7 @@ class _BanSettingsState extends State<_BanSettings> {
           const ListTile(
             leading: Icon(Icons.check_circle_outline),
             title: Text('Nobody is banned'),
-            subtitle: Text('Ban someone from their profile card: tap their name in the member list.'),
+            subtitle: Text('Ban someone from their profile card, or with /ban @name in a channel. Unban them here or with /unban @name.'),
           )
         else
           for (final u in bans!)

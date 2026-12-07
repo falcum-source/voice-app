@@ -12,6 +12,7 @@ import '../api.dart';
 import '../main.dart';
 import 'app_links.dart';
 import 'theme.dart';
+import 'window_active.dart';
 
 /// Cards (and their pictures) already fetched, kept for the next time the message is drawn.
 class LinkCards {
@@ -257,6 +258,7 @@ class _Picture extends StatelessWidget {
           gaplessPlayback: true,
           errorBuilder: (_, _, _) => const SizedBox.shrink(),
         );
+        image = WhileActive(child: image);
         if (radius > 0) image = ClipRRect(borderRadius: BorderRadius.circular(radius), child: image);
         if (onTap == null) return image;
         return MouseRegion(cursor: SystemMouseCursors.click, child: GestureDetector(onTap: onTap, child: image));
