@@ -11,6 +11,7 @@ import '../api.dart';
 import '../audio_mode.dart';
 import '../desktop.dart';
 import '../voice.dart' show VoiceController;
+import '../voice_clean.dart';
 import '../avatars.dart';
 import '../main.dart';
 import '../state.dart';
@@ -199,10 +200,9 @@ class VoiceSettings extends StatelessWidget {
           ]),
         pushToTalkSection(context, state.voice),
         SettingsSection('Microphone', [
-          // The Windows app sets the microphone's own level in Windows (the browser has its own input volume below).
-          if (Desktop.available) WindowsMicLevelTile(deviceName: state.audioDeviceName(input: true)),
-          // The browser version has its own clean-up with strengths; the apps' built-in one is only on or off.
-          if (kIsWeb)
+          // The browser and the Windows and Android apps have their own clean-up with strengths (RNNoise and a noise
+          // gate); the iPhone app's built-in one is only on or off.
+          if (kIsWeb || VoiceClean.available)
             ListTile(
               leading: const Icon(Icons.graphic_eq),
               title: const Text('Noise suppression'),
@@ -240,12 +240,9 @@ class VoiceSettings extends StatelessWidget {
               onChanged: (on) => state.setMicProcessing(processing.copyWith(noiseStrength: on ? 2 : 0)),
               secondary: const Icon(Icons.graphic_eq),
               title: const Text('Noise suppression'),
-              subtitle: const Text(
-                'Filters out background noise like fans, keyboards, hiss and hum. The app’s voice engine only offers it '
-                'on or off; the website also has strengths.',
-              ),
+              subtitle: const Text('Filters out background noise like fans, keyboards, hiss and hum.'),
             ),
-          if (kIsWeb)
+          if (kIsWeb || VoiceClean.available)
             ListTile(
               leading: const Icon(Icons.mic_none_rounded),
               title: Text('Input volume: ${(processing.inputVolume * 100).round()}%'),
@@ -263,6 +260,8 @@ class VoiceSettings extends StatelessWidget {
                 ],
               ),
             ),
+          // The Windows app can also set the microphone's own level in Windows.
+          if (Desktop.available) WindowsMicLevelTile(deviceName: state.audioDeviceName(input: true)),
           SwitchListTile(
             value: processing.echoCancellation,
             onChanged: (on) => state.setMicProcessing(processing.copyWith(echoCancellation: on)),

@@ -10,6 +10,7 @@
 #include "desktop.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "utils.h"
+#include "voice_clean_windows.h"
 
 namespace {
 
@@ -102,6 +103,7 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  voice_clean::Register(flutter_controller_->engine()->messenger());
 
   glass_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       flutter_controller_->engine()->messenger(), "destinova/glass",
@@ -181,6 +183,7 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   desktop::Stop();
+  voice_clean::Unregister();
   desktop_channel_ = nullptr;
   glass_channel_ = nullptr;
   if (flutter_controller_) {

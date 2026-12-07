@@ -17,6 +17,7 @@ import 'desktop.dart';
 import 'noise_filter.dart';
 import 'sounds.dart';
 import 'track_volume.dart';
+import 'voice_clean.dart';
 
 class VoiceMember {
   VoiceMember({required this.id, required this.name, required this.speaking, required this.muted, required this.isYou});
@@ -31,7 +32,8 @@ class VoiceMember {
 class MicProcessing {
   const MicProcessing({this.noiseStrength = 2, this.echoCancellation = true, this.autoGain = false, this.inputVolume = 1});
 
-  /// Noise suppression: 0 off, 1 light, 2 normal, 3 strong. The apps' own suppression is only on or off.
+  /// Noise suppression: 0 off, 1 light, 2 normal, 3 strong. The browser and the Windows and Android apps have all four
+  /// (RNNoise and a noise gate: web/noise, native/voice_clean); the iPhone app's own suppression is only on or off.
   final int noiseStrength;
   bool get noiseSuppression => noiseStrength > 0;
   final bool echoCancellation;
@@ -40,7 +42,7 @@ class MicProcessing {
   /// hiss and the room louder; most microphones sound better as they are.
   final bool autoGain;
 
-  /// How loud your microphone is sent in the browser version: 1 as it comes, up to 2 (twice as loud).
+  /// How loud your microphone is sent (the browser and the Windows and Android apps): 1 as it comes, up to 2.
   final double inputVolume;
 
   MicProcessing copyWith({int? noiseStrength, bool? echoCancellation, bool? autoGain, double? inputVolume}) => MicProcessing(
@@ -547,6 +549,7 @@ class VoiceController extends ChangeNotifier {
       connecting = false;
       notifyListeners();
       onJoined?.call(roomId);
+      unawaited(_applyClean());
       if (kIsWeb) await room.startAudio();
       _applyListening();
       unawaited(_useChosenOutput());
@@ -677,6 +680,7 @@ class VoiceController extends ChangeNotifier {
     final before = processing;
     processing = next;
     notifyListeners();
+    if (_room != null) unawaited(_applyClean());
     final track = _room?.localParticipant?.audioTrackPublications.firstOrNull?.track;
     if (track == null) return;
     // The browser's clean-up and input volume change live; only the other settings need the microphone reopened.
@@ -697,6 +701,13 @@ class VoiceController extends ChangeNotifier {
         debugPrint('Mic settings: $e');
       }
     }
+  }
+
+  /// The Windows and Android apps' clean-up (strength and input volume), set straight away while you're in voice. Only
+  /// once you're in: it plugs into the voice engine, which LiveKit starts with its own settings when you join.
+  Future<void> _applyClean() async {
+    if (!VoiceClean.available || _room == null) return;
+    await VoiceClean.set(strength: processing.noiseStrength, volume: processing.inputVolume);
   }
 
   /// Turns each person's audio on or off: off for everyone while deafened, and always off for people you blocked.

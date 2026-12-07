@@ -49,6 +49,13 @@ android {
         }
     }
 
+    // The microphone clean-up (RNNoise and a noise gate; see native/voice_clean and src/main/cpp).
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
@@ -70,4 +77,7 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    // The voice engine under flutter_webrtc, only to build against (VoiceClean.kt plugs into its audio processing; the
+    // plugin brings the library itself). Keep the version the same as flutter_webrtc's (its android/build.gradle).
+    compileOnly("io.github.webrtc-sdk:android:150.7871.09")
 }

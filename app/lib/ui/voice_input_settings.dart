@@ -173,15 +173,15 @@ class _WindowsMicLevelTileState extends State<WindowsMicLevelTile> {
     final percent = level == null ? null : (level * 100).round();
     return ListTile(
       leading: const Icon(Icons.mic_none_rounded),
-      title: Text(percent == null ? 'Microphone level' : 'Microphone level: $percent%'),
+      title: Text(percent == null ? 'Windows microphone level' : 'Windows microphone level: $percent%'),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             level == null && _read
                 ? 'Couldn’t read this microphone’s level from Windows.'
-                : 'How loud friends hear you. This changes your microphone’s level in Windows, so other apps use it too. '
-                      'Lower it if you sound loud or distorted.',
+                : 'Your microphone’s own level in Windows (other apps use it too). Turn it down if you sound distorted '
+                      'even with the input volume lowered.',
           ),
           if (level != null)
             Slider(
