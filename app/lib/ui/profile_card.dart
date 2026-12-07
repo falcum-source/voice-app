@@ -268,7 +268,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                           ListTile(
                             dense: true,
                             contentPadding: EdgeInsets.zero,
-                            leading: Avatar(s.name, size: 32),
+                            leading: Avatar(s.name, size: 32, group: true),
                             title: Text(s.name, overflow: TextOverflow.ellipsis),
                             onTap: () => Navigator.pop(context, _OpenServer(s.id)),
                           ),

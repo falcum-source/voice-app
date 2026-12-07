@@ -208,7 +208,7 @@ class GroupRail extends StatelessWidget {
                       Stack(
                         clipBehavior: Clip.none,
                         children: [
-                          Avatar(g.name, size: 48),
+                          Avatar(g.name, size: 48, group: true),
                           if (state.voice.groupId == g.id)
                             const Positioned(
                               right: -2,
@@ -336,7 +336,7 @@ class GroupList extends StatelessWidget {
               isLabelVisible: g.unread && state.group?.id != g.id,
               backgroundColor: Colors.white,
               smallSize: 10,
-              child: Avatar(g.name, size: 40),
+              child: Avatar(g.name, size: 40, group: true),
             ),
             title: Text(g.name, style: TextStyle(fontWeight: g.unread ? FontWeight.w700 : null)),
             selected: state.group?.id == g.id,

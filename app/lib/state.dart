@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+import 'avatars.dart';
 import 'chat.dart';
 import 'voice.dart';
 
@@ -17,6 +18,7 @@ const builtInServer = String.fromEnvironment('API_URL', defaultValue: 'https://d
 class AppState extends ChangeNotifier {
   AppState(this._prefs, this.api) {
     api.onSignedOut = () => unawaited(_forget());
+    Avatars.instance.api = api;
   }
 
   static Future<AppState> load() async {
@@ -116,6 +118,7 @@ class AppState extends ChangeNotifier {
     var clean = address.trim().replaceAll(RegExp(r'/+$'), '');
     if (clean.isNotEmpty && !clean.startsWith(RegExp('https?://'))) clean = 'https://$clean';
     api.baseUrl = clean;
+    Avatars.instance.clear();
     await _prefs.setString('server', clean);
     notifyListeners();
   }
@@ -158,6 +161,17 @@ class AppState extends ChangeNotifier {
     await _forget();
   }
 
+  /// Sets your profile picture to [png], or removes it when null.
+  Future<void> setPicture(Uint8List? png) async {
+    if (png == null) {
+      await api.removeAvatar();
+    } else {
+      await api.setAvatar(png);
+    }
+    Avatars.instance.put(user!.username, png);
+    notifyListeners();
+  }
+
   Future<void> _forget() async {
     await voice.leave();
     _poll?.cancel();
@@ -171,9 +185,12 @@ class AppState extends ChangeNotifier {
     user = null;
     groups = [];
     group = null;
+    _seen.clear();
+    _opening = null;
     blocked = [];
     friends = Friends.empty();
     showFriends = false;
+    Avatars.instance.clear();
     await _prefs.remove('token');
     notifyListeners();
   }
@@ -200,6 +217,8 @@ class AppState extends ChangeNotifier {
 
   Future<void> refreshGroups({bool openFirst = false}) async {
     groups = await api.groups();
+    _seen.removeWhere((id, _) => !groups.any((g) => g.id == id));
+    unawaited(_prefetchGroups());
     final last = _prefs.getString('lastGroup');
     if (group != null && !groups.any((g) => g.id == group!.id)) {
       group = null;
@@ -211,16 +230,33 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Groups already loaded, so switching back to one shows it at once while a fresh copy loads.
+  final Map<String, Group> _seen = {};
+  String? _opening;
+  bool _prefetching = false;
+
   /// Opens a group and keeps who's-in-voice fresh every few seconds while it's open.
-  /// Opens a group and keeps who's-in-voice and unread channels fresh every few seconds while it's open.
   Future<void> openGroup(String id) async {
+    _opening = id;
+    final cached = _seen[id];
+    if (cached != null) {
+      await _show(cached);
+      unawaited(reloadGroup(quiet: true));
+      return;
+    }
     final fresh = await api.group(id);
+    _seen[id] = fresh;
+    if (_opening != id) return; // another group was picked while this one loaded
+    await _show(fresh);
+  }
+
+  Future<void> _show(Group g) async {
     // A DM, or another server's channel, closes when a server opens.
-    if (group?.id != id || !(chat?.isServer ?? true)) closeChannel(notify: false);
-    group = fresh;
+    if (group?.id != g.id || !(chat?.isServer ?? true)) closeChannel(notify: false);
+    group = g;
     showFriends = false;
-    await _prefs.setString('lastGroup', id);
     notifyListeners();
+    await _prefs.setString('lastGroup', g.id);
     _poll?.cancel();
     var ticks = 0;
     _poll = Timer.periodic(const Duration(seconds: 5), (_) {
@@ -230,7 +266,24 @@ class AppState extends ChangeNotifier {
     });
   }
 
+  /// Loads the groups not opened yet in the background, one at a time, so the first switch to them is quick too.
+  Future<void> _prefetchGroups() async {
+    if (_prefetching) return;
+    _prefetching = true;
+    try {
+      for (final g in [...groups]) {
+        if (_seen.containsKey(g.id) || !signedIn) continue;
+        try {
+          _seen[g.id] = await api.group(g.id);
+        } catch (_) {}
+      }
+    } finally {
+      _prefetching = false;
+    }
+  }
+
   void closeGroup() {
+    _opening = null;
     _poll?.cancel();
     group = null;
     closeChannel(notify: false);
@@ -319,6 +372,7 @@ class AppState extends ChangeNotifier {
     if (id == null) return;
     try {
       final fresh = await api.group(id);
+      _seen[id] = fresh;
       if (group?.id == id) group = fresh;
       final open = chat;
       if (open != null && group?.id == id) {
@@ -332,6 +386,7 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     } on ApiException catch (e) {
       if (e.status == 404) {
+        _seen.remove(id);
         group = null;
         await refreshGroups(openFirst: true);
       } else if (!quiet) {
@@ -401,6 +456,7 @@ class AppState extends ChangeNotifier {
 
   /// Home: Friends and your DMs. Opens the Friends page (closing any open chat).
   void openFriends() {
+    _opening = null;
     showFriends = true;
     closeChannel(notify: false);
     unawaited(loadDms().catchError((Object _) {}));

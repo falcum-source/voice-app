@@ -275,6 +275,36 @@ class Api {
     return json;
   }
 
+  /// Sends raw bytes (or nothing) and gets raw bytes back; for pictures. A 404 answer gives null.
+  Future<Uint8List?> _bytes(String method, String path, {Uint8List? body, String? type}) async {
+    final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
+    final request = http.Request(method, uri)
+      ..headers.addAll({if (token != null) 'authorization': 'Bearer $token', 'content-type': ?type});
+    if (body != null) request.bodyBytes = body;
+    late http.Response response;
+    try {
+      response = await http.Response.fromStream(await request.send().timeout(const Duration(seconds: 30)));
+    } catch (_) {
+      throw ApiException(0, 'Can’t reach the server. Check your connection.');
+    }
+    if (response.statusCode == 404 && method == 'GET') return null;
+    if (response.statusCode >= 400) {
+      var message = 'Something went wrong (${response.statusCode}).';
+      try {
+        message = (jsonDecode(response.body) as Map<String, dynamic>)['error'] as String? ?? message;
+      } catch (_) {}
+      throw ApiException(response.statusCode, message);
+    }
+    return response.bodyBytes;
+  }
+
+  /// Someone's profile picture, or null if they haven't set one.
+  Future<Uint8List?> avatar(String username) => _bytes('GET', '/api/avatars/${Uri.encodeComponent(username)}');
+
+  /// Sets your profile picture (a small square PNG, see squarePicture).
+  Future<void> setAvatar(Uint8List png) => _bytes('PUT', '/api/me/avatar', body: png, type: 'image/png');
+  Future<void> removeAvatar() => _bytes('DELETE', '/api/me/avatar');
+
   /// Starts a sign-up. Returns the account straight away when the server has no email set up; otherwise null,
   /// and the emailed code goes to [verifySignUp].
   Future<(String, User)?> signUp(String email, String username, String password) async {
