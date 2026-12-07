@@ -65,6 +65,7 @@ class AppState extends ChangeNotifier {
     unawaited(state.alerts.start());
     ChatCache.prefs = prefs;
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
+    state.emojiHistory = prefs.getStringList('emojiHistory') ?? [];
     state.voice.processing = MicProcessing(
       // Before there were strengths, noise suppression was only on or off.
       noiseStrength: prefs.getInt('noiseStrength') ?? ((prefs.getBool('noiseSuppression') ?? true) ? 2 : 0),
@@ -240,8 +241,29 @@ class AppState extends ChangeNotifier {
   /// Puts emoji you just used at the front (the server records them too).
   void usedEmojis(Iterable<String> emojis) {
     if (emojis.isEmpty) return;
+    noteEmojis(emojis);
     _setRecent([...emojis.toList().reversed, ...recentEmojis]);
     notifyListeners();
+  }
+
+  /// The emojis you used on this device (standard ones, and servers' own as :name:), newest first, up to 60: the
+  /// ones you use most come first when you type a :.
+  List<String> emojiHistory = [];
+
+  void noteEmojis(Iterable<String> used) {
+    if (used.isEmpty) return;
+    emojiHistory = [
+      ...{...used.toList().reversed, ...emojiHistory},
+    ].take(60).toList();
+    unawaited(_prefs.setStringList('emojiHistory', emojiHistory));
+  }
+
+  /// How recently [emoji] was used: 0 the newest; null if it hasn't been.
+  int? emojiRecency(String emoji) {
+    final here = emojiHistory.indexOf(emoji);
+    if (here >= 0) return here;
+    final elsewhere = recentEmojis.indexOf(emoji); // used on another device
+    return elsewhere >= 0 ? 60 + elsewhere : null;
   }
 
   void _setRecent(List<String> used) => recentEmojis = [

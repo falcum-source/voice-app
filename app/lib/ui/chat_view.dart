@@ -412,6 +412,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       unawaited(scroll.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut));
     }
     widget.state.usedEmojis(emojisIn(words));
+    // The server's own emojis used count as recent too (on this device).
+    widget.state.noteEmojis([
+      for (final m in RegExp(r':[A-Za-z0-9_]{2,32}:').allMatches(words))
+        if (_group?.emoji(m[0]!) != null) m[0]!,
+    ]);
     if (pictures.isEmpty) return chat.send(words, replyTo: answering);
     // Each picture is a message of its own; the words (and the reply) go with the first.
     for (var i = 0; i < pictures.length; i++) {
@@ -514,6 +519,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (finished != null && standard != null && !emojis.any((e) => e.name.toLowerCase() == finished[2]!.toLowerCase())) {
       final at = selection.baseOffset - finished[1]!.length;
       final text = input.text.replaceRange(at, selection.baseOffset, standard);
+      widget.state.noteEmojis([standard]);
       suggestions = [];
       _mentionAt = null;
       // Changing the text from inside its own listener: after this round of listeners.
@@ -537,15 +543,29 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       suggestions = [];
       return;
     }
-    final own = emojis.where((e) => e.name.toLowerCase().contains(typed)).toList()
-      ..sort((a, b) => (b.name.toLowerCase().startsWith(typed) ? 1 : 0) - (a.name.toLowerCase().startsWith(typed) ? 1 : 0));
-    // Standard ones: names starting with what's typed first, then names with a word starting with it, then the rest.
+    // The ones you used most recently come first (the server's own and standard ones alike); then names starting with
+    // what's typed, then names with a word starting with it; then the server's own before standard ones.
+    final state = widget.state;
     int rank(String name) => name.startsWith(typed) ? 0 : (name.contains('_$typed') ? 1 : 2);
-    final standardFound = [
+    final found = <(Object, int, int, int)>[
+      for (final e in emojis)
+        if (e.name.toLowerCase().contains(typed)) (e, state.emojiRecency(e.code) ?? 1 << 20, rank(e.name.toLowerCase()), 0),
       for (final (name, emoji) in emojiNames)
-        if (name.contains(typed)) _NamedEmoji(name, emoji),
-    ]..sort((a, b) => rank(a.name).compareTo(rank(b.name)));
-    suggestions = [...own, ...standardFound].take(8).toList();
+        if (name.contains(typed)) (_NamedEmoji(name, emoji), state.emojiRecency(emoji) ?? 1 << 20, rank(name), 1),
+    ];
+    // A standard emoji with several names shows once (by its best name).
+    found.sort((a, b) {
+      for (final (x, y) in [(a.$2, b.$2), (a.$3, b.$3), (a.$4, b.$4)]) {
+        if (x != y) return x.compareTo(y);
+      }
+      return 0;
+    });
+    final shown = <String>{};
+    final unique = [
+      for (final (item, _, _, _) in found)
+        if (shown.add(item is _NamedEmoji ? item.emoji : (item as CustomEmoji).code)) item,
+    ];
+    suggestions = unique.take(8).toList();
     if (picked >= suggestions.length) picked = 0;
   }
 
@@ -555,9 +575,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   void _accept(Object suggestion) => switch (suggestion) {
     User person => _mention(person),
     CustomEmoji emoji => _putEmoji(emoji),
-    _NamedEmoji emoji => _putText(emoji.emoji),
+    _NamedEmoji emoji => _putStandard(emoji.emoji),
     _ => null,
   };
+
+  void _putStandard(String emoji) {
+    widget.state.noteEmojis([emoji]);
+    _putText(emoji);
+  }
 
   /// Puts [text] in place of the :name being typed.
   void _putText(String text) {
@@ -598,6 +623,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   Future<void> _react(ChatMessage message, String emoji) async {
     // A server's own emoji only works in its server, so it isn't kept with your recent ones.
     if (message.myReaction != emoji && _group?.emoji(emoji) == null) widget.state.usedEmojis([emoji]);
+    if (message.myReaction != emoji && _group?.emoji(emoji) != null) widget.state.noteEmojis([emoji]);
     await chat.react(message, emoji);
   }
 
