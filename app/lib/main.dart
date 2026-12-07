@@ -11,6 +11,7 @@ import 'audio_mode.dart';
 import 'state.dart';
 import 'updater.dart';
 import 'ui/auth_screen.dart';
+import 'ui/call_banner.dart';
 import 'ui/download_screen.dart';
 import 'ui/home_screen.dart';
 import 'ui/theme.dart';
@@ -108,6 +109,8 @@ class DestinovaApp extends StatelessWidget {
   final AppState state;
   final _navigator = GlobalKey<NavigatorState>();
 
+  Widget _withCalls(Widget page) => Stack(children: [page, IncomingCallBanner(state)]);
+
   @override
   Widget build(BuildContext context) {
     return AppScope(
@@ -118,8 +121,9 @@ class DestinovaApp extends StatelessWidget {
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
         // On the website, a bar along the top offers the apps until it's closed.
+        // The "… is calling" popup sits above every page.
         builder: (context, child) => !kIsWeb
-            ? WindowFrame(child: child!)
+            ? WindowFrame(child: _withCalls(child!))
             : ListenableBuilder(
                 listenable: state,
                 builder: (context, _) => OverlayHost(child: Column(
@@ -130,7 +134,7 @@ class DestinovaApp extends StatelessWidget {
                             _navigator.currentState?.push(MaterialPageRoute<void>(builder: (_) => const DownloadScreen())),
                         onClose: state.closeDownloadBar,
                       ),
-                    Expanded(child: child!),
+                    Expanded(child: _withCalls(child!)),
                   ],
                 )),
               ),

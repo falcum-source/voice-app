@@ -93,12 +93,27 @@ class _ChatActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: state,
+    listenable: Listenable.merge([state, state.voice]),
     builder: (context, _) {
       final dm = state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
       if (dm == null) return const SizedBox();
       final other = dm.other(state.user?.id ?? '');
-      return dm.isGroup
+      final inCall = state.inCallOf(dm);
+      final othersInCall = dm.inCall.where((u) => u.id != state.user?.id).length;
+      final callButton = inCall
+          ? IconButton(
+              tooltip: 'Hang up',
+              icon: const Icon(Icons.call_end, color: danger),
+              onPressed: state.voice.leave,
+            )
+          : IconButton(
+              tooltip: othersInCall > 0 ? 'Join call' : (dm.isGroup ? 'Start a call' : 'Call ${dm.title}'),
+              icon: Icon(Icons.call, color: othersInCall > 0 ? speakingGreen : null),
+              onPressed: () => state.callDm(dm).then((_) {
+                if (context.mounted && state.voice.error != null) showError(context, state.voice.error!);
+              }),
+            );
+      final menuButton = dm.isGroup
           ? IconButton(
               tooltip: 'People and options',
               icon: const Icon(Icons.people_alt_outlined),
@@ -109,6 +124,7 @@ class _ChatActions extends StatelessWidget {
               icon: const Icon(Icons.account_circle_outlined),
               onPressed: other == null ? null : () => personMenu(context, state, other),
             );
+      return Row(mainAxisSize: MainAxisSize.min, children: [callButton, menuButton]);
     },
   );
 }

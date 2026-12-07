@@ -170,3 +170,38 @@ test('someone with a group open hears straight away when another person joins or
   const c = await signup('livec');
   assert.equal((await api('GET', `/api/groups/${group.id}?mark=${mark}`, { token: c.token })).status, 404);
 });
+
+test('calling someone in a DM rings them until they answer, decline or the caller hangs up', async () => {
+  const a = await signup('callera');
+  const b = await signup('calleeb');
+  await api('POST', '/api/friends', { token: a.token, body: { username: 'calleeb' } });
+  await api('POST', `/api/friends/${a.user.id}/accept`, { token: b.token });
+  const { dm } = (await api('POST', '/api/dms', { token: a.token, body: { userIds: [b.user.id] } })).body;
+
+  const first = (await api('GET', '/api/calls', { token: b.token })).body;
+  assert.deepEqual(first.calls, []);
+
+  // b's app waits; a starts the call 200 ms later and b hears it straight away.
+  const waiting = api('GET', `/api/calls?mark=${first.mark}`, { token: b.token });
+  setTimeout(() => api('POST', `/api/dms/${dm.id}/call/joined`, { token: a.token }), 200);
+  const rang = (await waiting).body;
+  assert.equal(rang.calls.length, 1);
+  assert.equal(rang.calls[0].from.username, 'callera');
+  assert.equal(rang.calls[0].chatId, dm.id);
+  assert.deepEqual((await api('GET', '/api/calls', { token: a.token })).body.calls, [], 'the caller isn\'t rung');
+
+  // Declining stops it for b.
+  await api('POST', `/api/dms/${dm.id}/call/decline`, { token: b.token });
+  assert.deepEqual((await api('GET', '/api/calls', { token: b.token })).body.calls, []);
+
+  // A new call, then a hangs up before b answers: the ringing stops.
+  await api('POST', `/api/dms/${dm.id}/call/joined`, { token: a.token });
+  assert.equal((await api('GET', '/api/calls', { token: b.token })).body.calls.length, 1);
+  await api('POST', '/api/voice/leave', { token: a.token, body: { device: 'devicea12345' } });
+  assert.deepEqual((await api('GET', '/api/calls', { token: b.token })).body.calls, []);
+
+  // Someone else can't get a pass for the call.
+  const c = await signup('outsiderc');
+  assert.equal((await api('POST', `/api/dms/${dm.id}/call/token`, { token: c.token })).status, 404);
+  assert.ok((await api('GET', '/api/dms', { token: b.token })).body.dms[0].inCall);
+});

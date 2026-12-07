@@ -170,9 +170,22 @@ class VoiceController extends ChangeNotifier {
     return api.voicePass(roomId);
   }
 
-  Future<void> join(Api api, {required String groupId, required String roomId, required String roomName, required bool gameAudio}) async {
+  /// True while the call is a DM's or group chat's (then [roomId] and [groupId] are the conversation's id).
+  bool dmCall = false;
+
+  /// Joins a server's voice room, or with [loadPass] and [dmCall] a DM's or group chat's call.
+  Future<void> join(
+    Api api, {
+    required String groupId,
+    required String roomId,
+    required String roomName,
+    required bool gameAudio,
+    Future<VoicePass> Function()? loadPass,
+    bool dmCall = false,
+  }) async {
     if (this.roomId == roomId && (connected || connecting)) return;
     await leave();
+    this.dmCall = dmCall;
     connecting = true;
     error = null;
     _leftRoom = null;
@@ -185,7 +198,7 @@ class VoiceController extends ChangeNotifier {
       final results = await Future.wait<Object?>([
         if (isPhone) Permission.microphone.request(),
         applyAudioMode(gameAudio: gameAudio).then((_) => null),
-        _passFor(api, roomId),
+        loadPass != null ? loadPass() : _passFor(api, roomId),
       ]);
       if (isPhone && !(results.first as PermissionStatus).isGranted) {
         throw ApiException(0, 'Allow microphone access in your phone’s settings to talk.');
@@ -279,6 +292,7 @@ class VoiceController extends ChangeNotifier {
     roomId = null;
     roomName = null;
     groupId = null;
+    dmCall = false;
     reconnecting = false;
     unawaited(_keepAliveInBackground(false));
     notifyListeners();
