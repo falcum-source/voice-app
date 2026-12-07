@@ -161,6 +161,6 @@ void hangUpOnExit(AppState state) {
       await state.leaveVoiceBeforeExit();
       return AppExitResponse.exit;
     },
-    onDetached: () => unawaited(state.leaveVoiceBeforeExit()),
+    onDetach: () => unawaited(state.leaveVoiceBeforeExit()),
   );
 }
