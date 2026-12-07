@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       ios:
-        description: Also check the iPhone build (uses macOS minutes, which count 10x)
+        description: Also build the iPhone app (Destinova.ipa; uses macOS minutes, which count 10x)
         type: boolean
         default: false
 
@@ -120,6 +120,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: destinova-windows-installer, path: app/build/installer/DestinovaSetup.exe }
 
+  # An unsigned iPhone app (Destinova.ipa). Apple only lets a phone run signed apps, so install it with Sideloadly
+  # (Windows or Mac, free Apple ID), which signs it for your own phone. See "iPhone" in README.md.
   ios:
     if: github.event_name == 'workflow_dispatch' && inputs.ios
     runs-on: macos-latest
@@ -128,5 +130,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
-      # Checks that the iPhone app compiles. Installing it on a phone needs an Apple developer account (signing).
-      - run: flutter build ios --release --no-codesign${{ vars.API_URL && format(' --dart-define=API_URL={0}', vars.API_URL) || '' }}
+      - run: flutter build ios --release --no-codesign --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }}${{ vars.API_URL && format(' --dart-define=API_URL={0}', vars.API_URL) || '' }}
+      - name: Pack the app into an .ipa
+        run: |
+          rm -rf build/ipa && mkdir -p build/ipa/Payload
+          cp -R build/ios/iphoneos/Runner.app build/ipa/Payload/
+          cd build/ipa && zip -qry ../Destinova.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with: { name: destinova-iphone, path: app/build/Destinova.ipa }

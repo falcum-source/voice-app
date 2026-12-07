@@ -49,7 +49,22 @@ flutter build windows --dart-define=API_URL=https://your-server
 
 Every push to `main` builds the Android app (`Destinova.apk`), the Windows installer (`DestinovaSetup.exe`) and the web
 version on GitHub (Actions → Build → Artifacts).
-The iPhone build is checked on demand (Run workflow → "Also check the iPhone build").
+The iPhone app is built on demand (see below).
+
+### iPhone
+
+Apple only lets an iPhone run apps that are signed for it. Until there is an Apple Developer account (and TestFlight),
+you can put the app on your own phone for free:
+
+1. On GitHub: **Actions → Build → Run workflow**, tick **"Also build the iPhone app"**, and run it on `main`.
+2. When it finishes, download **destinova-iphone** from the run's Artifacts and unzip it to get `Destinova.ipa`.
+3. Install [Sideloadly](https://sideloadly.io) on your Windows PC or Mac (on Windows it also needs iTunes and iCloud
+   from Apple's website, not the Microsoft Store versions).
+4. Plug in the iPhone, drop `Destinova.ipa` into Sideloadly, sign in with your Apple ID and press **Start**.
+5. On the iPhone: **Settings → General → VPN & Device Management**, tap your Apple ID and **Trust** it.
+   On iOS 16 or newer also turn on **Settings → Privacy & Security → Developer Mode** (the phone restarts).
+
+With a free Apple ID the app stops opening after 7 days; install it again the same way to renew it.
 
 ## Tests
 

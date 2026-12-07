@@ -118,7 +118,9 @@ class VoiceController extends ChangeNotifier {
     this.groupId = groupId;
     notifyListeners();
     try {
-      if (isPhone && !(await Permission.microphone.request()).isGranted) {
+      // Android needs the permission asked for first. On iPhone the system asks by itself when the microphone opens
+      // (permission_handler would need a build setting to ask for it there, and says "denied" without one).
+      if (isAndroid && !(await Permission.microphone.request()).isGranted) {
         throw ApiException(0, 'Allow microphone access in your phone’s settings to talk.');
       }
       await applyAudioMode(gameAudio: gameAudio);
