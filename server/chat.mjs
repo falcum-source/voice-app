@@ -402,6 +402,15 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return { unread, mentions, tags: tags.n, ...(updates && { updates }) };
   }
   const hasUnread = (groupId, userId) => unreadOf(groupId, userId).unread;
+  /// A channel made by importing a server: [name] tidied like any channel name; viewRoles / sendRoles are role ids or null.
+  function importChannel(groupId, { name, kind = 'text', viewRoles = null, sendRoles = null }) {
+    let tidy;
+    try { tidy = channelName(name); } catch { tidy = 'channel'; }
+    const id = randomUUID();
+    q.insertChannel.run(id, groupId, tidy, now(), groupId, CHANNEL_KINDS.includes(kind) && kind !== 'text' ? kind : null);
+    if (viewRoles || sendRoles) q.setAccess.run(viewRoles?.join(',') ?? null, sendRoles?.join(',') ?? null, id);
+    return id;
+  }
   const addFirstChannel = (groupId, name = 'general') => q.insertChannel.run(randomUUID(), groupId, name, now(), groupId, null);
   const firstChannel = groupId => q.firstChannel.get(groupId)?.id ?? null;
   // The newest message in a channel, for the DM list.
@@ -924,5 +933,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return { mark: markOf(id), entry: liveOf(id) };
   }
 
-  return { routes, liveChannel, erase, postNotice, audit, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
+  return { routes, liveChannel, erase, postNotice, audit, importChannel, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
 }

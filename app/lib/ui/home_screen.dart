@@ -1611,6 +1611,12 @@ Future<void> showAddGroup(BuildContext context, AppState state) async {
           await state.joinGroup(code);
         }
       }
+    } else if (choice == 'discord') {
+      final link = await showAppDialog<String>(context: context, builder: (context) => const _DiscordImportDialog());
+      if (link == null || !context.mounted) return;
+      showMessage(context, 'Importing your Discord server…');
+      final done = await state.importDiscordServer(link);
+      if (context.mounted) showMessage(context, done);
     } else {
       final name = await askText(context, title: 'Create a server', label: 'Server name', action: 'Create');
       if (name != null) await state.createGroup(name);
@@ -1670,6 +1676,13 @@ class _AddServerDialog extends StatelessWidget {
                     text: 'Got an invite link from a friend? Paste it here.',
                     onTap: () => Navigator.pop(context, 'join'),
                   ),
+                  const SizedBox(height: 10),
+                  _AddServerChoice(
+                    icon: Icons.download_rounded,
+                    title: 'Import from Discord',
+                    text: 'Copy a Discord server\u2019s channels, voice rooms and roles into a new server.',
+                    onTap: () => Navigator.pop(context, 'discord'),
+                  ),
                 ],
               ),
             ),
@@ -1678,6 +1691,83 @@ class _AddServerDialog extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// "Import from Discord": how to get a server template link in Discord, and a box to paste it in. Gives the link.
+class _DiscordImportDialog extends StatefulWidget {
+  const _DiscordImportDialog();
+
+  @override
+  State<_DiscordImportDialog> createState() => _DiscordImportDialogState();
+}
+
+class _DiscordImportDialogState extends State<_DiscordImportDialog> {
+  final link = TextEditingController();
+
+  @override
+  void dispose() {
+    link.dispose();
+    super.dispose();
+  }
+
+  void _done() {
+    final value = link.text.trim();
+    if (value.isNotEmpty) Navigator.pop(context, value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget step(int n, String words) => Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CircleAvatar(
+            radius: 11,
+            backgroundColor: accent.withValues(alpha: .18),
+            child: Text('$n', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: accent)),
+          ),
+          const SizedBox(width: 10),
+          Expanded(child: Text(words, style: const TextStyle(height: 1.35))),
+        ],
+      ),
+    );
+    return AlertDialog(
+      title: const Text('Import from Discord'),
+      content: SizedBox(
+        width: 440,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              step(1, 'In Discord, open the server\u2019s menu (its name at the top) \u2192 Server Settings \u2192 Server Template.'),
+              step(2, 'Give the template a name and press Generate Template (you need Manage Server there).'),
+              step(3, 'Press Copy, and paste the link below.'),
+              const SizedBox(height: 6),
+              TextField(
+                controller: link,
+                autofocus: true,
+                decoration: const InputDecoration(labelText: 'Template link', hintText: 'https://discord.new/\u2026'),
+                onSubmitted: (_) => _done(),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Your new server gets the Discord server\u2019s name, text channels (announcement and rules channels '
+                'too), voice rooms and roles with their colours and permissions, and who can see each channel. '
+                'Messages and members aren\u2019t in a template, so invite your friends once it\u2019s made.',
+                style: TextStyle(fontSize: 12, color: mutedText, height: 1.4),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(onPressed: _done, child: const Text('Import')),
+      ],
+    );
+  }
 }
 
 class _AddServerChoice extends StatelessWidget {

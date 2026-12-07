@@ -946,6 +946,23 @@ class AppState extends ChangeNotifier {
     await openGroup(made.id);
   }
 
+  /// Makes a server from a Discord server template link and opens it. Gives what was brought over, in words.
+  Future<String> importDiscordServer(String link) async {
+    final (made, imported) = await api.importDiscordServer(link);
+    await refreshGroups();
+    await openGroup(made.id);
+    int n(String key, [Map<String, dynamic>? from]) => ((from ?? imported)[key] as num?)?.toInt() ?? 0;
+    String count(int number, String one) => '$number $one${number == 1 ? '' : 's'}';
+    final skipped = (imported['skipped'] as Map?)?.cast<String, dynamic>() ?? {};
+    final left = [
+      if (n('channels', skipped) > 0) count(n('channels', skipped), 'channel'),
+      if (n('rooms', skipped) > 0) count(n('rooms', skipped), 'voice room'),
+      if (n('roles', skipped) > 0) count(n('roles', skipped), 'role'),
+    ];
+    return 'Imported ${made.name}: ${count(n('channels'), 'channel')}, ${count(n('rooms'), 'voice room')} and '
+        '${count(n('roles'), 'role')}.${left.isEmpty ? '' : ' Left out (over the limit): ${left.join(', ')}.'}';
+  }
+
   Future<void> joinGroup(String code) async {
     final joined = await api.joinGroup(code);
     await refreshGroups();

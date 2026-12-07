@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
 import { createChat, isEmoji, readsEncrypted } from './chat.mjs';
 import { createLinks } from './links.mjs';
+import { fetchTemplate, planImport, templateCode } from './discord-import.mjs';
 import { legalRoutes } from './legal.mjs';
 import { createModeration } from './moderation.mjs';
 import { liveEntries } from './live.mjs';
@@ -78,7 +79,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, reviewAccount = null, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3 }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -906,6 +907,37 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       chat.addFirstChannel(id);
     });
     return { group: await groupDetail(q.group.get(id), req.user.id) };
+  }));
+
+  // A new server made from a Discord server template link ({ link }): its name, roles, channels (with who can see and
+  // write in them) and voice rooms. You own it, like one you made. See discord-import.mjs.
+  app.post('/api/groups/import-discord', auth, limiter(10, 3600e3, req => req.user.id), route(async req => {
+    if (q.ownedCount.get(req.user.id).n >= MAX_GROUPS_OWNED) fail(400, `You can own up to ${MAX_GROUPS_OWNED} servers.`);
+    const code = templateCode(req.body.link);
+    if (!code) fail(400, 'Paste a Discord server template link (it looks like discord.new/AbCdEf).');
+    let template;
+    try { template = await discordTemplate(code); } catch (e) { fail(400, e.message); }
+    const plan = planImport(template, { channels: chat.MAX_CHANNELS, rooms: MAX_ROOMS, roles: MAX_ROLES });
+    const id = randomUUID();
+    transaction(() => {
+      q.insertGroup.run(id, plan.name, req.user.id, inviteCode(), now());
+      q.insertMember.run(id, req.user.id, now());
+      const roleIds = plan.roles.map((role, i) => {
+        const roleId = randomUUID();
+        rq.insertRole.run(roleId, id, role.name, roleColor(role.color ?? 0x99aab5), i + 1, 0, now(), role.permissions.join(','), null, 0);
+        return roleId;
+      });
+      const ids = list => list && list.map(i => roleIds[i]);
+      for (const channel of plan.channels) {
+        chat.importChannel(id, { ...channel, viewRoles: ids(channel.viewRoles), sendRoles: ids(channel.sendRoles) });
+      }
+      if (!plan.channels.some(c => c.kind === 'text' && !c.viewRoles)) chat.importChannel(id, { name: 'general' });
+      for (const room of plan.rooms.length ? plan.rooms : ['Lobby']) q.insertRoom.run(randomUUID(), id, room, now(), id);
+    });
+    return {
+      group: await groupDetail(q.group.get(id), req.user.id),
+      imported: { roles: plan.roles.length, channels: plan.channels.length, rooms: plan.rooms.length, skipped: plan.skipped },
+    };
   }));
 
   app.post('/api/groups/join', auth, signLimit, route(async req => {
