@@ -43,7 +43,7 @@ export function pictureType(bytes) {
 }
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {},
-  keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {} }) {
+  keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null }) {
   const q = {
     channels: db.prepare(`SELECT id, name, view_roles, send_roles FROM channels WHERE group_id = ?
       ORDER BY position IS NULL, position, created_at, id`),
@@ -173,9 +173,20 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // In a DM, someone who blocked you (or whom you blocked) can't be messaged, nor old messages to them edited.
   const blockedBetween = (a, b) => Boolean(q.blockedEither.get(a, b, b, a));
   function mayWriteIn(group, userId) {
+    notMuted(group, userId);
     if (group.kind === 'dm' && q.otherMembers.all(group.id, userId).some(o => blockedBetween(userId, o.user_id))) {
       fail(403, 'You can’t message this person.');
     }
+  }
+
+  /// Someone muted in a server (/mute) can't write or react in its channels until it ends.
+  function notMuted(group, userId) {
+    const until = group.kind === 'server' ? mutedUntil(group.id, userId) : null;
+    if (until == null) return;
+    const minutes = Math.max(1, Math.ceil((until - now()) / 60e3));
+    const left = minutes < 120 ? `${minutes} more minute${minutes === 1 ? '' : 's'}`
+      : minutes < 48 * 60 ? `${Math.ceil(minutes / 60)} more hours` : `${Math.ceil(minutes / 1440)} more days`;
+    fail(403, `You’re muted in this server for ${left}.`);
   }
 
   // ---------- Shapes sent to the app ----------
@@ -464,6 +475,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // photos smaller first. Sending a message with the returned id then shows it in the chat.
     app.post('/api/channels/:channelId/pictures', auth, pictureLimit, raw({ type: () => true, limit: MAX_PICTURE_BYTES }), route(async req => {
       const { channel, group } = channelFor(req, req.params.channelId, { send: true });
+      notMuted(group, req.user.id);
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       // An encrypted picture can't be checked: it's only scrambled bytes until the people in the chat open it.
       const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
@@ -546,10 +558,32 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       return { deleted: true, forEveryone: everyone };
     }));
 
+    // The /clear command: deletes the newest messages in a server's channel for everyone (Manage messages), up to 100
+    // at a time. Gives how many went.
+    const MAX_CLEAR = 100;
+    const newest = db.prepare('SELECT * FROM messages WHERE channel_id = ? AND deleted = 0 ORDER BY seq DESC LIMIT ?');
+    app.post('/api/channels/:channelId/clear', auth, route(req => {
+      const { channel, group } = channelFor(req);
+      if (group.kind !== 'server' || !can(group, req.user.id, 'manage_messages')) fail(403, 'You aren’t allowed to delete other people’s messages here.');
+      const count = Math.floor(Number(req.body.count));
+      if (!Number.isFinite(count) || count < 1 || count > MAX_CLEAR) fail(400, `Clear between 1 and ${MAX_CLEAR} messages at a time.`);
+      const gone = newest.all(channel.id, count);
+      transaction(() => {
+        for (const message of gone) {
+          q.eraseMessage.run(message.id);
+          q.dropReactions.run(message.id);
+          if (message.picture_id) q.dropPicture.run(message.picture_id);
+        }
+      });
+      bump(channel.id);
+      return { deleted: gone.length };
+    }));
+
     // React with any emoji (or one of the server's own); the same one again (or an empty one) takes yours off.
     app.post('/api/messages/:messageId/react', auth, route(req => {
       const { message, group } = messageFor(req);
       if (message.deleted) fail(400, 'That message was deleted.');
+      notMuted(group, req.user.id);
       const emoji = String(req.body?.emoji ?? '');
       // A server's own emoji (:name:) works in that server only, and isn't kept in your recent ones (used elsewhere,
       // it would be just words).
