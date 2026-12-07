@@ -920,6 +920,13 @@ const channelKinds = [
         'moderators set their status. Limit who sees it with the channel\'s roles (say, testers only).',
     Icons.confirmation_number_outlined,
   ),
+  (
+    'updates',
+    'Updates',
+    'Destinova posts each update here: what\'s new and what to test. Only moderators write. '
+        'Only Destinova\'s admins can make one.',
+    Icons.new_releases_outlined,
+  ),
 ];
 
 /// A channel's icon in the list: its kind's, or a lock on a normal channel only some roles can see.
@@ -963,17 +970,18 @@ Future<void> addChannel(BuildContext context, AppState state, Group group) async
                     ),
                     const SizedBox(height: 6),
                     for (final (id, name, about, icon) in channelKinds)
-                      ListTile(
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                        selected: kind == id,
-                        selectedTileColor: accent.withValues(alpha: .12),
-                        leading: Icon(icon),
-                        title: Text(name),
-                        subtitle: Text(about, style: const TextStyle(fontSize: 12)),
-                        trailing: kind == id ? Icon(Icons.check_circle, color: accent) : null,
-                        onTap: () => setState(() => kind = id),
-                      ),
+                      if (id != 'updates' || state.admin)
+                        ListTile(
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          selected: kind == id,
+                          selectedTileColor: accent.withValues(alpha: .12),
+                          leading: Icon(icon),
+                          title: Text(name),
+                          subtitle: Text(about, style: const TextStyle(fontSize: 12)),
+                          trailing: kind == id ? Icon(Icons.check_circle, color: accent) : null,
+                          onTap: () => setState(() => kind = id),
+                        ),
                   ],
                 ),
               ),

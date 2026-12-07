@@ -77,7 +77,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3 }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -276,6 +276,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     keyVersion: (groupId, version) => Boolean(kq.version.get(groupId, version)),
     checkPicture: (...a) => moderation.checkPicture(...a),
     mutedUntil: (...a) => mutedUntil(...a),
+    updateNotes,
+    isAdmin: user => moderation.isAdmin(user),
     customEmoji: (group, value) => group?.kind === 'server' && Boolean(eq.byName.get(group.id, emojiNameIn(value))) });
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
   const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner });
@@ -2017,5 +2019,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     console.error(error);
     res.status(500).json({ error: 'Something went wrong on the server.' });
   });
+  // The newest update's notes go into the updates channels that don't have them yet.
+  chat.shareUpdate();
+
   return app;
 }

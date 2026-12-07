@@ -402,6 +402,13 @@ export function openDatabase(dataDir) {
     created_at INTEGER NOT NULL,
     PRIMARY KEY (ticket_id, user_id)
   )`);
+  // Update notes (update-notes.md, see server.mjs) posted in an updates channel: each update once per channel.
+  db.exec(`CREATE TABLE IF NOT EXISTS update_posts (
+      channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      notes_id TEXT NOT NULL,
+      posted_at INTEGER NOT NULL,
+      PRIMARY KEY (channel_id, notes_id)
+    )`);
   return db;
 }
 

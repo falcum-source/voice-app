@@ -114,6 +114,9 @@ jobs:
       - name: Put the server next to the browser version
         run: |
           cp server/package.json server/package-lock.json server/*.mjs server/.env.example out/
+          # The update's notes (posted in updates channels, see server/server.mjs) and which version this is.
+          if [ -f server/update-notes.md ]; then cp server/update-notes.md out/; fi
+          printf '{"version":"%s"}\n' "$APP_VERSION" > out/version.json
           printf 'node_modules/\n.env\n' > out/.gitignore
           printf '# Destinova server, ready to run\n\nMade automatically from main (%s) for the %s site. Do not edit here.\nStart: npm install && npm start\n' "${GITHUB_SHA::7}" "$([ "$DEPLOY_BRANCH" = deploy ] && echo live || echo test)" > out/README.md
       # Replaces the branch, keeping the app downloads already on it. deploy-apps can publish meanwhile (it has its own

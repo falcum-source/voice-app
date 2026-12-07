@@ -43,7 +43,7 @@ export function pictureType(bytes) {
 }
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {},
-  keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null }) {
+  keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, updateNotes = null, appTitle = 'Destinova', isAdmin = () => false }) {
   const q = {
     channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles FROM channels WHERE group_id = ?
       ORDER BY position IS NULL, position, created_at, id`),
@@ -277,11 +277,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       view = !viewRoles || has(viewRoles);
       send = view && (!sendRoles || has(sendRoles));
     }
-    if (channel.kind === 'announcement') send &&= manager || can(group, userId, 'manage_messages');
+    if (channel.kind === 'announcement' || channel.kind === 'updates') send &&= manager || can(group, userId, 'manage_messages');
     if (channel.kind === 'rules') send &&= manager;
     return { view, send };
   }
-  const CHANNEL_KINDS = ['text', 'announcement', 'rules', 'audit', 'tickets'];
+  const CHANNEL_KINDS = ['text', 'announcement', 'rules', 'audit', 'tickets', 'updates'];
   const kindOf = channel => (CHANNEL_KINDS.includes(channel.kind) ? channel.kind : 'text');
 
   /// Writes [words] (what a moderator did, e.g. "banned ann") into each of the server's audit log channels, as
@@ -405,10 +405,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const kind = req.body.kind == null ? 'text' : String(req.body.kind);
       if (!CHANNEL_KINDS.includes(kind)) fail(400, 'Choose what kind of channel it is.');
       if (kind !== 'text' && group.kind !== 'server') fail(400, 'Only a server’s channels can have a type.');
+      // Destinova's own update notes: only its admins choose which servers get them.
+      if (kind === 'updates' && !isAdmin(req.user)) fail(403, 'Only Destinova’s admins can make an updates channel.');
       const id = randomUUID();
       q.insertChannel.run(id, group.id, channelName(req.body.name), now(), group.id, kind === 'text' ? null : kind);
-      const label = { text: 'channel', announcement: 'announcement channel', rules: 'rules channel', audit: 'audit log', tickets: 'tickets channel' }[kind];
+      const label = { text: 'channel', announcement: 'announcement channel', rules: 'rules channel', audit: 'audit log', tickets: 'tickets channel', updates: 'updates channel' }[kind];
       audit(group.id, req.user.id, `made the ${label} #${q.channel.get(id).name}`);
+      if (kind === 'updates') shareUpdate();
       groupChanged(group.id);
       return { channel: { id, name: q.channel.get(id).name } };
     }));
@@ -842,15 +845,37 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
   // A line of its own in a chat rather than a message: someone joined or left a server ('join' / 'leave'), or a call
   // started in a DM or group chat ('call'). Gives the message's id.
-  function postNotice(channelId, userId, kind, words, { picture = null } = {}) {
+  function postNotice(channelId, userId, kind, words, { picture = null, max = MAX_TEXT } = {}) {
     const channel = channelId && q.channel.get(channelId);
     if (!channel || !words) return null;
     const id = randomUUID();
     db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, kind) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)')
-      .run(id, channel.id, userId, words.slice(0, MAX_TEXT), now(), picture, kind);
+      .run(id, channel.id, userId, words.slice(0, max), now(), picture, kind);
     bump(channel.id);
     return id;
   }
+  // ---------- Updates channels ----------
+  // The newest update's notes ({ id, version, text }, from update-notes.md: see server.mjs) go into every updates
+  // channel once, as a notice of kind 'update' in the server owner's name. A channel made later gets the newest.
+  const uq = {
+    channels: db.prepare(`SELECT c.id, g.owner_id FROM channels c JOIN groups g ON g.id = c.group_id
+      WHERE c.kind = 'updates' AND NOT EXISTS (SELECT 1 FROM update_posts p WHERE p.channel_id = c.id AND p.notes_id = ?)`),
+    posted: db.prepare('INSERT OR IGNORE INTO update_posts (channel_id, notes_id, posted_at) VALUES (?, ?, ?)'),
+  };
+  function shareUpdate() {
+    const notes = updateNotes;
+    if (!notes?.id || !notes.text) return 0;
+    const words = `${appTitle}${notes.version ? ` ${notes.version}` : ''}\n\n${notes.text}`;
+    const channels = uq.channels.all(notes.id);
+    for (const { id, owner_id } of channels) {
+      transaction(() => {
+        postNotice(id, owner_id, 'update', words, { max: 8000 });
+        uq.posted.run(id, notes.id, now());
+      });
+    }
+    return channels.length;
+  }
+
   // Rewords a notice, e.g. a call's once it has ended.
   function updateNotice(messageId, words) {
     const row = db.prepare('SELECT channel_id FROM messages WHERE id = ? AND kind IS NOT NULL').get(messageId);
@@ -865,5 +890,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return { mark: markOf(id), entry: liveOf(id) };
   }
 
-  return { routes, liveChannel, erase, postNotice, audit, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
+  return { routes, liveChannel, erase, postNotice, audit, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
 }

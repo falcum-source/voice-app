@@ -32,3 +32,11 @@ The user relies on it and it has broken before. When changing anything near it:
   Windows 11 is accent 4 with `extend` false. Don't change those values, the default or the tints in
   `Appearance._apply` / `AppBackground` (theme.dart) without the user asking. Keep the "Glass grey or not showing?"
   tips under the style picker in Settings.
+
+## Update notes (the Updates channel)
+- `server/update-notes.md` is posted once in every Updates channel (only Destinova's admins can make one) when a
+  server starts with a new `<!-- id: ... -->` on its first line. The test site posts it on the next push to `main`,
+  the live site when the user releases. Format: `## Added`, `## Fixed`, `## Removed`, `## To test`, with `- ` points.
+- When the user asks for an update or a release, write the notes for everything since the last ones (plain, no
+  emojis, not AI-sounding), **show them to the user in a copyable code block and let them edit. Commit them only
+  once the user says they're good**, with a new id (e.g. the date and a word). Never push changed notes without that OK.

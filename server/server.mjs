@@ -1,6 +1,6 @@
 // Starts the API (and the browser version, once built) on PORT.
 // Settings come from environment variables; see .env.example.
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +19,21 @@ startBackups(db, dataDir);
 // Loaded once the server is up, so /api/health says at once whether it works.
 // Off unless SCAN_PICTURES=1: the model made the whole server slow on the current hosting (see scanner.mjs).
 const scanner = pictureScanner({ enabled: env.SCAN_PICTURES === '1' });
+// The newest update's notes, posted once in every updates channel (see chat.mjs shareUpdate). update-notes.md starts
+// with <!-- id: ... --> (a new id is a new post); the deploy adds version.json with the version being deployed.
+function readUpdateNotes() {
+  try {
+    const file = readFileSync(new URL('./update-notes.md', import.meta.url), 'utf8');
+    const id = /^\s*<!--\s*id:\s*(.+?)\s*-->/.exec(file)?.[1];
+    const text = file.replace(/^\s*<!--[\s\S]*?-->/, '').trim();
+    let version = null;
+    try { version = JSON.parse(readFileSync(new URL('./version.json', import.meta.url), 'utf8')).version ?? null; } catch {}
+    return id && text ? { id, version, text } : null;
+  } catch {
+    return null;
+  }
+}
+
 const app = createApp({
   db,
   // Trimmed: a stray space or line break pasted with a key makes LiveKit reject every pass.
@@ -35,6 +50,7 @@ const app = createApp({
   accountsFrom: env.ACCOUNTS_FROM?.trim() || null,
   // Checks pictures for sexual content before they're shown (see scanner.mjs); only with SCAN_PICTURES=1.
   scanner,
+  updateNotes: readUpdateNotes(),
 });
 const port = Number(env.PORT) || 8080;
 app.listen(port, () => {

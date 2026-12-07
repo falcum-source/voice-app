@@ -1278,7 +1278,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (m.kind != null) {
         // Someone joined or left the server: a line of its own, not a message bubble.
         rows.add(
-          m.kind == 'call' ? _CallNotice(m, widget.state, chat, key: ValueKey(m.id)) : _Notice(m, api: chat.api, key: ValueKey(m.id)),
+          m.kind == 'call'
+              ? _CallNotice(m, widget.state, chat, key: ValueKey(m.id))
+              : _Notice(m, api: chat.api, key: ValueKey(m.id)),
         );
         if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
         continue;
@@ -1711,6 +1713,78 @@ class _TimeLine extends StatelessWidget {
   );
 }
 
+/// Destinova's update notes, posted by the server in an updates channel: the first line is the title ("Destinova
+/// 0.1.215"), then "## " headings and "- " points.
+class _UpdatePost extends StatelessWidget {
+  const _UpdatePost(this.message);
+  final ChatMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final lines = message.text.split('\n');
+    final at = message.at;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 640),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+            decoration: BoxDecoration(
+              color: cardColor,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: accent.withValues(alpha: .45)),
+            ),
+            child: SelectionArea(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.new_releases_outlined, color: accent, size: 22),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(lines.first, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                      ),
+                      Text('${at.day}/${at.month}/${at.year}', style: const TextStyle(fontSize: 11, color: mutedText)),
+                    ],
+                  ),
+                  for (final line in lines.skip(1))
+                    if (line.trim().isEmpty)
+                      const SizedBox(height: 6)
+                    else if (line.startsWith('#'))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6, bottom: 2),
+                        child: Text(
+                          line.replaceFirst(RegExp(r'^#+\s*'), ''),
+                          style: TextStyle(fontWeight: FontWeight.w700, color: accent),
+                        ),
+                      )
+                    else if (RegExp(r'^\s*[-*] ').hasMatch(line))
+                      Padding(
+                        padding: EdgeInsets.only(left: line.startsWith(' ') ? 22 : 6, top: 2),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('•  ', style: TextStyle(color: mutedText)),
+                            Expanded(child: Text(line.replaceFirst(RegExp(r'^\s*[-*] '), ''))),
+                          ],
+                        ),
+                      )
+                    else
+                      Padding(padding: const EdgeInsets.only(top: 2), child: Text(line)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// A server's notice that someone joined (green arrow in) or left (grey arrow out), or a line of the audit log.
 class _Notice extends StatelessWidget {
   const _Notice(this.message, {required this.api, super.key});
@@ -1720,6 +1794,7 @@ class _Notice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (message.kind == 'audit') return _AuditLine(message, api: api);
+    if (message.kind == 'update') return _UpdatePost(message);
     final joined = message.kind == 'join';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
