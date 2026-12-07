@@ -171,7 +171,7 @@ class _FriendsViewState extends State<FriendsView> {
           for (final u in f.friends)
             ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-              leading: Avatar(u.username),
+              leading: Avatar(u.username, status: u.status, statusRing: surfaceColor),
               title: Text(u.username),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,

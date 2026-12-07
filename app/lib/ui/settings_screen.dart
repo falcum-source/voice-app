@@ -2,12 +2,14 @@
 import 'dart:math';
 
 import 'package:image_picker/image_picker.dart';
+import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../audio_mode.dart';
 import '../avatars.dart';
 import '../main.dart';
+import '../state.dart';
 import '../updater.dart';
 import 'dialogs.dart';
 import 'glass_window.dart';
@@ -22,16 +24,16 @@ class SettingsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     void open(Widget page) => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
-    return _Page(
+    return SettingsPage(
       title: 'Settings',
       children: [
-        _Section('Account settings', [
-          _NavRow(icon: Icons.person_outline, title: 'Your account', onTap: () => open(const AccountSettings())),
-          _NavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
-          _NavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
+        SettingsSection('Account settings', [
+          SettingsNavRow(icon: Icons.person_outline, title: 'Your account', onTap: () => open(const AccountSettings())),
+          SettingsNavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
+          SettingsNavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
         ]),
-        _Section('App settings', [
-          _NavRow(icon: Icons.palette_outlined, title: 'Appearance', onTap: () => open(const AppearanceSettings())),
+        SettingsSection('App settings', [
+          SettingsNavRow(icon: Icons.palette_outlined, title: 'Appearance', onTap: () => open(const AppearanceSettings())),
         ]),
         const SizedBox(height: 8),
         Center(
@@ -52,11 +54,11 @@ class AccountSettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-    return _Page(
+    return SettingsPage(
       title: 'Your account',
       children: [
-        const _Section('Profile', [_Profile()]),
-        _Section('Sign-in', [
+        const SettingsSection('Profile', [_Profile()]),
+        SettingsSection('Sign-in', [
           ListTile(leading: const Icon(Icons.mail_outline), title: const Text('Email'), subtitle: Text(state.user?.email ?? '')),
           if (state.canChangeServer)
             ListTile(leading: const Icon(Icons.dns_outlined), title: const Text('Server'), subtitle: Text(state.server)),
@@ -69,7 +71,7 @@ class AccountSettings extends StatelessWidget {
             },
           ),
         ]),
-        _Section('Danger zone', [
+        SettingsSection('Danger zone', [
           ListTile(
             leading: const Icon(Icons.delete_forever_outlined, color: danger),
             title: const Text('Delete account', style: TextStyle(color: danger)),
@@ -117,12 +119,12 @@ class VoiceSettings extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     final processing = state.voice.processing;
-    return _Page(
+    return SettingsPage(
       title: 'Voice & audio',
       children: [
         // Game audio mode only does anything in the phone apps, so the PC app and website don't show it.
         if (isPhone)
-          _Section('Your game', [
+          SettingsSection('Your game', [
             SwitchListTile(
               value: state.gameAudio,
               onChanged: (on) async {
@@ -140,7 +142,10 @@ class VoiceSettings extends StatelessWidget {
               isThreeLine: true,
             ),
           ]),
-        _Section('Microphone', [
+        // Phones switch by themselves (headphones, Bluetooth, speaker), so only PCs and browsers choose.
+        if (!isPhone)
+          SettingsSection('Devices', [_DeviceTile(input: true, state: state), _DeviceTile(input: false, state: state)]),
+        SettingsSection('Microphone', [
           SwitchListTile(
             value: processing.noiseSuppression,
             onChanged: (on) => state.setMicProcessing(processing.copyWith(noiseSuppression: on)),
@@ -175,11 +180,11 @@ class AppearanceSettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final look = Appearance.instance;
-    return _Page(
+    return SettingsPage(
       title: 'Appearance',
       children: [
-        _Section('Preview', [const _Preview()]),
-        _Section('Accent colour', [
+        SettingsSection('Preview', [const _Preview()]),
+        SettingsSection('Accent colour', [
           Padding(
             padding: const EdgeInsets.all(16),
             child: Wrap(
@@ -192,7 +197,7 @@ class AppearanceSettings extends StatelessWidget {
             ),
           ),
         ]),
-        _Section('Text size', [
+        SettingsSection('Text size', [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
             child: Row(
@@ -224,7 +229,7 @@ class AppearanceSettings extends StatelessWidget {
             ),
           ),
         ]),
-        _Section('Effects', [
+        SettingsSection('Effects', [
           if (canSeeThrough)
             SwitchListTile(
               value: look.seeThrough,
@@ -342,6 +347,78 @@ class _Preview extends StatelessWidget {
   }
 }
 
+/// The microphone or the speakers/headphones in use; tap to pick another.
+class _DeviceTile extends StatelessWidget {
+  const _DeviceTile({required this.input, required this.state});
+  final bool input;
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: state,
+    builder: (context, _) => ListTile(
+      leading: Icon(input ? Icons.mic_none_outlined : Icons.headphones_outlined),
+      title: Text(input ? 'Microphone' : 'Speakers or headphones'),
+      subtitle: Text(state.audioDeviceName(input: input) ?? 'System default', overflow: TextOverflow.ellipsis),
+      trailing: const Icon(Icons.chevron_right, color: mutedText),
+      onTap: () => _pick(context),
+    ),
+  );
+
+  Future<void> _pick(BuildContext context) async {
+    final devices = state.voice.devices(input: input);
+    final chosen = input ? state.voice.inputId : state.voice.outputId;
+    final picked = await showDialog<(MediaDevice?,)>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(input ? 'Microphone' : 'Speakers or headphones'),
+        children: [
+          FutureBuilder(
+            future: devices,
+            builder: (context, list) {
+              if (!list.hasData && !list.hasError) {
+                return const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Center(child: CircularProgressIndicator()),
+                );
+              }
+              final found = list.data ?? [];
+              Widget option(MediaDevice? device, String name) => ListTile(
+                leading: Icon(
+                  (device?.deviceId) == chosen ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                  color: (device?.deviceId) == chosen ? accent : mutedText,
+                ),
+                title: Text(name),
+                onTap: () => Navigator.pop(context, (device,)),
+              );
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  option(null, 'System default'),
+                  for (final d in found) option(d, d.label.isEmpty ? 'Unnamed device' : d.label),
+                  if (found.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
+                      child: Text(
+                        input
+                            ? 'No microphones found. Plug one in, or allow this site to use your microphone.'
+                            : 'This browser can’t choose where sound plays. Change it in your computer’s sound settings, '
+                                  'or use Chrome or Edge.',
+                        style: const TextStyle(color: mutedText),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+    if (picked == null) return;
+    await state.setAudioDevice(input: input, device: picked.$1);
+  }
+}
+
 /// The people you've blocked, with a button to unblock each.
 class SafetySettings extends StatelessWidget {
   const SafetySettings({super.key});
@@ -349,10 +426,10 @@ class SafetySettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-    return _Page(
+    return SettingsPage(
       title: 'Privacy & safety',
       children: [
-        _Section('Blocked people', [
+        SettingsSection('Blocked people', [
           if (state.blocked.isEmpty)
             const ListTile(
               leading: Icon(Icons.block),
@@ -377,10 +454,13 @@ class SafetySettings extends StatelessWidget {
 }
 
 /// A settings page: a title bar, then its sections in a centred column, kept up to date with the app's state.
-class _Page extends StatelessWidget {
-  const _Page({required this.title, required this.children});
+/// A settings page: its title in the bar, and its sections down the middle. [builder], when given, makes them afresh
+/// whenever the app's state changes.
+class SettingsPage extends StatelessWidget {
+  const SettingsPage({super.key, required this.title, this.children = const [], this.builder});
   final String title;
   final List<Widget> children;
+  final List<Widget> Function()? builder;
 
   @override
   Widget build(BuildContext context) {
@@ -393,7 +473,7 @@ class _Page extends StatelessWidget {
           listenable: state,
           builder: (context, _) => ListView(
             padding: EdgeInsets.symmetric(horizontal: max(16, (box.maxWidth - 720) / 2), vertical: 16),
-            children: children,
+            children: builder?.call() ?? children,
           ),
         ),
       ),
@@ -402,8 +482,8 @@ class _Page extends StatelessWidget {
 }
 
 /// A heading and a rounded card holding [children], with lines between them.
-class _Section extends StatelessWidget {
-  const _Section(this.title, this.children);
+class SettingsSection extends StatelessWidget {
+  const SettingsSection(this.title, this.children, {super.key});
   final String title;
   final List<Widget> children;
 
@@ -439,8 +519,8 @@ class _Section extends StatelessWidget {
 }
 
 /// A row that opens another settings page.
-class _NavRow extends StatelessWidget {
-  const _NavRow({required this.icon, required this.title, required this.onTap});
+class SettingsNavRow extends StatelessWidget {
+  const SettingsNavRow({super.key, required this.icon, required this.title, required this.onTap});
   final IconData icon;
   final String title;
   final VoidCallback onTap;

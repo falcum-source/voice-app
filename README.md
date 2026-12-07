@@ -48,6 +48,9 @@ family chat:
   made smaller first; GIFs stay animated. Tap one to see it full size. Pictures are kept in the database, 6 MB at most.
 - **@mentions** in servers and group chats: typing @ lists the people there, whoever is typing or messaged most recently
   first (↑ ↓ and Enter or Tab pick one on a computer). Mentions show in green, and messages that mention you stand out.
+- **Status:** a dot on people's pictures (members, DMs, friends, profile cards): green online, red do not disturb,
+  grey offline. Press your name at the bottom left to choose; "Offline" makes you look offline while you keep using
+  the app. Anyone whose app hasn't been in touch for a minute shows as offline.
 - New messages show at once: the app asks for a channel's news and the server answers as soon as something changes.
 
 **Safety, which app stores require for public chat apps:**
