@@ -286,6 +286,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
   /// Writes [words] (what a moderator did, e.g. "banned ann") into each of the server's audit log channels, as
   /// [actorId]'s line.
+  // What a deleted message said, for the audit log: “its words” (cut short) and whether it had a picture.
+  function quoteOf(message) {
+    const words = message.enc ? '' : String(message.text ?? '').replace(/\s+/g, ' ').trim();
+    const cut = words.length > 150 ? `${words.slice(0, 150)}…` : words;
+    return `${cut ? `: “${cut}”` : ''}${message.picture_id ? (cut ? ' (with a picture)' : ' (a picture)') : ''}`;
+  }
   function audit(groupId, actorId, words) {
     for (const { id } of q.auditChannels.all(groupId)) postNotice(id, actorId, 'audit', words);
   }
@@ -588,8 +594,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         const moderator = group.kind === 'server' && can(group, req.user.id, 'manage_messages');
         if (message.user_id !== req.user.id && !moderator) fail(403, 'You can only delete your own messages for everyone.');
         erase(message);
-        if (message.user_id !== req.user.id && group.kind === 'server') {
-          audit(group.id, req.user.id, `deleted a message by ${q.usernameOf.get(message.user_id)?.username ?? 'someone'} in #${channel.name}`);
+        // Every message deleted in a server shows in its audit log, with what it said (cut short).
+        if (group.kind === 'server' && !message.kind) {
+          const whose = message.user_id === req.user.id ? 'their own message' : `a message by ${q.usernameOf.get(message.user_id)?.username ?? 'someone'}`;
+          audit(group.id, req.user.id, `deleted ${whose} in #${channel.name}${quoteOf(message)}`);
         }
       } else {
         q.hide.run(req.user.id, message.id);
