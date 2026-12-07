@@ -25,6 +25,10 @@ on:
         description: Also build and publish the Android and Windows apps
         type: boolean
         default: false
+      android:
+        description: With "apps", build Android too (untick for Windows only; the Android download stays as it was)
+        type: boolean
+        default: true
       ios:
         description: Also check the iPhone build (uses macOS minutes, which count 10x)
         type: boolean
@@ -121,7 +125,11 @@ jobs:
           git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" "$DEPLOY_BRANCH"
 
   deploy-apps:
-    if: github.event_name == 'workflow_dispatch' && inputs.apps && github.ref == 'refs/heads/main'
+    # Android may be left out (see the "android" input): then the Android download already on the site stays.
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.apps && github.ref == 'refs/heads/main' &&
+      needs.deploy-site.result == 'success' && needs.windows.result == 'success' &&
+      (needs.android.result == 'success' || (needs.android.result == 'skipped' && !inputs.android))
     needs: [deploy-site, android, windows]
     runs-on: ubuntu-latest
     permissions: { contents: write }
@@ -133,6 +141,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: destinova-windows-installer, path: out/web/downloads }
       - uses: actions/download-artifact@v4
+        if: inputs.android
         with: { name: destinova-android, path: out/web/downloads }
       # What the Windows app checks on start to see whether it should update itself.
       - name: Announce the newest version
@@ -151,7 +160,7 @@ jobs:
           git push origin "$DEPLOY_BRANCH"
 
   android:
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.apps)
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.apps && inputs.android)
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: app } }
     steps:
