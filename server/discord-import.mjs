@@ -51,9 +51,11 @@ export function permissionsOf(bits) {
   ].filter(Boolean);
 }
 
-/// What to make from a template: { name, roles, channels, rooms, skipped }. Roles are highest first; channels and rooms
-/// in Discord's order (categories in turn, each with its channels). A channel's viewRoles / sendRoles are indexes into
-/// roles, or null for everyone. [limits]: { channels, rooms, roles }, the most of each a server can have.
+/// What to make from a template: { name, roles, categories, channels, rooms, items, skipped }. Roles are highest first;
+/// categories (their names) in Discord's order; items are the channels and rooms together in Discord's order (those
+/// without a category first, then each category's), each with `category` (an index into categories, or null) and
+/// `room: true` for a voice room. channels and rooms are the same, apart. A channel's viewRoles / sendRoles are indexes
+/// into roles, or null for everyone. [limits]: { channels, rooms, roles, categories }, the most a server can have.
 export function planImport(template, limits) {
   const source = template?.serialized_source_guild ?? {};
   const roles = (Array.isArray(source.roles) ? source.roles : []).filter(r => String(r.id) !== '0' && r.name !== '@everyone');
@@ -70,9 +72,18 @@ export function planImport(template, limits) {
   const categories = all.filter(c => c.type === 4).sort((a, b) => position(a) - position(b));
   const inCategory = id => all.filter(c => c.type !== 4 && String(c.parent_id ?? '') === id);
   // Discord shows channels without a category first, then each category's.
+  // Discord lists a category's text channels before its voice channels.
+  const voice = c => c.type === 2 || c.type === 13;
   const sorted = [];
-  for (const group of [inCategory(''), ...categories.map(cat => inCategory(String(cat.id)))]) {
-    sorted.push(...group.sort((a, b) => position(a) - position(b)));
+  const kept = categories.slice(0, limits.categories ?? 50);
+  for (const [index, group] of [inCategory(''), ...kept.map(cat => inCategory(String(cat.id)))].entries()) {
+    const category = index === 0 ? null : index - 1;
+    sorted.push(...group.sort((a, b) => Number(voice(a)) - Number(voice(b)) || position(a) - position(b))
+      .map(channel => ({ channel, category })));
+  }
+  // Channels in categories past the limit go without one.
+  for (const cat of categories.slice(kept.length)) {
+    sorted.push(...inCategory(String(cat.id)).sort((a, b) => position(a) - position(b)).map(channel => ({ channel, category: null })));
   }
 
   // Who can see / write in a channel, from its own permission overwrites (or its category's when it has none):
@@ -94,21 +105,24 @@ export function planImport(template, limits) {
     return 'text';
   };
 
-  const channels = [], rooms = [];
-  const skipped = { channels: 0, rooms: 0, roles: Math.max(0, roles.length - ordered.length) };
-  for (const c of sorted) {
+  const channels = [], rooms = [], items = [];
+  const skipped = { channels: 0, rooms: 0, roles: Math.max(0, roles.length - ordered.length), categories: categories.length - kept.length };
+  for (const { channel: c, category } of sorted) {
     const name = String(c.name ?? '').trim();
     if (!name) continue;
-    if (c.type === 2 || c.type === 13) {
-      if (rooms.length < limits.rooms) rooms.push(name.slice(0, 32));
-      else skipped.rooms++;
+    if (voice(c)) {
+      if (rooms.length >= limits.rooms) { skipped.rooms++; continue; }
+      rooms.push(name.slice(0, 32));
+      items.push({ room: true, name: name.slice(0, 32), category });
     } else if (c.type === 0 || c.type === 5 || c.type === 15 || c.type === 16) {
       if (channels.length >= limits.channels) { skipped.channels++; continue; }
-      channels.push({ name, kind: kindOf(c), viewRoles: limitedTo(c, BIT.view), sendRoles: limitedTo(c, BIT.send) });
+      const channel = { name, kind: kindOf(c), viewRoles: limitedTo(c, BIT.view), sendRoles: limitedTo(c, BIT.send) };
+      channels.push(channel);
+      items.push({ ...channel, category });
     }
   }
   return {
     name: String(source.name ?? template?.name ?? 'Imported server').trim().slice(0, 40) || 'Imported server',
-    roles: ordered, channels, rooms, skipped,
+    roles: ordered, categories: kept.map(c => String(c.name ?? '').trim().slice(0, 40) || 'Category'), channels, rooms, items, skipped,
   };
 }

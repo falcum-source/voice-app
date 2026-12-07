@@ -226,3 +226,43 @@ test('videos: sent like pictures, shown as a video (apps from before videos see 
   assert.equal(Buffer.from(await got.arrayBuffer()).length, mp4.length);
   assert.equal((await upload(Buffer.concat([mp4, Buffer.alloc(26 * 1024 * 1024)]))).status, 413);
 });
+
+test('categories: new servers get two, channels and rooms move in and out of them, deleting one keeps what was in it', async () => {
+  const [ana, ben] = [await person('catana'), await person('catben')];
+  let g = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Sorted' } })).body.group;
+  await api('POST', '/api/groups/join', { token: ben.token, body: { code: g.inviteCode } });
+  assert.deepEqual(g.categories.map(c => c.name), ['Text channels', 'Voice rooms']);
+  const [text, voice] = g.categories.map(c => c.id);
+  assert.equal(g.channels[0].categoryId, text);
+  assert.equal(g.rooms[0].categoryId, voice);
+  assert.equal((await api('POST', `/api/groups/${g.id}/categories`, { token: ben.token, body: { name: 'Mine' } })).status, 403);
+  g = (await api('POST', `/api/groups/${g.id}/categories`, { token: ana.token, body: { name: 'Games' } })).body.group;
+  const games = g.categories.find(c => c.name === 'Games').id;
+  // A channel made straight into a category, and one in none.
+  await api('POST', `/api/groups/${g.id}/channels`, { token: ana.token, body: { name: 'clips', categoryId: games } });
+  await api('POST', `/api/groups/${g.id}/channels`, { token: ana.token, body: { name: 'welcome' } });
+  g = (await api('GET', `/api/groups/${g.id}`, { token: ana.token })).body.group;
+  const clips = g.channels.find(c => c.name === 'clips'), welcome = g.channels.find(c => c.name === 'welcome');
+  assert.equal(clips.categoryId, games);
+  assert.equal(welcome.categoryId, undefined);
+  // Dragged: Games first, the Lobby room into Games above #clips, #general out of any category.
+  const general = g.channels.find(c => c.name === 'general'), lobby = g.rooms[0];
+  g = (await api('PUT', `/api/groups/${g.id}/layout`, { token: ana.token, body: {
+    categories: [games, text, voice],
+    items: [{ type: 'channel', id: general.id, categoryId: null }, { type: 'channel', id: welcome.id, categoryId: null },
+      { type: 'room', id: lobby.id, categoryId: games }, { type: 'channel', id: clips.id, categoryId: games }],
+  } })).body.group;
+  assert.deepEqual(g.categories.map(c => c.name), ['Games', 'Text channels', 'Voice rooms']);
+  assert.equal(g.rooms[0].categoryId, games);
+  assert.ok(g.rooms[0].position < g.channels.find(c => c.id === clips.id).position);
+  assert.equal(g.channels.find(c => c.id === general.id).categoryId, undefined);
+  // Deleting Games keeps its room and channel, in no category.
+  g = (await api('DELETE', `/api/categories/${games}`, { token: ana.token })).body.group;
+  assert.deepEqual(g.categories.map(c => c.name), ['Text channels', 'Voice rooms']);
+  assert.equal(g.rooms[0].categoryId, undefined);
+  assert.equal(g.channels.find(c => c.id === clips.id).categoryId, undefined);
+  // A room moved back into a category, and renamed.
+  g = (await api('PATCH', `/api/rooms/${lobby.id}`, { token: ana.token, body: { categoryId: voice } })).body.group;
+  assert.equal(g.rooms[0].categoryId, voice);
+  assert.equal(g.rooms[0].name, 'Lobby');
+});
