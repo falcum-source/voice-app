@@ -27,6 +27,15 @@ class VoiceMember {
   final bool isYou;
 }
 
+/// Someone's shared screen in the call.
+class SharedScreen {
+  SharedScreen({required this.id, required this.name, required this.track, required this.isYou});
+  final String id;
+  final String name;
+  final VideoTrack track;
+  final bool isYou;
+}
+
 /// How the microphone is cleaned up before friends hear it.
 class MicProcessing {
   const MicProcessing({this.noiseStrength = 2, this.echoCancellation = true, this.autoGain = false, this.inputVolume = 1});
@@ -408,6 +417,62 @@ class VoiceController extends ChangeNotifier {
     ];
   }
 
+  // ---------- Sharing your screen ----------
+
+  /// Whether this device can share its screen: the website on a computer, and the Windows app. (Phones can watch.)
+  static bool get canShareScreen {
+    final phoneOs = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+    return kIsWeb ? !phoneOs : defaultTargetPlatform == TargetPlatform.windows;
+  }
+
+  bool get sharingScreen => _room?.localParticipant?.isScreenShareEnabled() ?? false;
+
+  /// Starts sharing your screen (on Windows, the screen or window [sourceId] chosen in the app; on the website, the
+  /// browser asks), or stops.
+  Future<void> setScreenShare(bool on, {String? sourceId}) async {
+    final local = _room?.localParticipant;
+    if (local == null) return;
+    try {
+      await local.setScreenShareEnabled(
+        on,
+        captureScreenAudio: false,
+        screenShareCaptureOptions: ScreenShareCaptureOptions(
+          sourceId: sourceId,
+          maxFrameRate: 15,
+          params: VideoParametersPresets.screenShareH1080FPS15,
+        ),
+      );
+    } catch (e) {
+      // Cancelling the browser's "choose what to share" lands here too.
+      debugPrint('Screen share: $e');
+    } finally {
+      notifyListeners();
+    }
+  }
+
+  /// The screens being shared in the call: yours first, then the others' (not people you blocked).
+  List<SharedScreen> get screens {
+    final room = _room;
+    if (room == null) return const [];
+    final local = room.localParticipant;
+    return [
+      if (local != null)
+        for (final p in local.videoTrackPublications)
+          if (p.source == TrackSource.screenShareVideo && p.track != null)
+            SharedScreen(id: local.identity, name: local.name, track: p.track!, isYou: true),
+      for (final person in room.remoteParticipants.values)
+        if (!_blocked.contains(person.identity))
+          for (final p in person.videoTrackPublications)
+            if (p.source == TrackSource.screenShareVideo && p.subscribed && p.track != null)
+              SharedScreen(
+                id: person.identity,
+                name: person.name.isEmpty ? 'Someone' : person.name,
+                track: p.track!,
+                isYou: false,
+              ),
+    ];
+  }
+
   /// Gets the open group's rooms ready to join: fetches their voice passes and starts connecting to the voice
   /// service, so a click on a room only has to finish the last step.
   Future<void> warmUp(Api api, Iterable<String> roomIds) async {
@@ -443,6 +508,10 @@ class VoiceController extends ChangeNotifier {
         defaultAudioCaptureOptions: processing.captureOptions(deviceId: inputId, filter: filter),
         defaultAudioOutputOptions: AudioOutputOptions(deviceId: outputId),
         defaultAudioPublishOptions: const AudioPublishOptions(dtx: true),
+        // Shared screens: each viewer gets them at the size they're shown, and nothing while they aren't on screen
+        // (another page open, the app in the background), which keeps the voice service's data use down.
+        adaptiveStream: true,
+        dynacast: true,
       ),
     );
     if (filter != null) _filters[room] = filter;
@@ -526,6 +595,11 @@ class VoiceController extends ChangeNotifier {
         })
         ..on<ActiveSpeakersChangedEvent>((_) => notifyListeners())
         ..on<TrackMutedEvent>((_) => notifyListeners())
+        // Screens shared, or no longer.
+        ..on<TrackUnsubscribedEvent>((_) => notifyListeners())
+        ..on<TrackUnpublishedEvent>((_) => notifyListeners())
+        ..on<LocalTrackPublishedEvent>((_) => notifyListeners())
+        ..on<LocalTrackUnpublishedEvent>((_) => notifyListeners())
         ..on<TrackUnmutedEvent>((_) => notifyListeners());
       // The microphone is switched on while connecting, rather than after.
       final micWanted = sending;

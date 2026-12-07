@@ -11,6 +11,7 @@ import 'chat_view.dart' show ChatScreen;
 import 'dialogs.dart';
 import 'home_screen.dart' show MembersButton;
 import 'role_name.dart';
+import 'screen_share.dart';
 import 'theme.dart';
 
 /// The room you're talking in: everyone as a tile that lights up when they speak, and the call controls.
@@ -48,6 +49,52 @@ class VoiceView extends StatelessWidget {
         Expanded(
           child: voice.connecting
               ? const Center(child: CircularProgressIndicator())
+              : voice.screens.isNotEmpty
+              // Someone's sharing their screen: it fills the space, with everyone in a row underneath.
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                  child: Column(
+                    children: [
+                      Expanded(child: SharedScreens(voice)),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        height: 92,
+                        child: ListView(
+                          scrollDirection: Axis.horizontal,
+                          children: [
+                            for (final m in members)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 14),
+                                child: GestureDetector(
+                                  onSecondaryTapDown: m.isYou
+                                      ? null
+                                      : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: m.id, name: m.name),
+                                  child: SizedBox(
+                                    width: 72,
+                                    child: Column(
+                                      children: [
+                                        Avatar(m.name, size: 52, speaking: m.speaking),
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          m.name,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: m.muted ? mutedText : null,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                )
               : LayoutBuilder(
                   builder: (context, size) => GridView.extent(
                     padding: const EdgeInsets.all(16),
@@ -97,6 +144,15 @@ class VoiceView extends StatelessWidget {
                 active: voice.deafened,
                 onTap: voice.toggleDeafen,
               ),
+              if (VoiceController.canShareScreen && voice.connected) ...[
+                const SizedBox(width: 16),
+                _RoundButton(
+                  icon: voice.sharingScreen ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded,
+                  label: voice.sharingScreen ? 'Stop sharing' : 'Share your screen',
+                  active: voice.sharingScreen,
+                  onTap: () => toggleScreenShare(context, voice),
+                ),
+              ],
               const SizedBox(width: 16),
               _RoundButton(
                 icon: Icons.call_end,
@@ -567,6 +623,17 @@ class DmCallPanel extends StatelessWidget {
                 ),
                 child: Column(
                   children: [
+                    // Screens shared in this call.
+                    if (inIt && voice.screens.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: SizedBox(
+                          height: voice.screens.any((s) => !s.isYou)
+                              ? (MediaQuery.sizeOf(context).height * .45).clamp(180.0, 520.0)
+                              : 48,
+                          child: SharedScreens(voice),
+                        ),
+                      ),
                     Wrap(
                       alignment: WrapAlignment.center,
                       spacing: 18,
@@ -671,6 +738,16 @@ class DmCallPanel extends StatelessWidget {
                             active: voice.deafened,
                             onTap: voice.toggleDeafen,
                           ),
+                          if (VoiceController.canShareScreen && voice.connected) ...[
+                            const SizedBox(width: 12),
+                            _RoundButton(
+                              small: true,
+                              icon: voice.sharingScreen ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded,
+                              label: voice.sharingScreen ? 'Stop sharing' : 'Share your screen',
+                              active: voice.sharingScreen,
+                              onTap: () => toggleScreenShare(context, voice),
+                            ),
+                          ],
                           const SizedBox(width: 12),
                           _RoundButton(small: true, icon: Icons.call_end, label: 'Hang up', color: danger, onTap: voice.leave),
                         ],
