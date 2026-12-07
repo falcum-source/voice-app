@@ -109,6 +109,9 @@ object CrashRecorder {
             for (exit in manager.getHistoricalProcessExitReasons(context.packageName, 0, 20)) {
                 if (exit.timestamp <= since) continue
                 val reason = reasonName(exit.reason) ?: continue
+                // Android clears apps that are off screen (and not in a voice room) to free memory: normal, not a crash.
+                if ((exit.reason == ApplicationExitInfo.REASON_LOW_MEMORY || exit.reason == ApplicationExitInfo.REASON_SIGNALED) &&
+                    exit.importance > ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE) continue
                 var trace: String? = null
                 if (exit.reason == ApplicationExitInfo.REASON_CRASH && written != null && writtenAt != null &&
                     kotlin.math.abs(writtenAt - exit.timestamp) < 60_000) {
