@@ -20,7 +20,11 @@ import 'dialogs.dart';
 import 'dms_view.dart';
 import 'theme.dart';
 
-const _theirBubble = Color(0xFF2A2D34);
+// Bubbles are dark with a thin outline; yours have a green tint.
+const _theirBubble = Color(0xFF1E2025);
+const _theirBorder = Color(0xFF30333A);
+const _myBubble = Color(0xFF242B1B);
+const _myBorder = Color(0xFF3D4A25);
 const _spring = Cubic(.2, 1.25, .35, 1);
 const _runGap = Duration(minutes: 5);
 const _timeGap = Duration(minutes: 30);
@@ -452,6 +456,18 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     );
   }
 
+  void _insertEmoji(String emoji) {
+    final value = input.value;
+    final at = value.selection.isValid ? value.selection : TextSelection.collapsed(offset: value.text.length);
+    final text = value.text.replaceRange(at.start, at.end, emoji);
+    input.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: at.start + emoji.length),
+    );
+    chat.typingChanged(true);
+    focus.requestFocus();
+  }
+
   Widget _composer() {
     final banner = editing != null
         ? (icon: Icons.edit_outlined, title: 'Editing message', text: editing!.text)
@@ -504,10 +520,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 8, 10),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
+                  _EmojiButton(onPick: _insertEmoji),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: TextField(
                       controller: input,
@@ -527,20 +545,39 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                               'group' => '',
                               _ => '#',
                             }}${chat.channelName}',
+                        filled: true,
+                        fillColor: surfaceColor,
                         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(22), borderSide: BorderSide.none),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(22),
+                          borderSide: const BorderSide(color: _theirBorder),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(22),
+                          borderSide: const BorderSide(color: accent),
+                        ),
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  AnimatedScale(
-                    scale: canSend ? 1 : .85,
-                    duration: const Duration(milliseconds: 180),
-                    curve: _spring,
-                    child: IconButton.filled(
-                      tooltip: editing != null ? 'Save' : 'Send',
-                      onPressed: canSend ? _submit : null,
-                      icon: Icon(editing != null ? Icons.check : Icons.arrow_upward_rounded),
+                  const SizedBox(width: 8),
+                  AnimatedOpacity(
+                    opacity: canSend ? 1 : .8,
+                    duration: const Duration(milliseconds: 150),
+                    child: SizedBox(
+                      height: 42,
+                      child: FilledButton(
+                        onPressed: canSend ? _submit : null,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: accent,
+                          foregroundColor: accentInk,
+                          disabledBackgroundColor: accent,
+                          disabledForegroundColor: accentInk,
+                          padding: const EdgeInsets.symmetric(horizontal: 18),
+                          shape: const StadiumBorder(),
+                          textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                        ),
+                        child: Text(editing != null ? 'Save' : 'Send'),
+                      ),
                     ),
                   ),
                 ],
@@ -712,14 +749,7 @@ class _MessageRowState extends State<_MessageRow> {
           opacity: widget.hidden ? 0 : 1,
           child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: maxBubble),
-            child: _Bubble(
-              m,
-              chat: widget.chat,
-              key: bubbleKey,
-              tailMine: mine && widget.endsRun,
-              tailTheirs: !mine && widget.endsRun,
-              onReactions: widget.onReactions,
-            ),
+            child: _Bubble(m, chat: widget.chat, key: bubbleKey, highlight: hovering && canHold, onReactions: widget.onReactions),
           ),
         ),
       ),
@@ -768,7 +798,7 @@ class _MessageRowState extends State<_MessageRow> {
         child: Column(
           crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
           children: [
-            if (!mine && widget.startsRun)
+            if (!mine && widget.startsRun && widget.chat.kind != 'dm')
               Padding(
                 padding: const EdgeInsets.only(left: 48, bottom: 3),
                 child: GestureDetector(
@@ -896,19 +926,10 @@ int _emojiCount(String text) {
 
 /// The bubble: the reply it answers, the words (links can be opened), and the reactions badge on its top corner.
 class _Bubble extends StatelessWidget {
-  const _Bubble(
-    this.message, {
-    super.key,
-    required this.chat,
-    this.tailMine = false,
-    this.tailTheirs = false,
-    this.lifted = false,
-    this.onReactions,
-  });
+  const _Bubble(this.message, {super.key, required this.chat, this.highlight = false, this.lifted = false, this.onReactions});
   final ChatMessage message;
   final ChannelChat chat;
-  final bool tailMine;
-  final bool tailTheirs;
+  final bool highlight;
   final bool lifted;
   final VoidCallback? onReactions;
 
@@ -918,9 +939,8 @@ class _Bubble extends StatelessWidget {
     final mine = m.mine;
     final emoji = m.deleted ? 0 : _emojiCount(m.text);
     final big = emoji > 0 && emoji <= 4 && m.replyTo == null;
-    final ink = mine ? accentInk : Colors.white;
-    const r = Radius.circular(18);
-    const small = Radius.circular(5);
+    const ink = Colors.white;
+    const r = Radius.circular(12);
 
     Widget body;
     if (m.deleted) {
@@ -942,14 +962,13 @@ class _Bubble extends StatelessWidget {
       );
     } else {
       body = Container(
-        padding: const EdgeInsets.fromLTRB(14, 8, 14, 9),
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
         decoration: BoxDecoration(
-          color: mine ? accent : _theirBubble,
-          borderRadius: BorderRadius.only(
-            topLeft: r,
-            topRight: r,
-            bottomLeft: tailTheirs ? small : r,
-            bottomRight: tailMine ? small : r,
+          color: mine ? _myBubble : _theirBubble,
+          borderRadius: const BorderRadius.all(r),
+          border: Border.all(
+            color: highlight || lifted ? accent : (mine ? _myBorder : _theirBorder),
+            width: highlight || lifted ? 1.5 : 1,
           ),
           boxShadow: lifted ? const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))] : null,
         ),
@@ -1035,14 +1054,14 @@ class _ReplyQuote extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ink = mine ? accentInk : Colors.white;
+    const ink = Colors.white;
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
       decoration: BoxDecoration(
-        color: (mine ? Colors.black : Colors.white).withValues(alpha: .08),
-        borderRadius: BorderRadius.circular(8),
-        border: Border(left: BorderSide(color: mine ? accentInk.withValues(alpha: .5) : accent, width: 3)),
+        color: Colors.white.withValues(alpha: .05),
+        borderRadius: BorderRadius.circular(6),
+        border: const Border(left: BorderSide(color: accent, width: 3)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1452,4 +1471,59 @@ class _ReactionChoiceState extends State<_ReactionChoice> with SingleTickerProvi
       ),
     );
   }
+}
+
+/// A round smiley button beside the message box that opens a grid of emoji to add to the message.
+class _EmojiButton extends StatelessWidget {
+  const _EmojiButton({required this.onPick});
+  final ValueChanged<String> onPick;
+
+  static const _emoji = [
+    '😂', '😭', '😍', '🥰', '😊', '😅', '😎', '🤔', //
+    '😮', '😢', '😡', '🥲', '😴', '🤯', '🙃', '😏',
+    '👍', '👎', '👏', '🙏', '💪', '👀', '🤝', '✌️',
+    '❤️', '🔥', '✨', '🎉', '💯', '🎮', '🏆', '💀',
+  ];
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 42,
+    height: 42,
+    child: MenuAnchor(
+      style: MenuStyle(
+        backgroundColor: const WidgetStatePropertyAll(panelColor),
+        shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+        padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
+      ),
+      menuChildren: [
+        SizedBox(
+          width: 8 * 40,
+          child: Wrap(
+            children: [
+              for (final e in _emoji)
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => onPick(e),
+                  child: SizedBox(
+                    width: 40,
+                    height: 40,
+                    child: Center(child: Text(e, style: const TextStyle(fontSize: 22))),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+      builder: (context, controller, _) => OutlinedButton(
+        onPressed: () => controller.isOpen ? controller.close() : controller.open(),
+        style: OutlinedButton.styleFrom(
+          padding: EdgeInsets.zero,
+          shape: const CircleBorder(),
+          side: const BorderSide(color: _theirBorder),
+          foregroundColor: accent,
+        ),
+        child: const Icon(Icons.sentiment_satisfied_alt_outlined, size: 22),
+      ),
+    ),
+  );
 }
