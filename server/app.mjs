@@ -264,6 +264,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if ([...shown].length > 32) fail(400, 'Display names can be up to 32 characters.');
     return shown;
   };
+  // The name people see in words the server writes (DM titles, welcomes, friend messages): their display name, else
+  // the name part of their username.
+  const seenName = username => displayNames.get(username) ?? shownName(username);
   const publicUser = user => ({ id: user.id, username: user.username, ...(user.email && { email: user.email }),
     ...(user.status && { status: user.status }) });
 
@@ -650,7 +653,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       levelRoles: lq.rewards.all(groupId).map(r => ({ level: r.level, roleId: r.role_id })),
     };
   }
-  const fill = (template, user, group) => template.replaceAll('{user}', shownName(user.username)).replaceAll('{server}', group.name);
+  const fill = (template, user, group) => template.replaceAll('{user}', seenName(user.username)).replaceAll('{server}', group.name);
 
   function memberJoined(group, user) {
     for (const r of rq.autoRoles.all(group.id)) rq.give.run(r.id, group.id, user.id);
@@ -768,7 +771,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       const code = newCode();
       q.putReset.run(user.id, hashToken(code), now() + CODE_MINUTES * 60e3);
       await mail.send(codeEmail({
-        to: email, subject: `${code} is your Destinova reset code`, heading: `Hi ${shownName(user.username)}, here’s the code to choose a new password.`,
+        to: email, subject: `${code} is your Destinova reset code`, heading: `Hi ${seenName(user.username)}, here’s the code to choose a new password.`,
         code, note: `The code works for ${CODE_MINUTES} minutes. If you didn’t ask for this, you can ignore this email: your password stays the same.`,
       })).catch(error => console.error('Reset email failed:', error.message));
     }
@@ -1158,7 +1161,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // A line in the server's audit log channels (if it has any): what [req]'s person did.
   const audit = (group, req, words) => { if (group.kind === 'server') chat.audit(group.id, req.user.id, words); };
-  const nameOf = id => shownName(q.userById.get(id)?.username ?? 'someone');
+  const nameOf = id => seenName(q.userById.get(id)?.username ?? 'someone');
   const forHowLong = minutes => minutes < 60 ? `${minutes} minute${minutes === 1 ? '' : 's'}`
     : minutes < 48 * 60 ? `${Math.round(minutes / 60)} hour${Math.round(minutes / 60) === 1 ? '' : 's'}` : `${Math.round(minutes / 1440)} days`;
 
@@ -1178,7 +1181,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       return gone;
     });
     if (left && removed) memberLeft(group, removed);
-    audit(group, req, `${ban ? 'banned' : 'kicked'} ${shownName(removed.username)}`);
+    audit(group, req, `${ban ? 'banned' : 'kicked'} ${seenName(removed.username)}`);
     await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
     groupChanged(group.id);
   }));
@@ -1298,11 +1301,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = memberGroup(req);
     const friend = q.userById.get(String(req.body.userId ?? ''));
     if (!friend || !q.isFriend.get(req.user.id, friend.id)) fail(404, 'You can only add your friends.');
-    if (q.banned.get(group.id, friend.id)) fail(403, `${shownName(friend.username)} was banned from this server.`);
-    if (q.member.get(group.id, friend.id)) fail(400, `${shownName(friend.username)} is already in ${group.name}.`);
+    if (q.banned.get(group.id, friend.id)) fail(403, `${seenName(friend.username)} was banned from this server.`);
+    if (q.member.get(group.id, friend.id)) fail(400, `${seenName(friend.username)} is already in ${group.name}.`);
     if (q.insertMember.run(group.id, friend.id, now()).changes) {
       memberJoined(group, friend);
-      audit(group, req, `added ${shownName(friend.username)} to the server`);
+      audit(group, req, `added ${seenName(friend.username)} to the server`);
     }
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
@@ -1326,16 +1329,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // A friend request to `other`, or friends at once when they already asked you.
   function askFriend(me, other) {
     if (other.id === me.id) fail(400, 'That’s you!');
-    if (q.isFriend.get(me.id, other.id)) fail(400, `You’re already friends with ${shownName(other.username)}.`);
-    if (q.blocks.all(me.id).some(u => u.id === other.id)) fail(400, `Unblock ${shownName(other.username)} first (Settings).`);
+    if (q.isFriend.get(me.id, other.id)) fail(400, `You’re already friends with ${seenName(other.username)}.`);
+    if (q.blocks.all(me.id).some(u => u.id === other.id)) fail(400, `Unblock ${seenName(other.username)} first (Settings).`);
     if (q.request.get(other.id, me.id)) {
       befriend(me.id, other.id);
-      return { ...friendList(me.id), message: `You and ${shownName(other.username)} are now friends.` };
+      return { ...friendList(me.id), message: `You and ${seenName(other.username)} are now friends.` };
     }
     if (q.outgoingCount.get(me.id).n >= MAX_PENDING) fail(400, 'You have too many requests waiting. Cancel some first.');
     // Someone who blocked you never sees your request, but you aren't told that.
     if (!q.blockedEither.get(other.id, me.id, other.id, me.id)) q.insertRequest.run(me.id, other.id, now());
-    return { ...friendList(me.id), message: `Friend request sent to ${shownName(other.username)}.` };
+    return { ...friendList(me.id), message: `Friend request sent to ${seenName(other.username)}.` };
   }
   const friendLimit = limiter(60, 3600e3, req => req.user.id);
 
@@ -1412,7 +1415,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // text channel, with the same texting as servers. Whoever starts a group chat owns it and can remove people; anyone
   // in it can rename it and add their friends.
   const chatTitle = (group, viewerId) => {
-    const others = q.members.all(group.id).filter(m => m.id !== viewerId).map(m => shownName(m.username));
+    const others = q.members.all(group.id).filter(m => m.id !== viewerId).map(m => seenName(m.username));
     if (group.kind === 'dm') return others[0] ?? 'Deleted account';
     return group.name || others.join(', ') || 'Just you';
   };
@@ -1456,10 +1459,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const ids = [...new Set((Array.isArray(req.body.userIds) ? req.body.userIds : []).map(String))].filter(id => id !== me);
     if (!ids.length) fail(400, 'Choose who to message.');
     const people = ids.map(id => q.userById.get(id) ?? fail(404, 'That person was not found.'));
-    for (const person of people) if (blockedEither(me, person.id)) fail(403, `You can’t message ${shownName(person.username)}.`);
+    for (const person of people) if (blockedEither(me, person.id)) fail(403, `You can’t message ${seenName(person.username)}.`);
     if (people.length === 1 && !req.body.group) {
       const [other] = people;
-      if (!q.isFriend.get(me, other.id) && !q.sharesAny.get(other.id, me)) fail(403, `Add ${shownName(other.username)} as a friend to message them.`);
+      if (!q.isFriend.get(me, other.id) && !q.sharesAny.get(other.id, me)) fail(403, `Add ${seenName(other.username)} as a friend to message them.`);
       const found = q.directWith.get(me, other.id);
       if (found) return { dm: dmSummary(found, me, readsEncrypted(req)) };
       const id = randomUUID();
@@ -1472,7 +1475,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       return { dm: dmSummary(q.group.get(id), me, readsEncrypted(req)) };
     }
     if (people.length + 1 > MAX_GROUP_CHAT) fail(400, `A group chat can have up to ${MAX_GROUP_CHAT} people.`);
-    for (const person of people) if (!q.isFriend.get(me, person.id)) fail(403, `You can only add friends to a group chat (${shownName(person.username)} isn’t one yet).`);
+    for (const person of people) if (!q.isFriend.get(me, person.id)) fail(403, `You can only add friends to a group chat (${seenName(person.username)} isn’t one yet).`);
     const id = randomUUID();
     transaction(() => {
       q.insertChat.run(id, chatName(req.body.name), me, 'chat-' + randomUUID(), now(), 'group');
@@ -1496,7 +1499,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = groupChat(req);
     const friend = q.userById.get(String(req.body.userId ?? ''));
     if (!friend || !q.isFriend.get(req.user.id, friend.id)) fail(404, 'You can only add your friends.');
-    if (q.member.get(group.id, friend.id)) fail(400, `${shownName(friend.username)} is already in this group chat.`);
+    if (q.member.get(group.id, friend.id)) fail(400, `${seenName(friend.username)} is already in this group chat.`);
     if (q.memberCount.get(group.id).n >= MAX_GROUP_CHAT) fail(400, `A group chat can have up to ${MAX_GROUP_CHAT} people.`);
     q.insertMember.run(group.id, friend.id, now());
     chat.changed(chat.firstChannel(group.id));
@@ -2618,7 +2621,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     app.get('/add/:code', (req, res) => {
       const other = q.userByFriendCode.get(codeOf(req.params.code, 'add'));
       res.set('cache-control', 'no-cache').type('html').send(other
-        ? page(`Add ${shownName(other.username)} on Destinova`, `${shownName(other.username)} wants to be friends on Destinova.`)
+        ? page(`Add ${seenName(other.username)} on Destinova`, `${seenName(other.username)} wants to be friends on Destinova.`)
         : page('Destinova', 'This friend link doesn’t work anymore.'));
     });
     app.get('/download', (_req, res) => res.set('cache-control', 'no-cache').type('html')
