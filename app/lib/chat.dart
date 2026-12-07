@@ -1,8 +1,10 @@
 // An open text channel: its messages, kept live by asking the server to hold each request until something changes.
 // Sending, reacting, editing and deleting show at once and are saved behind; a failure puts things back.
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 import 'pictures.dart';
@@ -16,6 +18,15 @@ class ChannelChat extends ChangeNotifier {
     required this.myName,
     this.kind = 'server',
   }) {
+    // The messages kept from last time show at once; the server's newest replace them as soon as they arrive.
+    final kept = ChatCache.read(channelId);
+    if (kept != null) {
+      try {
+        _apply(ChannelPage.fromJson(kept), fromCache: true);
+      } catch (_) {
+        ChatCache.forget(channelId);
+      }
+    }
     unawaited(_follow());
   }
 
@@ -74,10 +85,13 @@ class ChannelChat extends ChangeNotifier {
     }
   }
 
-  void _apply(ChannelPage page) {
+  void _apply(ChannelPage page, {bool fromCache = false}) {
     channelName = page.name;
     kind = page.kind;
-    _mark = page.mark;
+    // Kept messages may be out of date: the first request to the server answers at once instead of waiting for a
+    // change.
+    _mark = fromCache ? null : page.mark;
+    if (!fromCache && page.raw != null) ChatCache.write(channelId, page.raw!);
     reads = page.reads;
     typing = page.typing;
     members = page.members;
@@ -97,7 +111,7 @@ class ChannelChat extends ChangeNotifier {
     if (!loaded) more = page.more;
     loaded = true;
     notifyListeners();
-    markRead();
+    if (!fromCache) markRead();
   }
 
   /// Tells the server you've seen the newest message, when the chat is in view.
@@ -282,5 +296,59 @@ class ChannelChat extends ChangeNotifier {
     _closed = true;
     if (_typingSent.millisecondsSinceEpoch != 0) unawaited(api.setTyping(channelId, false).catchError((Object _) {}));
     super.dispose();
+  }
+}
+
+/// The newest messages of the chats opened lately, kept on this device, so a chat shows straight away when the app
+/// starts (the server's newest arrive a moment later and replace them).
+class ChatCache {
+  static SharedPreferences? prefs;
+  static const _chats = 20; // how many chats are kept
+  static const _messages = 40; // how many messages of each
+  static final _timers = <String, Timer>{};
+
+  static Map<String, dynamic>? read(String channelId) {
+    final text = prefs?.getString('chatCache.$channelId');
+    if (text == null) return null;
+    try {
+      return jsonDecode(text) as Map<String, dynamic>;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static void forget(String channelId) => unawaited(prefs?.remove('chatCache.$channelId'));
+
+  /// Keeps [page]; written a few seconds later, and once for a burst of changes.
+  static void write(String channelId, Map<String, dynamic> page) {
+    final p = prefs;
+    if (p == null) return;
+    _timers.remove(channelId)?.cancel();
+    _timers[channelId] = Timer(const Duration(seconds: 3), () {
+      _timers.remove(channelId);
+      final messages = page['messages'] as List? ?? const [];
+      final kept = {
+        ...page,
+        'messages': messages.length > _messages ? messages.sublist(messages.length - _messages) : messages,
+        'more': page['more'] == true || messages.length > _messages,
+        'typing': const <String>[],
+      };
+      final order = [for (final id in p.getStringList('chatCache.order') ?? const <String>[]) if (id != channelId) id, channelId];
+      while (order.length > _chats) {
+        unawaited(p.remove('chatCache.${order.removeAt(0)}'));
+      }
+      unawaited(p.setStringList('chatCache.order', order));
+      unawaited(p.setString('chatCache.$channelId', jsonEncode(kept)));
+    });
+  }
+
+  /// Forgets every kept chat (signing out).
+  static void clear() {
+    final p = prefs;
+    if (p == null) return;
+    for (final id in p.getStringList('chatCache.order') ?? const <String>[]) {
+      unawaited(p.remove('chatCache.$id'));
+    }
+    unawaited(p.remove('chatCache.order'));
   }
 }
