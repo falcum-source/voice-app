@@ -1830,6 +1830,15 @@ class Api {
   Future<void> react(String messageId, String emoji) =>
       _send('POST', '/api/messages/$messageId/react', {'emoji': emoji});
 
+  /// GIFs for the picker: trending ones, or GIPHY's for [query]; and the offset of the next page (null at the end).
+  Future<(List<Gif>, int?)> gifs(String query, {int offset = 0}) async {
+    final json = await _send('GET', '/api/gifs?q=${Uri.encodeQueryComponent(query.trim())}&offset=$offset');
+    return (
+      [for (final g in json['gifs'] as List? ?? []) Gif.fromJson(g as Map<String, dynamic>)],
+      (json['next'] as num?)?.toInt(),
+    );
+  }
+
   /// Pins or unpins a message in its channel.
   Future<void> pin(String messageId, bool pinned) =>
       _send('POST', '/api/messages/$messageId/pin', {'pinned': pinned});
@@ -2163,4 +2172,20 @@ class RoomMusic {
       paused: json['paused'] == true,
     );
   }
+}
+
+/// A GIF in the picker: a small moving preview, and the link that's sent.
+class Gif {
+  Gif(this.id, this.title, this.url, this.preview);
+  final String id;
+  final String title;
+  final String url;
+  final String preview;
+
+  factory Gif.fromJson(Map<String, dynamic> json) => Gif(
+    json['id'] as String,
+    json['title'] as String? ?? '',
+    json['url'] as String,
+    json['preview'] as String,
+  );
 }

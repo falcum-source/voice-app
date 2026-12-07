@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
 import { createChat, isEmoji, readsEncrypted } from './chat.mjs';
 import { createLinks } from './links.mjs';
+import { createGifs } from './gifs.mjs';
 import { fetchTemplate, planImport, templateCode } from './discord-import.mjs';
 import { legalRoutes } from './legal.mjs';
 import { createModeration } from './moderation.mjs';
@@ -82,7 +83,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, musicDir = null }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, musicDir = null }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -2385,6 +2386,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // ---------- Link cards under messages (see links.mjs) ----------
   links.routes(app, { auth, route, fail, limit: limiter(90, 60e3, req => req.user.id) });
+  // ---------- The GIF picker (see gifs.mjs) ----------
+  gifs.routes(app, { auth, route, fail, limit: limiter(60, 60e3, req => req.user.id) });
 
   // ---------- Safety: blocking and reporting ----------
   app.get('/api/blocks', auth, route(req => ({ blocked: q.blocks.all(req.user.id) })));

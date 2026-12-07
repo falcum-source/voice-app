@@ -26,6 +26,7 @@ import '../pictures.dart';
 import '../state.dart';
 import 'app_links.dart';
 import 'dialogs.dart';
+import 'gif_picker.dart';
 import 'dms_view.dart';
 import 'custom_emoji.dart';
 import '../emoji_names.dart';
@@ -547,6 +548,19 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       editing = null;
       replyTo = null;
     });
+  }
+
+  /// Picks a GIF and sends it (as its link, which shows as the GIF), answering the message being replied to.
+  Future<void> _sendGif() async {
+    final url = await pickGif(context, chat.api);
+    if (url == null || !mounted) return;
+    final answering = replyTo;
+    setState(() => replyTo = null);
+    try {
+      await chat.send(url, replyTo: answering);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
   }
 
   Future<void> _submit() async {
@@ -1832,6 +1846,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                   const SizedBox(width: 8),
                   _EmojiButton(onPick: _insertEmoji, group: _group),
                   const SizedBox(width: 8),
+                  _RoundButton(icon: Icons.gif_box_outlined, tooltip: 'GIFs', onPressed: editing == null ? _sendGif : null),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: TextField(
                       controller: input,
@@ -2760,7 +2776,8 @@ class _Bubble extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (m.text.isNotEmpty) _LinkText(m.text, color: ink, group: group),
+                          // A GIF from the picker shows as the GIF, without its link.
+                          if (m.text.isNotEmpty && !isGifLink(m.text)) _LinkText(m.text, color: ink, group: group),
                           if (m.text.isNotEmpty && !m.pending) LinkCardList(api: chat.api, text: m.text),
                           if (m.editedAt != null)
                             Padding(

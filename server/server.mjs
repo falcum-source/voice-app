@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createGifs } from './gifs.mjs';
 import { createApp } from './app.mjs';
 import { openDatabase, startBackups } from './db.mjs';
 import { liveKit } from './livekit.mjs';
@@ -56,6 +57,8 @@ const app = createApp({
   autoJoinInvite: env.AUTO_JOIN_INVITE ?? 'DN4BPG92',
   // The account app reviewers sign in with, the only one made without an email (see review-account.mjs).
   reviewAccount: REVIEW_ACCOUNT,
+  // The GIF picker searches GIPHY with this key (see gifs.mjs); without it the picker says GIFs aren't set up.
+  gifs: createGifs({ apiKey: env.GIPHY_API_KEY?.trim() || null }),
   // Lets Claude read the tickets (GET /api/admin/tickets with this key); off without it.
   ticketsKey: env.TICKETS_KEY?.trim() || null,
   // Songs queued in voice rooms (see music.mjs); emptied at each start, since the queues are kept in memory.
