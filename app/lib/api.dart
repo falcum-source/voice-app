@@ -80,7 +80,15 @@ class Role {
     this.icon,
     this.iconPicture,
     this.platform,
+    this.hidden = false,
+    this.plain = false,
   });
+
+  /// Not shown on its members' profiles.
+  final bool hidden;
+
+  /// Doesn't colour its members' names: their next role down that does, does.
+  final bool plain;
 
   /// Set for a platform role ('windows', 'android' or 'browser'): kept up to date by the server, given to everyone in
   /// the server who uses that app. It gives no permissions and can't be given, taken or deleted by hand.
@@ -114,6 +122,8 @@ class Role {
     icon: json['icon'] as String?,
     iconPicture: json['iconPicture'] as String?,
     platform: json['platform'] as String?,
+    hidden: json['hidden'] == true,
+    plain: json['plain'] == true,
   );
 }
 
@@ -606,10 +616,10 @@ class Group {
     return member == null ? null : rolesOf(member).where((r) => r.hasIcon).firstOrNull;
   }
 
-  /// Someone's highest role, whose colours their name shows in; null with none.
+  /// Someone's highest role that colours names (not [Role.plain]), whose colours their name shows in; null with none.
   Role? topRoleOf(String userId) {
     final member = members.where((m) => m.id == userId).firstOrNull;
-    return member == null ? null : rolesOf(member).firstOrNull;
+    return member == null ? null : rolesOf(member).where((r) => !r.plain).firstOrNull;
   }
 
   final String id;
@@ -1101,8 +1111,12 @@ class Api {
     List<String> permissions = const [],
     int? color2,
     bool animated = false,
+    bool hidden = false,
+    bool plain = false,
   }) => _groupFrom(
     _send('POST', '/api/groups/$groupId/roles', {
+      'hidden': hidden,
+      'plain': plain,
       'name': name,
       'color': color,
       'auto': auto,
@@ -1122,8 +1136,12 @@ class Api {
     List<String>? permissions,
     required int? color2,
     bool animated = false,
+    bool? hidden,
+    bool? plain,
   }) => _groupFrom(
     _send('PATCH', '/api/roles/$roleId', {
+      'hidden': ?hidden,
+      'plain': ?plain,
       'name': ?name,
       'color': ?color,
       'auto': ?auto,

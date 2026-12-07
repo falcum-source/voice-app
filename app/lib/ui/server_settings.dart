@@ -361,6 +361,8 @@ class _RoleSettings extends StatelessWidget {
         permissions: made.permissions,
         color2: made.color2,
         animated: made.animated,
+        hidden: made.hidden,
+        plain: made.plain,
       );
       state.setGroup(after);
       final newRole = after.roles.where((r) => !before.contains(r.id)).firstOrNull;
@@ -1054,6 +1056,8 @@ class _RoleRow extends StatelessWidget {
         permissions: changed.permissions,
         color2: changed.color2,
         animated: changed.animated,
+        hidden: changed.hidden,
+        plain: changed.plain,
       );
       state.setGroup(after);
       if (changed.icon != null) state.setGroup(await _saveIcon(state, after, role.id, changed.icon));
@@ -1100,6 +1104,8 @@ typedef RoleChoice = ({
   bool auto,
   List<String> permissions,
   RoleIconChoice? icon,
+  bool hidden,
+  bool plain,
 });
 
 /// A new icon for a role: an emoji, a picture (its bytes and type), or with all three null, none. Null in [RoleChoice]
@@ -1183,6 +1189,8 @@ class _RolePageState extends State<_RolePage> {
     }
   }
   late var auto = widget.role?.auto ?? false;
+  late var hidden = widget.role?.hidden ?? false;
+  late var plain = widget.role?.plain ?? false;
   late final perms = {...?widget.role?.permissions};
 
   bool get _new => widget.role == null;
@@ -1207,6 +1215,8 @@ class _RolePageState extends State<_RolePage> {
           if (perms.contains(p.$1)) p.$1,
       ],
       icon: icon,
+      hidden: hidden,
+      plain: plain,
     ));
   }
 
@@ -1453,6 +1463,22 @@ class _RolePageState extends State<_RolePage> {
                 ),
               ],
             ),
+          ),
+        ]),
+        SettingsSection('Display', [
+          SwitchListTile(
+            value: !plain,
+            onChanged: (on) => setState(() => plain = !on),
+            secondary: const Icon(Icons.palette_outlined),
+            title: const Text('Colour names'),
+            subtitle: const Text('Off: people with this role keep the colour of their next role down, or none.'),
+          ),
+          SwitchListTile(
+            value: !hidden,
+            onChanged: (on) => setState(() => hidden = !on),
+            secondary: const Icon(Icons.badge_outlined),
+            title: const Text('Show on profiles'),
+            subtitle: const Text('Off: the role isn’t listed on its members’ profiles. It still works as usual.'),
           ),
         ]),
         SettingsSection('New members', [
