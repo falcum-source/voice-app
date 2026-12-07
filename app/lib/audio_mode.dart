@@ -1,0 +1,63 @@
+// "Game audio mode": the reason this app exists.
+//
+// Normal voice apps open the microphone in phone-call mode. Phones then turn other sound down or off, so a game's
+// own audio goes quiet while you talk. In game audio mode the voice chat plays as ordinary media instead:
+//  * Android: normal (not in-call) audio mode, the media stream, and no audio focus taken, so the game keeps playing.
+//  * iPhone: the audio session mixes with other apps, and Apple's call processing (which lowers other audio) is off.
+// The trade-off: without the phone's call echo cancelling, use headphones, or friends may hear your game.
+// LiveKit marks its audio-session controls experimental; they are the only way to choose these modes.
+// ignore_for_file: experimental_member_use
+import 'package:flutter/foundation.dart';
+import 'package:livekit_client/livekit_client.dart';
+
+bool get isAndroid => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+bool get isIOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+bool get isPhone => isAndroid || isIOS;
+
+const _gameAndroid = AndroidAudioSessionConfiguration(
+  audioMode: AndroidAudioMode.normal,
+  manageAudioFocus: false,
+  streamType: AndroidAudioStreamType.music,
+  usageType: AndroidAudioAttributesUsageType.media,
+  contentType: AndroidAudioAttributesContentType.speech,
+);
+
+const _gameApple = AppleAudioSessionConfiguration(
+  category: AppleAudioCategory.playAndRecord,
+  categoryOptions: {
+    AppleAudioCategoryOption.mixWithOthers,
+    AppleAudioCategoryOption.allowBluetoothA2DP,
+    AppleAudioCategoryOption.allowAirPlay,
+    AppleAudioCategoryOption.defaultToSpeaker,
+  },
+  mode: AppleAudioMode.default_,
+);
+
+/// Called once when the app starts. On Android the choice is fixed until the app is opened again,
+/// because WebRTC reads it when its audio engine is created.
+Future<void> startAudioEngine({required bool gameAudio}) async {
+  if (kIsWeb) return;
+  try {
+    await LiveKitClient.initialize(
+      initialAudioSessionOptions: isAndroid && gameAudio ? const AudioSessionOptions.communication(android: _gameAndroid) : null,
+    );
+  } catch (error) {
+    debugPrint('Audio engine setup failed: $error');
+  }
+}
+
+/// Called just before joining voice (after microphone permission is granted).
+Future<void> applyAudioMode({required bool gameAudio}) async {
+  if (!isIOS) return;
+  try {
+    if (gameAudio) {
+      await AudioManager.instance.setPlatformVoiceProcessingAllowed(false);
+      await AudioManager.instance.setAudioSessionOptions(const AudioSessionOptions.communication(apple: _gameApple));
+    } else {
+      await AudioManager.instance.setPlatformVoiceProcessingAllowed(true);
+      await AudioManager.instance.setAudioSessionManagementMode(AudioSessionManagementMode.automatic);
+    }
+  } catch (error) {
+    debugPrint('Audio mode setup failed: $error');
+  }
+}

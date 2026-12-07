@@ -1,0 +1,58 @@
+// LiveKit carries the live audio. This server only hands out short-lived access tokens (signed with the LiveKit
+// API secret) and asks LiveKit who is in each room. Works the same with LiveKit Cloud or a self-hosted server:
+// only LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET change.
+import { createHmac } from 'node:crypto';
+
+const b64 = value => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url');
+
+export function signToken({ apiKey, apiSecret }, { identity, name, grants, ttlSeconds = 6 * 3600 }) {
+  const now = Math.floor(Date.now() / 1000);
+  const body = { iss: apiKey, nbf: now - 10, exp: now + ttlSeconds, ...(identity && { sub: identity, jti: identity + ':' + now }), ...(name && { name }), video: grants };
+  const unsigned = b64({ alg: 'HS256', typ: 'JWT' }) + '.' + b64(body);
+  return unsigned + '.' + createHmac('sha256', apiSecret).update(unsigned).digest('base64url');
+}
+
+export function liveKit(config) {
+  const ready = Boolean(config.url && config.apiKey && config.apiSecret);
+  // The server API lives on the same host as the client address, over http(s) instead of ws(s).
+  const apiBase = ready ? config.url.replace(/^ws(s?):\/\//, 'http$1://').replace(/\/$/, '') : '';
+
+  async function call(method, body, grants) {
+    const token = signToken(config, { grants, ttlSeconds: 60 });
+    const response = await fetch(`${apiBase}/twirp/livekit.RoomService/${method}`, {
+      method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.status === 404) return null; // room not running
+    if (!response.ok) throw new Error(`LiveKit ${method} answered ${response.status}`);
+    return response.json();
+  }
+
+  return {
+    ready,
+    url: config.url,
+    // Only needed to get in: LiveKit refreshes it while connected, so it can be short-lived. A removed member's
+    // old pass stops working within minutes.
+    joinToken: (room, identity, name) => signToken(config, {
+      identity, name, ttlSeconds: 15 * 60,
+      grants: { room, roomJoin: true, canPublish: true, canSubscribe: true, canPublishData: true },
+    }),
+    // Who is in a room right now: identities (our user ids) only.
+    async participants(room) {
+      if (!ready) return [];
+      try {
+        const result = await call('ListParticipants', { room }, { room, roomAdmin: true });
+        return (result?.participants ?? []).map(p => p.identity);
+      } catch { return []; }
+    },
+    // Ends a room for everyone in it (room or group deleted).
+    async removeAll(room) {
+      if (!ready) return;
+      await call('DeleteRoom', { room }, { room, roomCreate: true }).catch(() => {});
+    },
+    async removeParticipant(room, identity) {
+      if (!ready) return;
+      await call('RemoveParticipant', { room, identity }, { room, roomAdmin: true }).catch(() => {});
+    },
+  };
+}

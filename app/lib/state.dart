@@ -1,0 +1,190 @@
+// What the app knows: who's signed in, their groups, the open group, settings, and who they've blocked.
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'api.dart';
+import 'voice.dart';
+
+/// The server address for the phone and PC apps, set when the app is built:
+/// flutter build apk --dart-define=API_URL=https://voice.example.com
+const builtInServer = String.fromEnvironment('API_URL');
+
+class AppState extends ChangeNotifier {
+  AppState(this._prefs, this.api) {
+    api.onSignedOut = () => unawaited(_forget());
+  }
+
+  static Future<AppState> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final server = kIsWeb ? Uri.base.origin : (prefs.getString('server') ?? builtInServer);
+    final state = AppState(prefs, Api(server, token: prefs.getString('token')));
+    state.gameAudio = prefs.getBool('gameAudio') ?? true;
+    if (state.api.token != null) {
+      try {
+        state.user = await state.api.me();
+        unawaited(state.refreshGroups(openFirst: true));
+        unawaited(state.loadBlocked());
+      } on ApiException catch (e) {
+        if (e.status == 401) await state._forget();
+        // Offline: keep the saved sign-in and try again later.
+      }
+    }
+    return state;
+  }
+
+  final SharedPreferences _prefs;
+  final Api api;
+  final voice = VoiceController();
+  User? user;
+  List<GroupSummary> groups = [];
+  Group? group;
+  List<User> blocked = [];
+  bool gameAudio = true;
+  Timer? _poll;
+
+  bool get signedIn => user != null && api.token != null;
+  String get server => api.baseUrl;
+  bool get canChangeServer => !kIsWeb;
+
+  Future<void> setServer(String address) async {
+    var clean = address.trim().replaceAll(RegExp(r'/+$'), '');
+    if (clean.isNotEmpty && !clean.startsWith(RegExp('https?://'))) clean = 'https://$clean';
+    api.baseUrl = clean;
+    await _prefs.setString('server', clean);
+    notifyListeners();
+  }
+
+  Future<void> signIn(String login, String password) => _signedIn(api.signIn(login, password));
+  Future<void> signUp(String email, String username, String password) => _signedIn(api.signUp(email, username, password));
+
+  Future<void> _signedIn(Future<(String, User)> request) async {
+    final (token, me) = await request;
+    api.token = token;
+    user = me;
+    await _prefs.setString('token', token);
+    notifyListeners();
+    await refreshGroups(openFirst: true);
+    await loadBlocked();
+  }
+
+  Future<void> signOut() async {
+    try {
+      await api.signOut();
+    } catch (_) {}
+    await _forget();
+  }
+
+  Future<void> deleteAccount(String password) async {
+    await api.deleteAccount(password);
+    await _forget();
+  }
+
+  Future<void> _forget() async {
+    await voice.leave();
+    _poll?.cancel();
+    api.token = null;
+    user = null;
+    groups = [];
+    group = null;
+    blocked = [];
+    await _prefs.remove('token');
+    notifyListeners();
+  }
+
+  Future<void> setGameAudio(bool on) async {
+    gameAudio = on;
+    await _prefs.setBool('gameAudio', on);
+    notifyListeners();
+  }
+
+  Future<void> refreshGroups({bool openFirst = false}) async {
+    groups = await api.groups();
+    final last = _prefs.getString('lastGroup');
+    if (group != null && !groups.any((g) => g.id == group!.id)) group = null;
+    notifyListeners();
+    if (openFirst && group == null && groups.isNotEmpty) {
+      await openGroup(groups.firstWhere((g) => g.id == last, orElse: () => groups.first).id);
+    }
+  }
+
+  /// Opens a group and keeps who's-in-voice fresh every few seconds while it's open.
+  Future<void> openGroup(String id) async {
+    group = await api.group(id);
+    await _prefs.setString('lastGroup', id);
+    notifyListeners();
+    _poll?.cancel();
+    _poll = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(reloadGroup(quiet: true)));
+  }
+
+  void closeGroup() {
+    _poll?.cancel();
+    group = null;
+    notifyListeners();
+  }
+
+  Future<void> reloadGroup({bool quiet = false}) async {
+    final id = group?.id;
+    if (id == null) return;
+    try {
+      final fresh = await api.group(id);
+      if (group?.id == id) group = fresh;
+      notifyListeners();
+    } on ApiException catch (e) {
+      if (e.status == 404) {
+        group = null;
+        await refreshGroups(openFirst: true);
+      } else if (!quiet) {
+        rethrow;
+      }
+    }
+  }
+
+  Future<void> createGroup(String name) async {
+    final made = await api.createGroup(name);
+    await refreshGroups();
+    await openGroup(made.id);
+  }
+
+  Future<void> joinGroup(String code) async {
+    final joined = await api.joinGroup(code);
+    await refreshGroups();
+    await openGroup(joined.id);
+  }
+
+  Future<void> leaveOrDeleteGroup(Group g) async {
+    if (voice.groupId == g.id) await voice.leave();
+    if (g.isOwner) {
+      await api.deleteGroup(g.id);
+    } else {
+      await api.leaveGroup(g.id);
+    }
+    group = null;
+    await refreshGroups(openFirst: true);
+  }
+
+  Future<void> joinVoice(VoiceRoom room) async {
+    final g = group;
+    if (g == null) return;
+    await voice.join(api, groupId: g.id, roomId: room.id, roomName: room.name, gameAudio: gameAudio);
+    unawaited(reloadGroup(quiet: true));
+  }
+
+  Future<void> loadBlocked() async {
+    blocked = await api.blocked();
+    voice.blocked = blocked.map((u) => u.id).toSet();
+    notifyListeners();
+  }
+
+  bool isBlocked(String id) => blocked.any((u) => u.id == id);
+
+  Future<void> setBlocked(String id, bool block) async {
+    if (block) {
+      await api.block(id);
+    } else {
+      await api.unblock(id);
+    }
+    await loadBlocked();
+  }
+}

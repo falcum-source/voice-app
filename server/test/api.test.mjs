@@ -1,0 +1,134 @@
+// Runs the API against a real LiveKit dev server when one is reachable on LIVEKIT_TEST_URL
+// (livekit-server --dev: key "devkey", secret "secret"); voice occupancy checks are skipped otherwise.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../app.mjs';
+import { openDatabase } from '../db.mjs';
+import { liveKit, signToken } from '../livekit.mjs';
+
+const lkUrl = process.env.LIVEKIT_TEST_URL || 'ws://127.0.0.1:7880';
+const lkConfig = { url: lkUrl, apiKey: 'devkey', apiSecret: 'secret' };
+let server, base, lkUp = false;
+
+before(async () => {
+  lkUp = await fetch(lkUrl.replace('ws', 'http')).then(() => true, () => false);
+  const app = createApp({ db: openDatabase(':memory:'), liveKit: liveKit(lkConfig), adminEmails: ['admin@example.com'], attemptsPerMinute: 1000 });
+  server = app.listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => server.close());
+
+async function api(method, path, { token, body } = {}) {
+  const response = await fetch(base + path, {
+    method, headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) },
+    ...(body && { body: JSON.stringify(body) }),
+  });
+  return { status: response.status, body: await response.json() };
+}
+const signup = (name, email = name + '@example.com') =>
+  api('POST', '/api/signup', { body: { email, username: name, password: 'password123' } }).then(r => r.body);
+
+test('sign up, sign in, sign out', async () => {
+  const made = await signup('alice');
+  assert.ok(made.token);
+  assert.equal(made.user.username, 'alice');
+  assert.equal((await api('POST', '/api/signup', { body: { email: 'ALICE@example.com', username: 'x2', password: 'password123' } })).status, 409);
+  assert.equal((await api('POST', '/api/signup', { body: { email: 'b@example.com', username: 'bob', password: 'short' } })).status, 400);
+  assert.equal((await api('POST', '/api/login', { body: { login: 'alice', password: 'wrong-password' } })).status, 401);
+  const login = await api('POST', '/api/login', { body: { login: 'Alice@Example.com', password: 'password123' } });
+  assert.equal(login.status, 200);
+  assert.equal((await api('GET', '/api/me', { token: login.body.token })).body.user.username, 'alice');
+  await api('POST', '/api/logout', { token: login.body.token });
+  assert.equal((await api('GET', '/api/me', { token: login.body.token })).status, 401);
+  assert.equal((await api('GET', '/api/me', { token: made.token })).status, 200);
+});
+
+test('groups, invite codes, rooms, removal and bans', async () => {
+  const owner = await signup('owner');
+  const friend = await signup('friend');
+  const { group } = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Squad' } })).body;
+  assert.equal(group.rooms.length, 1);
+  assert.equal(group.rooms[0].name, 'Lobby');
+  assert.ok(group.isOwner);
+
+  // Not a member yet: the group is invisible.
+  assert.equal((await api('GET', `/api/groups/${group.id}`, { token: friend.token })).status, 404);
+  assert.equal((await api('POST', '/api/groups/join', { token: friend.token, body: { code: 'NOPE' } })).status, 404);
+  const joined = await api('POST', '/api/groups/join', { token: friend.token, body: { code: group.inviteCode.toLowerCase() } });
+  assert.equal(joined.status, 200);
+  assert.equal(joined.body.group.isOwner, false);
+  assert.equal(joined.body.group.members.length, 2);
+
+  // Only the owner manages rooms.
+  assert.equal((await api('POST', `/api/groups/${group.id}/rooms`, { token: friend.token, body: { name: 'Ranked' } })).status, 403);
+  const added = await api('POST', `/api/groups/${group.id}/rooms`, { token: owner.token, body: { name: 'Ranked' } });
+  assert.deepEqual(added.body.group.rooms.map(r => r.name), ['Lobby', 'Ranked']);
+
+  // A new invite code stops the old one working.
+  const fresh = (await api('POST', `/api/groups/${group.id}/invite`, { token: owner.token })).body.inviteCode;
+  assert.notEqual(fresh, group.inviteCode);
+
+  // Removed with a ban: can't come back, even with the new code.
+  await api('DELETE', `/api/groups/${group.id}/members/${friend.user.id}?ban=1`, { token: owner.token });
+  assert.equal((await api('GET', `/api/groups/${group.id}`, { token: friend.token })).status, 404);
+  assert.equal((await api('POST', '/api/groups/join', { token: friend.token, body: { code: fresh } })).status, 403);
+
+  assert.equal((await api('POST', `/api/groups/${group.id}/leave`, { token: owner.token })).status, 400);
+  await api('DELETE', `/api/groups/${group.id}`, { token: owner.token });
+  assert.deepEqual((await api('GET', '/api/groups', { token: owner.token })).body.groups, []);
+});
+
+test('voice pass is only for members and only for that room', async () => {
+  const a = await signup('voicea');
+  const b = await signup('voiceb');
+  const { group } = (await api('POST', '/api/groups', { token: a.token, body: { name: 'Voice' } })).body;
+  const roomId = group.rooms[0].id;
+  assert.equal((await api('POST', `/api/rooms/${roomId}/token`, { token: b.token })).status, 404);
+  const pass = (await api('POST', `/api/rooms/${roomId}/token`, { token: a.token })).body;
+  assert.equal(pass.url, lkUrl);
+  const claims = JSON.parse(Buffer.from(pass.token.split('.')[1], 'base64url'));
+  assert.equal(claims.sub, a.user.id);
+  assert.equal(claims.name, 'voicea');
+  assert.equal(claims.video.room, 'room_' + roomId);
+  assert.ok(claims.exp - claims.nbf <= 15 * 60 + 10);
+});
+
+test('who is in voice comes from LiveKit', async t => {
+  if (!lkUp) return t.skip('no LiveKit dev server running');
+  const a = await signup('occa');
+  const { group } = (await api('POST', '/api/groups', { token: a.token, body: { name: 'Occupancy' } })).body;
+  const room = 'room_' + group.rooms[0].id;
+  // Create the room on LiveKit with an empty-timeout, then check the API reads an empty list without failing.
+  const admin = signToken(lkConfig, { grants: { roomCreate: true } });
+  const made = await fetch(lkUrl.replace('ws', 'http') + '/twirp/livekit.RoomService/CreateRoom', {
+    method: 'POST', headers: { authorization: 'Bearer ' + admin, 'content-type': 'application/json' }, body: JSON.stringify({ name: room, empty_timeout: 60 }),
+  });
+  assert.equal(made.status, 200, 'our signed admin token is accepted by LiveKit');
+  const detail = (await api('GET', `/api/groups/${group.id}`, { token: a.token })).body.group;
+  assert.deepEqual(detail.rooms[0].inVoice, []);
+  t.diagnostic('LiveKit accepted the server-signed tokens');
+});
+
+test('blocking, reporting, admin review and account deletion', async () => {
+  const me = await signup('reporter');
+  const them = await signup('troll');
+  const admin = await signup('admin', 'admin@example.com');
+  await api('POST', `/api/blocks/${them.user.id}`, { token: me.token });
+  assert.deepEqual((await api('GET', '/api/blocks', { token: me.token })).body.blocked.map(u => u.username), ['troll']);
+  await api('DELETE', `/api/blocks/${them.user.id}`, { token: me.token });
+  assert.deepEqual((await api('GET', '/api/blocks', { token: me.token })).body.blocked, []);
+
+  assert.equal((await api('POST', '/api/reports', { token: me.token, body: { userId: them.user.id, reason: 'Shouting slurs in voice' } })).status, 200);
+  assert.equal((await api('GET', '/api/admin/reports', { token: me.token })).status, 403);
+  const reports = (await api('GET', '/api/admin/reports', { token: admin.token })).body.reports;
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].target_name, 'troll');
+  await api('POST', `/api/admin/reports/${reports[0].id}/resolve`, { token: admin.token });
+  assert.equal((await api('GET', '/api/admin/reports', { token: admin.token })).body.reports.length, 0);
+
+  assert.equal((await api('DELETE', '/api/me', { token: them.token, body: { password: 'nope-nope' } })).status, 401);
+  assert.equal((await api('DELETE', '/api/me', { token: them.token, body: { password: 'password123' } })).status, 200);
+  assert.equal((await api('GET', '/api/me', { token: them.token })).status, 401);
+  assert.equal((await api('POST', '/api/login', { body: { login: 'troll', password: 'password123' } })).status, 401);
+});

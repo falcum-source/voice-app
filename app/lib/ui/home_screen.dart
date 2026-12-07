@@ -1,0 +1,731 @@
+// The main screen. On a PC or tablet: groups on the left, the group's voice rooms next to them, and the voice room
+// (or the member list) filling the rest, like Discord. On a phone: the rooms list, with a voice bar along the bottom.
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../api.dart';
+import '../audio_mode.dart';
+import '../main.dart';
+import '../state.dart';
+import 'dialogs.dart';
+import 'settings_screen.dart';
+import 'theme.dart';
+import 'voice_view.dart';
+
+class HomeScreen extends StatelessWidget {
+  const HomeScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    return ListenableBuilder(
+      listenable: Listenable.merge([state, state.voice]),
+      builder: (context, _) {
+        final wide = MediaQuery.sizeOf(context).width >= 820;
+        return wide ? _WideLayout(state) : _PhoneLayout(state);
+      },
+    );
+  }
+}
+
+class _WideLayout extends StatelessWidget {
+  const _WideLayout(this.state);
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final group = state.group;
+    final inThisGroup = state.voice.connected && state.voice.groupId == group?.id;
+    return Scaffold(
+      body: Row(
+        children: [
+          GroupRail(state),
+          SizedBox(
+            width: 264,
+            child: ColoredBox(
+              color: panelColor,
+              child: Column(
+                children: [
+                  Expanded(child: group == null ? const SizedBox() : RoomsPanel(state, group)),
+                  if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
+                  UserBar(state),
+                ],
+              ),
+            ),
+          ),
+          Expanded(
+            child: group == null
+                ? const NoGroupView()
+                : inThisGroup
+                ? VoiceView(state)
+                : MembersView(state, group),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PhoneLayout extends StatelessWidget {
+  const _PhoneLayout(this.state);
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final group = state.group;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(group?.name ?? appName, style: const TextStyle(fontWeight: FontWeight.w700)),
+        actions: [
+          if (group != null)
+            IconButton(
+              tooltip: 'Members',
+              icon: const Icon(Icons.people_alt_outlined),
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => Scaffold(
+                    appBar: AppBar(title: const Text('Members')),
+                    body: MembersView(state, group, showHeader: false),
+                  ),
+                ),
+              ),
+            ),
+          if (group != null) GroupMenu(state, group),
+        ],
+      ),
+      drawer: Drawer(
+        backgroundColor: railColor,
+        child: SafeArea(child: GroupList(state, onPicked: () => Navigator.pop(context))),
+      ),
+      body: group == null ? const NoGroupView() : RoomsPanel(state, group, showHeader: false),
+      bottomNavigationBar: SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (state.voice.connected || state.voice.connecting)
+              VoiceStatusCard(state, onOpen: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => VoiceScreen(state)))),
+            ColoredBox(color: panelColor, child: UserBar(state)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The column of group icons on the far left (PC/tablet).
+class GroupRail extends StatelessWidget {
+  const GroupRail(this.state, {super.key});
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 72,
+      color: railColor,
+      child: ListView(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        children: [
+          for (final g in state.groups)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Tooltip(
+                message: g.name,
+                preferBelow: false,
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: () => state.openGroup(g.id).catchError((Object e) {
+                    if (context.mounted) showError(context, e);
+                  }),
+                  child: Row(
+                    children: [
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 150),
+                        width: 4,
+                        height: state.group?.id == g.id ? 36 : 0,
+                        decoration: const BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Avatar(g.name, size: 48),
+                          if (state.voice.groupId == g.id)
+                            const Positioned(
+                              right: -2,
+                              bottom: -2,
+                              child: CircleAvatar(
+                                radius: 9,
+                                backgroundColor: speakingGreen,
+                                child: Icon(Icons.volume_up, size: 12, color: Colors.black),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          Center(
+            child: Tooltip(
+              message: 'Create or join a group',
+              child: IconButton.filledTonal(
+                iconSize: 26,
+                style: IconButton.styleFrom(fixedSize: const Size(48, 48)),
+                onPressed: () => showAddGroup(context, state),
+                icon: const Icon(Icons.add, color: speakingGreen),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The group list in the phone menu.
+class GroupList extends StatelessWidget {
+  const GroupList(this.state, {super.key, this.onPicked});
+  final AppState state;
+  final VoidCallback? onPicked;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(20, 20, 20, 8),
+          child: Text(
+            'YOUR GROUPS',
+            style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
+          ),
+        ),
+        for (final g in state.groups)
+          ListTile(
+            leading: Avatar(g.name, size: 40),
+            title: Text(g.name),
+            selected: state.group?.id == g.id,
+            trailing: state.voice.groupId == g.id ? const Icon(Icons.volume_up, color: speakingGreen) : null,
+            onTap: () {
+              onPicked?.call();
+              state.openGroup(g.id).catchError((Object e) {
+                if (context.mounted) showError(context, e);
+              });
+            },
+          ),
+        ListTile(
+          leading: const CircleAvatar(
+            radius: 20,
+            backgroundColor: cardColor,
+            child: Icon(Icons.add, color: speakingGreen),
+          ),
+          title: const Text('Create or join a group'),
+          onTap: () {
+            onPicked?.call();
+            showAddGroup(context, state);
+          },
+        ),
+      ],
+    );
+  }
+}
+
+/// The group's voice rooms, each with the people in it.
+class RoomsPanel extends StatelessWidget {
+  const RoomsPanel(this.state, this.group, {super.key, this.showHeader = true});
+  final AppState state;
+  final Group group;
+  final bool showHeader;
+
+  @override
+  Widget build(BuildContext context) {
+    final voice = state.voice;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (showHeader)
+          Container(
+            height: 56,
+            padding: const EdgeInsets.only(left: 16),
+            decoration: const BoxDecoration(
+              border: Border(bottom: BorderSide(color: Colors.black26)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    group.name,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                  ),
+                ),
+                GroupMenu(state, group),
+              ],
+            ),
+          ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: () => state.reloadGroup(),
+            child: ListView(
+              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 0, 6),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'VOICE ROOMS',
+                          style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
+                        ),
+                      ),
+                      if (group.isOwner)
+                        IconButton(
+                          tooltip: 'Add a room',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.add, size: 18, color: mutedText),
+                          onPressed: () => addRoom(context, state, group),
+                        ),
+                    ],
+                  ),
+                ),
+                for (final room in group.rooms) _RoomTile(state, group, room, current: voice.roomId == room.id),
+                const SizedBox(height: 16),
+                if (group.rooms.every((r) => r.inVoice.isEmpty) && !voice.connected)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 12),
+                    child: Text(
+                      'Tap a room to hop in. Your game’s sound keeps playing while you talk.',
+                      style: TextStyle(color: mutedText, fontSize: 13),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _RoomTile extends StatelessWidget {
+  const _RoomTile(this.state, this.group, this.room, {required this.current});
+  final AppState state;
+  final Group group;
+  final VoiceRoom room;
+  final bool current;
+
+  @override
+  Widget build(BuildContext context) {
+    final voice = state.voice;
+    // Your own room shows live (who's talking right now); others come from the server every few seconds.
+    final people = current && voice.connected
+        ? [for (final m in voice.members) (id: m.id, name: m.name, speaking: m.speaking, muted: m.muted)]
+        : [for (final u in room.inVoice) (id: u.id, name: u.username, speaking: false, muted: false)];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Material(
+          color: current ? cardColor : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: current
+                ? null
+                : () => state.joinVoice(room).then((_) {
+                    if (context.mounted && voice.error != null) showError(context, voice.error!);
+                  }),
+            onLongPress: group.isOwner ? () => roomMenu(context, state, group, room) : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+              child: Row(
+                children: [
+                  Icon(Icons.volume_up_rounded, size: 20, color: current ? Colors.white : mutedText),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      room.name,
+                      style: TextStyle(fontWeight: FontWeight.w600, color: current ? Colors.white : mutedText),
+                    ),
+                  ),
+                  if (current && voice.connecting) const SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                  if (group.isOwner)
+                    InkWell(
+                      onTap: () => roomMenu(context, state, group, room),
+                      child: const Padding(
+                        padding: EdgeInsets.all(2),
+                        child: Icon(Icons.more_horiz, size: 18, color: mutedText),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        for (final p in people)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(36, 2, 8, 2),
+            child: Row(
+              children: [
+                Avatar(p.name, size: 26, speaking: p.speaking),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    p.name,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: state.isBlocked(p.id) ? mutedText : Colors.white70,
+                      decoration: state.isBlocked(p.id) ? TextDecoration.lineThrough : null,
+                    ),
+                  ),
+                ),
+                if (p.muted) const Icon(Icons.mic_off, size: 15, color: mutedText),
+              ],
+            ),
+          ),
+        const SizedBox(height: 4),
+      ],
+    );
+  }
+}
+
+/// The group's menu: invite, add a room, rename, leave or delete.
+class GroupMenu extends StatelessWidget {
+  const GroupMenu(this.state, this.group, {super.key});
+  final AppState state;
+  final Group group;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<String>(
+      tooltip: 'Group options',
+      icon: const Icon(Icons.expand_more),
+      onSelected: (choice) async {
+        try {
+          switch (choice) {
+            case 'invite':
+              await showInvite(context, state, group);
+            case 'room':
+              await addRoom(context, state, group);
+            case 'rename':
+              final name = await askText(context, title: 'Rename group', label: 'Group name', initial: group.name, action: 'Save');
+              if (name != null) {
+                await state.api.renameGroup(group.id, name);
+                await state.refreshGroups();
+                await state.reloadGroup();
+              }
+            case 'leave':
+              final sure = await confirm(
+                context,
+                title: group.isOwner ? 'Delete ${group.name}?' : 'Leave ${group.name}?',
+                message: group.isOwner ? 'The group and its rooms are deleted for everyone.' : 'You can come back with an invite code.',
+                action: group.isOwner ? 'Delete' : 'Leave',
+              );
+              if (sure) await state.leaveOrDeleteGroup(group);
+          }
+        } catch (e) {
+          if (context.mounted) showError(context, e);
+        }
+      },
+      itemBuilder: (_) => [
+        const PopupMenuItem(
+          value: 'invite',
+          child: ListTile(leading: Icon(Icons.person_add_alt), title: Text('Invite people')),
+        ),
+        if (group.isOwner)
+          const PopupMenuItem(
+            value: 'room',
+            child: ListTile(leading: Icon(Icons.add), title: Text('Add a voice room')),
+          ),
+        if (group.isOwner)
+          const PopupMenuItem(
+            value: 'rename',
+            child: ListTile(leading: Icon(Icons.edit_outlined), title: Text('Rename group')),
+          ),
+        PopupMenuItem(
+          value: 'leave',
+          child: ListTile(
+            leading: Icon(group.isOwner ? Icons.delete_outline : Icons.logout, color: danger),
+            title: Text(group.isOwner ? 'Delete group' : 'Leave group', style: const TextStyle(color: danger)),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+Future<void> addRoom(BuildContext context, AppState state, Group group) async {
+  final name = await askText(context, title: 'New voice room', label: 'Room name', action: 'Create');
+  if (name == null) return;
+  try {
+    await state.api.addRoom(group.id, name);
+    await state.reloadGroup();
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}
+
+Future<void> roomMenu(BuildContext context, AppState state, Group group, VoiceRoom room) async {
+  final choice = await showModalBottomSheet<String>(
+    context: context,
+    builder: (context) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: const Icon(Icons.edit_outlined),
+            title: const Text('Rename room'),
+            onTap: () => Navigator.pop(context, 'rename'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.delete_outline, color: danger),
+            title: const Text('Delete room', style: TextStyle(color: danger)),
+            onTap: () => Navigator.pop(context, 'delete'),
+          ),
+        ],
+      ),
+    ),
+  );
+  if (!context.mounted || choice == null) return;
+  try {
+    if (choice == 'rename') {
+      final name = await askText(context, title: 'Rename room', label: 'Room name', initial: room.name, action: 'Save');
+      if (name != null) await state.api.renameRoom(room.id, name);
+    } else if (await confirm(context, title: 'Delete ${room.name}?', message: 'Anyone in it is disconnected.', action: 'Delete')) {
+      await state.api.deleteRoom(room.id);
+    }
+    await state.reloadGroup();
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}
+
+Future<void> showInvite(BuildContext context, AppState state, Group group) async {
+  var code = group.inviteCode;
+  await showDialog<void>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setLocal) => AlertDialog(
+        title: Text('Invite people to ${group.name}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Send them this code. They tap + and “Join a group”.', style: TextStyle(color: mutedText)),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: BoxDecoration(color: railColor, borderRadius: BorderRadius.circular(10)),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SelectableText(code, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800, letterSpacing: 3)),
+                  ),
+                  IconButton(
+                    tooltip: 'Copy',
+                    icon: const Icon(Icons.copy),
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: code));
+                      showMessage(context, 'Invite code copied');
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          if (group.isOwner)
+            TextButton(
+              onPressed: () async {
+                try {
+                  final fresh = await state.api.newInviteCode(group.id);
+                  setLocal(() => code = fresh);
+                  await state.reloadGroup();
+                } catch (e) {
+                  if (context.mounted) showError(context, e);
+                }
+              },
+              child: const Text('New code (old one stops working)'),
+            ),
+          FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Done')),
+        ],
+      ),
+    ),
+  );
+}
+
+Future<void> showAddGroup(BuildContext context, AppState state) async {
+  final choice = await showDialog<String>(
+    context: context,
+    builder: (context) => SimpleDialog(
+      title: const Text('Add a group'),
+      children: [
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(context, 'join'),
+          child: const ListTile(leading: Icon(Icons.vpn_key_outlined), title: Text('Join with an invite code')),
+        ),
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(context, 'create'),
+          child: const ListTile(leading: Icon(Icons.add_circle_outline), title: Text('Create a new group')),
+        ),
+      ],
+    ),
+  );
+  if (!context.mounted || choice == null) return;
+  try {
+    if (choice == 'join') {
+      final code = await askText(context, title: 'Join a group', label: 'Invite code', action: 'Join', capitalize: true);
+      if (code != null) await state.joinGroup(code);
+    } else {
+      final name = await askText(context, title: 'Create a group', label: 'Group name', action: 'Create');
+      if (name != null) await state.createGroup(name);
+    }
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}
+
+/// The group's members; tap someone to block, report or (for owners) remove them.
+class MembersView extends StatelessWidget {
+  const MembersView(this.state, this.group, {super.key, this.showHeader = true});
+  final AppState state;
+  final Group group;
+  final bool showHeader;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (showHeader) ...[
+          Text(group.name, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 4),
+          const Text('Pick a voice room on the left to join. Your game audio keeps playing.', style: TextStyle(color: mutedText)),
+          const SizedBox(height: 16),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton.tonalIcon(
+              onPressed: () => showInvite(context, state, group),
+              icon: const Icon(Icons.person_add_alt),
+              label: const Text('Invite people'),
+            ),
+          ),
+          const SizedBox(height: 24),
+        ],
+        Text(
+          'MEMBERS — ${group.members.length}',
+          style: const TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
+        ),
+        const SizedBox(height: 8),
+        for (final m in group.members)
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+            leading: Avatar(m.username),
+            title: Text(m.username + (m.id == state.user?.id ? ' (you)' : '')),
+            subtitle: state.isBlocked(m.id) ? const Text('Blocked', style: TextStyle(color: danger)) : null,
+            trailing: m.id == state.user?.id ? null : const Icon(Icons.more_vert),
+            onTap: m.id == state.user?.id ? null : () => personMenu(context, state, m),
+          ),
+      ],
+    );
+  }
+}
+
+class NoGroupView extends StatelessWidget {
+  const NoGroupView({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.groups_2_outlined, size: 64, color: mutedText),
+            const SizedBox(height: 16),
+            Text('No groups yet', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 8),
+            const Text(
+              'Create a group for your squad, or join one with an invite code.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: mutedText),
+            ),
+            const SizedBox(height: 20),
+            FilledButton.icon(
+              onPressed: () => showAddGroup(context, state),
+              icon: const Icon(Icons.add),
+              label: const Text('Create or join a group'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// You, at the bottom: mute, deafen, settings.
+class UserBar extends StatelessWidget {
+  const UserBar(this.state, {super.key});
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final voice = state.voice;
+    final name = state.user?.username ?? '';
+    return Container(
+      height: 60,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      color: const Color(0xFF111217),
+      child: Row(
+        children: [
+          Avatar(name, size: 36),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                Text(
+                  voice.connected
+                      ? 'In voice'
+                      : isPhone && state.gameAudio
+                      ? 'Game audio on'
+                      : 'Online',
+                  style: const TextStyle(fontSize: 11, color: mutedText),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: voice.micOn && !voice.deafened ? 'Mute' : 'Unmute',
+            onPressed: voice.toggleMic,
+            icon: Icon(voice.micOn && !voice.deafened ? Icons.mic : Icons.mic_off, color: voice.micOn && !voice.deafened ? null : danger),
+          ),
+          IconButton(
+            tooltip: voice.deafened ? 'Undeafen' : 'Deafen',
+            onPressed: voice.toggleDeafen,
+            icon: Icon(voice.deafened ? Icons.headset_off : Icons.headset, color: voice.deafened ? danger : null),
+          ),
+          IconButton(
+            tooltip: 'Settings',
+            onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
+            icon: const Icon(Icons.settings),
+          ),
+        ],
+      ),
+    );
+  }
+}
