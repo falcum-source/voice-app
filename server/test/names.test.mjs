@@ -119,6 +119,11 @@ test('a display name shows for you everywhere people are named, and can be clear
   const friends = (await api('GET', '/api/friends', { token: friend.token })).body;
   assert.equal(friends.friends.find(f => f.id === me.user.id).displayName, 'Shown One ✦');
 
+  // Words the server writes use it too: the DM's title.
+  const dm = await api('POST', '/api/dms', { token: friend.token, body: { userIds: [me.user.id] } });
+  assert.equal(dm.status, 200);
+  assert.equal(dm.body.dm.title, 'Shown One ✦');
+
   // It follows a change of username.
   await api('PUT', '/api/me/name', { token: me.token, body: { name: 'shown2' } });
   assert.equal((await api('GET', '/api/friends', { token: friend.token })).body.friends.find(f => f.id === me.user.id).displayName, 'Shown One ✦');

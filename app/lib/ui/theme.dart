@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../api.dart' show shownName;
 import '../avatars.dart';
 import 'glass_window.dart';
 
@@ -452,7 +453,9 @@ class Avatar extends StatelessWidget {
 
   Widget _picture(BuildContext context) {
     final color = colorFor(name);
-    final letters = name.trim().isEmpty ? '?' : name.trim().characters.take(2).toString().toUpperCase();
+    // A person's initials come from the name people see (their display name, if they chose one).
+    final shown = (group ? name : shownName(name)).trim();
+    final letters = shown.isEmpty ? '?' : shown.characters.take(2).toString().toUpperCase();
     final initials = CircleAvatar(
       backgroundColor: color,
       child: Text(
