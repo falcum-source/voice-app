@@ -1,0 +1,130 @@
+// The Windows app's own title bar, in Destinova's colours instead of the plain Windows one:
+// logo and name on the left (drag it to move the window, double-click to maximise), and
+// minimise / maximise / close on the right.
+import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:window_manager/window_manager.dart';
+
+import 'theme.dart';
+
+bool get hasCustomTitleBar => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+
+/// Hides the standard Windows title bar. Called once, before the first screen.
+Future<void> setUpWindow() async {
+  if (!hasCustomTitleBar) return;
+  await windowManager.ensureInitialized();
+  const options = WindowOptions(
+    title: appName,
+    titleBarStyle: TitleBarStyle.hidden,
+    minimumSize: Size(380, 520),
+    backgroundColor: railColor,
+  );
+  await windowManager.waitUntilReadyToShow(options, () async {
+    await windowManager.show();
+    await windowManager.focus();
+  });
+}
+
+/// Puts the title bar above [child] on Windows; elsewhere returns [child] unchanged.
+class WindowFrame extends StatelessWidget {
+  const WindowFrame({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!hasCustomTitleBar) return child;
+    return Column(children: [const _TitleBar(), Expanded(child: child)]);
+  }
+}
+
+class _TitleBar extends StatefulWidget {
+  const _TitleBar();
+  @override
+  State<_TitleBar> createState() => _TitleBarState();
+}
+
+class _TitleBarState extends State<_TitleBar> with WindowListener {
+  bool maximized = false;
+
+  @override
+  void initState() {
+    super.initState();
+    windowManager.addListener(this);
+    windowManager.isMaximized().then((m) {
+      if (mounted) setState(() => maximized = m);
+    });
+  }
+
+  @override
+  void dispose() {
+    windowManager.removeListener(this);
+    super.dispose();
+  }
+
+  @override
+  void onWindowMaximize() => setState(() => maximized = true);
+  @override
+  void onWindowUnmaximize() => setState(() => maximized = false);
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: railColor,
+      child: SizedBox(
+        height: 34,
+        child: Row(
+          children: [
+            Expanded(
+              child: DragToMoveArea(
+                child: Row(
+                  children: [
+                    const SizedBox(width: 12),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: Image.asset('assets/icon/icon.png', width: 18, height: 18),
+                    ),
+                    const SizedBox(width: 9),
+                    const Text(
+                      appName,
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white70, letterSpacing: .3),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            _CaptionButton(icon: Icons.remove, tooltip: 'Minimise', onTap: windowManager.minimize),
+            _CaptionButton(
+              icon: maximized ? Icons.filter_none : Icons.crop_square,
+              iconSize: maximized ? 13 : 15,
+              tooltip: maximized ? 'Restore' : 'Maximise',
+              onTap: () => maximized ? windowManager.unmaximize() : windowManager.maximize(),
+            ),
+            _CaptionButton(icon: Icons.close, tooltip: 'Close', onTap: windowManager.close, hoverColor: danger),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CaptionButton extends StatelessWidget {
+  const _CaptionButton({required this.icon, required this.tooltip, required this.onTap, this.hoverColor, this.iconSize = 16});
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+  final Color? hoverColor;
+  final double iconSize;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      waitDuration: const Duration(milliseconds: 600),
+      child: InkWell(
+        onTap: onTap,
+        hoverColor: hoverColor ?? Colors.white10,
+        child: SizedBox(width: 46, height: 34, child: Icon(icon, size: iconSize, color: Colors.white70)),
+      ),
+    );
+  }
+}

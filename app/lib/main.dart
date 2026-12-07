@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -6,11 +7,14 @@ import 'audio_mode.dart';
 import 'state.dart';
 import 'updater.dart';
 import 'ui/auth_screen.dart';
+import 'ui/download_screen.dart';
 import 'ui/home_screen.dart';
 import 'ui/theme.dart';
+import 'ui/window_frame.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await setUpWindow();
   if (canAutoUpdate) {
     final server = (await SharedPreferences.getInstance()).getString('server') ?? builtInServer;
     runApp(UpdateScreen(server: server, onUpToDate: start));
@@ -68,6 +72,7 @@ class _UpdateScreenState extends State<UpdateScreen> {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
+      builder: (context, child) => WindowFrame(child: child!),
       home: Scaffold(
         backgroundColor: railColor,
         body: Center(
@@ -78,7 +83,10 @@ class _UpdateScreenState extends State<UpdateScreen> {
               const SizedBox(height: 24),
               Text(status, style: const TextStyle(color: mutedText)),
               const SizedBox(height: 14),
-              SizedBox(width: 220, child: LinearProgressIndicator(value: progress, color: accent, backgroundColor: cardColor)),
+              SizedBox(
+                width: 220,
+                child: LinearProgressIndicator(value: progress, color: accent, backgroundColor: cardColor),
+              ),
             ],
           ),
         ),
@@ -88,8 +96,9 @@ class _UpdateScreenState extends State<UpdateScreen> {
 }
 
 class DestinovaApp extends StatelessWidget {
-  const DestinovaApp(this.state, {super.key});
+  DestinovaApp(this.state, {super.key});
   final AppState state;
+  final _navigator = GlobalKey<NavigatorState>();
 
   @override
   Widget build(BuildContext context) {
@@ -97,9 +106,30 @@ class DestinovaApp extends StatelessWidget {
       state: state,
       child: MaterialApp(
         title: appName,
+        navigatorKey: _navigator,
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
-        home: ListenableBuilder(listenable: state, builder: (context, _) => state.signedIn ? const HomeScreen() : const AuthScreen()),
+        // On the website, a bar along the top offers the apps until it's closed.
+        builder: (context, child) => !kIsWeb
+            ? WindowFrame(child: child!)
+            : ListenableBuilder(
+                listenable: state,
+                builder: (context, _) => Column(
+                  children: [
+                    if (!state.downloadBarClosed)
+                      DownloadBar(
+                        onOpen: () =>
+                            _navigator.currentState?.push(MaterialPageRoute<void>(builder: (_) => const DownloadScreen())),
+                        onClose: state.closeDownloadBar,
+                      ),
+                    Expanded(child: child!),
+                  ],
+                ),
+              ),
+        home: ListenableBuilder(
+          listenable: state,
+          builder: (context, _) => state.signedIn ? const HomeScreen() : const AuthScreen(),
+        ),
       ),
     );
   }

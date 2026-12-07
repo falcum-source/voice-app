@@ -21,6 +21,7 @@ class AppState extends ChangeNotifier {
     final server = kIsWeb ? Uri.base.origin : (prefs.getString('server') ?? builtInServer);
     final state = AppState(prefs, Api(server, token: prefs.getString('token')));
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
+    state.downloadBarClosed = prefs.getBool('downloadBarClosed') ?? false;
     if (state.api.token != null) {
       try {
         state.user = await state.api.me();
@@ -47,6 +48,9 @@ class AppState extends ChangeNotifier {
   /// True while the Friends page is open instead of a group (PC/tablet layout).
   bool showFriends = false;
   bool gameAudio = true;
+
+  /// The website's "Get the app" bar stays away once closed.
+  bool downloadBarClosed = false;
   Timer? _poll;
   Timer? _friendsPoll;
 
@@ -112,6 +116,12 @@ class AppState extends ChangeNotifier {
     showFriends = false;
     await _prefs.remove('token');
     notifyListeners();
+  }
+
+  Future<void> closeDownloadBar() async {
+    downloadBarClosed = true;
+    notifyListeners();
+    await _prefs.setBool('downloadBarClosed', true);
   }
 
   Future<void> setGameAudio(bool on) async {
