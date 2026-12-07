@@ -196,10 +196,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   async function groupDetail(group, viewerId) {
     const members = q.members.all(group.id);
     const names = new Map(members.map(m => [m.id, m.username]));
-    const rooms = await Promise.all(q.rooms.all(group.id).map(async room => ({
+    const roomRows = q.rooms.all(group.id);
+    const inRooms = await liveKit.occupants(roomRows.map(room => voiceRoom(room.id)));
+    const rooms = roomRows.map(room => ({
       ...room,
-      inVoice: (await liveKit.participants(voiceRoom(room.id))).filter(id => names.has(id)).map(id => ({ id, username: names.get(id) })),
-    })));
+      inVoice: inRooms.get(voiceRoom(room.id)).filter(id => names.has(id)).map(id => ({ id, username: names.get(id) })),
+    }));
     const isOwner = group.owner_id === viewerId;
     return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.invite_code, rooms, members,
       channels: chat.channelsFor(group.id, viewerId) };

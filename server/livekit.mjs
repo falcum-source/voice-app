@@ -30,6 +30,7 @@ export function liveKit(config) {
   }
 
   let checked = { at: 0, result: null };
+  const occupantCache = new Map();
   return {
     ready,
     // Whether LiveKit accepts our keys (checked at most once a minute): 'ok', 'not set up' or 'keys rejected'.
@@ -55,6 +56,30 @@ export function liveKit(config) {
       identity, name, ttlSeconds: 15 * 60, ...(device && { metadata: JSON.stringify({ device }) }),
       grants: { room, roomJoin: true, canPublish: true, canSubscribe: true, canPublishData: true },
     }),
+    // Who is in each of these rooms: a map from room to identities (our user ids). One request finds which rooms have
+    // anyone in them (most are empty), and only those are asked for names. Answers are reused for two seconds, since
+    // everyone with the group open asks every few seconds.
+    async occupants(rooms) {
+      const out = new Map(rooms.map(room => [room, []]));
+      if (!ready || !rooms.length) return out;
+      const fresh = Date.now() - 2000;
+      const needed = rooms.filter(room => !(occupantCache.get(room)?.at > fresh));
+      if (needed.length) {
+        try {
+          const listed = await call('ListRooms', { names: needed }, { roomList: true });
+          const busy = new Set((listed?.rooms ?? []).filter(r => (r.num_participants ?? r.numParticipants ?? 0) > 0).map(r => r.name));
+          await Promise.all(needed.map(async room => {
+            const ids = busy.has(room) ? await this.participants(room) : [];
+            occupantCache.set(room, { at: Date.now(), ids });
+          }));
+        } catch {
+          // LiveKit didn't answer: show the rooms as empty rather than not at all.
+        }
+      }
+      for (const room of rooms) out.set(room, occupantCache.get(room)?.ids ?? []);
+      if (occupantCache.size > 5000) occupantCache.clear();
+      return out;
+    },
     // Who is in a room right now: identities (our user ids) only.
     async participants(room) {
       if (!ready) return [];
@@ -66,6 +91,7 @@ export function liveKit(config) {
     // Ends a room for everyone in it (room or group deleted).
     async removeAll(room) {
       if (!ready) return;
+      occupantCache.delete(room);
       await call('DeleteRoom', { room }, { room, roomCreate: true }).catch(() => {});
     },
     // Removes you from a room if you're there from this device: an app that was closed or crashed can leave a copy
@@ -83,6 +109,7 @@ export function liveKit(config) {
     },
     async removeParticipant(room, identity) {
       if (!ready) return;
+      occupantCache.delete(room);
       await call('RemoveParticipant', { room, identity }, { room, roomAdmin: true }).catch(() => {});
     },
   };
