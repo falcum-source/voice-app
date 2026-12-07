@@ -1,0 +1,50 @@
+// Reading every ticket with TICKETS_KEY (GET /api/admin/tickets), for Claude: only with the right key, read only.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../app.mjs';
+import { openDatabase } from '../db.mjs';
+import { liveKit } from '../livekit.mjs';
+
+const KEY = 'k'.repeat(32);
+let servers = [], base, bare;
+before(async () => {
+  const start = async options => {
+    const server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, ...options }).listen(0);
+    await new Promise(resolve => server.once('listening', resolve));
+    servers.push(server);
+    return `http://127.0.0.1:${server.address().port}`;
+  };
+  base = await start({ ticketsKey: KEY });
+  bare = await start({});
+});
+after(() => { for (const s of servers) { s.closeAllConnections(); s.close(); } });
+
+async function api(method, path, { token, body, at = base } = {}) {
+  const response = await fetch(at + path, {
+    method, headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) },
+    ...(body && { body: JSON.stringify(body) }),
+  });
+  return { status: response.status, body: await response.json().catch(() => ({})) };
+}
+
+test('the tickets can be read with the key, and only with it', async () => {
+  const ana = (await api('POST', '/api/signup', { body: { email: 'tx@example.com', username: 'txana', password: 'password123' } })).body;
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Bugs' } })).body.group;
+  const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: ana.token, body: { name: 'tickets', kind: 'tickets' } })).body.channel;
+  const opened = (await api('POST', `/api/channels/${channel.id}/tickets`, { token: ana.token,
+    body: { kind: 'bug', title: 'Sound cuts out', body: 'In voice, after a minute.', appVersion: '0.1.1-test.229', platform: 'windows' } })).body.ticket;
+  await api('POST', `/api/tickets/${opened.id}/replies`, { token: ana.token, body: { text: 'Still happens.' } });
+
+  assert.equal((await api('GET', '/api/admin/tickets')).status, 401);
+  assert.equal((await api('GET', '/api/admin/tickets', { token: 'x'.repeat(32) })).status, 401);
+  assert.equal((await api('GET', '/api/admin/tickets', { token: ana.token })).status, 401); // an account's pass isn't the key
+  assert.equal((await api('GET', '/api/admin/tickets', { token: KEY, at: bare })).status, 404); // no key set: not there
+
+  const { tickets } = (await api('GET', '/api/admin/tickets', { token: KEY })).body;
+  assert.equal(tickets.length, 1);
+  const [t] = tickets;
+  assert.deepEqual([t.server, t.channel, t.number, t.kind, t.status, t.title, t.body, t.author, t.appVersion, t.platform],
+    ['Bugs', 'tickets', 1, 'bug', 'open', 'Sound cuts out', 'In voice, after a minute.', 'txana', '0.1.1-test.229', 'windows']);
+  assert.deepEqual(t.replies.map(r => [r.author, r.text]), [['txana', 'Still happens.']]);
+  assert.equal((await api('GET', '/api/admin/tickets?status=done', { token: KEY })).body.tickets.length, 0);
+});
