@@ -141,6 +141,7 @@ class Group {
     final top = rolesOf(member).firstOrNull;
     return top?.color;
   }
+
   final String id;
   final String name;
   final bool isOwner;
@@ -466,6 +467,11 @@ class Api {
   }
 
   Future<void> signOut() => _send('POST', '/api/logout');
+
+  /// Your most recently used emoji (newest first, up to 5), for the reactions bar.
+  Future<List<String>> recentEmojis() async => [
+    for (final e in (await _send('GET', '/api/me/emojis'))['emojis'] as List? ?? []) e as String,
+  ];
   Future<User> me() async => User.fromJson((await _send('GET', '/api/me'))['user'] as Map<String, dynamic>);
   Future<void> deleteAccount(String password) => _send('DELETE', '/api/me', {'password': password});
 

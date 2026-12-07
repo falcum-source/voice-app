@@ -162,7 +162,7 @@ class MembersButton extends StatelessWidget {
         tooltip: !wide ? 'Members' : (shown ? 'Hide members' : 'Show members'),
         isSelected: shown,
         icon: const Icon(Icons.people_alt_outlined),
-        selectedIcon: const Icon(Icons.people_alt, color: accent),
+        selectedIcon: Icon(Icons.people_alt, color: accent),
         onPressed: wide ? state.toggleMembers : () => openMembersPage(context, state),
       );
     },
@@ -249,7 +249,7 @@ class GroupRail extends StatelessWidget {
                           if (g.mentions > 0 && state.group?.id != g.id)
                             Positioned(right: -4, bottom: -4, child: _MentionCount(g.mentions)),
                           if (state.voice.groupId == g.id && (g.mentions == 0 || state.group?.id == g.id))
-                            const Positioned(
+                            Positioned(
                               right: -2,
                               bottom: -2,
                               child: CircleAvatar(
@@ -272,7 +272,7 @@ class GroupRail extends StatelessWidget {
                 iconSize: 26,
                 style: IconButton.styleFrom(fixedSize: const Size(48, 48)),
                 onPressed: () => showAddGroup(context, state),
-                icon: const Icon(Icons.add, color: speakingGreen),
+                icon: Icon(Icons.add, color: accent),
               ),
             ),
           ),
@@ -457,7 +457,7 @@ class GroupList extends StatelessWidget {
       children: [
         const SizedBox(height: 8),
         ListTile(
-          leading: const CircleAvatar(
+          leading: CircleAvatar(
             radius: 20,
             backgroundColor: cardColor,
             child: Icon(Icons.people_alt_rounded, color: accent),
@@ -470,7 +470,7 @@ class GroupList extends StatelessWidget {
           },
         ),
         ListTile(
-          leading: const CircleAvatar(
+          leading: CircleAvatar(
             radius: 20,
             backgroundColor: cardColor,
             child: Icon(Icons.chat_bubble_rounded, color: accent),
@@ -516,10 +516,10 @@ class GroupList extends StatelessWidget {
             },
           ),
         ListTile(
-          leading: const CircleAvatar(
+          leading: CircleAvatar(
             radius: 20,
             backgroundColor: cardColor,
-            child: Icon(Icons.add, color: speakingGreen),
+            child: Icon(Icons.add, color: accent),
           ),
           title: const Text('Create or join a server'),
           onTap: () {
@@ -1013,7 +1013,7 @@ Future<void> roomMenu(BuildContext context, AppState state, Group group, VoiceRo
 
 Future<void> showInvite(BuildContext context, AppState state, Group group) async {
   var code = group.inviteCode;
-  await showDialog<void>(
+  await showAppDialog<void>(
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (context, setLocal) => AlertDialog(
@@ -1070,7 +1070,7 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
 }
 
 Future<void> showAddGroup(BuildContext context, AppState state) async {
-  final choice = await showDialog<String>(context: context, builder: (context) => const _AddServerDialog());
+  final choice = await showAppDialog<String>(context: context, builder: (context) => const _AddServerDialog());
   if (!context.mounted || choice == null) return;
   try {
     if (choice == 'join') {
@@ -1255,7 +1255,7 @@ class MembersView extends StatelessWidget {
                     ),
                   ),
                   if (m.id == group.ownerId)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.only(left: 6),
                       child: Tooltip(
                         message: 'Server owner',

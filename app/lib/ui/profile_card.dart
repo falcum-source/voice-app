@@ -18,7 +18,7 @@ Future<void> showProfile(BuildContext context, AppState state, User person, {Gro
   final wide = MediaQuery.sizeOf(context).width >= 820;
   final card = _ProfileCard(state: state, person: person, server: server, groupChat: groupChat);
   final next = wide
-      ? await showDialog<_After>(
+      ? await showAppDialog<_After>(
           context: context,
           builder: (context) => Dialog(
             clipBehavior: Clip.antiAlias,
@@ -213,7 +213,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                     top: 46,
                     child: Container(
                       padding: const EdgeInsets.all(5),
-                      decoration: const BoxDecoration(color: panelColor, shape: BoxShape.circle),
+                      decoration: BoxDecoration(color: panelColor, shape: BoxShape.circle),
                       child: GifsPlay(
                         playing: true,
                         child: Avatar(
@@ -388,23 +388,23 @@ class _ProfileCardState extends State<_ProfileCard> {
 }
 
 class _Chip extends StatelessWidget {
-  const _Chip(this.label, {this.icon, this.color = accent});
+  const _Chip(this.label, {this.icon, this.color});
   final String label;
   final IconData? icon;
-  final Color color;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) => Container(
     margin: const EdgeInsets.only(right: 6),
     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-    decoration: BoxDecoration(color: color.withValues(alpha: .16), borderRadius: BorderRadius.circular(8)),
+    decoration: BoxDecoration(color: (color ?? accent).withValues(alpha: .16), borderRadius: BorderRadius.circular(8)),
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (icon != null) ...[Icon(icon, size: 13, color: color), const SizedBox(width: 3)],
+        if (icon != null) ...[Icon(icon, size: 13, color: color ?? accent), const SizedBox(width: 3)],
         Text(
           label,
-          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color),
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color ?? accent),
         ),
       ],
     ),

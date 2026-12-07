@@ -23,6 +23,7 @@ Future<void> main() async {
   // instead of the browser's.
   if (kIsWeb) await BrowserContextMenu.disableContextMenu();
   await setUpWindow();
+  await Appearance.instance.load();
   if (canAutoUpdate) {
     final server = (await SharedPreferences.getInstance()).getString('server') ?? builtInServer;
     runApp(UpdateScreen(server: server, onUpToDate: start));
@@ -115,14 +116,14 @@ class DestinovaApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return AppScope(
       state: state,
-      child: MaterialApp(
+      child: _Restyle(builder: (context) => MaterialApp(
         title: appName,
         navigatorKey: _navigator,
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
         // On the website, a bar along the top offers the apps until it's closed.
         // The "… is calling" popup sits above every page.
-        builder: (context, child) => !kIsWeb
+        builder: (context, child) => _sized(context, AppBackground(child: !kIsWeb
             ? WindowFrame(child: _withCalls(child!))
             : ListenableBuilder(
                 listenable: state,
@@ -137,14 +138,60 @@ class DestinovaApp extends StatelessWidget {
                     Expanded(child: _withCalls(child!)),
                   ],
                 )),
-              ),
+              ))),
         home: ListenableBuilder(
           listenable: state,
           builder: (context, _) => state.signedIn ? const HomeScreen() : const AuthScreen(),
         ),
-      ),
+      )),
     );
   }
+
+  // The text size chosen in Settings → Appearance, on top of the one set for the whole phone or PC.
+  static Widget _sized(BuildContext context, Widget child) {
+    final scale = Appearance.instance.textScale;
+    if (scale == 1) return child;
+    final media = MediaQuery.of(context);
+    return MediaQuery(
+      data: media.copyWith(textScaler: TextScaler.linear(media.textScaler.scale(16) / 16 * scale)),
+      child: child,
+    );
+  }
+}
+
+/// Builds the app again whenever its appearance changes, every screen included: their colours come from the
+/// variables in theme.dart, which only take effect when a widget builds.
+class _Restyle extends StatefulWidget {
+  const _Restyle({required this.builder});
+  final WidgetBuilder builder;
+  @override
+  State<_Restyle> createState() => _RestyleState();
+}
+
+class _RestyleState extends State<_Restyle> {
+  @override
+  void initState() {
+    super.initState();
+    Appearance.instance.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    Appearance.instance.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    setState(() {});
+    void rebuild(Element element) {
+      element.markNeedsBuild();
+      element.visitChildren(rebuild);
+    }
+    (context as Element).visitChildren(rebuild);
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
 }
 
 /// Gives every screen access to the app state.

@@ -55,6 +55,7 @@ class AppState extends ChangeNotifier {
         unawaited(state.refreshGroups(openFirst: true));
         unawaited(state.loadBlocked());
         unawaited(state.loadFriends());
+        unawaited(state.loadRecentEmojis().catchError((Object _) {}));
         unawaited(state.loadDms().catchError((Object _) {}));
         unawaited(state._watchCalls());
       } on ApiException catch (e) {
@@ -112,6 +113,27 @@ class AppState extends ChangeNotifier {
 
   /// Your DMs and group chats, newest first.
   List<DmChat> dms = [];
+
+  /// The 5 emoji in your reactions bar: the ones you used last (reacting, or in messages), newest first, topped up
+  /// with the usual ones until you've used 5. Kept on the server, so every device shows the same.
+  List<String> recentEmojis = defaultEmojis;
+  static const defaultEmojis = ['❤️', '👍', '😂', '😮', '😢'];
+
+  Future<void> loadRecentEmojis() async {
+    _setRecent(await api.recentEmojis());
+    notifyListeners();
+  }
+
+  /// Puts emoji you just used at the front (the server records them too).
+  void usedEmojis(Iterable<String> emojis) {
+    if (emojis.isEmpty) return;
+    _setRecent([...emojis.toList().reversed, ...recentEmojis]);
+    notifyListeners();
+  }
+
+  void _setRecent(List<String> used) => recentEmojis = [
+    ...{...used, ...defaultEmojis},
+  ].take(5).toList();
 
   /// The DM or group chat that's open (its chat is [chat]).
   DmChat? get openDm => chat == null || chat!.isServer ? null : dms.where((d) => d.channelId == chat!.channelId).firstOrNull;
@@ -175,6 +197,7 @@ class AppState extends ChangeNotifier {
     await refreshGroups(openFirst: true);
     await loadBlocked();
     await loadFriends();
+    unawaited(loadRecentEmojis().catchError((Object _) {}));
     await loadDms().catchError((Object _) {});
     unawaited(_watchCalls());
   }
@@ -237,6 +260,7 @@ class AppState extends ChangeNotifier {
     incomingCalls = [];
     blocked = [];
     friends = Friends.empty();
+    recentEmojis = defaultEmojis;
     showFriends = false;
     Avatars.instance.clear();
     await _prefs.remove('token');

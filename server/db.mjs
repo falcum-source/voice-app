@@ -136,6 +136,13 @@ export function openDatabase(dataDir) {
       message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
       PRIMARY KEY (user_id, message_id)
     );
+    -- The emoji each person used last (reacting, or in messages they sent), for their reactions bar.
+    CREATE TABLE IF NOT EXISTS recent_emojis (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      emoji TEXT NOT NULL,
+      used_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, emoji)
+    );
     -- Profile pictures: a small square image per person, kept apart from users so lists of people stay light.
     CREATE TABLE IF NOT EXISTS avatars (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
