@@ -38,7 +38,7 @@ export function pictureType(bytes) {
 }
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {},
-  keyVersion = () => false }) {
+  keyVersion = () => false, checkPicture = async () => {} }) {
   const q = {
     channels: db.prepare('SELECT id, name FROM channels WHERE group_id = ? ORDER BY created_at, id'),
     channel: db.prepare('SELECT * FROM channels WHERE id = ?'),
@@ -349,13 +349,19 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
     // A picture to send: its raw bytes (PNG, JPEG, WebP or GIF), with its size as ?width=&height=. The app makes big
     // photos smaller first. Sending a message with the returned id then shows it in the chat.
-    app.post('/api/channels/:channelId/pictures', auth, pictureLimit, raw({ type: () => true, limit: MAX_PICTURE_BYTES }), route(req => {
+    app.post('/api/channels/:channelId/pictures', auth, pictureLimit, raw({ type: () => true, limit: MAX_PICTURE_BYTES }), route(async req => {
       const { channel, group } = channelFor(req);
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       // An encrypted picture can't be checked: it's only scrambled bytes until the people in the chat open it.
       const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
       const type = enc ? (bytes.length > 28 ? 'application/octet-stream' : undefined) : bytes.length ? pictureType(bytes) : undefined;
       if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+      // Unencrypted pictures are checked first (see moderation.mjs); encrypted ones can't be.
+      if (!enc) {
+        await checkPicture(bytes, type, req.user, {
+          where: group.kind === 'server' ? 'a server channel' : 'a direct message', groupId: group.id, channelId: channel.id,
+        });
+      }
       const size = value => Math.min(Math.max(Math.round(Number(value) || 0), 1), 20000);
       const id = randomUUID();
       q.dropUnsent.run(now() - 24 * 3600e3);
@@ -416,11 +422,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         // In a server, the owner and anyone allowed to manage messages can delete anyone's; in DMs and group chats only your own.
         const moderator = group.kind === 'server' && can(group, req.user.id, 'manage_messages');
         if (message.user_id !== req.user.id && !moderator) fail(403, 'You can only delete your own messages for everyone.');
-        transaction(() => {
-          q.eraseMessage.run(message.id);
-          q.dropReactions.run(message.id);
-          if (message.picture_id) q.dropPicture.run(message.picture_id);
-        });
+        erase(message);
       } else {
         q.hide.run(req.user.id, message.id);
       }
@@ -448,6 +450,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     })));
   }
 
+  // Deletes a message for everyone: its words, picture and reactions.
+  function erase(message) {
+    transaction(() => {
+      q.eraseMessage.run(message.id);
+      q.dropReactions.run(message.id);
+      if (message.picture_id) q.dropPicture.run(message.picture_id);
+    });
+    bump(message.channel_id);
+  }
+
   // A line of its own in a chat rather than a message: someone joined or left a server ('join' / 'leave'), or a call
   // started in a DM or group chat ('call'). Gives the message's id.
   function postNotice(channelId, userId, kind, words) {
@@ -467,5 +479,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     bump(row.channel_id);
   }
 
-  return { routes, postNotice, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
+  return { routes, erase, postNotice, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
 }

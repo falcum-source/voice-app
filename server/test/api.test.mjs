@@ -127,7 +127,7 @@ test('blocking, reporting, admin review and account deletion', async () => {
   assert.equal((await api('GET', '/api/admin/reports', { token: me.token })).status, 403);
   const reports = (await api('GET', '/api/admin/reports', { token: admin.token })).body.reports;
   assert.equal(reports.length, 1);
-  assert.equal(reports[0].target_name, 'troll');
+  assert.equal(reports[0].target.username, 'troll');
   await api('POST', `/api/admin/reports/${reports[0].id}/resolve`, { token: admin.token });
   assert.equal((await api('GET', '/api/admin/reports', { token: admin.token })).body.reports.length, 0);
 

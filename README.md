@@ -89,7 +89,16 @@ you as a JSON file (GDPR right of access).
 - Anyone can block someone, which mutes them for that person, or report them.
 - Server owners can remove or ban members, and invite codes can be replaced.
 - People can delete their own account inside the app.
-- Reports go to the accounts listed in `ADMIN_EMAILS` (`GET /api/admin/reports`).
+- Anyone can report a message (hold or right-click it) or a person. A report keeps a copy of the message and picture,
+  so deleting it hides nothing; in an encrypted chat the reporter's app sends what it showed them.
+- Moderation (`server/moderation.mjs`): the accounts in `ADMIN_EMAILS` get an email about each report and see them in
+  Settings → Moderation, where they can remove the message, suspend the account (1, 7 or 30 days) or ban it, or dismiss
+  the report. Suspended people are signed out and told why, until when and where to appeal. Reporters see the outcome.
+- Picture check (`server/scanner.mjs`): profile pictures and pictures that aren't end-to-end encrypted are checked on
+  the server with the open-source nsfwjs model (about a second each, nothing leaves the server). Clearly sexual ones
+  are refused; borderline ones go through and are reported. It needs the optional packages `npm install` adds; if they
+  can't load, pictures go through unchecked. `/api/health` shows `pictureCheck: true` when it works; `SCAN_PICTURES=0`
+  turns it off. Encrypted pictures can't be checked: those rely on reports.
 
 ## Running it
 
