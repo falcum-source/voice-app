@@ -18,6 +18,8 @@ const builtInServer = String.fromEnvironment('API_URL', defaultValue: 'https://d
 class AppState extends ChangeNotifier {
   AppState(this._prefs, this.api) {
     api.onSignedOut = () => unawaited(_forget());
+    // Once you hang up, the server is told at once (so others stop seeing you sooner) and the room list refreshes.
+    voice.onLeft = () => unawaited(api.leaveVoice().catchError((Object _) {}).then((_) => reloadGroup(quiet: true)));
     Avatars.instance.api = api;
   }
 
@@ -242,6 +244,7 @@ class AppState extends ChangeNotifier {
     group = g;
     showFriends = false;
     notifyListeners();
+    unawaited(voice.warmUp(api, g.rooms.map((r) => r.id)));
     await _prefs.setString('lastGroup', g.id);
     _poll?.cancel();
     var ticks = 0;
