@@ -267,6 +267,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     scroll.addListener(_scrolled);
     input.addListener(() => setState(_findMention));
     focus.onKeyEvent = _key;
+    HardwareKeyboard.instance.addHandler(_typedAnywhere);
+    _focusSoon();
   }
 
   @override
@@ -277,11 +279,50 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       editing = null;
       attached.clear();
       input.clear();
+      _focusSoon();
     }
+  }
+
+  // With a keyboard (PC and website), a channel opens ready to type in. Not on phones, where it would pop the
+  // keyboard up over the messages.
+  static bool get _hasKeyboard =>
+      defaultTargetPlatform != TargetPlatform.android && defaultTargetPlatform != TargetPlatform.iOS;
+
+  void _focusSoon() {
+    if (!_hasKeyboard) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) focus.requestFocus();
+    });
+  }
+
+  // Typing while nothing else takes the keys (say after clicking a message) types into the message box, as if it
+  // had been clicked first.
+  bool _typedAnywhere(KeyEvent event) {
+    if (!_hasKeyboard || event is! KeyDownEvent || focus.hasFocus || !mounted) return false;
+    final character = event.character;
+    if (character == null || character.isEmpty || character.codeUnitAt(0) < 32 || character.codeUnitAt(0) == 127) {
+      return false;
+    }
+    final keys = HardwareKeyboard.instance;
+    if (keys.isControlPressed || keys.isAltPressed || keys.isMetaPressed) return false;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true) || focus.context == null) return false;
+    // Another text box has the keys (a search, a dialog's field).
+    final current = FocusManager.instance.primaryFocus?.context;
+    if (current != null && (current.widget is EditableText || current.findAncestorWidgetOfExactType<EditableText>() != null)) {
+      return false;
+    }
+    focus.requestFocus();
+    final at = input.selection.isValid ? input.selection : TextSelection.collapsed(offset: input.text.length);
+    input.value = TextEditingValue(
+      text: input.text.replaceRange(at.start, at.end, character),
+      selection: TextSelection.collapsed(offset: at.start + character.length),
+    );
+    return true;
   }
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_typedAnywhere);
     WidgetsBinding.instance.removeObserver(this);
     scroll.dispose();
     input.dispose();
@@ -640,36 +681,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   // A server's owner can delete anyone's messages there; in DMs and group chats you delete only your own.
   bool _canDeleteForAll(ChatMessage message) => message.mine || (chat.isServer && (widget.state.group?.can(ServerPermission.manageMessages) ?? false));
 
-  /// Sends a copy of the message (its words and picture) to another chat: a DM, a group chat or a channel of this
-  /// server.
+  /// Sends a copy of the message (its words and picture) to another chat: a DM, a group chat or a channel of any of
+  /// your servers. It shows there as forwarded.
   Future<void> _forward(ChatMessage message) async {
-    final state = widget.state;
-    final places = <(String, String, Widget)>[
-      for (final dm in state.dms)
-        if (dm.channelId != chat.channelId) (dm.channelId, dm.title, DmAvatar(dm, myId: chat.myId, size: 34)),
-      if (state.group != null)
-        for (final c in state.group!.channels)
-          if (c.id != chat.channelId)
-            (c.id, '#${c.name}  ·  ${state.group!.name}', const CircleAvatar(radius: 17, child: Icon(Icons.tag, size: 18))),
-    ];
     final to = await showAppDialog<(String, String)>(
       context: context,
-      builder: (context) => SimpleDialog(
-        title: const Text('Forward to…'),
-        children: [
-          if (places.isEmpty)
-            const Padding(
-              padding: EdgeInsets.fromLTRB(24, 8, 24, 16),
-              child: Text('There’s nowhere else to send it yet.', style: TextStyle(color: mutedText)),
-            ),
-          for (final (id, name, icon) in places)
-            ListTile(
-              leading: icon,
-              title: Text(name, overflow: TextOverflow.ellipsis),
-              onTap: () => Navigator.pop(context, (id, name)),
-            ),
-        ],
-      ),
+      builder: (context) => _ForwardDialog(state: widget.state, from: chat.channelId, myId: chat.myId),
     );
     if (to == null || !mounted) return;
     final api = chat.api;
@@ -681,7 +698,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       picture = OutgoingPicture(bytes, pictureType(bytes) ?? 'image/png', sent.width, sent.height);
     }
     final uploaded = picture == null ? null : await api.uploadPicture(to.$1, picture);
-    await api.sendMessage(to.$1, message.text, pictureId: uploaded?.id);
+    await api.sendMessage(to.$1, message.text, pictureId: uploaded?.id, forwarded: true);
     if (mounted) showMessage(context, 'Forwarded to ${to.$2}');
   }
 
@@ -1734,6 +1751,30 @@ class _Bubble extends StatelessWidget {
               ),
             );
     }
+    // Forwarded from another chat: says so above it, so it isn't taken for the sender's own words.
+    if (m.forwarded && !m.deleted) {
+      body = Column(
+        crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(4, 0, 4, 3),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.redo_rounded, size: 14, color: mutedText),
+                SizedBox(width: 4),
+                Text(
+                  'Forwarded',
+                  style: TextStyle(fontSize: 12, color: mutedText, fontStyle: FontStyle.italic),
+                ),
+              ],
+            ),
+          ),
+          body,
+        ],
+      );
+    }
     if (m.pending) body = Opacity(opacity: .6, child: body);
 
     if (m.reactions.isEmpty) return body;
@@ -2544,6 +2585,155 @@ class _RoundButton extends StatelessWidget {
         ),
         child: Icon(icon, size: 22),
       ),
+    ),
+  );
+}
+
+/// Where to forward a message: your DMs and group chats, then the channels of each of your servers (those you can
+/// write in), with a search box to find one quickly.
+class _ForwardDialog extends StatefulWidget {
+  const _ForwardDialog({required this.state, required this.from, required this.myId});
+  final AppState state;
+  final String from; // the chat it's in now (not offered)
+  final String myId;
+
+  @override
+  State<_ForwardDialog> createState() => _ForwardDialogState();
+}
+
+class _ForwardDialogState extends State<_ForwardDialog> {
+  final search = TextEditingController();
+  List<Group> servers = [];
+  bool loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    search.addListener(() => setState(() {}));
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final state = widget.state;
+    final loaded = await Future.wait([
+      for (final g in state.groups) state.groupFor(g.id).then<Group?>((g) => g).catchError((Object _) => null),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      servers = loaded.nonNulls.toList();
+      loading = false;
+    });
+  }
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
+  bool _matches(String text) {
+    final q = search.text.trim().toLowerCase();
+    return q.isEmpty || text.toLowerCase().contains(q);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dms = [
+      for (final dm in widget.state.dms)
+        if (dm.channelId != widget.from && _matches(dm.title)) dm,
+    ];
+    final newFriends = [
+      for (final friend in widget.state.friends.friends)
+        if (!widget.state.dms.any((d) => !d.isGroup && d.members.any((m) => m.id == friend.id)) && _matches(friend.username))
+          friend,
+    ];
+    final places = <Widget>[
+      if (dms.isNotEmpty || newFriends.isNotEmpty) const _ForwardHeading('Direct messages'),
+      for (final dm in dms)
+        ListTile(
+          leading: DmAvatar(dm, myId: widget.myId, size: 34),
+          title: Text(dm.title, overflow: TextOverflow.ellipsis),
+          onTap: () => Navigator.pop(context, (dm.channelId, dm.title)),
+        ),
+      // Friends you haven't messaged yet: their DM starts when you pick them.
+      for (final friend in newFriends)
+          ListTile(
+            leading: Avatar(friend.username, size: 34),
+            title: Text(friend.username, overflow: TextOverflow.ellipsis),
+            onTap: () async {
+              try {
+                final dm = await widget.state.api.startDm([friend.id]);
+                if (context.mounted) Navigator.pop(context, (dm.channelId, dm.title));
+              } catch (e) {
+                if (context.mounted) showError(context, e);
+              }
+            },
+          ),
+      for (final server in servers) ...() {
+        final channels = [
+          for (final c in server.channels)
+            if (c.id != widget.from && c.canSend && (_matches(c.name) || _matches(server.name))) c,
+        ];
+        return [
+          if (channels.isNotEmpty) _ForwardHeading(server.name),
+          for (final c in channels)
+            ListTile(
+              leading: const CircleAvatar(radius: 17, child: Icon(Icons.tag, size: 18)),
+              title: Text('#${c.name}', overflow: TextOverflow.ellipsis),
+              onTap: () => Navigator.pop(context, (c.id, '#${c.name} in ${server.name}')),
+            ),
+        ];
+      }(),
+    ];
+    return AlertDialog(
+      title: const Text('Forward to…'),
+      contentPadding: const EdgeInsets.fromLTRB(0, 12, 0, 8),
+      content: SizedBox(
+        width: 420,
+        height: 460,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: TextField(
+                controller: search,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  prefixIcon: Icon(Icons.search),
+                  hintText: 'Search people, servers and channels',
+                  isDense: true,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: places.isEmpty
+                  ? Center(
+                      child: loading
+                          ? const CircularProgressIndicator()
+                          : const Text('Nothing found.', style: TextStyle(color: mutedText)),
+                    )
+                  : ListView(children: places),
+            ),
+          ],
+        ),
+      ),
+      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel'))],
+    );
+  }
+}
+
+class _ForwardHeading extends StatelessWidget {
+  const _ForwardHeading(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(24, 12, 24, 4),
+    child: Text(
+      text.toUpperCase(),
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: .6, color: mutedText),
     ),
   );
 }

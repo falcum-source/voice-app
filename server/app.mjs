@@ -5,6 +5,7 @@
 import express from 'express';
 import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { extname, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
 import { createChat, isEmoji, readsEncrypted } from './chat.mjs';
@@ -183,6 +184,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     putAvatar: db.prepare(`INSERT INTO avatars (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     dropAvatar: db.prepare('DELETE FROM avatars WHERE user_id = ?'),
+    banner: db.prepare('SELECT image, type, updated_at FROM banners WHERE user_id = ?'),
+    bannerAt: db.prepare('SELECT updated_at FROM banners WHERE user_id = ?'),
+    putBanner: db.prepare(`INSERT INTO banners (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
+    dropBanner: db.prepare('DELETE FROM banners WHERE user_id = ?'),
+    profileOf: db.prepare('SELECT bio, banner_color FROM users WHERE id = ?'),
+    setProfile: db.prepare('UPDATE users SET bio = ?, banner_color = ? WHERE id = ?'),
+    settingsOf: db.prepare('SELECT settings FROM users WHERE id = ?'),
+    setSettings: db.prepare('UPDATE users SET settings = ? WHERE id = ?'),
     blockedEither: db.prepare('SELECT 1 FROM blocks WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)'),
   };
   const transaction = work => { db.exec('BEGIN'); try { const out = work(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; } };
@@ -251,7 +261,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // The text channels of servers, DMs and group chats: any of them you're in.
   const chat = createChat({ db, fail, text, now, transaction, memberGroup: (...a) => memberOfAny(...a),
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
-    titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a), groupChanged: id => groupChanged(id),
+    titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a), onPing: ids => pinged(ids), groupChanged: id => groupChanged(id),
     keyVersion: (groupId, version) => Boolean(kq.version.get(groupId, version)),
     checkPicture: (...a) => moderation.checkPicture(...a),
     customEmoji: (group, value) => group?.kind === 'server' && Boolean(eq.byName.get(group.id, emojiNameIn(value))) });
@@ -553,9 +563,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { token: startSession(user.id), user: publicUser(user) };
   }));
 
-  // The test site (accountsFrom = the live site's address): someone without an account here can sign in with their
-  // live one. The live site checks the name and password; if they're right, the same account (name, email and
-  // password) is made here. Nothing else comes over: servers, friends and messages stay separate.
+  // The test site (accountsFrom = the live site's address): the admins (ADMIN_EMAILS) can sign in with their live
+  // account without making one here. The live site checks the name and password; if they're right, the same account
+  // (name, email and password) is made here. Nobody else's account comes over, and nothing else does: servers,
+  // friends and messages stay separate.
   async function accountFromLive(login, password) {
     let answer;
     try {
@@ -573,6 +584,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       .catch(() => {});
     const { username, email } = answer.user ?? {};
     if (typeof username !== 'string' || typeof email !== 'string') return null;
+    if (!adminEmails.includes(email.toLowerCase())) {
+      fail(403, 'Only the admin’s live account works on this test site. Make a new account here instead.');
+    }
     if (q.userByEmail.get(email.toLowerCase()) || q.userByName.get(username)) {
       fail(409, 'This test site already has an account with that name or email. Sign in with that one.');
     }
@@ -595,7 +609,21 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }));
 
   app.post('/api/logout', auth, route(req => { q.deleteSession.run(req.tokenHash); }));
-  app.get('/api/me', auth, route(req => ({ user: publicUser(req.user), admin: moderation.isAdmin(req.user) })));
+  // `settings`: the app's settings that follow you to every device (see PUT /api/me/settings).
+  const settingsOf = userId => {
+    try { return JSON.parse(q.settingsOf.get(userId)?.settings ?? '{}') ?? {}; } catch { return {}; }
+  };
+  app.get('/api/me', auth, route(req => ({ user: publicUser(req.user), admin: moderation.isAdmin(req.user),
+    settings: settingsOf(req.user.id), profile: profileShape(req.user.id) })));
+  // Saves the app's settings for your account (an object of up to 8 KB, such as the accent colour), replacing them.
+  app.put('/api/me/settings', auth, limiter(120, 600e3, req => req.user.id), route(req => {
+    const settings = req.body?.settings;
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) fail(400, 'Bad request.');
+    const json = JSON.stringify(settings);
+    if (json.length > 8192) fail(413, 'Those settings are too big.');
+    q.setSettings.run(json, req.user.id);
+    return { settings };
+  }));
 
   // Deleting an account removes the person, their sign-ins, memberships, blocks and the servers they own.
   app.delete('/api/me', auth, signLimit, route(async req => {
@@ -650,6 +678,46 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     res.set({ etag, 'last-modified': new Date(avatar.updated_at).toUTCString() });
     if (req.get('if-none-match') === etag) return res.status(304).end();
     res.set('content-type', avatar.type).end(Buffer.from(avatar.image));
+  });
+
+  // ---------- Bio and banner ----------
+  // What a profile card shows besides the name: a short bio, a banner colour, and when the banner picture last
+  // changed (base 36, for GET /api/banners/:userId; absent without one).
+  function profileShape(userId) {
+    const row = q.profileOf.get(userId) ?? {};
+    const bannerAt = q.bannerAt.get(userId)?.updated_at;
+    return { ...(row.bio && { bio: row.bio }), ...(row.banner_color != null && { bannerColor: row.banner_color }),
+      ...(bannerAt && { banner: bannerAt.toString(36) }) };
+  }
+  app.put('/api/me/profile', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
+    const bio = String(req.body?.bio ?? '').replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    if ([...bio].length > 190) fail(400, 'Your bio can be up to 190 characters.');
+    const color = req.body?.bannerColor;
+    if (color != null && !(Number.isInteger(color) && color >= 0 && color <= 0xFFFFFFFF)) fail(400, 'Bad banner colour.');
+    q.setProfile.run(bio || null, color ?? null, req.user.id);
+    return { profile: profileShape(req.user.id) };
+  }));
+  // A banner picture: like a profile picture (PNG, JPEG, WebP or GIF, up to 5 MB), made wide by the app.
+  app.put('/api/me/banner', auth, limiter(30, 3600e3, req => req.user.id),
+    readAvatar, route(async req => {
+      const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const type = bytes.length && imageType(bytes);
+      if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+      await moderation.checkPicture(bytes, type, req.user, { where: 'a profile banner' });
+      q.putBanner.run(req.user.id, bytes, type, now());
+      return { profile: profileShape(req.user.id) };
+    }));
+  app.delete('/api/me/banner', auth, route(req => {
+    q.dropBanner.run(req.user.id);
+    return { profile: profileShape(req.user.id) };
+  }));
+  app.get('/api/banners/:userId', auth, (req, res, next) => {
+    const banner = q.banner.get(req.params.userId);
+    if (!banner) return next(new ApiError(404, 'No banner.'));
+    const etag = `"${banner.updated_at.toString(36)}"`;
+    res.set({ etag, 'last-modified': new Date(banner.updated_at).toUTCString() });
+    if (req.get('if-none-match') === etag) return res.status(304).end();
+    res.set('content-type', banner.type).end(Buffer.from(banner.image));
   });
 
   // ---------- Servers ----------
@@ -866,7 +934,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!knows) fail(404, 'That person was not found.');
     const friend = q.isFriend.get(me, other.id) ? 'friends' : q.request.get(other.id, me) ? 'incoming' : q.request.get(me, other.id) ? 'outgoing' : null;
     return {
-      user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status) },
+      user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status),
+        ...profileShape(other.id) },
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
       friend, blocked: q.blocks.all(me).some(u => u.id === other.id),
@@ -1403,6 +1472,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     for (const wake of entry.waiters) wake();
     entry.waiters.clear();
   }
+  // Someone pinged you in a server: wakes your /api/calls wait, whose answer's `pings` then differs, so the app
+  // checks your servers' mentions at once (and plays its sound) instead of at its next 15-second check.
+  function pinged(userIds) {
+    for (const id of userIds) {
+      let entry = userLive.get(id);
+      if (!entry) userLive.set(id, entry = { version: 0, waiters: new Set() });
+      entry.pings = (entry.pings ?? 0) + 1;
+      callsChanged(id);
+    }
+  }
   // Your DMs and group chats changed (a new message, or you read one): wakes your /api/calls wait, whose answer's
   // `dms` then differs, so the app reloads the DM list right away instead of at its next 8-second check.
   function dmsChanged(chatId, userId) {
@@ -1537,7 +1616,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (!group || blockedEither(me, ring.from.id)) continue;
       calls.push({ chatId, title: chatTitle(group, me), isGroup: group.kind === 'group', from: ring.from, at: ring.at });
     }
-    return { calls, mark: nextMark, dms: `${callsBoot}.${userLive.get(me)?.dms ?? 0}` };
+    return { calls, mark: nextMark, dms: `${callsBoot}.${userLive.get(me)?.dms ?? 0}`,
+      pings: `${callsBoot}.${userLive.get(me)?.pings ?? 0}` };
   }));
 
   // Everything an open app follows, in one waiting request: calls ringing for you, the open server and the open
@@ -1690,7 +1770,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       exportedAt: at(now()),
       account: { id: user.id, email: user.email, username: user.username, status: user.status, createdAt: at(user.created_at),
         termsAcceptedAt: at(user.terms_at), hasProfilePicture: Boolean(db.prepare('SELECT 1 FROM avatars WHERE user_id = ?').get(userId)),
-        encryptionPublicKey: key?.public_key ?? null },
+        encryptionPublicKey: key?.public_key ?? null, ...profileShape(userId), settings: settingsOf(userId) },
       memberships: all(`SELECT g.id, g.kind, g.name, g.owner_id = ? AS owner, m.joined_at FROM members m JOIN groups g ON g.id = m.group_id
         WHERE m.user_id = ? ORDER BY m.joined_at`, userId, userId).map(g => ({ id: g.id, kind: g.kind, name: g.name || null,
         owner: Boolean(g.owner), joinedAt: at(g.joined_at) })),
@@ -1718,12 +1798,25 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // ---------- The browser version ----------
   if (webDir && existsSync(webDir)) {
+    // The site's files keep the same names between versions (main.dart.js, flutter_bootstrap.js…), so browsers
+    // check for a newer copy every time; an unchanged file is answered with a quick "not modified". Only the
+    // rendering engine (canvaskit), which changes with the Flutter version alone, is kept for a day.
+    const cacheControl = path => /[\\/]canvaskit[\\/]/.test(path) ? 'public, max-age=86400' : 'no-cache';
+    // The build squeezes the big files ahead of time (file.br next to file, see build.yml), much smaller than what
+    // gets squeezed on the fly: browsers that can open them get those, which makes the site load faster.
+    const root = resolve(webDir);
+    app.use((req, res, next) => {
+      if ((req.method !== 'GET' && req.method !== 'HEAD') || !/\bbr\b/.test(req.get('accept-encoding') ?? '')) return next();
+      let path;
+      try { path = resolve(root, '.' + decodeURIComponent(req.path)); } catch { return next(); }
+      if (!path.startsWith(root + sep) || !/\.(wasm|m?js|json|otf|ttf)$/.test(path) || !existsSync(path + '.br')) return next();
+      res.set({ 'content-encoding': 'br', vary: 'Accept-Encoding', 'cache-control': cacheControl(path) });
+      res.type(extname(path));
+      res.sendFile(path + '.br', { cacheControl: false }, error => error && next(error));
+    });
     app.use(express.static(webDir, {
-      // The site's files keep the same names between versions (main.dart.js, flutter_bootstrap.js…), so browsers
-      // check for a newer copy every time; an unchanged file is answered with a quick "not modified". Only the
-      // rendering engine (canvaskit), which changes with the Flutter version alone, is kept for a day.
       setHeaders: (res, path) => {
-        res.set('cache-control', /[\\/]canvaskit[\\/]/.test(path) ? 'public, max-age=86400' : 'no-cache');
+        res.set('cache-control', cacheControl(path));
         if (/\.apk$/.test(path)) res.set('content-type', 'application/vnd.android.package-archive');
       },
     }));

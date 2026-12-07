@@ -566,7 +566,8 @@ class SafetySettings extends StatelessWidget {
     final state = AppScope.of(context);
     return SettingsPage(
       title: 'Privacy & safety',
-      children: [
+      // A builder, so the list changes as soon as someone is unblocked.
+      builder: () => [
         SettingsSection('Blocked people', [
           if (state.blocked.isEmpty)
             const ListTile(

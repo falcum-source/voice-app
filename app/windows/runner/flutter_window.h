@@ -33,6 +33,10 @@ class FlutterWindow : public Win32Window {
 
   // "destinova/glass": the app turns the see-through window on and off (see lib/ui/glass_window_io.dart).
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> glass_channel_;
+
+  // "destinova/desktop": the taskbar badge and flashing, push to talk and the microphone's level (see desktop.h and
+  // lib/desktop.dart).
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> desktop_channel_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
