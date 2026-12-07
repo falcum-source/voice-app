@@ -57,8 +57,38 @@ class WindowFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!hasCustomTitleBar) return child;
-    return Column(children: [const _TitleBar(), Expanded(child: child)]);
+    return OverlayHost(child: Column(children: [const _TitleBar(), Expanded(child: child)]));
   }
+}
+
+/// Gives bars placed above the app's pages (the title bar, the website's download bar) a layer for their tooltips
+/// to appear on. Without it, hovering a button with a tooltip there breaks the screen.
+class OverlayHost extends StatefulWidget {
+  const OverlayHost({super.key, required this.child});
+  final Widget child;
+  @override
+  State<OverlayHost> createState() => _OverlayHostState();
+}
+
+class _OverlayHostState extends State<OverlayHost> {
+  late final OverlayEntry _entry = OverlayEntry(builder: (_) => widget.child);
+
+  @override
+  void didUpdateWidget(OverlayHost old) {
+    super.didUpdateWidget(old);
+    // The entry was built once: rebuild it so changes to the child show (it's below us, so this is allowed here).
+    _entry.markNeedsBuild();
+  }
+
+  @override
+  void dispose() {
+    _entry.remove();
+    _entry.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Overlay(initialEntries: [_entry]);
 }
 
 class _TitleBar extends StatefulWidget {

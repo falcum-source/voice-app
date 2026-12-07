@@ -122,7 +122,7 @@ class DestinovaApp extends StatelessWidget {
             ? WindowFrame(child: child!)
             : ListenableBuilder(
                 listenable: state,
-                builder: (context, _) => Column(
+                builder: (context, _) => OverlayHost(child: Column(
                   children: [
                     if (!state.downloadBarClosed)
                       DownloadBar(
@@ -132,7 +132,7 @@ class DestinovaApp extends StatelessWidget {
                       ),
                     Expanded(child: child!),
                   ],
-                ),
+                )),
               ),
         home: ListenableBuilder(
           listenable: state,
