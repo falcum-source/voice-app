@@ -616,6 +616,16 @@ class Api {
   }
 
   /// A picture sent in a chat (null when it's gone).
+  /// The card for a web address in a message (title, description, picture), or null when the page has none.
+  Future<LinkPreview?> linkPreview(String url) async {
+    final json = await _send('GET', '/api/links/preview?url=${Uri.encodeQueryComponent(url)}', null, const Duration(seconds: 20));
+    final card = json['preview'];
+    return card is Map<String, dynamic> ? LinkPreview.fromJson(card) : null;
+  }
+
+  /// A picture of a link card, fetched through the server ([path] comes with the card).
+  Future<Uint8List?> linkImage(String path) => _bytes('GET', path);
+
   Future<Uint8List?> picture(String id) => _bytes('GET', '/api/pictures/$id', timeout: const Duration(minutes: 1));
   Future<void> markRead(String channelId, int seq) => _send('POST', '/api/channels/$channelId/read', {'seq': seq});
   Future<void> setTyping(String channelId, bool typing) => _send('POST', '/api/channels/$channelId/typing', {'typing': typing});
@@ -766,6 +776,56 @@ class DmChat {
       lastFrom: last?['username'] as String?,
       lastMine: last?['mine'] == true,
       inCall: [for (final u in (json['inCall'] as List? ?? [])) User.fromJson(u as Map<String, dynamic>)],
+    );
+  }
+}
+
+/// What a link in a message shows: the page's title, description and picture, and for well-known sites (YouTube,
+/// Twitch, Spotify…) their name and colour.
+class LinkPreview {
+  LinkPreview({
+    required this.url,
+    required this.site,
+    this.brand,
+    this.color,
+    this.title,
+    this.author,
+    this.description,
+    this.image,
+    this.icon,
+    this.large = false,
+    this.video = false,
+    this.imageOnly = false,
+  });
+  final String url;
+  final String site;
+  final String? brand;
+  final int? color;
+  final String? title;
+  final String? author;
+  final String? description;
+  final String? image; // a path on the server
+  final String? icon;
+  final bool large;
+  final bool video;
+  final bool imageOnly;
+
+  factory LinkPreview.fromJson(Map<String, dynamic> j) {
+    final hex = j['color'] as String?;
+    final color = hex != null && RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(hex) ? 0xFF000000 | int.parse(hex.substring(1), radix: 16) : null;
+    return LinkPreview(
+      url: j['url'] as String,
+      site: j['site'] as String? ?? '',
+      brand: j['brand'] as String?,
+      color: color,
+      title: j['title'] as String?,
+      author: j['author'] as String?,
+      description: j['description'] as String?,
+      image: j['image'] as String?,
+      icon: j['icon'] as String?,
+      large: j['large'] == true,
+      video: j['video'] == true,
+      imageOnly: j['imageOnly'] == true,
     );
   }
 }

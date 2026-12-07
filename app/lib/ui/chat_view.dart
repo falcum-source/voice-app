@@ -21,6 +21,7 @@ import '../state.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'emoji_picker.dart';
+import 'link_card.dart';
 import 'home_screen.dart' show MembersButton;
 import 'theme.dart';
 
@@ -1420,6 +1421,7 @@ class _Bubble extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (m.text.isNotEmpty) _LinkText(m.text, color: ink),
+                          if (m.text.isNotEmpty && !m.pending) LinkCardList(api: chat.api, text: m.text),
                           if (m.editedAt != null)
                             Padding(
                               padding: const EdgeInsets.only(top: 2),

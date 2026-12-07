@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
 import { createChat } from './chat.mjs';
+import { createLinks } from './links.mjs';
 
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
@@ -63,7 +64,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminEmails = [], trustProxy = false, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], trustProxy = false, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3 }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -1026,6 +1027,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   // ---------- Text channels ----------
   chat.routes(app, { auth, route, sendLimit: limiter(messagesPer10s, 10e3, req => req.user.id),
     pictureLimit: limiter(60, 600e3, req => req.user.id), raw: express.raw });
+
+  // ---------- Link cards under messages (see links.mjs) ----------
+  links.routes(app, { auth, route, fail, limit: limiter(90, 60e3, req => req.user.id) });
 
   // ---------- Safety: blocking and reporting ----------
   app.get('/api/blocks', auth, route(req => ({ blocked: q.blocks.all(req.user.id) })));
