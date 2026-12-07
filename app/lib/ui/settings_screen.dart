@@ -537,8 +537,11 @@ class SafetySettings extends StatelessWidget {
 /// A settings page: its title in the bar, and its sections down the middle. [builder], when given, makes them afresh
 /// whenever the app's state changes.
 class SettingsPage extends StatelessWidget {
-  const SettingsPage({super.key, required this.title, this.children = const [], this.builder});
+  const SettingsPage({super.key, required this.title, this.children = const [], this.builder, this.actions});
   final String title;
+
+  /// Buttons on the right of the top bar, such as Save.
+  final List<Widget>? actions;
   final List<Widget> children;
   final List<Widget> Function()? builder;
 
@@ -547,7 +550,7 @@ class SettingsPage extends StatelessWidget {
     final state = AppScope.of(context);
     return Scaffold(
       backgroundColor: _pageColor,
-      appBar: AppBar(title: Text(title), backgroundColor: _pageColor),
+      appBar: AppBar(title: Text(title), backgroundColor: _pageColor, actions: actions),
       body: LayoutBuilder(
         builder: (context, box) => ListenableBuilder(
           listenable: state,
