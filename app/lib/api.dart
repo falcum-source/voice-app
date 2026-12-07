@@ -703,6 +703,9 @@ class Api {
     for (final e in (await _send('GET', '/api/me/emojis'))['emojis'] as List? ?? []) e as String,
   ];
 
+  /// Why the app closed unexpectedly (see crash_reports.dart).
+  Future<void> sendCrashReports(Map<String, dynamic> body) => _send('POST', '/api/crash-reports', body);
+
   /// Who you are and whether you're an admin, in one request.
   Future<(User, bool)> meAndAdmin() async {
     final json = await _send('GET', '/api/me');
@@ -946,6 +949,9 @@ class Api {
   ];
   /// For admins: how many people signed up, are online, active and in voice (see the server's /api/admin/stats).
   Future<Map<String, dynamic>> adminStats() => _send('GET', '/api/admin/stats');
+  Future<List<Map<String, dynamic>>> adminCrashReports() async => [
+    for (final r in (await _send('GET', '/api/admin/crash-reports'))['reports'] as List) r as Map<String, dynamic>,
+  ];
   Future<Uint8List?> reportedPicture(String reportId) => _bytes('GET', '/api/admin/reports/$reportId/picture');
   /// For admins: the [n]th screenshot the reporter added (from 0).
   Future<Uint8List?> reportScreenshotFor(String reportId, int n) => _bytes('GET', '/api/admin/reports/$reportId/screenshots/$n');

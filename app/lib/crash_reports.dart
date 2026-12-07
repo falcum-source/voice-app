@@ -1,0 +1,114 @@
+// Why the Android app last closed unexpectedly (see MainActivity.kt): looked up at each start. A new one is sent to
+// the server for us to read, kept on the phone, and shown with a "Copy report" button so the person can send it to
+// us themselves (in Discord, for example).
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'api.dart';
+import 'audio_mode.dart' show isAndroid;
+import 'ui/theme.dart';
+import 'updater.dart' show appVersion;
+
+class CrashReports {
+  static const _channel = MethodChannel('destinova/crashes');
+  static const savedKey = 'lastCrashReport';
+
+  /// The newest unexpected close since the last start, as text to show and copy; null if there was none.
+  static Future<String?> check(SharedPreferences prefs, Api api) async {
+    if (!isAndroid) return null;
+    try {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      // The first time, the last three days (crashes from before this version are still on record).
+      final checkedAt = prefs.getInt('crashCheckedAt') ?? now - 3 * 864e5.toInt();
+      final found = await _channel.invokeMapMethod<String, dynamic>('since', {'since': checkedAt});
+      await prefs.setInt('crashCheckedAt', now);
+      final reports = [for (final r in found?['reports'] as List? ?? const []) Map<String, dynamic>.from(r as Map)];
+      if (found == null || reports.isEmpty) return null;
+      final device = found['device'] as String?;
+      final os = found['os'] as String?;
+      unawaited(
+        api
+            .sendCrashReports({
+              'platform': 'android',
+              'appVersion': appVersion.isEmpty ? 'dev' : appVersion,
+              'device': device,
+              'os': os,
+              'reports': reports,
+            })
+            .catchError((Object e) => debugPrint('Crash report not sent: $e')),
+      );
+      final text = StringBuffer()
+        ..writeln('$appName crash report')
+        ..writeln('App: ${appVersion.isEmpty ? 'dev' : appVersion} (Android)')
+        ..writeln('Phone: $device, $os');
+      for (final r in reports) {
+        final at = DateTime.fromMillisecondsSinceEpoch((r['at'] as num).toInt());
+        text
+          ..writeln()
+          ..writeln('Closed: ${at.toIso8601String().substring(0, 19).replaceFirst('T', ' ')} (${r['reason']})');
+        if (r['description'] case final String d) text.writeln('Details: $d');
+        if (r['trace'] case final String t when t.isNotEmpty) text.writeln(t.trim());
+      }
+      final report = text.toString();
+      await prefs.setString(savedKey, report);
+      return report;
+    } catch (e) {
+      debugPrint('Crash check failed: $e');
+      return null;
+    }
+  }
+}
+
+/// "Destinova closed unexpectedly", with the report and a button to copy it.
+Future<void> showCrashReport(BuildContext context, String report, {bool justHappened = true}) => showDialog<void>(
+  context: context,
+  builder: (context) => AlertDialog(
+    title: Text(justHappened ? '$appName closed unexpectedly' : 'Last crash report'),
+    content: SizedBox(
+      width: 480,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            justHappened
+                ? 'Sorry about that. A report was sent to us automatically. You can also copy it and send it to us, '
+                      'with what you were doing when it happened.'
+                : 'Copy it and send it to us, with what you were doing when it happened.',
+          ),
+          const SizedBox(height: 12),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 200),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(8)),
+              child: SingleChildScrollView(
+                child: SelectableText(
+                  report,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: mutedText),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+      FilledButton.icon(
+        icon: const Icon(Icons.copy_rounded, size: 18),
+        label: const Text('Copy report'),
+        onPressed: () async {
+          await Clipboard.setData(ClipboardData(text: report));
+          if (!context.mounted) return;
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Copied. Paste it to us in a message.')));
+          Navigator.pop(context);
+        },
+      ),
+    ],
+  ),
+);

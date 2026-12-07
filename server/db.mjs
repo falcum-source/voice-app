@@ -340,6 +340,21 @@ export function openDatabase(dataDir) {
     type TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   )`);
+  // Why the apps closed unexpectedly (Android keeps a record of it; the app sends it at its next start), for finding
+  // crashes nobody can show us. Only the newest few hundred are kept.
+  db.exec(`CREATE TABLE IF NOT EXISTS crash_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at INTEGER NOT NULL,
+    crashed_at INTEGER,
+    user_id TEXT,
+    platform TEXT NOT NULL,
+    app_version TEXT,
+    device TEXT,
+    os TEXT,
+    reason TEXT NOT NULL,
+    description TEXT,
+    trace TEXT
+  )`);
   return db;
 }
 

@@ -132,6 +132,8 @@ class AppState extends ChangeNotifier {
     unawaited(_prefs.setString('saved.groups', jsonEncode([for (final g in groups) g.toJson()])));
   }
 
+  SharedPreferences get prefs => _prefs;
+
   /// True while the app, opened signed in, is still loading your servers, chats and friends.
   bool starting = false;
 

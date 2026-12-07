@@ -13,10 +13,12 @@ import '../audio_mode.dart';
 import '../desktop.dart';
 import '../voice.dart' show VoiceController;
 import '../avatars.dart';
+import '../crash_reports.dart';
 import '../banners.dart';
 import '../main.dart';
 import '../state.dart';
 import '../updater.dart';
+import 'crash_reports_view.dart';
 import 'moderation_view.dart';
 import 'picture_framer.dart';
 import 'notification_settings.dart';
@@ -49,6 +51,7 @@ class SettingsScreen extends StatelessWidget {
           SettingsSection('Admin', [
             SettingsNavRow(icon: Icons.insights_rounded, title: 'Statistics', onTap: () => open(const StatsScreen())),
             SettingsNavRow(icon: Icons.gavel_rounded, title: 'Moderation', onTap: () => open(const ModerationScreen())),
+            SettingsNavRow(icon: Icons.bug_report_outlined, title: 'Crash reports', onTap: () => open(const CrashReportsScreen())),
           ]),
         SettingsSection('App settings', [
           SettingsNavRow(icon: Icons.palette_outlined, title: 'Appearance', onTap: () => open(const AppearanceSettings())),
@@ -65,6 +68,14 @@ class SettingsScreen extends StatelessWidget {
             style: const TextStyle(color: mutedText, fontSize: 12),
           ),
         ),
+        // Android: the report of the last time the app closed unexpectedly, to copy and send to us.
+        if (state.prefs.getString(CrashReports.savedKey) case final report?)
+          Center(
+            child: TextButton(
+              onPressed: () => showCrashReport(context, report, justHappened: false),
+              child: const Text('Last crash report', style: TextStyle(fontSize: 12)),
+            ),
+          ),
       ],
     );
   }

@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_mode.dart';
+import 'crash_reports.dart';
 import 'sounds.dart';
 import 'state.dart';
 import 'updater.dart';
@@ -53,6 +54,10 @@ void launch(AppState state) {
   Appearance.instance.addListener(state.alerts.refreshTitle);
   final app = DestinovaApp(state);
   runApp(app);
+  // Android: if the app closed unexpectedly last time, says so, with the report to copy (and sends it to us).
+  unawaited(CrashReports.check(state.prefs, state.api).then((report) {
+    if (report != null) app.showCrash(report);
+  }));
   // destinovacall.com/download opens straight on the download page, signed in or not.
   if (kIsWeb && Uri.base.path == '/download') {
     WidgetsBinding.instance.addPostFrameCallback((_) => app.openDownloads());
@@ -126,6 +131,11 @@ class DestinovaApp extends StatelessWidget {
   DestinovaApp(this.state, {super.key});
   final AppState state;
   final _navigator = GlobalKey<NavigatorState>();
+
+  void showCrash(String report) => WidgetsBinding.instance.addPostFrameCallback((_) {
+    final context = _navigator.currentState?.overlay?.context;
+    if (context != null) unawaited(showCrashReport(context, report));
+  });
 
   /// Opens the download page, with its own address (…/download) in the address bar while it's open, to share.
   void openDownloads() {
