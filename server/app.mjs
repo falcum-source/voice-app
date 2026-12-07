@@ -199,7 +199,21 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     now() - (lastSeen.get(userId) ?? 0) > ONLINE_MS || chosen === 'offline' ? 'offline' : STATUSES.includes(chosen) ? chosen : 'online';
   const withStatus = ({ status, ...member }) => ({ ...member, status: statusOf(member.id, status) });
   // Their servers show the change straight away (DM lists catch up at their next check, every few seconds).
-  const presenceChanged = userId => { for (const g of q.groupsOf.all(userId)) groupChanged(g.id); };
+  // Friends and the people you have DMs with hear at once too (their friends and DM lists reload).
+  const presenceChanged = userId => {
+    for (const g of q.groupsOf.all(userId)) groupChanged(g.id);
+    const people = new Set(q.friendsOf.all(userId).map(f => f.id));
+    for (const chat of q.chatsOf.all(userId)) for (const m of q.members.all(chat.id)) people.add(m.id);
+    for (const id of people) dmsChanged(null, id);
+  };
+  // Someone whose app stopped asking (closed, lost connection) shows as offline after a minute: tell the others then.
+  const wentAway = new Set();
+  setInterval(() => {
+    for (const [userId, at] of lastSeen) {
+      if (now() - at <= ONLINE_MS) wentAway.delete(userId);
+      else if (!wentAway.has(userId)) { wentAway.add(userId); presenceChanged(userId); }
+    }
+  }, 15e3).unref();
   function seen(userId) {
     const was = lastSeen.get(userId);
     lastSeen.set(userId, now());
@@ -587,7 +601,6 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!STATUSES.includes(status)) fail(400, 'Choose online, do not disturb or offline.');
     q.setStatus.run(status, req.user.id);
     presenceChanged(req.user.id);
-    for (const chat of q.chatsOf.all(req.user.id)) dmsChanged(chat.id);
     return { status };
   }));
   app.delete('/api/me/avatar', auth, route(req => { q.dropAvatar.run(req.user.id); }));

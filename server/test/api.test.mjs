@@ -277,6 +277,23 @@ test('a DM message reaches the other person at once, not at their next check', a
   assert.equal(shown.unread, 1);
 });
 
+test('a friend changing their status reaches you at once, even without a DM', async () => {
+  const a = await signup('statusa');
+  const b = await signup('statusb');
+  await api('POST', '/api/friends', { token: a.token, body: { username: 'statusb' } });
+  await api('POST', `/api/friends/${a.user.id}/accept`, { token: b.token });
+
+  const first = (await api('GET', '/api/calls', { token: b.token })).body;
+  const started = Date.now();
+  const waiting = api('GET', `/api/calls?mark=${first.mark}`, { token: b.token });
+  setTimeout(() => api('PUT', '/api/me/status', { token: a.token, body: { status: 'dnd' } }), 200);
+  const woke = (await waiting).body;
+  assert.ok(Date.now() - started < 5000, 'woken by the change');
+  assert.notEqual(woke.dms, first.dms);
+  const friend = (await api('GET', '/api/friends', { token: b.token })).body.friends.find(f => f.id === a.user.id);
+  assert.equal(friend.status, 'dnd');
+});
+
 test('role permissions: admins, kicks, bans, channels, messages, and who is above whom', async () => {
   const [owner, admin, mod, joe, sam] = await Promise.all(['permowner', 'permadmin', 'permmod', 'permjoe', 'permsam'].map(n => signup(n)));
   const { group } = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Perms' } })).body;
