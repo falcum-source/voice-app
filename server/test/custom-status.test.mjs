@@ -1,0 +1,131 @@
+// Idle and custom statuses: you can choose idle, the app can say you've stepped away (you show as idle only while your
+// chosen status is online), and a short custom status line shows wherever people see you.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../app.mjs';
+import { openDatabase } from '../db.mjs';
+import { liveKit } from '../livekit.mjs';
+
+let server, base;
+before(async () => {
+  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000 }).listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => { server.closeAllConnections(); server.close(); });
+
+async function api(method, path, { token, body, at = base } = {}) {
+  const response = await fetch(at + path, {
+    method, headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) },
+    ...(body && { body: JSON.stringify(body) }),
+  });
+  return { status: response.status, body: await response.json() };
+}
+async function person(username, at = base) {
+  const { body } = await api('POST', '/api/signup', { at, body: { email: `${username}@example.com`, username, password: 'password123' } });
+  return { token: body.token, id: body.user.id, username: body.user.username };
+}
+async function befriend(a, b) {
+  await api('POST', '/api/friends', { token: a.token, body: { username: b.username } });
+  await api('POST', `/api/friends/${a.id}/accept`, { token: b.token });
+}
+
+test('idle: chosen, or shown while away with online chosen; the old statuses still work', async () => {
+  const [ana, ben] = [await person('ana'), await person('ben')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Squad' } })).body.group;
+  await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
+  await befriend(ana, ben);
+  const benInServer = async () =>
+    (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.members.find(m => m.id === ben.id).status;
+  const benInFriends = async () => (await api('GET', '/api/friends', { token: ana.token })).body.friends.find(f => f.id === ben.id).status;
+
+  for (const status of ['online', 'dnd', 'offline', 'idle']) {
+    assert.equal((await api('PUT', '/api/me/status', { token: ben.token, body: { status } })).status, 200);
+    assert.equal(await benInServer(), status);
+  }
+  assert.equal((await api('GET', '/api/me', { token: ben.token })).body.user.status, 'idle');
+  assert.equal((await api('GET', `/api/users/${ben.id}`, { token: ana.token })).body.user.status, 'idle');
+  assert.equal((await api('PUT', '/api/me/status', { token: ben.token, body: { status: 'away' } })).status, 400);
+
+  // Stepped away with online chosen: idle to others, though his chosen status stays online.
+  await api('PUT', '/api/me/status', { token: ben.token, body: { status: 'online' } });
+  assert.equal((await api('PUT', '/api/me/away', { token: ben.token, body: { away: 'yes' } })).status, 400);
+  const away = await api('PUT', '/api/me/away', { token: ben.token, body: { away: true } });
+  assert.deepEqual(away.body, { away: true, status: 'idle' });
+  assert.equal(await benInServer(), 'idle');
+  assert.equal(await benInFriends(), 'idle');
+  assert.equal((await api('GET', '/api/me', { token: ben.token })).body.user.status, 'online');
+  await api('PUT', '/api/me/away', { token: ben.token, body: { away: false } });
+  assert.equal(await benInServer(), 'online');
+
+  // Away never changes do not disturb or offline.
+  await api('PUT', '/api/me/away', { token: ben.token, body: { away: true } });
+  await api('PUT', '/api/me/status', { token: ben.token, body: { status: 'dnd' } });
+  await api('PUT', '/api/me/away', { token: ben.token, body: { away: true } });
+  assert.equal(await benInServer(), 'dnd');
+  await api('PUT', '/api/me/status', { token: ben.token, body: { status: 'offline' } });
+  assert.equal(await benInServer(), 'offline');
+  // Choosing a status means he's back.
+  await api('PUT', '/api/me/status', { token: ben.token, body: { status: 'online' } });
+  assert.equal(await benInServer(), 'online');
+});
+
+test('a custom status shows in member, friend and DM lists, on the profile card and in /api/me', async () => {
+  const [cal, dee] = [await person('cal'), await person('dee')];
+  const group = (await api('POST', '/api/groups', { token: cal.token, body: { name: 'Club' } })).body.group;
+  await api('POST', '/api/groups/join', { token: dee.token, body: { code: group.inviteCode } });
+  await befriend(cal, dee);
+  const set = await api('PUT', '/api/me/custom-status', { token: dee.token, body: { text: '  Playing   Valorant ', emoji: '🎮' } });
+  assert.equal(set.status, 200);
+  const custom = { text: 'Playing Valorant', emoji: '🎮' };
+  assert.deepEqual(set.body.customStatus, custom);
+
+  const members = (await api('GET', `/api/groups/${group.id}`, { token: cal.token })).body.group.members;
+  const member = members.find(m => m.id === dee.id);
+  assert.deepEqual(member.customStatus, custom);
+  assert.equal(member.status, 'online'); // the status is still there as before
+  // People without one have no customStatus at all (the same answers as before).
+  assert.ok(!('customStatus' in members.find(m => m.id === cal.id)));
+  assert.ok(!('customStatus' in (await api('GET', '/api/me', { token: cal.token })).body.user));
+  assert.deepEqual((await api('GET', '/api/friends', { token: cal.token })).body.friends.find(f => f.id === dee.id).customStatus, custom);
+  assert.deepEqual((await api('GET', `/api/users/${dee.id}`, { token: cal.token })).body.user.customStatus, custom);
+  assert.deepEqual((await api('GET', '/api/me', { token: dee.token })).body.user.customStatus, custom);
+  const dm = (await api('POST', '/api/dms', { token: cal.token, body: { userIds: [dee.id] } })).body.dm;
+  const listed = (await api('GET', '/api/dms', { token: cal.token })).body.dms.find(d => d.id === dm.id);
+  assert.deepEqual(listed.members.find(m => m.id === dee.id).customStatus, custom);
+
+  // Too long, or not one emoji: refused. Text alone or an emoji alone is fine.
+  assert.equal((await api('PUT', '/api/me/custom-status', { token: dee.token, body: { text: 'x'.repeat(61) } })).status, 400);
+  assert.equal((await api('PUT', '/api/me/custom-status', { token: dee.token, body: { emoji: '🎮 🎮' } })).status, 400);
+  assert.equal((await api('PUT', '/api/me/custom-status', { token: dee.token, body: { text: 'hi', clearAfter: -5 } })).status, 400);
+  assert.deepEqual((await api('PUT', '/api/me/custom-status', { token: dee.token, body: { emoji: '☕' } })).body.customStatus, { emoji: '☕' });
+
+  // With a time to clear: it carries when, and reads as gone once that has passed.
+  const timed = (await api('PUT', '/api/me/custom-status', { token: dee.token, body: { text: 'Lunch', clearAfter: 60 } })).body.customStatus;
+  assert.equal(timed.text, 'Lunch');
+  assert.ok(timed.until > Date.now() + 59 * 60e3 && timed.until <= Date.now() + 60 * 60e3);
+  await api('PUT', '/api/me/custom-status', { token: dee.token, body: { text: 'Soon gone', clearAfter: 0.001 } });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.ok(!('customStatus' in (await api('GET', `/api/users/${dee.id}`, { token: cal.token })).body.user));
+
+  // Clearing: no text and no emoji.
+  await api('PUT', '/api/me/custom-status', { token: dee.token, body: { text: 'Back' } });
+  assert.deepEqual((await api('PUT', '/api/me/custom-status', { token: dee.token, body: {} })).body, { customStatus: null });
+  assert.ok(!('customStatus' in (await api('GET', '/api/me', { token: dee.token })).body.user));
+});
+
+test('custom statuses are kept when the server restarts', async () => {
+  const db = openDatabase(':memory:');
+  const first = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000 }).listen(0);
+  await new Promise(resolve => first.once('listening', resolve));
+  const eve = await person('eve', `http://127.0.0.1:${first.address().port}`);
+  await api('PUT', '/api/me/custom-status', { at: `http://127.0.0.1:${first.address().port}`, token: eve.token,
+    body: { text: 'Studying', emoji: '📚' } });
+  first.closeAllConnections(); first.close();
+
+  const second = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000 }).listen(0);
+  await new Promise(resolve => second.once('listening', resolve));
+  const me = await api('GET', '/api/me', { at: `http://127.0.0.1:${second.address().port}`, token: eve.token });
+  assert.deepEqual(me.body.user.customStatus, { text: 'Studying', emoji: '📚' });
+  second.closeAllConnections(); second.close();
+});

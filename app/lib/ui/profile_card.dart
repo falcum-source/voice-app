@@ -10,6 +10,7 @@ import '../state.dart';
 import 'card_styles.dart';
 import 'chat_view.dart';
 import 'custom_emoji.dart' show ServerAvatar;
+import 'custom_status.dart';
 import 'dialogs.dart';
 import 'profile_banner.dart';
 import 'report_dialog.dart';
@@ -251,14 +252,55 @@ class _ProfileCardState extends State<_ProfileCard> {
     if (mounted) setState(() {});
   }
 
-  /// Your own card: choose your status.
+  /// Your own card: choose your status, and set your custom status.
   Widget _statusPicker() {
     final status = state.user?.status ?? 'online';
+    final custom = state.user == null ? null : state.customStatusOf(state.user!);
     return _box([
       const Text('STATUS', style: _section),
       const SizedBox(height: 4),
+      // Your custom status: tap to set or change it, the cross clears it.
+      Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => editCustomStatus(context, state),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            child: Row(
+              children: [
+                const Icon(Icons.edit_outlined, size: 16, color: mutedText),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    custom?.label ?? 'Set a custom status',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontWeight: FontWeight.w600, color: custom == null ? mutedText : null),
+                  ),
+                ),
+                if (custom != null)
+                  IconButton(
+                    tooltip: 'Clear custom status',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.close, size: 16),
+                    onPressed: () async {
+                      try {
+                        await state.setCustomStatus();
+                      } catch (e) {
+                        if (mounted) showError(context, e);
+                      }
+                    },
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      const Divider(height: 8),
       for (final (value, hint) in const [
-        ('online', null),
+        ('online', 'Shows as idle by itself when you’re away for a while'),
+        ('idle', 'People see you’re away'),
         ('dnd', 'People see you’re busy'),
         ('offline', 'You look offline to everyone else'),
       ])
@@ -290,7 +332,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(statusLook(value).$2, style: const TextStyle(fontWeight: FontWeight.w600)),
-                        if (hint != null) Text(hint, style: const TextStyle(fontSize: 12, color: mutedText)),
+                        Text(hint, style: const TextStyle(fontSize: 12, color: mutedText)),
                       ],
                     ),
                   ),
@@ -301,6 +343,12 @@ class _ProfileCardState extends State<_ProfileCard> {
           ),
         ),
     ]);
+  }
+
+  // The custom status to show under the name: yours as you set it; someone else's from their card once it has loaded.
+  CustomStatus? get _customStatus {
+    final custom = isMe || profile == null ? state.customStatusOf(widget.person) : profile!.user.customStatus;
+    return custom == null || custom.expired ? null : custom;
   }
 
   Future<void> _load() async {
@@ -359,7 +407,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                         child: Avatar(
                           person.username,
                           size: 84,
-                          status: isMe ? state.user?.status ?? 'online' : p?.user.status,
+                          status: isMe ? state.myStatus : p?.user.status,
                           statusRing: style.top(banner),
                         ),
                       ),
@@ -401,6 +449,11 @@ class _ProfileCardState extends State<_ProfileCard> {
                       },
                       child: Text(person.username, style: const TextStyle(color: mutedText, fontSize: 13)),
                     ),
+                  // Their custom status, if they have one.
+                  if (_customStatus case final custom?) ...[
+                    const SizedBox(height: 6),
+                    Text(custom.label, style: const TextStyle(fontSize: 14)),
+                  ],
                   const SizedBox(height: 16),
                   if (error != null)
                     Text(error!, style: const TextStyle(color: danger))

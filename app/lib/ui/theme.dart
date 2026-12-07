@@ -411,7 +411,8 @@ class Avatar extends StatelessWidget {
   final bool speaking;
   final bool group;
 
-  /// Someone's status ('online', 'dnd' or 'offline'), shown as a dot on the picture's bottom-right; none if null.
+  /// Someone's status ('online', 'idle', 'dnd' or 'offline'), shown as a dot on the picture's bottom-right; none if
+  /// null.
   final String? status;
 
   /// What's behind the picture (the side panel's colour if null): the dot has a ring of it, so it looks cut out of the
@@ -663,12 +664,14 @@ class _ToastState extends State<_Toast> with SingleTickerProviderStateMixin {
 
 /// The colour and words for a status.
 (Color, String) statusLook(String status) => switch (status) {
+  'idle' => (const Color(0xFFF0B232), 'Idle'),
   'dnd' => (danger, 'Do not disturb'),
   'offline' => (const Color(0xFF80848E), 'Offline'),
   _ => (const Color(0xFF23A55A), 'Online'),
 };
 
-/// A status as a dot: green for online, red with a bar for do not disturb, a grey ring for offline.
+/// A status as a dot: green for online, a yellow moon for idle, red with a bar for do not disturb, a grey ring for
+/// offline.
 class StatusDot extends StatelessWidget {
   const StatusDot(this.status, {super.key, this.size = 12, this.ring});
   final String status;
@@ -701,6 +704,16 @@ class StatusDot extends StatelessWidget {
                 width: inner * .6,
                 height: math.max(1.5, inner * .2),
                 decoration: BoxDecoration(color: ring ?? Colors.black, borderRadius: BorderRadius.circular(2)),
+              )
+            : status == 'idle'
+            // The moon: a bite of the background out of the dot's top left.
+            ? Align(
+                alignment: Alignment.topLeft,
+                child: Container(
+                  width: inner * .6,
+                  height: inner * .6,
+                  decoration: BoxDecoration(color: ring ?? Colors.black, shape: BoxShape.circle),
+                ),
               )
             : null,
       ),

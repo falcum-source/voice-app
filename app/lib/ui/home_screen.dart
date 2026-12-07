@@ -14,6 +14,7 @@ import '../web_address.dart';
 import 'app_links.dart';
 import 'chat_view.dart';
 import 'custom_emoji.dart' show ServerAvatar;
+import 'custom_status.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'friends_view.dart';
@@ -2167,6 +2168,12 @@ class MembersView extends StatelessWidget {
     return sections;
   }
 
+  // A member's custom status (yours as you just set it), if they have one now.
+  CustomStatus? _customStatus(User m) {
+    final custom = m.id == state.user?.id ? state.customStatusOf(m) : m.customStatus;
+    return custom == null || custom.expired ? null : custom;
+  }
+
   Widget _member(BuildContext context, User m) => GestureDetector(
             onSecondaryTapDown: (d) => showMemberMenu(context, state, group, m, d.globalPosition),
             child: PlayGifsOnHover(
@@ -2195,8 +2202,12 @@ class MembersView extends StatelessWidget {
                       ),
                   ],
                 ),
-                // Their roles show on their profile card (tap them), not here.
-                subtitle: state.isBlocked(m.id) ? const Text('Blocked', style: TextStyle(color: danger)) : null,
+                // Their roles show on their profile card (tap them), not here. Their custom status does show.
+                subtitle: state.isBlocked(m.id)
+                    ? const Text('Blocked', style: TextStyle(color: danger))
+                    : _customStatus(m) == null
+                    ? null
+                    : CustomStatusLine(_customStatus(m)),
                 trailing: m.id == state.user?.id ? null : const Icon(Icons.more_vert),
                 onTap: () => personMenu(context, state, m, server: group),
                 onLongPress: () => personMenu(context, state, m, server: group),
@@ -2255,7 +2266,9 @@ class UserBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final voice = state.voice;
     final name = state.user?.username ?? '';
-    final status = state.user?.status ?? 'online';
+    // Idle while you're away (with online chosen), else the status you chose.
+    final status = state.myStatus;
+    final custom = state.user == null ? null : state.customStatusOf(state.user!);
     // Your own moving picture plays while the mouse is over this bar.
     return PlayGifsOnHover(
       child: Container(
@@ -2290,6 +2303,8 @@ class UserBar extends StatelessWidget {
                               Text(
                                 voice.connected
                                     ? 'In voice'
+                                    : custom != null
+                                    ? custom.label
                                     : isPhone && state.gameAudio
                                     ? 'Game audio on'
                                     : statusLook(status).$2,

@@ -7,6 +7,7 @@ import '../api.dart';
 import '../markdown.dart';
 import '../state.dart';
 import 'chat_view.dart';
+import 'custom_status.dart';
 import 'dialogs.dart';
 import 'home_screen.dart' show openFriendsScreen;
 import 'theme.dart';
@@ -151,14 +152,26 @@ class DmTile extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        dm.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontWeight: unread > 0 ? FontWeight.w800 : FontWeight.w600,
-                          color: open || unread > 0 ? Colors.white : Colors.white70,
-                        ),
+                      // In a DM, the other person's custom status, small after their name.
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              dm.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontWeight: unread > 0 ? FontWeight.w800 : FontWeight.w600,
+                                color: open || unread > 0 ? Colors.white : Colors.white70,
+                              ),
+                            ),
+                          ),
+                          if (dm.isGroup ? null : dm.other(me) case final other?)
+                            if (state.customStatusOf(other) case final custom?) ...[
+                              const SizedBox(width: 6),
+                              Flexible(child: CustomStatusLine(custom)),
+                            ],
+                        ],
                       ),
                       Text(
                         preview,

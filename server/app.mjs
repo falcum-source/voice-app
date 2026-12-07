@@ -109,6 +109,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const q = {
     userById: db.prepare('SELECT id, email, username, created_at, status, suspended_until, suspended_reason FROM users WHERE id = ?'),
     setStatus: db.prepare('UPDATE users SET status = ? WHERE id = ?'),
+    setCustomStatus: db.prepare('UPDATE users SET custom_status = ?, custom_status_emoji = ?, custom_status_until = ? WHERE id = ?'),
     userByLogin: db.prepare('SELECT * FROM users WHERE email = ? OR username = ?'),
     insertUser: db.prepare('INSERT INTO users (id, email, username, password, created_at, terms_at) VALUES (?, ?, ?, ?, ?, ?)'),
     deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
@@ -268,18 +269,43 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // the name part of their username.
   const seenName = username => displayNames.get(username) ?? shownName(username);
   const publicUser = user => ({ id: user.id, username: user.username, ...(user.email && { email: user.email }),
-    ...(user.status && { status: user.status }) });
+    ...(user.status && { status: user.status }), ...withCustomStatus(user.id) });
 
   // ---------- Status ----------
   // Someone is online while their app keeps asking the server for things (it always has a wait open, renewed at least
   // every 25 seconds); a minute without a word and they show as offline. Within that, they show the status they chose:
-  // online, do not disturb, or offline (they look offline to everyone else).
-  const STATUSES = ['online', 'dnd', 'offline'];
+  // online, idle, do not disturb, or offline (they look offline to everyone else). Apps from before idle only know
+  // online, dnd and offline, and show any other status as online.
+  const STATUSES = ['online', 'idle', 'dnd', 'offline'];
   const ONLINE_MS = onlineMs;
   const lastSeen = new Map(); // user id → when they last asked for anything
-  const statusOf = (userId, chosen) =>
-    now() - (lastSeen.get(userId) ?? 0) > ONLINE_MS || chosen === 'offline' ? 'offline' : STATUSES.includes(chosen) ? chosen : 'online';
-  const withStatus = ({ status, ...member }) => ({ ...member, status: statusOf(member.id, status) });
+  // People whose app says they've stepped away (no mouse or keyboard for a while, or the app in the background). They
+  // show as idle while their chosen status is online; do not disturb and offline stay as they are. Kept only in
+  // memory: it ends when they come back, change their status, or their app goes quiet.
+  const away = new Set();
+  const statusOf = (userId, chosen) => {
+    if (now() - (lastSeen.get(userId) ?? 0) > ONLINE_MS || chosen === 'offline') return 'offline';
+    if (!STATUSES.includes(chosen) || chosen === 'online') return away.has(userId) ? 'idle' : 'online';
+    return chosen;
+  };
+  // Custom statuses by user id (only people who set one), read once at the start and kept up to date as they change,
+  // so member and friend lists don't need another query. One past its time reads as none (and is cleared below).
+  const customStatuses = new Map();
+  for (const u of db.prepare(`SELECT id, custom_status, custom_status_emoji, custom_status_until FROM users
+    WHERE custom_status IS NOT NULL OR custom_status_emoji IS NOT NULL`).all()) {
+    customStatuses.set(u.id, { text: u.custom_status, emoji: u.custom_status_emoji, until: u.custom_status_until });
+  }
+  const customStatusOf = userId => {
+    const set = customStatuses.get(userId);
+    if (!set || (set.until != null && set.until <= now())) return null;
+    return { ...(set.text && { text: set.text }), ...(set.emoji && { emoji: set.emoji }), ...(set.until != null && { until: set.until }) };
+  };
+  // `customStatus` is only there when someone has one; apps from before custom statuses ignore it.
+  const withCustomStatus = userId => {
+    const custom = customStatusOf(userId);
+    return custom ? { customStatus: custom } : {};
+  };
+  const withStatus = ({ status, ...member }) => ({ ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id) });
   // Their servers show the change straight away (DM lists catch up at their next check, every few seconds).
   // Friends and the people you have DMs with hear at once too (their friends and DM lists reload).
   const presenceChanged = userId => {
@@ -293,9 +319,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   setInterval(() => {
     for (const [userId, at] of lastSeen) {
       if (now() - at <= ONLINE_MS) wentAway.delete(userId);
-      else if (!wentAway.has(userId)) { wentAway.add(userId); presenceChanged(userId); }
+      else if (!wentAway.has(userId)) { wentAway.add(userId); away.delete(userId); presenceChanged(userId); }
       // Away for long and already told: forgotten (no entry reads the same, as offline), so the map doesn't grow forever.
       else if (now() - at > 10 * ONLINE_MS) { lastSeen.delete(userId); wentAway.delete(userId); }
+    }
+    // Custom statuses whose time is up: cleared, and the people who see them told.
+    for (const [userId, set] of customStatuses) {
+      if (set.until != null && set.until <= now()) {
+        customStatuses.delete(userId);
+        q.setCustomStatus.run(null, null, null, userId);
+        presenceChanged(userId);
+      }
     }
   }, 15e3).unref();
   function seen(userId) {
@@ -924,10 +958,38 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }));
   app.put('/api/me/status', auth, route(req => {
     const status = String(req.body.status ?? '');
-    if (!STATUSES.includes(status)) fail(400, 'Choose online, do not disturb or offline.');
+    if (!STATUSES.includes(status)) fail(400, 'Choose online, idle, do not disturb or offline.');
     q.setStatus.run(status, req.user.id);
+    away.delete(req.user.id); // choosing a status means they're here
     presenceChanged(req.user.id);
     return { status };
+  }));
+  // The app says whether you've stepped away (see `away` above). Only tells the others when what they see changes.
+  app.put('/api/me/away', auth, limiter(120, 600e3, req => req.user.id), route(req => {
+    if (typeof req.body.away !== 'boolean') fail(400, 'Bad request.');
+    const before = statusOf(req.user.id, req.user.status);
+    if (req.body.away) away.add(req.user.id);
+    else away.delete(req.user.id);
+    const shown = statusOf(req.user.id, req.user.status);
+    if (shown !== before) presenceChanged(req.user.id);
+    return { away: req.body.away, status: shown };
+  }));
+  // Your custom status: up to 60 characters of text and/or one emoji, clearing itself after `clearAfter` minutes if
+  // given (up to 30 days). Neither text nor emoji clears it.
+  app.put('/api/me/custom-status', auth, limiter(60, 600e3, req => req.user.id), route(req => {
+    const clean = value => String(value ?? '').replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim();
+    const text = clean(req.body.text);
+    const emoji = clean(req.body.emoji);
+    if ([...text].length > 60) fail(400, 'A custom status can be up to 60 characters.');
+    if ([...emoji].length > 16 || /\s/u.test(emoji)) fail(400, 'Choose one emoji.');
+    const minutes = req.body.clearAfter;
+    if (minutes != null && !(Number.isFinite(minutes) && minutes > 0 && minutes <= 30 * 24 * 60)) fail(400, 'Bad time to clear it.');
+    const until = text || emoji ? (minutes != null ? now() + Math.round(minutes * 60e3) : null) : null;
+    q.setCustomStatus.run(text || null, emoji || null, until, req.user.id);
+    if (text || emoji) customStatuses.set(req.user.id, { text: text || null, emoji: emoji || null, until });
+    else customStatuses.delete(req.user.id);
+    presenceChanged(req.user.id);
+    return { customStatus: customStatusOf(req.user.id) };
   }));
   app.delete('/api/me/avatar', auth, route(req => { q.dropAvatar.run(req.user.id); }));
 
@@ -1403,7 +1465,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const friend = q.isFriend.get(me, other.id) ? 'friends' : q.request.get(other.id, me) ? 'incoming' : q.request.get(me, other.id) ? 'outgoing' : null;
     return {
       user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status),
-        ...profileShape(other.id) },
+        ...withCustomStatus(other.id), ...profileShape(other.id) },
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
