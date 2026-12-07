@@ -184,6 +184,9 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
       );
       if (to == null || !context.mounted) return;
       await moveToRoom(context, state, server, person, to);
+    case 'nickname':
+      if (server == null) return;
+      await changeNickname(context, state, server, person);
     case 'removeFromChat':
       if (groupChat == null) return;
       if (await confirm(
@@ -203,6 +206,32 @@ Future<void> moveToRoom(BuildContext context, AppState state, Group server, User
   if (state.group?.id == server.id) await state.reloadGroup(quiet: true);
   if (context.mounted) showMessage(context, '${person.name} was moved to ${to.name}');
 }
+
+/// Asks for [person]'s nickname in [server] (your own, or someone's below you with Manage nicknames) and saves it.
+/// Left empty, it's cleared and their display name shows there again.
+Future<void> changeNickname(BuildContext context, AppState state, Group server, User person) async {
+  final mine = person.id == state.user?.id;
+  final nickname = await askText(
+    context,
+    title: mine ? 'Change nickname' : 'Change ${person.name}’s nickname',
+    label: 'Nickname in ${server.name} (empty for none)',
+    initial: server.nicknameOf(person.username) ?? '',
+    action: 'Save',
+    allowEmpty: true,
+  );
+  if (nickname == null) return;
+  final fresh = await state.api.setNickname(server.id, person.id, nickname);
+  state.setGroup(fresh);
+  if (!context.mounted) return;
+  final who = mine ? 'Your' : '${person.name}’s';
+  showMessage(context, nickname.isEmpty ? '$who nickname was cleared' : '$who nickname is now $nickname');
+}
+
+/// Whether you can change [personId]'s nickname in [server]: your own always, someone else's with Manage nicknames
+/// when you're above them.
+bool canNickname(Group server, String me, String personId) =>
+    server.members.any((m) => m.id == personId) &&
+    (personId == me || (server.can(ServerPermission.manageNicknames) && server.outranks(me, personId)));
 
 /// Whether you can move [personId] to another of [server]'s voice rooms: they're in one, there's another, you have
 /// Move members and are above them in the server's roles.
@@ -329,6 +358,11 @@ class _ProfileCardState extends State<_ProfileCard> {
   Widget build(BuildContext context) {
     final person = widget.person;
     final p = profile;
+    // Opened from a server: the nickname they go by there, if any, with their own name under it. The open server's
+    // newest copy, so a nickname just changed shows at once.
+    final server = state.group?.id == widget.server?.id ? state.group : widget.server;
+    final nickname = server?.nicknameOf(person.username);
+    final title = nickname ?? person.name;
     final style = cardStyleOf(p?.look.cardStyle);
     final banner = ProfileBanner.colorOf(person.username, p?.look);
     _boxColor = style.box(banner);
@@ -378,7 +412,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                     children: [
                       Flexible(
                         child: Text(
-                          person.name,
+                          title,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
                         ),
@@ -393,7 +427,9 @@ class _ProfileCardState extends State<_ProfileCard> {
                   ),
                   // Small, under the name: their name with its # number, what people add them with (tap to copy).
                   // The only place it shows.
-                  if (person.username != person.name)
+                  if (nickname != null)
+                    Text(person.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+                  if (person.username != title)
                     GestureDetector(
                       onTap: () {
                         Clipboard.setData(ClipboardData(text: person.username));
@@ -561,6 +597,7 @@ class _ProfileCardState extends State<_ProfileCard> {
     final canDisconnect = above && server.can(ServerPermission.disconnect);
     final canMute = above && server.can(ServerPermission.mute);
     final canMove = server != null && canMoveIn(server, me, widget.person.id);
+    final canNick = server != null && canNickname(server, me, widget.person.id);
     final muted = inServer && server.members.any((m) => m.id == widget.person.id && m.muted);
     final ownsChat = chat != null && chat.isOwner && chat.members.any((m) => m.id == widget.person.id);
     PopupMenuItem<String> item(String value, IconData icon, String label, {bool red = false}) => PopupMenuItem(
@@ -580,6 +617,7 @@ class _ProfileCardState extends State<_ProfileCard> {
         if (ownsChat) item('removeFromChat', Icons.person_remove_outlined, 'Remove from group chat', red: true),
         if (canMute && muted) item('unmute', Icons.volume_up_outlined, 'Unmute in ${server.name}'),
         if (canMute && !muted) item('mute', Icons.volume_off_outlined, 'Mute in ${server.name}…'),
+        if (canNick) item('nickname', Icons.badge_outlined, 'Change nickname'),
         if (canMove) item('move', Icons.move_down, 'Move to…'),
         if (canDisconnect) item('disconnect', Icons.phone_disabled_outlined, 'Disconnect from voice'),
         if (canKick) item('remove', Icons.person_remove_outlined, 'Kick from ${server.name}', red: true),

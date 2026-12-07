@@ -176,9 +176,11 @@ class MemberName extends StatelessWidget {
   Widget build(BuildContext context) {
     final role = group?.topRoleOf(userId);
     final iconRole = group?.iconRoleOf(userId);
+    // In a server, the nickname they go by there (if they set one) instead of their display name.
+    final shown = group?.nameOf(name) ?? shownName(name);
     final text = role == null
-        ? Text(shownName(name) + suffix, overflow: overflow, style: fallback == null ? style : (style ?? const TextStyle()).copyWith(color: fallback))
-        : RoleName.of(shownName(name) + suffix, role, style: style, overflow: overflow);
+        ? Text(shown + suffix, overflow: overflow, style: fallback == null ? style : (style ?? const TextStyle()).copyWith(color: fallback))
+        : RoleName.of(shown + suffix, role, style: style, overflow: overflow);
     if (iconRole == null) return text;
     final size = (style?.fontSize ?? 14) * 1.2;
     return Row(

@@ -28,6 +28,7 @@ class User {
     this.mutedUntil,
     this.level,
     this.displayName,
+    this.nickname,
   });
   final String id;
   final String username;
@@ -38,6 +39,9 @@ class User {
 
   /// What people see: their display name, else [username] without its #tag.
   String get name => displayName ?? shownName(username);
+
+  /// In a server's member list: the name they go by in that server, if they set one (see [Group.nameOf]).
+  final String? nickname;
 
   /// [username] without its #tag: what @mentions use.
   String get handle => handleName(username);
@@ -53,6 +57,7 @@ class User {
     mutedUntil: mutedUntil,
     level: level,
     displayName: displayName,
+    nickname: nickname,
   );
 
   /// In a server's member list, when the server has levels on: their level there.
@@ -75,6 +80,7 @@ class User {
         ? DateTime.fromMillisecondsSinceEpoch((json['mutedUntil'] as num).toInt())
         : null,
     level: (json['level'] as num?)?.toInt(),
+    nickname: json['nickname'] as String?,
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -85,6 +91,7 @@ class User {
     'status': status,
     if (mutedUntil != null) 'mutedUntil': mutedUntil!.millisecondsSinceEpoch,
     if (level != null) 'level': level,
+    if (nickname != null) 'nickname': nickname,
   };
 }
 
@@ -206,6 +213,7 @@ abstract final class ServerPermission {
   static const disconnect = 'disconnect';
   static const mute = 'mute';
   static const move = 'move';
+  static const manageNicknames = 'manage_nicknames';
 
   /// In the order the role editor lists them: (permission, name, what it lets someone do).
   static const all = [
@@ -223,6 +231,7 @@ abstract final class ServerPermission {
     (disconnect, 'Disconnect members', 'Take people out of voice rooms.'),
     (mute, 'Mute members', 'Stop people from writing in the text channels and talking in voice for a while (/mute).'),
     (move, 'Move members', 'Move people between voice rooms.'),
+    (manageNicknames, 'Manage nicknames', 'Change or clear the nicknames of people below them.'),
   ];
 
   /// What this app knows about, sent when saving a role: the server keeps any others the role has as they are.
@@ -695,6 +704,19 @@ class Group {
 
   /// Only the owner gets these.
   final ServerSettings? settings;
+
+  /// Nicknames by username, for members who set one.
+  late final Map<String, String> _nicknames = {
+    for (final m in members)
+      if (m.nickname != null) m.username: m.nickname!,
+  };
+
+  /// The nickname someone goes by in this server, if they set one.
+  String? nicknameOf(String username) => _nicknames[username];
+
+  /// The name someone shows as in this server: their nickname here, else their display name ([shownName]). Use it
+  /// wherever a person is shown inside the server; outside it (DMs, friends) [shownName] stays.
+  String nameOf(String username) => _nicknames[username] ?? shownName(username);
 
   /// Someone's roles here, highest first.
   List<Role> rolesOf(User member) => roles.where((r) => member.roleIds.contains(r.id)).toList();
@@ -1322,6 +1344,10 @@ class Api {
   Future<Group> removeGroupIcon(String groupId) => _groupFrom(_send('DELETE', '/api/groups/$groupId/icon'));
   Future<Uint8List?> groupIcon(String groupId) => _bytes('GET', '/api/groups/$groupId/icon');
   Future<Group> deleteRole(String roleId) => _groupFrom(_send('DELETE', '/api/roles/$roleId'));
+  /// Sets [userId]'s nickname in a server (your own, or someone's below you with Manage nicknames); empty clears it.
+  Future<Group> setNickname(String groupId, String userId, String nickname) =>
+      _groupFrom(_send('PUT', '/api/groups/$groupId/members/$userId/nickname', {'nickname': nickname.trim()}));
+
   Future<Group> setMemberRoles(String groupId, String userId, List<String> roleIds) =>
       _groupFrom(_send('PUT', '/api/groups/$groupId/members/$userId/roles', {'roleIds': roleIds}));
 
