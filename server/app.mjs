@@ -222,7 +222,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   }
 
   // The text channels of servers, DMs and group chats: any of them you're in.
-  const chat = createChat({ db, fail, text, now, transaction, memberGroup: (...a) => memberOfAny(...a), ownedGroup: (...a) => ownedGroup(...a),
+  const chat = createChat({ db, fail, text, now, transaction, memberGroup: (...a) => memberOfAny(...a),
+    allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
     titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a) });
 
   function memberOfAny(req, groupId) {
@@ -230,7 +231,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     if (!group || !q.member.get(group.id, req.user.id)) fail(404, 'That conversation was not found.');
     return group;
   }
-  // A server you're in. The one who created it is its owner, the only one who can manage it.
+  // A server you're in. The one who created it is its owner; roles can let others manage parts of it (see Permissions).
   function memberGroup(req, groupId = req.params.groupId) {
     const group = q.group.get(groupId);
     if (!group || group.kind !== 'server' || !q.member.get(group.id, req.user.id)) fail(404, 'That server was not found.');
@@ -240,6 +241,56 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     const group = memberGroup(req, groupId);
     if (group.owner_id !== req.user.id) fail(403, 'Only the server’s owner can do that.');
     return group;
+  }
+
+  // ---------- Permissions ----------
+  // A role can let its members do some of what the owner can. Admin is all of them. Someone's place is their highest
+  // role (the owner is above everyone): you can only kick, ban, disconnect or manage the roles of people below you, and
+  // only make and edit roles below your own, with permissions you have yourself. Deleting the server stays the owner's.
+  const PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'disconnect'];
+  const NOT_ALLOWED = {
+    manage_server: 'You aren’t allowed to change this server’s settings.',
+    manage_roles: 'You aren’t allowed to manage roles here.',
+    manage_channels: 'You aren’t allowed to manage channels here.',
+    manage_messages: 'You aren’t allowed to delete other people’s messages here.',
+    kick: 'You aren’t allowed to kick people here.',
+    ban: 'You aren’t allowed to ban people here.',
+    disconnect: 'You aren’t allowed to disconnect people from voice here.',
+  };
+  const permsOf = role => (role.permissions ?? '').split(',').filter(p => PERMISSIONS.includes(p));
+  const cleanPerms = value => [...new Set((Array.isArray(value) ? value : []).map(String).filter(p => PERMISSIONS.includes(p)))];
+  /// What someone can do in a server, and their place: 0 for the owner, else their highest role's position (lower is higher).
+  function powers(group, userId) {
+    if (group.owner_id === userId) return { owner: true, perms: new Set(PERMISSIONS), rank: 0 };
+    const roles = db.prepare(`SELECT r.position, r.permissions FROM roles r JOIN member_roles m ON m.role_id = r.id
+      WHERE m.group_id = ? AND m.user_id = ?`).all(group.id, userId);
+    const perms = new Set(roles.flatMap(permsOf));
+    if (perms.has('admin')) for (const p of PERMISSIONS) perms.add(p);
+    return { owner: false, perms, rank: Math.min(Infinity, ...roles.map(r => r.position)) };
+  }
+  function allowedGroup(req, permission, groupId = req.params.groupId) {
+    const group = memberGroup(req, groupId);
+    if (!powers(group, req.user.id).perms.has(permission)) fail(403, NOT_ALLOWED[permission] ?? 'You aren’t allowed to do that.');
+    return group;
+  }
+  /// Whether you're above someone in this server (the owner is above everyone; nobody is above the owner).
+  function outranks(group, actorId, targetId) {
+    if (targetId === group.owner_id) return false;
+    const actor = powers(group, actorId);
+    return actor.owner || actor.rank < powers(group, targetId).rank;
+  }
+  function mustOutrank(group, req, targetId, doing) {
+    if (!outranks(group, req.user.id, targetId)) fail(403, `You can only ${doing} people below you in the server’s roles.`);
+  }
+  /// For managing a role: it has to be below your highest role.
+  function mustBeBelow(group, req, role) {
+    const me = powers(group, req.user.id);
+    if (!me.owner && role.position <= me.rank) fail(403, 'You can only manage roles below your highest role.');
+  }
+  /// For giving a role permissions: only ones you have yourself.
+  function mustHavePerms(group, req, perms) {
+    const me = powers(group, req.user.id);
+    if (perms.some(p => !me.perms.has(p))) fail(403, 'You can only give a role permissions you have yourself.');
   }
 
   // ---------- Live group marks ----------
@@ -279,13 +330,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
       inVoice: inRooms.get(voiceRoom(room.id)).filter(id => names.has(id)).map(id => ({ id, username: names.get(id) })),
     }));
     const isOwner = group.owner_id === viewerId;
+    const mine = powers(group, viewerId);
     const roleIdsOf = new Map();
     for (const r of rq.memberRoles.all(group.id)) roleIdsOf.set(r.user_id, [...(roleIdsOf.get(r.user_id) ?? []), r.role_id]);
     return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.invite_code, rooms,
+      permissions: [...mine.perms],
       members: members.map(m => ({ ...withStatus(m), roleIds: roleIdsOf.get(m.id) ?? [] })),
       roles: rq.roles.all(group.id).map(roleJson),
       channels: chat.channelsFor(group.id, viewerId),
-      ...(isOwner && { settings: settingsJson(group.id) }) };
+      ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id) }) };
   }
 
   // ---------- Roles and join/leave messages ----------
@@ -296,8 +349,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     roles: db.prepare('SELECT * FROM roles WHERE group_id = ? ORDER BY position, created_at'),
     role: db.prepare('SELECT * FROM roles WHERE id = ?'),
     roleCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS top FROM roles WHERE group_id = ?'),
-    insertRole: db.prepare('INSERT INTO roles (id, group_id, name, color, position, auto, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
-    updateRole: db.prepare('UPDATE roles SET name = ?, color = ?, auto = ? WHERE id = ?'),
+    insertRole: db.prepare(`INSERT INTO roles (id, group_id, name, color, position, auto, created_at, permissions)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
+    updateRole: db.prepare('UPDATE roles SET name = ?, color = ?, auto = ?, permissions = ? WHERE id = ?'),
+    take: db.prepare('DELETE FROM member_roles WHERE role_id = ? AND user_id = ?'),
+    bans: db.prepare('SELECT u.id, u.username FROM bans b JOIN users u ON u.id = b.user_id WHERE b.group_id = ? ORDER BY u.username COLLATE NOCASE'),
+    unban: db.prepare('DELETE FROM bans WHERE group_id = ? AND user_id = ?'),
     moveRole: db.prepare('UPDATE roles SET position = ? WHERE id = ?'),
     deleteRole: db.prepare('DELETE FROM roles WHERE id = ?'),
     autoRoles: db.prepare('SELECT id FROM roles WHERE group_id = ? AND auto = 1'),
@@ -310,7 +367,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
       welcome_text = excluded.welcome_text, goodbye_channel_id = excluded.goodbye_channel_id, goodbye_text = excluded.goodbye_text`),
     channelOf: db.prepare('SELECT id FROM channels WHERE id = ? AND group_id = ?'),
   };
-  const roleJson = r => ({ id: r.id, name: r.name, color: r.color, auto: r.auto === 1 });
+  const roleJson = r => ({ id: r.id, name: r.name, color: r.color, auto: r.auto === 1, permissions: permsOf(r) });
   const defaultWelcome = 'Welcome {user} to {server}!';
   const defaultGoodbye = '{user} left the server.';
   function settingsJson(groupId) {
@@ -336,10 +393,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     const n = Number(value);
     return Number.isInteger(n) && n >= 0 && n <= 0xffffff ? n : 0x99aab5;
   };
-  function ownedRole(req) {
+  /// A role you may manage: you have Manage roles, and it's below your highest role.
+  function managedRole(req) {
     const role = rq.role.get(req.params.roleId);
     if (!role) fail(404, 'That role was not found.');
-    return { role, group: ownedGroup(req, role.group_id) };
+    const group = allowedGroup(req, 'manage_roles', role.group_id);
+    mustBeBelow(group, req, role);
+    return { role, group };
   }
 
   // ---------- Accounts ----------
@@ -547,7 +607,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   }));
 
   app.patch('/api/groups/:groupId', auth, route(async req => {
-    const group = ownedGroup(req);
+    const group = allowedGroup(req, 'manage_server');
     q.renameGroup.run(text(req.body.name, { max: 40, name: 'Group name' }), group.id);
     groupChanged(group.id);
     return { group: await groupDetail(q.group.get(group.id), req.user.id) };
@@ -562,7 +622,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   }));
 
   app.post('/api/groups/:groupId/invite', auth, route(req => {
-    const group = ownedGroup(req);
+    const group = allowedGroup(req, 'manage_server');
     const code = inviteCode();
     q.setInvite.run(code, group.id);
     return { inviteCode: code };
@@ -575,18 +635,38 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     groupChanged(group.id);
   }));
 
-  // Owners can remove someone (and keep them out with ban: true). They are also dropped from voice at once.
+  // Kick someone (Kick members), or keep them out with ban: true (Ban members). They are also dropped from voice at once.
   app.delete('/api/groups/:groupId/members/:userId', auth, route(async req => {
-    const group = ownedGroup(req);
+    const ban = req.query.ban === '1' || Boolean(req.body?.ban);
+    const group = allowedGroup(req, ban ? 'ban' : 'kick');
     const target = req.params.userId;
     if (target === req.user.id) fail(400, 'You can’t remove yourself.');
     const removed = q.userById.get(target);
+    if (q.member.get(group.id, target)) mustOutrank(group, req, target, ban ? 'ban' : 'kick');
+    else if (!ban || target === group.owner_id) fail(404, 'That person isn’t in this server.');
     const left = transaction(() => {
       const gone = q.deleteMember.run(group.id, target).changes;
-      if (req.query.ban === '1' || req.body?.ban) q.insertBan.run(group.id, target);
+      if (ban) q.insertBan.run(group.id, target);
       return gone;
     });
     if (left && removed) memberLeft(group, removed);
+    await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
+    groupChanged(group.id);
+  }));
+
+  // Who's banned, and taking a ban back (Ban members).
+  app.get('/api/groups/:groupId/bans', auth, route(req => ({ bans: rq.bans.all(allowedGroup(req, 'ban').id) })));
+  app.delete('/api/groups/:groupId/bans/:userId', auth, route(req => {
+    const group = allowedGroup(req, 'ban');
+    rq.unban.run(group.id, req.params.userId);
+    return { bans: rq.bans.all(group.id) };
+  }));
+
+  // Drop someone from the server's voice rooms (Disconnect members); they can join again.
+  app.post('/api/groups/:groupId/members/:userId/disconnect', auth, route(async req => {
+    const group = allowedGroup(req, 'disconnect');
+    const target = req.params.userId;
+    if (target !== req.user.id) mustOutrank(group, req, target, 'disconnect');
     await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
     groupChanged(group.id);
   }));
@@ -775,22 +855,33 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     chat.changed(chat.firstChannel(group.id));
   }));
 
+  // A new role goes at the bottom.
   app.post('/api/groups/:groupId/roles', auth, route(async req => {
-    const group = ownedGroup(req);
+    const group = allowedGroup(req, 'manage_roles');
     const { n, top } = rq.roleCount.get(group.id);
     if (n >= MAX_ROLES) fail(400, `A server can have up to ${MAX_ROLES} roles.`);
+    const perms = cleanPerms(req.body.permissions);
+    mustHavePerms(group, req, perms);
     rq.insertRole.run(randomUUID(), group.id, text(req.body.name, { max: 32, name: 'Role name' }), roleColor(req.body.color), top + 1,
-      req.body.auto ? 1 : 0, now());
+      req.body.auto ? 1 : 0, now(), perms.join(','));
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
 
   app.patch('/api/roles/:roleId', auth, route(async req => {
-    const { role, group } = ownedRole(req);
+    const { role, group } = managedRole(req);
+    let perms = permsOf(role);
+    if (req.body.permissions != null) {
+      const wanted = cleanPerms(req.body.permissions);
+      // Only the permissions you change are checked: a role can keep ones you don't have, if you leave them alone.
+      mustHavePerms(group, req, [...wanted.filter(p => !perms.includes(p)), ...perms.filter(p => !wanted.includes(p))]);
+      perms = wanted;
+    }
     rq.updateRole.run(
       req.body.name == null ? role.name : text(req.body.name, { max: 32, name: 'Role name' }),
       req.body.color == null ? role.color : roleColor(req.body.color),
       req.body.auto == null ? role.auto : req.body.auto ? 1 : 0,
+      perms.join(','),
       role.id,
     );
     groupChanged(group.id);
@@ -798,32 +889,46 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   }));
 
   app.delete('/api/roles/:roleId', auth, route(async req => {
-    const { role, group } = ownedRole(req);
+    const { role, group } = managedRole(req);
     rq.deleteRole.run(role.id);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
 
-  // The roles' order, highest first: a member's name shows in the colour of their highest role.
+  // The roles' order, highest first: a member's name shows in the colour of their highest role. Someone who isn't the
+  // owner only reorders the roles below their own; those above stay where they are.
   app.put('/api/groups/:groupId/roles/order', auth, route(async req => {
-    const group = ownedGroup(req);
+    const group = allowedGroup(req, 'manage_roles');
+    const me = powers(group, req.user.id);
     const ids = Array.isArray(req.body.roleIds) ? req.body.roleIds.map(String) : [];
-    const mine = new Set(rq.roles.all(group.id).map(r => r.id));
-    transaction(() => ids.filter(id => mine.has(id)).forEach((id, i) => rq.moveRole.run(i + 1, id)));
+    const movable = rq.roles.all(group.id).filter(r => me.owner || r.position > me.rank);
+    const byId = new Map(movable.map(r => [r.id, r]));
+    const order = [...new Set(ids)].filter(id => byId.has(id));
+    for (const r of movable) if (!order.includes(r.id)) order.push(r.id); // any left out keep their turn at the end
+    const slots = me.owner ? movable.map((_, i) => i + 1) : movable.map(r => r.position).sort((a, b) => a - b);
+    transaction(() => order.forEach((id, i) => rq.moveRole.run(slots[i], id)));
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
 
-  // Sets exactly which roles a member has.
+  // Sets exactly which roles a member has. Someone who isn't the owner only gives or takes roles below their own, without
+  // permissions they lack, to people below them (or themselves); other roles the member has stay as they are.
   app.put('/api/groups/:groupId/members/:userId/roles', auth, route(async req => {
-    const group = ownedGroup(req);
+    const group = allowedGroup(req, 'manage_roles');
     const target = req.params.userId;
     if (!q.member.get(group.id, target)) fail(404, 'That person isn’t in this server.');
-    const mine = new Set(rq.roles.all(group.id).map(r => r.id));
-    const ids = (Array.isArray(req.body.roleIds) ? req.body.roleIds.map(String) : []).filter(id => mine.has(id));
+    const me = powers(group, req.user.id);
+    if (target !== req.user.id) mustOutrank(group, req, target, 'change the roles of');
+    const all = rq.roles.all(group.id);
+    const wanted = new Set((Array.isArray(req.body.roleIds) ? req.body.roleIds.map(String) : []));
+    const has = new Set(rq.memberRoles.all(group.id).filter(r => r.user_id === target).map(r => r.role_id));
+    const changes = all.filter(r => wanted.has(r.id) !== has.has(r.id));
+    for (const r of changes) {
+      mustBeBelow(group, req, r);
+      if (!me.owner && wanted.has(r.id)) mustHavePerms(group, req, permsOf(r));
+    }
     transaction(() => {
-      rq.takeAll.run(group.id, target);
-      for (const id of ids) rq.give.run(id, group.id, target);
+      for (const r of changes) wanted.has(r.id) ? rq.give.run(r.id, group.id, target) : rq.take.run(r.id, target);
     });
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
@@ -831,7 +936,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
 
   // The join and leave messages: which text channel each goes to (null: off) and what it says ({user}, {server}).
   app.patch('/api/groups/:groupId/settings', auth, route(async req => {
-    const group = ownedGroup(req);
+    const group = allowedGroup(req, 'manage_server');
     const current = settingsJson(group.id);
     const channel = (key, current) => {
       if (!(key in req.body)) return current;
@@ -849,7 +954,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
 
   // ---------- Voice rooms ----------
   app.post('/api/groups/:groupId/rooms', auth, route(async req => {
-    const group = ownedGroup(req);
+    const group = allowedGroup(req, 'manage_channels');
     if (q.roomCount.get(group.id).n >= MAX_ROOMS) fail(400, `A server can have up to ${MAX_ROOMS} voice rooms.`);
     q.insertRoom.run(randomUUID(), group.id, text(req.body.name, { max: 32, name: 'Room name' }), now());
     groupChanged(group.id);
@@ -864,7 +969,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
 
   app.patch('/api/rooms/:roomId', auth, route(async req => {
     const { room, group } = roomFor(req);
-    ownedGroup(req, group.id);
+    allowedGroup(req, 'manage_channels', group.id);
     q.renameRoom.run(text(req.body.name, { max: 32, name: 'Room name' }), room.id);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
@@ -872,7 +977,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
 
   app.delete('/api/rooms/:roomId', auth, route(async req => {
     const { room, group } = roomFor(req);
-    ownedGroup(req, group.id);
+    allowedGroup(req, 'manage_channels', group.id);
     if (q.roomCount.get(group.id).n <= 1) fail(400, 'A server needs at least one voice room.');
     q.deleteRoom.run(room.id);
     await liveKit.removeAll(voiceRoom(room.id));

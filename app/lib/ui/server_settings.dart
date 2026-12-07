@@ -1,5 +1,6 @@
-// A server's settings, for its owner: its name, roles (made, coloured, ordered, given to people, or given to everyone
-// who joins), and the messages posted when someone joins or leaves.
+// A server's settings: its name, roles (made, coloured, ordered, given permissions, given to people, or given to everyone
+// who joins), bans, and the messages posted when someone joins or leaves. The owner sees all of it; others see the
+// parts their roles' permissions let them manage.
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
@@ -27,29 +28,42 @@ class ServerSettingsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     void open(Widget page) => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
-    return _OwnerPage(
+    return _ManagePage(
       title: 'Server settings',
       sections: (state, group) => [
         SettingsSection(group.name, [
-          SettingsNavRow(icon: Icons.dns_outlined, title: 'Overview', onTap: () => open(const _OverviewSettings())),
-          SettingsNavRow(icon: Icons.sell_outlined, title: 'Roles', onTap: () => open(const _RoleSettings())),
-          SettingsNavRow(icon: Icons.people_alt_outlined, title: 'Members', onTap: () => open(const _MemberSettings())),
-          SettingsNavRow(
-            icon: Icons.waving_hand_outlined,
-            title: 'Welcome & goodbye',
-            onTap: () => open(const _NoticeSettings()),
-          ),
+          if (group.can(ServerPermission.manageServer))
+            SettingsNavRow(icon: Icons.dns_outlined, title: 'Overview', onTap: () => open(const _OverviewSettings())),
+          if (group.can(ServerPermission.manageRoles)) ...[
+            SettingsNavRow(icon: Icons.sell_outlined, title: 'Roles', onTap: () => open(const _RoleSettings())),
+            SettingsNavRow(icon: Icons.people_alt_outlined, title: 'Members', onTap: () => open(const _MemberSettings())),
+          ],
+          if (group.can(ServerPermission.ban))
+            SettingsNavRow(icon: Icons.gavel, title: 'Bans', onTap: () => open(const _BanSettings())),
+          if (group.can(ServerPermission.manageServer))
+            SettingsNavRow(
+              icon: Icons.waving_hand_outlined,
+              title: 'Welcome & goodbye',
+              onTap: () => open(const _NoticeSettings()),
+            ),
         ]),
+        if (!group.isOwner)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 4),
+            child: Text('You see what your roles let you manage.', style: TextStyle(color: mutedText, fontSize: 12.5)),
+          ),
       ],
     );
   }
 }
 
-/// A server settings page; only the server's owner sees its settings.
-class _OwnerPage extends StatelessWidget {
-  const _OwnerPage({required this.title, required this.sections});
+/// A server settings page: shown to the owner, and to people whose roles let them manage [permission] (with none given,
+/// any part of the server).
+class _ManagePage extends StatelessWidget {
+  const _ManagePage({required this.title, required this.sections, this.permission});
   final String title;
   final List<Widget> Function(AppState state, Group group) sections;
+  final String? permission;
 
   @override
   Widget build(BuildContext context) {
@@ -58,12 +72,13 @@ class _OwnerPage extends StatelessWidget {
       title: title,
       builder: () {
         final group = state.group;
-        if (group == null || !group.isOwner) {
+        final permission = this.permission;
+        if (group == null || !(permission == null ? group.canManage : group.can(permission))) {
           return const [
             Padding(
               padding: EdgeInsets.all(32),
               child: Center(
-                child: Text('Only the server’s owner can change its settings.', style: TextStyle(color: mutedText)),
+                child: Text('You aren’t allowed to change this.', style: TextStyle(color: mutedText)),
               ),
             ),
           ];
@@ -79,8 +94,9 @@ class _OverviewSettings extends StatelessWidget {
   const _OverviewSettings();
 
   @override
-  Widget build(BuildContext context) => _OwnerPage(
+  Widget build(BuildContext context) => _ManagePage(
     title: 'Overview',
+    permission: ServerPermission.manageServer,
     sections: (state, group) => [
       SettingsSection('Server', [
         ListTile(
@@ -112,29 +128,52 @@ class _RoleSettings extends StatelessWidget {
   const _RoleSettings();
 
   @override
-  Widget build(BuildContext context) => _OwnerPage(
+  Widget build(BuildContext context) => _ManagePage(
     title: 'Roles',
-    sections: (state, group) => [
-      SettingsSection('Roles — ${group.roles.length}', [
-        for (final (i, role) in group.roles.indexed)
-          _RoleRow(state, group, role, canMoveUp: i > 0, canMoveDown: i < group.roles.length - 1),
-        ListTile(
-          leading: Icon(Icons.add, color: accent),
-          title: Text('Create a role', style: TextStyle(color: accent, fontWeight: FontWeight.w600)),
-          subtitle: group.roles.isEmpty
-              ? const Text('Give people roles to show who’s who. Names show in their highest role’s colour.')
-              : null,
-          onTap: () => _createRole(context, state, group),
-        ),
-      ]),
-    ],
+    permission: ServerPermission.manageRoles,
+    sections: (state, group) {
+      final me = state.user?.id ?? '';
+      bool mine(int i) => i >= 0 && i < group.roles.length && group.canManageRole(me, group.roles[i]);
+      return [
+        SettingsSection('Roles — ${group.roles.length} · highest first', [
+          for (final (i, role) in group.roles.indexed)
+            _RoleRow(
+              state,
+              group,
+              role,
+              canEdit: mine(i),
+              canMoveUp: mine(i) && mine(i - 1),
+              canMoveDown: mine(i) && mine(i + 1),
+            ),
+          ListTile(
+            leading: Icon(Icons.add, color: accent),
+            title: Text(
+              'Create a role',
+              style: TextStyle(color: accent, fontWeight: FontWeight.w600),
+            ),
+            subtitle: group.roles.isEmpty
+                ? const Text('Give people roles to show who’s who. Names show in their highest role’s colour.')
+                : null,
+            onTap: () => _createRole(context, state, group),
+          ),
+        ]),
+        if (!group.isOwner)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
+              'You can manage the roles below your own highest role.',
+              style: TextStyle(color: mutedText, fontSize: 12.5),
+            ),
+          ),
+      ];
+    },
   );
 
   Future<void> _createRole(BuildContext context, AppState state, Group group) async {
-    final made = await editRole(context);
+    final made = await editRole(context, group: group);
     if (made == null) return;
     try {
-      state.setGroup(await state.api.createRole(group.id, made.name, made.color, auto: made.auto));
+      state.setGroup(await state.api.createRole(group.id, made.name, made.color, auto: made.auto, permissions: made.permissions));
     } catch (e) {
       if (context.mounted) showError(context, e);
     }
@@ -146,11 +185,92 @@ class _MemberSettings extends StatelessWidget {
   const _MemberSettings();
 
   @override
-  Widget build(BuildContext context) => _OwnerPage(
+  Widget build(BuildContext context) => _ManagePage(
     title: 'Members',
+    permission: ServerPermission.manageRoles,
     sections: (state, group) => [
       SettingsSection('Members — ${group.members.length} · tap someone to give them roles', [
         for (final m in group.members) _MemberRow(state, group, m),
+      ]),
+    ],
+  );
+}
+
+/// Who's banned, with a button to let each back in.
+class _BanSettings extends StatefulWidget {
+  const _BanSettings();
+
+  @override
+  State<_BanSettings> createState() => _BanSettingsState();
+}
+
+class _BanSettingsState extends State<_BanSettings> {
+  List<User>? bans;
+  String? error;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (bans == null && error == null) _load();
+  }
+
+  Future<void> _load() async {
+    final state = AppScope.of(context);
+    final id = state.group?.id;
+    if (id == null) return;
+    try {
+      final list = await state.api.bans(id);
+      if (mounted) setState(() => bans = list);
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    }
+  }
+
+  Future<void> _unban(AppState state, Group group, User user) async {
+    if (!await confirm(
+      context,
+      title: 'Unban ${user.username}?',
+      message: 'They can join ${group.name} again with an invite code.',
+      action: 'Unban',
+    )) {
+      return;
+    }
+    try {
+      final list = await state.api.unban(group.id, user.id);
+      if (mounted) setState(() => bans = list);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _ManagePage(
+    title: 'Bans',
+    permission: ServerPermission.ban,
+    sections: (state, group) => [
+      SettingsSection('Banned — ${bans?.length ?? '…'}', [
+        if (error != null)
+          ListTile(
+            title: Text(error!, style: const TextStyle(color: danger)),
+          )
+        else if (bans == null)
+          const Padding(
+            padding: EdgeInsets.all(20),
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else if (bans!.isEmpty)
+          const ListTile(
+            leading: Icon(Icons.check_circle_outline),
+            title: Text('Nobody is banned'),
+            subtitle: Text('Ban someone from their profile card: tap their name in the member list.'),
+          )
+        else
+          for (final u in bans!)
+            ListTile(
+              leading: Avatar(u.username, size: 36),
+              title: Text(u.username, style: const TextStyle(fontWeight: FontWeight.w600)),
+              trailing: TextButton(onPressed: () => _unban(state, group, u), child: const Text('Unban')),
+            ),
       ]),
     ],
   );
@@ -161,8 +281,9 @@ class _NoticeSettings extends StatelessWidget {
   const _NoticeSettings();
 
   @override
-  Widget build(BuildContext context) => _OwnerPage(
+  Widget build(BuildContext context) => _ManagePage(
     title: 'Welcome & goodbye',
+    permission: ServerPermission.manageServer,
     sections: (state, group) {
       final settings = group.settings ?? ServerSettings();
       return [
@@ -197,10 +318,11 @@ class _NoticeSettings extends StatelessWidget {
 
 /// A role in the list: its colour, name, whether it's automatic, and a menu to edit, move or delete it.
 class _RoleRow extends StatelessWidget {
-  const _RoleRow(this.state, this.group, this.role, {required this.canMoveUp, required this.canMoveDown});
+  const _RoleRow(this.state, this.group, this.role, {required this.canEdit, required this.canMoveUp, required this.canMoveDown});
   final AppState state;
   final Group group;
   final Role role;
+  final bool canEdit;
   final bool canMoveUp;
   final bool canMoveDown;
 
@@ -209,43 +331,75 @@ class _RoleRow extends StatelessWidget {
     final count = group.members.where((m) => m.roleIds.contains(role.id)).length;
     return ListTile(
       leading: CircleAvatar(radius: 10, backgroundColor: roleColor(role.color)),
-      title: Text(role.name, style: TextStyle(color: roleColor(role.color), fontWeight: FontWeight.w700)),
+      title: Text(
+        role.name,
+        style: TextStyle(color: roleColor(role.color), fontWeight: FontWeight.w700),
+      ),
       subtitle: Text(
-        '${count == 1 ? '1 member' : '$count members'}${role.auto ? ' · given to everyone who joins' : ''}',
+        [
+          count == 1 ? '1 member' : '$count members',
+          if (role.permissions.contains(ServerPermission.admin))
+            'administrator'
+          else if (role.permissions.isNotEmpty)
+            role.permissions.length == 1 ? '1 permission' : '${role.permissions.length} permissions',
+          if (role.auto) 'given to everyone who joins',
+        ].join(' · '),
         style: const TextStyle(color: mutedText),
       ),
-      onTap: () => _edit(context),
-      trailing: PopupMenuButton<String>(
-        tooltip: 'Role options',
-        onSelected: (choice) => switch (choice) {
-          'edit' => _edit(context),
-          'up' => _move(context, -1),
-          'down' => _move(context, 1),
-          _ => _delete(context),
-        },
-        itemBuilder: (_) => [
-          const PopupMenuItem(value: 'edit', child: ListTile(leading: Icon(Icons.edit_outlined), title: Text('Edit'))),
-          if (canMoveUp)
-            const PopupMenuItem(value: 'up', child: ListTile(leading: Icon(Icons.arrow_upward), title: Text('Move up'))),
-          if (canMoveDown)
-            const PopupMenuItem(value: 'down', child: ListTile(leading: Icon(Icons.arrow_downward), title: Text('Move down'))),
-          const PopupMenuItem(
-            value: 'delete',
-            child: ListTile(
-              leading: Icon(Icons.delete_outline, color: danger),
-              title: Text('Delete', style: TextStyle(color: danger)),
+      onTap: canEdit ? () => _edit(context) : null,
+      trailing: !canEdit
+          ? const Tooltip(
+              message: 'Above your highest role',
+              child: Icon(Icons.lock_outline, color: mutedText, size: 20),
+            )
+          : PopupMenuButton<String>(
+              tooltip: 'Role options',
+              onSelected: (choice) => switch (choice) {
+                'edit' => _edit(context),
+                'up' => _move(context, -1),
+                'down' => _move(context, 1),
+                _ => _delete(context),
+              },
+              itemBuilder: (_) => [
+                const PopupMenuItem(
+                  value: 'edit',
+                  child: ListTile(leading: Icon(Icons.edit_outlined), title: Text('Edit')),
+                ),
+                if (canMoveUp)
+                  const PopupMenuItem(
+                    value: 'up',
+                    child: ListTile(leading: Icon(Icons.arrow_upward), title: Text('Move up')),
+                  ),
+                if (canMoveDown)
+                  const PopupMenuItem(
+                    value: 'down',
+                    child: ListTile(leading: Icon(Icons.arrow_downward), title: Text('Move down')),
+                  ),
+                const PopupMenuItem(
+                  value: 'delete',
+                  child: ListTile(
+                    leading: Icon(Icons.delete_outline, color: danger),
+                    title: Text('Delete', style: TextStyle(color: danger)),
+                  ),
+                ),
+              ],
             ),
-          ),
-        ],
-      ),
     );
   }
 
   Future<void> _edit(BuildContext context) async {
-    final changed = await editRole(context, role: role);
+    final changed = await editRole(context, group: group, role: role);
     if (changed == null) return;
     try {
-      state.setGroup(await state.api.updateRole(role.id, name: changed.name, color: changed.color, auto: changed.auto));
+      state.setGroup(
+        await state.api.updateRole(
+          role.id,
+          name: changed.name,
+          color: changed.color,
+          auto: changed.auto,
+          permissions: changed.permissions,
+        ),
+      );
     } catch (e) {
       if (context.mounted) showError(context, e);
     }
@@ -280,14 +434,16 @@ class _RoleRow extends StatelessWidget {
   }
 }
 
-/// A role's name, colour and whether newcomers get it, as chosen in [editRole].
-typedef RoleChoice = ({String name, int color, bool auto});
+/// A role's name, colour, whether newcomers get it and its permissions, as chosen in [editRole].
+typedef RoleChoice = ({String name, int color, bool auto, List<String> permissions});
 
-/// Asks for a role's name, colour and whether everyone who joins gets it. Null when cancelled.
-Future<RoleChoice?> editRole(BuildContext context, {Role? role}) {
+/// Asks for a role's name, colour, whether everyone who joins gets it, and what it lets people do. Null when cancelled.
+/// Permissions you don't have yourself can't be switched (the owner has them all).
+Future<RoleChoice?> editRole(BuildContext context, {required Group group, Role? role}) {
   final name = TextEditingController(text: role?.name ?? '');
   var color = role?.color ?? roleColors[3];
   var auto = role?.auto ?? false;
+  final perms = {...?role?.permissions};
   return showAppDialog<RoleChoice>(
     context: context,
     builder: (context) => StatefulBuilder(
@@ -295,64 +451,110 @@ Future<RoleChoice?> editRole(BuildContext context, {Role? role}) {
         void save() {
           final words = name.text.trim();
           if (words.isEmpty) return;
-          Navigator.pop(context, (name: words, color: color, auto: auto));
+          Navigator.pop(context, (
+            name: words,
+            color: color,
+            auto: auto,
+            permissions: [
+              for (final p in ServerPermission.all)
+                if (perms.contains(p.$1)) p.$1,
+            ],
+          ));
         }
+
+        final custom = !roleColors.contains(color);
+        Widget swatch(int c, {Widget? child, VoidCallback? onTap, String? label}) => Semantics(
+          button: true,
+          selected: c == color,
+          label: label ?? '#${c.toRadixString(16).padLeft(6, '0')}',
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: onTap ?? () => setState(() => color = c),
+            child: Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: roleColor(c),
+                shape: BoxShape.circle,
+                border: Border.all(color: c == color ? Colors.white : Colors.transparent, width: 3),
+              ),
+              child: child ?? (c == color ? Icon(Icons.check, size: 18, color: _inkOn(c)) : null),
+            ),
+          ),
+        );
+        final admin = perms.contains(ServerPermission.admin);
 
         return AlertDialog(
           title: Text(role == null ? 'Create a role' : 'Edit role'),
           content: SizedBox(
-            width: 360,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: name,
-                  autofocus: true,
-                  maxLength: 32,
-                  textCapitalization: TextCapitalization.words,
-                  decoration: const InputDecoration(labelText: 'Role name'),
-                  onChanged: (_) => setState(() {}),
-                  onSubmitted: (_) => save(),
-                ),
-                const SizedBox(height: 8),
-                const Text('Colour', style: TextStyle(color: mutedText, fontSize: 13)),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    for (final c in roleColors)
-                      Semantics(
-                        button: true,
-                        selected: c == color,
-                        label: '#${c.toRadixString(16).padLeft(6, '0')}',
-                        child: InkWell(
-                          customBorder: const CircleBorder(),
-                          onTap: () => setState(() => color = c),
-                          child: Container(
-                            width: 32,
-                            height: 32,
-                            decoration: BoxDecoration(
-                              color: roleColor(c),
-                              shape: BoxShape.circle,
-                              border: Border.all(color: c == color ? Colors.white : Colors.transparent, width: 3),
-                            ),
-                            child: c == color ? const Icon(Icons.check, size: 18, color: Colors.black) : null,
-                          ),
+            width: 420,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.only(top: 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: name,
+                    autofocus: role == null,
+                    maxLength: 32,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: const InputDecoration(labelText: 'Role name'),
+                    onChanged: (_) => setState(() {}),
+                    onSubmitted: (_) => save(),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text('Colour', style: TextStyle(color: mutedText, fontSize: 13)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      for (final c in roleColors) swatch(c),
+                      // Any colour: opens a picker. Shows the custom colour once one is chosen.
+                      Tooltip(
+                        message: 'Custom colour',
+                        child: swatch(
+                          custom ? color : 0x2B2D31,
+                          label: 'Custom colour',
+                          child: Icon(Icons.colorize, size: 16, color: custom ? _inkOn(color) : Colors.white70),
+                          onTap: () async {
+                            final picked = await pickColor(context, color);
+                            if (picked != null) setState(() => color = picked);
+                          },
                         ),
                       ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: auto,
-                  onChanged: (on) => setState(() => auto = on),
-                  title: const Text('Give to everyone who joins'),
-                  subtitle: const Text('New members get this role automatically.'),
-                ),
-              ],
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: auto,
+                    onChanged: (on) => setState(() => auto = on),
+                    title: const Text('Give to everyone who joins'),
+                    subtitle: const Text('New members get this role automatically.'),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'PERMISSIONS',
+                    style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
+                  ),
+                  for (final (p, title, about) in ServerPermission.all)
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      // Administrator turns everything on; the others show as on (and fixed) while it is.
+                      value: perms.contains(p) || (admin && p != ServerPermission.admin),
+                      onChanged: !group.can(p) || (admin && p != ServerPermission.admin)
+                          ? null
+                          : (on) => setState(() => on ? perms.add(p) : perms.remove(p)),
+                      title: Text(title),
+                      subtitle: Text(
+                        group.can(p) ? about : '$about You don’t have this permission, so you can’t give it.',
+                        style: const TextStyle(fontSize: 12.5),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
           actions: [
@@ -365,7 +567,111 @@ Future<RoleChoice?> editRole(BuildContext context, {Role? role}) {
   );
 }
 
-/// A member, their name in their highest role's colour, and their roles. Tapping lets the owner pick their roles.
+/// Black or white, whichever shows up on this colour.
+Color _inkOn(int rgb) => roleColor(rgb).computeLuminance() > .45 ? Colors.black : Colors.white;
+
+/// Pick any colour: hue, saturation and brightness sliders, or type its hex code. Null when cancelled.
+Future<int?> pickColor(BuildContext context, int start) {
+  var hsv = HSVColor.fromColor(roleColor(start));
+  final hex = TextEditingController(text: start.toRadixString(16).padLeft(6, '0').toUpperCase());
+  int rgbOf(HSVColor c) => c.toColor().toARGB32() & 0xFFFFFF;
+  return showAppDialog<int>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setState) {
+        void set(HSVColor c) => setState(() {
+          hsv = c;
+          hex.text = rgbOf(c).toRadixString(16).padLeft(6, '0').toUpperCase();
+        });
+        Widget slider(String label, double value, double max, List<Color> track, ValueChanged<double> onChanged) => Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label, style: const TextStyle(color: mutedText, fontSize: 13)),
+              const SizedBox(height: 6),
+              SizedBox(
+                height: 28,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Container(
+                      height: 12,
+                      margin: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(6),
+                        gradient: LinearGradient(colors: track),
+                      ),
+                    ),
+                    SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        trackHeight: 0,
+                        activeTrackColor: Colors.transparent,
+                        inactiveTrackColor: Colors.transparent,
+                        thumbColor: Colors.white,
+                        overlayColor: Colors.white24,
+                      ),
+                      child: Slider(value: value, max: max, onChanged: onChanged),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+        return AlertDialog(
+          title: const Text('Custom colour'),
+          content: SizedBox(
+            width: 360,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 56,
+                      height: 56,
+                      decoration: BoxDecoration(color: hsv.toColor(), shape: BoxShape.circle),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: TextField(
+                        controller: hex,
+                        maxLength: 7,
+                        decoration: const InputDecoration(labelText: 'Hex code', prefixText: '#', counterText: ''),
+                        onChanged: (text) {
+                          final clean = text.replaceAll('#', '').trim();
+                          final n = clean.length == 6 ? int.tryParse(clean, radix: 16) : null;
+                          if (n != null) setState(() => hsv = HSVColor.fromColor(roleColor(n)));
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                slider('Hue', hsv.hue, 360, [
+                  for (var h = 0; h <= 360; h += 60) HSVColor.fromAHSV(1, h.toDouble(), 1, 1).toColor(),
+                ], (v) => set(hsv.withHue(v))),
+                slider('Saturation', hsv.saturation, 1, [
+                  hsv.withSaturation(0).toColor(),
+                  hsv.withSaturation(1).toColor(),
+                ], (v) => set(hsv.withSaturation(v))),
+                slider('Brightness', hsv.value, 1, [Colors.black, hsv.withValue(1).toColor()], (v) => set(hsv.withValue(v))),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(context, rgbOf(hsv)), child: const Text('Use colour')),
+          ],
+        );
+      },
+    ),
+  );
+}
+
+/// A member, their name in their highest role's colour, and their roles. Tapping lets you pick their roles, if they're
+/// below you (or you).
 class _MemberRow extends StatelessWidget {
   const _MemberRow(this.state, this.group, this.member);
   final AppState state;
@@ -376,6 +682,8 @@ class _MemberRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final roles = group.rolesOf(member);
     final color = group.colorOf(member.id);
+    final me = state.user?.id ?? '';
+    final canPick = group.roles.isNotEmpty && (member.id == me || group.outranks(me, member.id));
     return ListTile(
       leading: Avatar(member.username, size: 36),
       title: Text(
@@ -388,13 +696,14 @@ class _MemberRow extends StatelessWidget {
               padding: const EdgeInsets.only(top: 4),
               child: Wrap(spacing: 6, runSpacing: 4, children: [for (final r in roles) RoleChip(r)]),
             ),
-      trailing: group.roles.isEmpty ? null : const Icon(Icons.chevron_right, color: mutedText),
-      onTap: group.roles.isEmpty ? null : () => _pickRoles(context),
+      trailing: !canPick ? null : const Icon(Icons.chevron_right, color: mutedText),
+      onTap: !canPick ? null : () => _pickRoles(context),
     );
   }
 
   Future<void> _pickRoles(BuildContext context) async {
     final chosen = {...member.roleIds};
+    final me = state.user?.id ?? '';
     final save = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
@@ -417,9 +726,15 @@ class _MemberRow extends StatelessWidget {
                       for (final r in group.roles)
                         CheckboxListTile(
                           value: chosen.contains(r.id),
-                          onChanged: (on) => setState(() => on == true ? chosen.add(r.id) : chosen.remove(r.id)),
+                          // Only roles below yours, without permissions you lack, can be given or taken.
+                          onChanged: !group.canManageRole(me, r) || !r.permissions.every(group.can)
+                              ? null
+                              : (on) => setState(() => on == true ? chosen.add(r.id) : chosen.remove(r.id)),
                           secondary: CircleAvatar(radius: 9, backgroundColor: roleColor(r.color)),
-                          title: Text(r.name, style: TextStyle(color: roleColor(r.color), fontWeight: FontWeight.w600)),
+                          title: Text(
+                            r.name,
+                            style: TextStyle(color: roleColor(r.color), fontWeight: FontWeight.w600),
+                          ),
                         ),
                     ],
                   ),
@@ -437,7 +752,10 @@ class _MemberRow extends StatelessWidget {
     if (save != true) return;
     try {
       // Kept in the server's role order.
-      final ids = [for (final r in group.roles) if (chosen.contains(r.id)) r.id];
+      final ids = [
+        for (final r in group.roles)
+          if (chosen.contains(r.id)) r.id,
+      ];
       state.setGroup(await state.api.setMemberRoles(group.id, member.id, ids));
     } catch (e) {
       if (context.mounted) showError(context, e);
@@ -552,9 +870,7 @@ class _NoticeSettingState extends State<_NoticeSetting> {
                     key: ValueKey(widget.channelId),
                     initialValue: widget.channelId,
                     decoration: const InputDecoration(labelText: 'Channel'),
-                    items: [
-                      for (final c in group.channels) DropdownMenuItem(value: c.id, child: Text('# ${c.name}')),
-                    ],
+                    items: [for (final c in group.channels) DropdownMenuItem(value: c.id, child: Text('# ${c.name}'))],
                     onChanged: busy ? null : (id) => _save({widget.channelKey: id}),
                   ),
                   const SizedBox(height: 12),

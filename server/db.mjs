@@ -207,6 +207,10 @@ export function openDatabase(dataDir) {
       goodbye_channel_id TEXT REFERENCES channels(id) ON DELETE SET NULL,
       goodbye_text TEXT NOT NULL DEFAULT ''
     )`);
+  // What a role lets its members do: a comma-separated list (see PERMISSIONS in app.mjs). Roles made before had none.
+  if (!db.prepare('PRAGMA table_info(roles)').all().some(column => column.name === 'permissions')) {
+    db.exec("ALTER TABLE roles ADD COLUMN permissions TEXT NOT NULL DEFAULT ''");
+  }
   // Join and leave notices are messages too, shown differently: kind 'join' or 'leave' (normal messages: NULL).
   if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'kind')) {
     db.exec('ALTER TABLE messages ADD COLUMN kind TEXT');

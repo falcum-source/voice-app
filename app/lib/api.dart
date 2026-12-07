@@ -36,15 +36,47 @@ class User {
 
 /// A server role: a name and a colour, given to members by the owner, or to everyone who joins when [auto].
 class Role {
-  Role(this.id, this.name, this.color, {this.auto = false});
+  Role(this.id, this.name, this.color, {this.auto = false, this.permissions = const []});
   final String id;
   final String name;
 
   /// 0xRRGGBB.
   final int color;
   final bool auto;
-  factory Role.fromJson(Map<String, dynamic> json) =>
-      Role(json['id'] as String, json['name'] as String, (json['color'] as num).toInt(), auto: json['auto'] == true);
+
+  /// What it lets its members do (see [ServerPermission]).
+  final List<String> permissions;
+  factory Role.fromJson(Map<String, dynamic> json) => Role(
+    json['id'] as String,
+    json['name'] as String,
+    (json['color'] as num).toInt(),
+    auto: json['auto'] == true,
+    permissions: [for (final p in json['permissions'] as List? ?? []) p as String],
+  );
+}
+
+/// What a role can let its members do in a server. Admin is all of them; deleting the server stays the owner's.
+abstract final class ServerPermission {
+  static const admin = 'admin';
+  static const manageServer = 'manage_server';
+  static const manageRoles = 'manage_roles';
+  static const manageChannels = 'manage_channels';
+  static const manageMessages = 'manage_messages';
+  static const kick = 'kick';
+  static const ban = 'ban';
+  static const disconnect = 'disconnect';
+
+  /// In the order the role editor lists them: (permission, name, what it lets someone do).
+  static const all = [
+    (admin, 'Administrator', 'Everything the owner can do, except delete the server.'),
+    (manageServer, 'Manage server', 'Rename the server, make new invite codes, and set the welcome and goodbye messages.'),
+    (manageRoles, 'Manage roles', 'Make, edit and give out roles below their own highest role.'),
+    (manageChannels, 'Manage channels', 'Add, rename and delete text channels and voice rooms.'),
+    (manageMessages, 'Manage messages', 'Delete other people’s messages.'),
+    (kick, 'Kick members', 'Remove people from the server. They can come back with an invite.'),
+    (ban, 'Ban members', 'Remove people and keep them out, and lift bans.'),
+    (disconnect, 'Disconnect members', 'Take people out of voice rooms.'),
+  ];
 }
 
 /// What a server says when someone joins or leaves, and where (a text channel's id; null when it's off).
@@ -123,7 +155,34 @@ class Group {
     this.ownerId = '',
     this.roles = const [],
     this.settings,
+    this.permissions = const {},
   });
+
+  /// What you can do here; the owner can do everything.
+  final Set<String> permissions;
+  bool can(String permission) => isOwner || permissions.contains(permission) || permissions.contains(ServerPermission.admin);
+
+  /// Whether you can manage any part of the server's settings.
+  bool get canManage => isOwner || ServerPermission.all.any((p) => can(p.$1));
+
+  /// Where someone is: 0 for the owner, else their highest role's place in [roles] (+1); people with no role are last.
+  int rankOf(String userId) {
+    if (userId == ownerId) return 0;
+    final member = members.where((m) => m.id == userId).firstOrNull;
+    if (member == null) return 1 << 30;
+    for (final (i, r) in roles.indexed) {
+      if (member.roleIds.contains(r.id)) return i + 1;
+    }
+    return 1 << 29;
+  }
+
+  /// Whether [actorId] is above [targetId]: they can kick, ban or manage the roles of people below them.
+  bool outranks(String actorId, String targetId) =>
+      targetId != ownerId && (actorId == ownerId || rankOf(actorId) < rankOf(targetId));
+
+  /// Whether [userId] can manage this role (it's below their own highest role).
+  bool canManageRole(String userId, Role role) =>
+      userId == ownerId || roles.indexWhere((r) => r.id == role.id) + 1 > rankOf(userId);
 
   /// Highest first.
   final List<Role> roles;
@@ -163,6 +222,7 @@ class Group {
     ownerId: json['ownerId'] as String? ?? '',
     roles: [for (final r in json['roles'] as List? ?? []) Role.fromJson(r as Map<String, dynamic>)],
     settings: json['settings'] == null ? null : ServerSettings.fromJson(json['settings'] as Map<String, dynamic>),
+    permissions: {for (final p in json['permissions'] as List? ?? []) p as String},
   );
 }
 
@@ -496,10 +556,13 @@ class Api {
 
   Future<Group> _groupFrom(Future<Map<String, dynamic>> request) async =>
       Group.fromJson((await request)['group'] as Map<String, dynamic>);
-  Future<Group> createRole(String groupId, String name, int color, {bool auto = false}) =>
-      _groupFrom(_send('POST', '/api/groups/$groupId/roles', {'name': name, 'color': color, 'auto': auto}));
-  Future<Group> updateRole(String roleId, {String? name, int? color, bool? auto}) =>
-      _groupFrom(_send('PATCH', '/api/roles/$roleId', {'name': ?name, 'color': ?color, 'auto': ?auto}));
+  Future<Group> createRole(String groupId, String name, int color, {bool auto = false, List<String> permissions = const []}) =>
+      _groupFrom(
+        _send('POST', '/api/groups/$groupId/roles', {'name': name, 'color': color, 'auto': auto, 'permissions': permissions}),
+      );
+  Future<Group> updateRole(String roleId, {String? name, int? color, bool? auto, List<String>? permissions}) => _groupFrom(
+    _send('PATCH', '/api/roles/$roleId', {'name': ?name, 'color': ?color, 'auto': ?auto, 'permissions': ?permissions}),
+  );
   Future<Group> deleteRole(String roleId) => _groupFrom(_send('DELETE', '/api/roles/$roleId'));
   Future<Group> setMemberRoles(String groupId, String userId, List<String> roleIds) =>
       _groupFrom(_send('PUT', '/api/groups/$groupId/members/$userId/roles', {'roleIds': roleIds}));
@@ -516,6 +579,19 @@ class Api {
   Future<String> newInviteCode(String id) async => (await _send('POST', '/api/groups/$id/invite'))['inviteCode'] as String;
   Future<void> removeMember(String groupId, String userId, {bool ban = false}) =>
       _send('DELETE', '/api/groups/$groupId/members/$userId${ban ? '?ban=1' : ''}');
+
+  /// Who's banned from a server.
+  Future<List<User>> bans(String groupId) async => [
+    for (final u in (await _send('GET', '/api/groups/$groupId/bans'))['bans'] as List) User.fromJson(u as Map<String, dynamic>),
+  ];
+  Future<List<User>> unban(String groupId, String userId) async => [
+    for (final u in (await _send('DELETE', '/api/groups/$groupId/bans/$userId'))['bans'] as List)
+      User.fromJson(u as Map<String, dynamic>),
+  ];
+
+  /// Takes someone out of the server's voice rooms.
+  Future<void> disconnectMember(String groupId, String userId) =>
+      _send('POST', '/api/groups/$groupId/members/$userId/disconnect');
 
   Future<void> addRoom(String groupId, String name) => _send('POST', '/api/groups/$groupId/rooms', {'name': name});
   Future<void> renameRoom(String roomId, String name) => _send('PATCH', '/api/rooms/$roomId', {'name': name});

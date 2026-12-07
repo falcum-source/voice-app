@@ -98,5 +98,5 @@ test('DMs, group chats, profile cards', async () => {
   // Sharing a server is enough to DM someone.
   assert.equal((await api('POST', '/api/dms', { token: ana.token, body: { userIds: [dee.id] } })).status, 200);
   // Only the server's owner manages it.
-  assert.equal((await api('PATCH', `/api/groups/${squad.id}`, { token: ana.token, body: { name: 'Mine' } })).body.error, 'Only the server’s owner can do that.');
+  assert.equal((await api('PATCH', `/api/groups/${squad.id}`, { token: ana.token, body: { name: 'Mine' } })).body.error, 'You aren’t allowed to change this server’s settings.');
 });
