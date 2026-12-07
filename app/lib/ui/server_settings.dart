@@ -942,3 +942,109 @@ class _NoticeSettingState extends State<_NoticeSetting> {
     );
   }
 }
+
+/// Right-click (or hold) someone in a server: their profile, and the roles you can give or take (they change as you
+/// tick them).
+Future<void> showMemberMenu(BuildContext context, AppState state, Group group, User person, Offset at) async {
+  final me = state.user?.id ?? '';
+  final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+  // The roles you may hand out: below your own highest, and without permissions you don't have.
+  bool canGive(Group g, Role r) => g.canManageRole(me, r) && r.permissions.every(g.can);
+  final showRoles = group.can(ServerPermission.manageRoles) && group.roles.any((r) => canGive(group, r));
+  var busy = false;
+
+  Future<void> toggle(Role role, bool on) async {
+    final g = state.group?.id == group.id ? state.group! : group;
+    final member = g.members.where((m) => m.id == person.id).firstOrNull;
+    if (member == null || busy) return;
+    final chosen = {...member.roleIds};
+    on ? chosen.add(role.id) : chosen.remove(role.id);
+    busy = true;
+    try {
+      // Kept in the server's role order.
+      state.setGroup(await state.api.setMemberRoles(g.id, person.id, [for (final r in g.roles) if (chosen.contains(r.id)) r.id]));
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  final picked = await showMenu<String>(
+    context: context,
+    position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
+    items: [
+      const PopupMenuItem(value: 'profile', child: Text('View profile')),
+      if (showRoles) ...[
+        const PopupMenuDivider(),
+        _MenuBlock(
+          child: ListenableBuilder(
+            listenable: state,
+            builder: (context, _) {
+              final g = state.group?.id == group.id ? state.group! : group;
+              final member = g.members.where((m) => m.id == person.id).firstOrNull;
+              return ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 320, minWidth: 220),
+                child: ListView(
+                  shrinkWrap: true,
+                  padding: EdgeInsets.zero,
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(16, 4, 16, 4),
+                      child: Text(
+                        'ROLES',
+                        style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
+                      ),
+                    ),
+                    for (final r in g.roles)
+                      CheckboxListTile(
+                        dense: true,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                        controlAffinity: ListTileControlAffinity.trailing,
+                        value: member?.roleIds.contains(r.id) ?? false,
+                        onChanged: member == null || !canGive(g, r) ? null : (on) => toggle(r, on ?? false),
+                        title: Row(
+                          children: [
+                            CircleAvatar(radius: 6, backgroundColor: roleColor(r.color)),
+                            const SizedBox(width: 10),
+                            Flexible(
+                              child: Text(
+                                r.name,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: roleColor(r.color), fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    ],
+  );
+  if (picked == 'profile' && context.mounted) await personMenu(context, state, person, server: group);
+}
+
+/// A live block inside a popup menu: not a menu item, so it isn't greyed out and taps don't close the menu.
+class _MenuBlock extends PopupMenuEntry<String> {
+  const _MenuBlock({required this.child});
+  final Widget child;
+
+  @override
+  double get height => kMinInteractiveDimension;
+
+  @override
+  bool represents(String? value) => false;
+
+  @override
+  State<_MenuBlock> createState() => _MenuBlockState();
+}
+
+class _MenuBlockState extends State<_MenuBlock> {
+  @override
+  Widget build(BuildContext context) => widget.child;
+}

@@ -23,6 +23,7 @@ import 'dialogs.dart';
 import 'dms_view.dart';
 import 'emoji_picker.dart';
 import 'link_card.dart';
+import 'server_settings.dart' show showMemberMenu;
 import 'home_screen.dart' show MembersButton;
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'theme.dart';
@@ -1353,7 +1354,7 @@ class _MessageRowState extends State<_MessageRow> {
       child: !mine && widget.endsRun
           ? GestureDetector(
               onTap: () => _profile(context, User(m.userId, m.username)),
-              onSecondaryTap: () => _profile(context, User(m.userId, m.username)),
+              onSecondaryTapDown: (d) => _menu(context, User(m.userId, m.username), d.globalPosition),
               child: Avatar(m.username, size: 30),
             )
           : null,
@@ -1373,7 +1374,7 @@ class _MessageRowState extends State<_MessageRow> {
                   padding: const EdgeInsets.only(left: 48, bottom: 3),
                   child: GestureDetector(
                     onTap: () => _profile(context, User(m.userId, m.username)),
-                    onSecondaryTap: () => _profile(context, User(m.userId, m.username)),
+                    onSecondaryTapDown: (d) => _menu(context, User(m.userId, m.username), d.globalPosition),
                     child: Text(
                       m.username,
                       style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: nameColor(m.username)),
@@ -1417,6 +1418,13 @@ class _MessageRowState extends State<_MessageRow> {
         ),
       ),
     );
+  }
+
+  /// Right-click on someone's name or picture: in a server, a menu with their roles; elsewhere their card.
+  Future<void> _menu(BuildContext context, User person, Offset at) {
+    final group = widget.state.group;
+    if (widget.chat.isServer && group != null) return showMemberMenu(context, widget.state, group, person, at);
+    return _profile(context, person);
   }
 
   /// Their card, with the server (or group chat) this chat is in, so its owner can remove them from there.

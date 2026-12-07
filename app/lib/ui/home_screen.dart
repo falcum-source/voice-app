@@ -1255,7 +1255,7 @@ class MembersView extends StatelessWidget {
           ...group.members.where((m) => m.status == 'offline'),
         ])
           GestureDetector(
-            onSecondaryTap: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
+            onSecondaryTapDown: (d) => showMemberMenu(context, state, group, m, d.globalPosition),
             child: PlayGifsOnHover(
               child: ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 4),
