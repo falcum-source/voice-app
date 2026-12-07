@@ -19,7 +19,7 @@ import 'dms_view.dart';
 import 'friends_view.dart';
 import 'levels_view.dart';
 import 'loading.dart';
-import 'profile_card.dart' show canMoveIn, moveToRoom;
+import 'profile_card.dart' show canMoveIn, changeNickname, moveToRoom;
 import 'role_name.dart';
 import 'server_settings.dart';
 import 'settings_screen.dart';
@@ -1467,7 +1467,7 @@ class _RoomTile extends StatelessWidget {
               children: [
                 Avatar(p.name, size: 22),
                 const SizedBox(width: 8),
-                Text(shownName(p.name), style: const TextStyle(fontSize: 14, color: Colors.white)),
+                Text(group.nameOf(p.name), style: const TextStyle(fontSize: 14, color: Colors.white)),
               ],
             ),
           ),
@@ -1542,7 +1542,7 @@ class _RoomTile extends StatelessWidget {
                   Expanded(
                     child: state.isBlocked(p.id)
                         ? Text(
-                            shownName(p.name),
+                            group.nameOf(p.name),
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
                               fontSize: 14,
@@ -1639,6 +1639,9 @@ class GroupMenu extends StatelessWidget {
                   follow ? 'You\'ll get a notification for each new update' : 'Update notifications off',
                 );
               }
+            case 'nickname':
+              final me = state.user;
+              if (me != null) await changeNickname(context, state, group, me);
             case 'channel':
               await addChannel(context, state, group);
             case 'room':
@@ -1698,6 +1701,11 @@ class GroupMenu extends StatelessWidget {
               subtitle: group.channels.where((c) => c.kind == 'updates').length > 1 ? Text('#${c.name}') : null,
             ),
           ),
+        // The name you go by in this server only.
+        const PopupMenuItem(
+          value: 'nickname',
+          child: ListTile(leading: Icon(Icons.badge_outlined), title: Text('Change nickname')),
+        ),
         if (group.canManage)
           const PopupMenuItem(
             value: 'settings',

@@ -371,6 +371,10 @@ export function openDatabase(dataDir) {
     db.exec('ALTER TABLE messages ADD COLUMN pinned_at INTEGER');
     db.exec('ALTER TABLE messages ADD COLUMN pinned_by TEXT');
   }
+  // A nickname someone goes by in one server (shown there instead of their display name); NULL: none.
+  if (!db.prepare('PRAGMA table_info(members)').all().some(c => c.name === 'nickname')) {
+    db.exec('ALTER TABLE members ADD COLUMN nickname TEXT');
+  }
   // Profile: a short "about me" (bio), a banner colour, and the app's settings that follow you to every device
   // (settings: JSON, such as the accent colour), and the style of their profile card (card_style; NULL: the plain one).
   for (const [column, type] of [['bio', 'TEXT'], ['banner_color', 'INTEGER'], ['settings', 'TEXT'], ['card_style', 'TEXT']]) {

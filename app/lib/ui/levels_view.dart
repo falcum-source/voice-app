@@ -64,11 +64,12 @@ class _LeaderboardDialogState extends State<_LeaderboardDialog> {
                       )
                     : ListView(
                         children: [
-                          for (final p in board.people) _LevelRow(p, me: p.userId == board.me.userId),
+                          for (final p in board.people)
+                            _LevelRow(p, me: p.userId == board.me.userId, group: widget.group),
                         ],
                       ),
               ),
-              if (!meInList) ...[const Divider(height: 1), _LevelRow(board.me, me: true)],
+              if (!meInList) ...[const Divider(height: 1), _LevelRow(board.me, me: true, group: widget.group)],
             ],
           );
         },
@@ -80,9 +81,12 @@ class _LeaderboardDialogState extends State<_LeaderboardDialog> {
 
 /// Someone on the leaderboard: their place, name, level, and how far they are to the next one.
 class _LevelRow extends StatelessWidget {
-  const _LevelRow(this.entry, {required this.me});
+  const _LevelRow(this.entry, {required this.me, required this.group});
   final LevelEntry entry;
   final bool me;
+
+  /// The server, whose nicknames show here.
+  final Group group;
 
   @override
   Widget build(BuildContext context) {
@@ -116,7 +120,7 @@ class _LevelRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  me ? '${shownName(entry.username)} (you)' : shownName(entry.username),
+                  me ? '${group.nameOf(entry.username)} (you)' : group.nameOf(entry.username),
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontWeight: FontWeight.w700),
                 ),

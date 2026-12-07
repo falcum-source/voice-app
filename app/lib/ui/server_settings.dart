@@ -1732,7 +1732,8 @@ class _MemberRow extends StatelessWidget {
       title: Align(
         alignment: Alignment.centerLeft,
         child: MemberName(
-          member.username + (member.id == group.ownerId ? '  (owner)' : ''),
+          member.username,
+          suffix: member.id == group.ownerId ? '  (owner)' : '',
           group: group,
           userId: member.id,
           style: const TextStyle(fontWeight: FontWeight.w600),

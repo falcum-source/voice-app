@@ -152,6 +152,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       WHERE m.group_id = ? ORDER BY u.username COLLATE NOCASE`),
     insertMember: db.prepare('INSERT OR IGNORE INTO members (group_id, user_id, joined_at) VALUES (?, ?, ?)'),
     deleteMember: db.prepare('DELETE FROM members WHERE group_id = ? AND user_id = ?'),
+    nicknames: db.prepare('SELECT user_id, nickname FROM members WHERE group_id = ? AND nickname IS NOT NULL'),
+    nicknameOf: db.prepare('SELECT nickname FROM members WHERE group_id = ? AND user_id = ?'),
+    setNickname: db.prepare('UPDATE members SET nickname = ? WHERE group_id = ? AND user_id = ?'),
     banned: db.prepare('SELECT 1 FROM bans WHERE group_id = ? AND user_id = ?'),
     insertBan: db.prepare('INSERT OR IGNORE INTO bans (group_id, user_id) VALUES (?, ?)'),
     rooms: db.prepare('SELECT id, name, category_id, position FROM rooms WHERE group_id = ? ORDER BY position IS NULL, position, created_at, id'),
@@ -255,13 +258,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (shown) out.displayName = shown;
     return out;
   };
-  // A display name: any letters, emoji and spaces (not invisible or control characters), up to 32 characters. Empty:
-  // none (the name part of the username shows).
-  const validDisplayName = value => {
+  // A display name (or a server nickname, [what]): any letters, emoji and spaces (not invisible or control
+  // characters), up to 32 characters. Empty: none (the name part of the username shows).
+  const validDisplayName = (value, what = 'Display names') => {
     const shown = String(value ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c => (c === '\u200d' ? c : ' '))
       .replace(/\s+/gu, ' ').trim();
     if (!shown) return null;
-    if ([...shown].length > 32) fail(400, 'Display names can be up to 32 characters.');
+    if ([...shown].length > 32) fail(400, `${what} can be up to 32 characters.`);
     return shown;
   };
   // The name people see in words the server writes (DM titles, welcomes, friend messages): their display name, else
@@ -428,7 +431,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // A role can let its members do some of what the owner can. Admin is all of them. Someone's place is their highest
   // role (the owner is above everyone): you can only kick, ban, disconnect or manage the roles of people below you, and
   // only make and edit roles below your own, with permissions you have yourself. Deleting the server stays the owner's.
-  const PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'disconnect', 'mute', 'move'];
+  const PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban',
+    'disconnect', 'mute', 'move', 'manage_nicknames'];
   // The permissions apps from before 'mute' know about. A role saved by one of them keeps the others as they were,
   // rather than losing them (newer apps say which they know, as knownPermissions).
   const OLD_APP_PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'disconnect'];
@@ -442,6 +446,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     disconnect: 'You aren’t allowed to disconnect people from voice here.',
     mute: 'You aren’t allowed to mute people here.',
     move: 'You aren’t allowed to move people between voice rooms here.',
+    manage_nicknames: 'You aren’t allowed to change other people’s nicknames here.',
   };
   const permsOf = role => (role.permissions ?? '').split(',').filter(p => PERMISSIONS.includes(p));
   const cleanPerms = value => [...new Set((Array.isArray(value) ? value : []).map(String).filter(p => PERMISSIONS.includes(p)))];
@@ -523,12 +528,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     for (const r of rq.memberRoles.all(group.id)) roleIdsOf.set(r.user_id, [...(roleIdsOf.get(r.user_id) ?? []), r.role_id]);
     const levelsOn = Boolean(rq.settings.get(group.id)?.levels_on);
     const levelOfMember = levelsOn ? new Map(lq.levels.all(group.id).map(r => [r.user_id, r.level])) : null;
+    const nicknameOf = new Map(q.nicknames.all(group.id).map(r => [r.user_id, r.nickname]));
     return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.invite_code, rooms,
       permissions: [...mine.perms],
       members: members.map(m => {
         const until = mutedUntil(group.id, m.id);
         return { ...withStatus(m), roleIds: roleIdsOf.get(m.id) ?? [], ...(until != null && { mutedUntil: until }),
-          ...(levelsOn && { level: levelOfMember.get(m.id) ?? 0 }) };
+          ...(levelsOn && { level: levelOfMember.get(m.id) ?? 0 }),
+          // The name they go by in this server, if they set one (apps from before nicknames ignore it).
+          ...(nicknameOf.has(m.id) && { nickname: nicknameOf.get(m.id) }) };
       }),
       ...(levelsOn && { levels: true }),
       roles: rq.roles.all(group.id).map(roleJson),
@@ -1844,6 +1852,30 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     });
     for (const r of changes) audit(group, req, `${wanted.has(r.id) ? 'gave' : 'took'} the role ${r.name} ${wanted.has(r.id) ? 'to' : 'from'} ${nameOf(target)}`);
     groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // A nickname: the name someone goes by in this server, shown there instead of their display name (same rules as
+  // display names; empty clears it). Anyone can set their own; changing someone else's takes Manage nicknames, and
+  // only for people below you (like kicking), so nobody can rename the people above them.
+  const nicknameLimit = limiter(60, 3600e3, req => req.user.id);
+  app.put('/api/groups/:groupId/members/:userId/nickname', auth, nicknameLimit, route(async req => {
+    const target = req.params.userId;
+    const self = target === req.user.id;
+    const group = self ? memberGroup(req) : allowedGroup(req, 'manage_nicknames');
+    const was = q.nicknameOf.get(group.id, target);
+    if (!was) fail(404, 'That person isn’t in this server.');
+    if (!self) mustOutrank(group, req, target, 'change the nicknames of');
+    const nickname = validDisplayName(req.body?.nickname, 'Nicknames');
+    if (nickname !== was.nickname) {
+      q.setNickname.run(nickname, group.id, target);
+      // Only a moderator's change goes in the audit log: setting your own is like changing your display name.
+      if (!self) {
+        const who = nameOf(target);
+        audit(group, req, nickname ? `changed ${who}’s nickname to ${nickname}` : `cleared ${who}’s nickname`);
+      }
+      groupChanged(group.id);
+    }
     return { group: await groupDetail(group, req.user.id) };
   }));
 

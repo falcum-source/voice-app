@@ -94,7 +94,9 @@ class VoiceView extends StatelessWidget {
                                         const SizedBox(height: 6),
                                         if (m.sharing) ...[const LiveBadge(small: true), const SizedBox(height: 2)],
                                         Text(
-                                          shownName(m.name),
+                                          // In the server's voice room: the nickname they go by there, if any.
+                                          (state.group?.id == voice.groupId ? state.group?.nameOf(m.name) : null) ??
+                                              shownName(m.name),
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
                                             fontSize: 12,

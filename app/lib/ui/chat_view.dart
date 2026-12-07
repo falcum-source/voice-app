@@ -317,7 +317,8 @@ class _PinsDialogState extends State<_PinsDialog> {
                     contentPadding: EdgeInsets.zero,
                     leading: Avatar(m.username, size: 32),
                     title: Text(
-                      '${shownName(m.username)} · ${m.at.day}/${m.at.month}/${m.at.year}',
+                      '${widget.chat.isServer ? widget.state.group?.nameOf(m.username) ?? shownName(m.username) : shownName(m.username)}'
+                      ' · ${m.at.day}/${m.at.month}/${m.at.year}',
                       style: const TextStyle(fontSize: 13, color: mutedText),
                     ),
                     subtitle: Text(words, maxLines: 4, overflow: TextOverflow.ellipsis),
@@ -742,9 +743,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   static final _typedMention = RegExp(r'(?:^|\s)@([A-Za-z0-9_.]*)$');
 
-  /// Whether someone's display name or username starts with what's typed after the @.
-  static bool _starts(User p, String typed) =>
-      p.handle.toLowerCase().startsWith(typed) || p.name.toLowerCase().startsWith(typed);
+  /// Whether someone's username, display name or (in a server) nickname there starts with what's typed after the @.
+  bool _starts(User p, String typed) =>
+      p.handle.toLowerCase().startsWith(typed) ||
+      p.name.toLowerCase().startsWith(typed) ||
+      (_group?.nicknameOf(p.username)?.toLowerCase().startsWith(typed) ?? false);
 
   /// Looks for an @ being typed just before the cursor, and lists who it could be. The most likely come first: whoever
   /// is typing right now, then whoever sent a message here most recently, then everyone else by name.
@@ -778,7 +781,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           (_starts(b, typed) ? 1 : 0) - (_starts(a, typed) ? 1 : 0);
       if (starts != 0) return starts;
       final recent = (rank[a.username.toLowerCase()] ?? 1 << 30).compareTo(rank[b.username.toLowerCase()] ?? 1 << 30);
-      return recent != 0 ? recent : a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      return recent != 0 ? recent : _nameOf(a.username).toLowerCase().compareTo(_nameOf(b.username).toLowerCase());
     }
 
     // A site admin can also @mention the platform roles (only theirs ping anyone).
@@ -788,7 +791,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     suggestions = [
       ...roles,
       ...(_people
-          .where((p) => p.handle.toLowerCase().contains(typed) || p.name.toLowerCase().contains(typed))
+          .where(
+            (p) =>
+                p.handle.toLowerCase().contains(typed) ||
+                p.name.toLowerCase().contains(typed) ||
+                (_group?.nicknameOf(p.username)?.toLowerCase().contains(typed) ?? false),
+          )
           .toList()
         ..sort(order)),
     ].take(6).toList();
@@ -1037,7 +1045,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       }
       final who =
           (group.members.where((m) => m.username.toLowerCase() == name.toLowerCase()).firstOrNull ??
-          group.members.where((m) => m.name.toLowerCase() == name.toLowerCase()).firstOrNull);
+          group.members.where((m) => m.name.toLowerCase() == name.toLowerCase()).firstOrNull ??
+          group.members.where((m) => group.nicknameOf(m.username)?.toLowerCase() == name.toLowerCase()).firstOrNull);
       if (who == null) throw 'There’s nobody called $name in this server.';
       if (who.id == chat.myId) throw 'You can’t ${command.name} yourself.';
       if (!group.outranks(chat.myId, who.id)) {
@@ -1074,6 +1083,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// The server whose emojis show here: the open one, in its channels.
   Group? get _group => chat.isServer ? widget.state.group : null;
+
+  /// How someone shows in this chat: in a server, the nickname they go by there; else their display name.
+  String _nameOf(String username) => _group?.nameOf(username) ?? shownName(username);
 
   void _accept(Object suggestion) => switch (suggestion) {
     User person => _mention(person.handle),
@@ -1235,7 +1247,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     final failed = await draft.sendScreenshots(api, reportId);
     if (!mounted) return;
-    final person = shownName(message.username);
+    final person = _nameOf(message.username);
     if (await confirm(
           context,
           title: 'Report sent',
@@ -1327,7 +1339,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             for (final r in message.reactions)
               ListTile(
                 leading: EmojiGlyph(r.emoji, size: 26, group: _group),
-                title: Text(r.users.map(shownName).join(', ')),
+                title: Text(r.users.map(_nameOf).join(', ')),
                 subtitle: r.mine ? const Text('Tap to take yours off', style: TextStyle(color: mutedText)) : null,
                 onTap: r.mine
                     ? () {
@@ -1459,7 +1471,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         rows.add(
           m.kind == 'call'
               ? _CallNotice(m, widget.state, chat, key: ValueKey(m.id))
-              : _Notice(m, api: chat.api, key: ValueKey(m.id)),
+              : _Notice(m, api: chat.api, group: _group, key: ValueKey(m.id)),
         );
         if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
         continue;
@@ -1507,7 +1519,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       reverse: true,
       padding: const EdgeInsets.only(top: 8, bottom: 4),
       itemCount: rows.length + 1,
-      itemBuilder: (context, index) => index == 0 ? _TypingRow(chat.typing) : rows[index - 1],
+      itemBuilder: (context, index) => index == 0 ? _TypingRow(chat.typing, nameOf: _nameOf) : rows[index - 1],
     );
   }
 
@@ -1769,7 +1781,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         : replyTo != null
         ? (
             icon: Icons.reply,
-            title: 'Replying to ${replyTo!.mine ? 'yourself' : shownName(replyTo!.username)}',
+            title: 'Replying to ${replyTo!.mine ? 'yourself' : _nameOf(replyTo!.username)}',
             text: replyTo!.text,
           )
         : null;
@@ -2058,13 +2070,16 @@ class _UpdatePost extends StatelessWidget {
 
 /// A server's notice that someone joined (green arrow in) or left (grey arrow out), or a line of the audit log.
 class _Notice extends StatelessWidget {
-  const _Notice(this.message, {required this.api, super.key});
+  const _Notice(this.message, {required this.api, this.group, super.key});
   final ChatMessage message;
   final Api api;
 
+  /// The server it's in, for the nicknames people go by there.
+  final Group? group;
+
   @override
   Widget build(BuildContext context) {
-    if (message.kind == 'audit') return _AuditLine(message, api: api);
+    if (message.kind == 'audit') return _AuditLine(message, api: api, group: group);
     if (message.kind == 'update') return _UpdatePost(message);
     if (message.kind == 'level') return _LevelUpNotice(message);
     final joined = message.kind == 'join';
@@ -2129,9 +2144,10 @@ class _LevelUpNotice extends StatelessWidget {
 
 /// A line of a server's audit log: who did what, and when.
 class _AuditLine extends StatelessWidget {
-  const _AuditLine(this.message, {required this.api});
+  const _AuditLine(this.message, {required this.api, this.group});
   final ChatMessage message;
   final Api api;
+  final Group? group;
 
   @override
   Widget build(BuildContext context) {
@@ -2154,7 +2170,7 @@ class _AuditLine extends StatelessWidget {
                   TextSpan(
                     children: [
                       TextSpan(
-                        text: shownName(message.username),
+                        text: group?.nameOf(message.username) ?? shownName(message.username),
                         style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white),
                       ),
                       TextSpan(text: ' ${message.text}'),
@@ -3118,8 +3134,11 @@ class _LinkTextState extends State<_LinkText> {
 
 /// "ana is typing" with three bouncing dots, at the bottom of the chat.
 class _TypingRow extends StatefulWidget {
-  const _TypingRow(this.names);
+  const _TypingRow(this.names, {this.nameOf = shownName});
   final List<String> names;
+
+  /// How each shows: in a server, by the nickname they go by there.
+  final String Function(String username) nameOf;
 
   @override
   State<_TypingRow> createState() => _TypingRowState();
@@ -3160,8 +3179,8 @@ class _TypingRowState extends State<_TypingRow> with SingleTickerProviderStateMi
     final names = widget.names;
     final label = switch (names.length) {
       0 => '',
-      1 => '${shownName(names[0])} is typing',
-      2 => '${shownName(names[0])} and ${shownName(names[1])} are typing',
+      1 => '${widget.nameOf(names[0])} is typing',
+      2 => '${widget.nameOf(names[0])} and ${widget.nameOf(names[1])} are typing',
       _ => 'Several people are typing',
     };
     return AnimatedSize(
