@@ -6,7 +6,7 @@ import 'ui/theme.dart';
 
 /// Keeps your settings on your account (`/api/me/settings`), so the website and the apps are the same for you: the
 /// look (under `appearance`) and what tells you about new messages and which servers you muted (under
-/// `notifications`, see alerts.dart); other keys in the settings object are kept as they are.
+/// `notifications`, see alerts.dart) and your favourite emojis (under `emojis`); other keys in the settings object are kept as they are.
 /// The device keeps its own copy too (in SharedPreferences), so the app opens with the right look.
 class SettingsSync {
   SettingsSync(this.api, this.alerts) {
@@ -16,6 +16,13 @@ class SettingsSync {
 
   final Api api;
   final Alerts alerts;
+
+  /// Your favourite emojis: read from the app's state when saving, and handed to it when the account's arrive.
+  List<String> Function() favorites = () => const [];
+  void Function(List<String>) applyFavorites = (_) {};
+
+  /// The favourites were changed here: saved to the account soon.
+  void favoritesChanged() => _changed();
   Map<String, dynamic> _settings = {};
   Timer? _save;
   int _session = 0; // goes up on each sign-in and sign-out, so an answer for an earlier account is ignored
@@ -35,9 +42,14 @@ class SettingsSync {
       _loaded = true;
       final look = settings['appearance'];
       final notifications = settings['notifications'];
+      final saved = settings['emojis'];
+      final favorites = saved is Map<String, dynamic> ? saved['favorites'] : null;
       if (!_changedEarly && look is Map<String, dynamic>) Appearance.instance.applyJson(look);
       if (!_changedEarly && notifications is Map<String, dynamic>) alerts.applyJson(notifications);
-      if (_changedEarly || look is! Map<String, dynamic> || notifications is! Map<String, dynamic>) await _upload(session);
+      if (!_changedEarly && favorites is List) applyFavorites([for (final e in favorites) if (e is String) e]);
+      if (_changedEarly || look is! Map<String, dynamic> || notifications is! Map<String, dynamic> || favorites is! List) {
+        await _upload(session);
+      }
     } catch (_) {
       // Offline: keep the device's look; the next sign-in or app start tries again.
     }
@@ -73,10 +85,12 @@ class SettingsSync {
     } catch (_) {}
     if (session != _session) return;
     final saved = _settings['appearance'];
+    final emojis = _settings['emojis'];
     _settings = {
       ..._settings,
       'appearance': {if (saved is Map<String, dynamic>) ...saved, ...Appearance.instance.toJson()},
       'notifications': alerts.toJson(),
+      'emojis': {if (emojis is Map<String, dynamic>) ...emojis, 'favorites': favorites()},
     };
     try {
       await api.saveSettings(_settings);

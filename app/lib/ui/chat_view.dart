@@ -2812,22 +2812,7 @@ class _EmojiButton extends StatefulWidget {
 }
 
 class _EmojiButtonState extends State<_EmojiButton> {
-  static const _emoji = [
-    '😂', '😭', '😍', '🥰', '😊', '😅', '😎', '🤔', //
-    '😮', '😢', '😡', '🥲', '😴', '🤯', '🙃', '😏',
-    '👍', '👎', '👏', '🙏', '💪', '👀', '🤝', '✌️',
-    '❤️', '🔥', '✨', '🎉', '💯', '🎮', '🏆', '💀',
-  ];
   final menu = MenuController();
-
-  Widget _cell(Widget child, VoidCallback onTap, {String? tooltip}) {
-    final cell = InkWell(
-      borderRadius: BorderRadius.circular(8),
-      onTap: onTap,
-      child: SizedBox(width: 40, height: 40, child: Center(child: child)),
-    );
-    return tooltip == null ? cell : Tooltip(message: tooltip, child: cell);
-  }
 
   Future<void> _more() async {
     menu.close();
@@ -2837,62 +2822,20 @@ class _EmojiButtonState extends State<_EmojiButton> {
 
   @override
   Widget build(BuildContext context) {
-    final own = widget.group?.emojis ?? const <CustomEmoji>[];
     return SizedBox(
       width: 42,
       height: 42,
       child: MenuAnchor(
         controller: menu,
         style: MenuStyle(
-          backgroundColor: WidgetStatePropertyAll(panelColor),
-          shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+          // Solid, whatever the look: the messages behind mustn't show through the emojis.
+          backgroundColor: WidgetStatePropertyAll(Color.alphaBlend(panelColor, const Color(0xFF111216))),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: const BorderSide(color: _theirBorder)),
+          ),
           padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
         ),
-        menuChildren: [
-          SizedBox(
-            width: 8 * 40,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (own.isNotEmpty) ...[
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(6, 2, 6, 4),
-                    child: Text(
-                      widget.group!.name,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 120),
-                    child: SingleChildScrollView(
-                      child: Wrap(
-                        children: [
-                          for (final e in own) _cell(CustomEmojiImage(e, size: 26), () => widget.onPick(e.code)),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const Divider(height: 12),
-                ],
-                Wrap(
-                  children: [
-                    for (final e in _emoji) _cell(Text(e, style: const TextStyle(fontSize: 22)), () => widget.onPick(e)),
-                  ],
-                ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton.icon(
-                    onPressed: _more,
-                    icon: const Icon(Icons.add_reaction_outlined, size: 18),
-                    label: const Text('More emoji'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
+        menuChildren: [_QuickEmojis(group: widget.group, onPick: widget.onPick, onMore: _more)],
         builder: (context, controller, _) => OutlinedButton(
           onPressed: () => controller.isOpen ? controller.close() : controller.open(),
           style: OutlinedButton.styleFrom(
@@ -2903,6 +2846,150 @@ class _EmojiButtonState extends State<_EmojiButton> {
           ),
           child: const Icon(Icons.sentiment_satisfied_alt_outlined, size: 22),
         ),
+      ),
+    );
+  }
+}
+
+/// What the smiley button opens: a search, your favourites, the server's own emojis and the usual ones.
+class _QuickEmojis extends StatefulWidget {
+  const _QuickEmojis({required this.group, required this.onPick, required this.onMore});
+  final Group? group;
+  final ValueChanged<String> onPick;
+  final VoidCallback onMore;
+
+  @override
+  State<_QuickEmojis> createState() => _QuickEmojisState();
+}
+
+class _QuickEmojisState extends State<_QuickEmojis> {
+  static const _emoji = [
+    '😂', '😭', '😍', '🥰', '😊', '😅', '😎', '🤔', //
+    '😮', '😢', '😡', '🥲', '😴', '🤯', '🙃', '😏',
+    '👍', '👎', '👏', '🙏', '💪', '👀', '🤝', '✌️',
+    '❤️', '🔥', '✨', '🎉', '💯', '🎮', '🏆', '💀',
+  ];
+  final search = TextEditingController();
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
+  static bool get _touch => defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+
+  Widget _cell(String code, Widget face) => EmojiCell(code: code, onPick: () => widget.onPick(code), child: face);
+
+  Widget _title(String text) => Padding(
+    padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
+    child: Text(text, overflow: TextOverflow.ellipsis, style: const TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600)),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    final group = widget.group;
+    final own = group?.emojis ?? const <CustomEmoji>[];
+    return SizedBox(
+      width: 8 * 40,
+      child: ListenableBuilder(
+        listenable: Listenable.merge([state, search]),
+        builder: (context, _) {
+          final query = search.text.trim();
+          final favorites = [
+            for (final code in state.favoriteEmojis)
+              if (emojiFace(code, group, size: 22) != null) code,
+          ];
+          final found = query.isEmpty ? const <Object>[] : searchEmojis(query, group, limit: 40);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(2, 0, 2, 4),
+                child: TextField(
+                  controller: search,
+                  // With a keyboard, typing straight away searches (on phones it would pop the keyboard up).
+                  autofocus: !_touch,
+                  style: const TextStyle(fontSize: 14),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: 'Search emoji',
+                    prefixIcon: const Icon(Icons.search, size: 20),
+                    suffixIcon: query.isEmpty
+                        ? null
+                        : IconButton(tooltip: 'Clear', icon: const Icon(Icons.close, size: 18), onPressed: search.clear),
+                    filled: true,
+                    fillColor: surfaceColor.withValues(alpha: 1),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                  ),
+                ),
+              ),
+              if (query.isNotEmpty)
+                found.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text('No emoji called “$query”.', style: const TextStyle(color: mutedText)),
+                      )
+                    : ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 200),
+                        child: SingleChildScrollView(
+                          child: Wrap(
+                            children: [
+                              for (final e in found)
+                                switch (e) {
+                                  CustomEmoji own => _cell(own.code, CustomEmojiImage(own, size: 26)),
+                                  _ => _cell(e as String, Text(e, style: const TextStyle(fontSize: 22))),
+                                },
+                            ],
+                          ),
+                        ),
+                      )
+              else ...[
+                if (favorites.isNotEmpty) ...[
+                  _title('Favourites'),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 120),
+                    child: SingleChildScrollView(
+                      child: Wrap(children: [for (final code in favorites) _cell(code, emojiFace(code, group, size: 22)!)]),
+                    ),
+                  ),
+                  const Divider(height: 12),
+                ],
+                if (own.isNotEmpty) ...[
+                  _title(group!.name),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 120),
+                    child: SingleChildScrollView(
+                      child: Wrap(children: [for (final e in own) _cell(e.code, CustomEmojiImage(e, size: 26))]),
+                    ),
+                  ),
+                  const Divider(height: 12),
+                ],
+                Wrap(children: [for (final e in _emoji) _cell(e, Text(e, style: const TextStyle(fontSize: 22)))]),
+              ],
+              Row(
+                children: [
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: Text(
+                        _touch ? 'Hold an emoji to favourite it' : 'Right-click an emoji to favourite it',
+                        style: const TextStyle(color: mutedText, fontSize: 11.5),
+                      ),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: widget.onMore,
+                    icon: const Icon(Icons.add_reaction_outlined, size: 18),
+                    label: const Text('More emoji'),
+                  ),
+                ],
+              ),
+            ],
+          );
+        },
       ),
     );
   }

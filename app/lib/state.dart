@@ -41,7 +41,9 @@ class AppState extends ChangeNotifier {
       ..quiet = (() => user?.status == 'dnd')
       ..openDm = (() => openDm?.id)
       ..onOpen = _openFromNotification;
-    settingsSync = SettingsSync(api, alerts);
+    settingsSync = SettingsSync(api, alerts)
+      ..favorites = (() => favoriteEmojis)
+      ..applyFavorites = _applyFavorites;
     alerts.addListener(notifyListeners); // muting a server shows on its icon
   }
 
@@ -66,6 +68,7 @@ class AppState extends ChangeNotifier {
     ChatCache.prefs = prefs;
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
     state.emojiHistory = prefs.getStringList('emojiHistory') ?? [];
+    state.favoriteEmojis = prefs.getStringList('favoriteEmojis') ?? [];
     state.voice.processing = MicProcessing(
       // Before there were strengths, noise suppression was only on or off.
       noiseStrength: prefs.getInt('noiseStrength') ?? ((prefs.getBool('noiseSuppression') ?? true) ? 2 : 0),
@@ -258,6 +261,29 @@ class AppState extends ChangeNotifier {
     unawaited(_prefs.setStringList('emojiHistory', emojiHistory));
   }
 
+  /// Your favourite emojis (standard ones, and servers' own as :name:), in the order you added them. Kept on your
+  /// account, so every device has the same ones.
+  List<String> favoriteEmojis = [];
+  static const maxFavoriteEmojis = 64;
+  bool isFavoriteEmoji(String emoji) => favoriteEmojis.contains(emoji);
+
+  /// Adds [emoji] to your favourites, or takes it off. Gives whether it's a favourite now.
+  bool toggleFavoriteEmoji(String emoji) {
+    final adding = !isFavoriteEmoji(emoji);
+    if (adding && favoriteEmojis.length >= maxFavoriteEmojis) {
+      throw 'You can have up to $maxFavoriteEmojis favourite emojis. Take one off first.';
+    }
+    _applyFavorites(adding ? [...favoriteEmojis, emoji] : [...favoriteEmojis.where((e) => e != emoji)]);
+    settingsSync.favoritesChanged();
+    return adding;
+  }
+
+  void _applyFavorites(List<String> emojis) {
+    favoriteEmojis = [...emojis.toSet()].take(maxFavoriteEmojis).toList();
+    unawaited(_prefs.setStringList('favoriteEmojis', favoriteEmojis));
+    notifyListeners();
+  }
+
   /// How recently [emoji] was used: 0 the newest; null if it hasn't been.
   int? emojiRecency(String emoji) {
     final here = emojiHistory.indexOf(emoji);
@@ -425,6 +451,9 @@ class AppState extends ChangeNotifier {
     friends = Friends.empty();
     _statuses.clear();
     recentEmojis = defaultEmojis;
+    // The next account brings its own favourites (and mustn't be given these).
+    favoriteEmojis = [];
+    unawaited(_prefs.remove('favoriteEmojis'));
     showFriends = false;
     alerts.clear();
     Avatars.instance.clear();
