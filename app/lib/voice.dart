@@ -11,6 +11,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'api.dart';
 import 'audio_mode.dart';
 import 'noise_filter.dart';
+import 'sounds.dart';
 
 class VoiceMember {
   VoiceMember({required this.id, required this.name, required this.speaking, required this.muted, required this.isYou});
@@ -129,6 +130,9 @@ class VoiceController extends ChangeNotifier {
   String? groupId;
   bool connecting = false;
   bool reconnecting = false;
+
+  /// When you got into the call you're in (for its timer).
+  DateTime? since;
   bool micOn = true;
   bool deafened = false;
   String? error;
@@ -163,6 +167,32 @@ class VoiceController extends ChangeNotifier {
   static const _hold = Duration(milliseconds: 450); // stays lit between words
 
   bool get connected => _room != null;
+
+  /// How long a message takes to the voice server and back, in milliseconds; null until it's been measured.
+  int? get ping {
+    // LiveKit measures it (a ping to its server every few seconds) but only offers it internally; the package's
+    // version is pinned, so a change there shows up when it's upgraded.
+    // ignore: invalid_use_of_internal_member
+    final rtt = _room?.engine.signalClient.rtt ?? 0;
+    return rtt > 0 ? rtt : null;
+  }
+
+  /// How good your connection is, 0 (lost) to 3 (great): the worse of the voice server's verdict (which counts lost
+  /// sound too) and the ping. Null while it isn't known yet.
+  int? get connectionLevel {
+    final byQuality = switch (_room?.localParticipant?.connectionQuality) {
+      ConnectionQuality.excellent => 3,
+      ConnectionQuality.good => 2,
+      ConnectionQuality.poor => 1,
+      ConnectionQuality.lost => 0,
+      _ => null,
+    };
+    final ms = ping;
+    final byPing = ms == null ? null : (ms < 120 ? 3 : ms < 250 ? 2 : ms < 500 ? 1 : 0);
+    if (byQuality == null) return byPing;
+    if (byPing == null) return byQuality;
+    return byQuality < byPing ? byQuality : byPing;
+  }
 
   set blocked(Set<String> ids) {
     _blocked = ids;
@@ -289,6 +319,7 @@ class VoiceController extends ChangeNotifier {
       _events = room.createListener()
         ..on<RoomDisconnectedEvent>((event) {
           if (_room == room) {
+            Sounds.instance.left();
             error = event.reason == DisconnectReason.participantRemoved ? 'You were removed from voice.' : null;
             _cleanUp();
           }
@@ -299,6 +330,9 @@ class VoiceController extends ChangeNotifier {
         ..on<TrackPublishedEvent>((_) => _applyListening())
         ..on<ParticipantConnectedEvent>((_) => notifyListeners())
         ..on<ParticipantDisconnectedEvent>((_) => notifyListeners())
+        ..on<ParticipantConnectionQualityUpdatedEvent>((e) {
+          if (e.participant is LocalParticipant) notifyListeners();
+        })
         ..on<ActiveSpeakersChangedEvent>((_) => notifyListeners())
         ..on<TrackMutedEvent>((_) => notifyListeners())
         ..on<TrackUnmutedEvent>((_) => notifyListeners());
@@ -316,6 +350,8 @@ class VoiceController extends ChangeNotifier {
         return;
       }
       _room = room;
+      since = DateTime.now();
+      Sounds.instance.joined();
       // You're in: show it now, and finish the rest without making you wait.
       connecting = false;
       notifyListeners();
@@ -350,6 +386,7 @@ class VoiceController extends ChangeNotifier {
     connecting = false;
     _cleanUp();
     if (room != null) {
+      Sounds.instance.left();
       try {
         await room.disconnect();
       } catch (_) {}
@@ -371,6 +408,7 @@ class VoiceController extends ChangeNotifier {
     roomId = null;
     roomName = null;
     groupId = null;
+    since = null;
     dmCall = false;
     reconnecting = false;
     unawaited(_keepAliveInBackground(false));

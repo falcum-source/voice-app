@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../audio_mode.dart';
 import '../state.dart';
+import '../voice.dart' show VoiceController;
 import 'dialogs.dart';
+import 'chat_view.dart' show ChatScreen;
 import 'home_screen.dart' show MembersButton;
 import 'theme.dart';
 
@@ -151,7 +155,15 @@ class _MemberTile extends StatelessWidget {
 }
 
 class _RoundButton extends StatelessWidget {
-  const _RoundButton({required this.icon, required this.label, required this.onTap, this.active = false, this.color});
+  const _RoundButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.active = false,
+    this.color,
+    this.small = false,
+  });
+  final bool small;
   final IconData icon;
   final String label;
   final VoidCallback onTap;
@@ -169,10 +181,10 @@ class _RoundButton extends StatelessWidget {
           customBorder: const CircleBorder(),
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: EdgeInsets.all(small ? 11 : 16),
             child: Icon(
               icon,
-              size: 26,
+              size: small ? 22 : 26,
               color: color != null
                   ? Colors.white
                   : active
@@ -219,59 +231,175 @@ class VoiceScreen extends StatelessWidget {
   }
 }
 
-/// The "you're in voice" strip above your name.
-class VoiceStatusCard extends StatelessWidget {
-  const VoiceStatusCard(this.state, {super.key, this.onOpen});
-  final AppState state;
-  final VoidCallback? onOpen;
+/// Goes to the call you're in: on a PC or tablet in the main area; on a phone, a DM's call opens its chat (with the
+/// call at the top) and a server's room opens as its own page.
+void openCurrentCall(BuildContext context, AppState state) {
+  final voice = state.voice;
+  if (MediaQuery.sizeOf(context).width >= 820) {
+    unawaited(state.openCall());
+    return;
+  }
+  // From the main screen: pages opened on top (another chat) close first, as only one chat is open at a time.
+  final navigator = Navigator.of(context);
+  navigator.popUntil((route) => route.isFirst);
+  if (voice.dmCall) {
+    final dm = state.dms.where((d) => d.id == voice.groupId).firstOrNull;
+    if (dm == null) return;
+    state.openDmChat(dm);
+    navigator.push(MaterialPageRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+  } else {
+    navigator.push(MaterialPageRoute<void>(builder: (_) => VoiceScreen(state)));
+  }
+}
 
-  /// Tapping the card goes to where the call is: its server, or its DM or group chat.
-  VoidCallback? get _openCall {
-    final voice = state.voice;
-    final id = voice.groupId;
-    if (id == null) return null;
-    if (voice.dmCall) {
-      final dm = state.dms.where((d) => d.id == id).firstOrNull;
-      return dm == null ? null : () => state.openDmChat(dm);
-    }
-    return id != state.group?.id ? () => state.openGroup(id) : null;
+/// Where you're talking, e.g. "Lobby · Squad" or "Call with ben".
+String _callPlace(AppState state) {
+  final voice = state.voice;
+  if (voice.dmCall) return 'Call with ${voice.roomName ?? ''}';
+  final groupName = state.groups.where((g) => g.id == voice.groupId).firstOrNull?.name ?? '';
+  return '${voice.roomName ?? ''}${groupName.isEmpty ? '' : ' · $groupName'}';
+}
+
+/// The colour for how good a connection is (see [VoiceController.connectionLevel]): green when great, through yellow
+/// and orange, to red when it's lost; grey while unknown.
+Color connectionColor(int? level) => switch (level) {
+  3 => speakingGreen,
+  2 => const Color(0xFFD4D94A),
+  1 => Colors.orange,
+  0 => danger,
+  _ => mutedText,
+};
+
+String _connectionWords(int? level) => switch (level) {
+  3 => 'Great connection',
+  2 => 'Good connection',
+  1 => 'Weak connection',
+  0 => 'Connection lost',
+  _ => 'Checking connection',
+};
+
+/// Signal bars for how good your connection to the voice server is, with the ping, in its colour; refreshes itself.
+class ConnectionSignal extends StatefulWidget {
+  const ConnectionSignal(this.voice, {super.key, this.showPing = true, this.size = 18});
+  final VoiceController voice;
+  final bool showPing;
+  final double size;
+
+  @override
+  State<ConnectionSignal> createState() => _ConnectionSignalState();
+}
+
+class _ConnectionSignalState extends State<ConnectionSignal> {
+  // The ping is measured every few seconds; looking every two is plenty.
+  late final Timer _tick = Timer.periodic(const Duration(seconds: 2), (_) => setState(() {}));
+
+  @override
+  void initState() {
+    super.initState();
+    _tick;
+  }
+
+  @override
+  void dispose() {
+    _tick.cancel();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final voice = widget.voice;
+    final waiting = voice.connecting || voice.reconnecting;
+    final level = waiting ? null : voice.connectionLevel;
+    final color = waiting ? Colors.amber : connectionColor(level);
+    final ping = voice.ping;
+    final icon = switch (level) {
+      3 || null => Icons.signal_cellular_alt,
+      2 => Icons.signal_cellular_alt_2_bar,
+      1 => Icons.signal_cellular_alt_1_bar,
+      _ => Icons.signal_cellular_connected_no_internet_0_bar,
+    };
+    return Tooltip(
+      message: waiting ? 'Connecting…' : '${_connectionWords(level)}${ping == null ? '' : ' · ping $ping ms'}',
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: widget.size, color: color),
+          if (widget.showPing && ping != null && !waiting) ...[
+            const SizedBox(width: 3),
+            Text(
+              '$ping ms',
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color, fontFeatures: const [FontFeature.tabularFigures()]),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// The "you're in voice" strip above your name: where, how long, how good your connection is (and its ping), and a
+/// tap takes you there.
+class VoiceStatusCard extends StatelessWidget {
+  const VoiceStatusCard(this.state, {super.key});
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
     final voice = state.voice;
-    final groupName = voice.dmCall ? '' : state.groups.where((g) => g.id == voice.groupId).firstOrNull?.name ?? '';
+    final waiting = voice.connecting || voice.reconnecting;
     final status = voice.connecting
         ? 'Connecting…'
         : voice.reconnecting
         ? 'Reconnecting…'
-        : 'Voice connected';
+        : voice.dmCall
+        ? 'In a call'
+        : 'In voice';
     return Material(
       color: railColor,
       child: InkWell(
-        onTap: onOpen ?? _openCall,
+        onTap: () => openCurrentCall(context, state),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
           child: Row(
             children: [
-              Icon(Icons.network_cell, size: 18, color: voice.connecting || voice.reconnecting ? Colors.amber : speakingGreen),
-              const SizedBox(width: 8),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      status,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13,
-                        color: voice.connecting || voice.reconnecting ? Colors.amber : speakingGreen,
-                      ),
+                    Row(
+                      children: [
+                        Icon(
+                          voice.dmCall ? Icons.phone_in_talk_rounded : Icons.volume_up_rounded,
+                          size: 16,
+                          color: waiting ? Colors.amber : speakingGreen,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            status,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: waiting ? Colors.amber : speakingGreen),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        ConnectionSignal(voice, size: 16),
+                      ],
                     ),
-                    Text(
-                      '${voice.roomName ?? ''}${groupName.isEmpty ? '' : ' / $groupName'}',
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, color: mutedText),
+                    const SizedBox(height: 2),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            _callPlace(state),
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12, color: mutedText),
+                          ),
+                        ),
+                        if (voice.since != null && !waiting) ...[
+                          const Text(' · ', style: TextStyle(fontSize: 12, color: mutedText)),
+                          Elapsed(voice.since!, style: const TextStyle(fontSize: 12, color: mutedText)),
+                        ],
+                      ],
                     ),
                   ],
                 ),
@@ -287,6 +415,249 @@ class VoiceStatusCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// How long since [since], as 4:05 or 1:02:09, ticking every second.
+class Elapsed extends StatefulWidget {
+  const Elapsed(this.since, {super.key, this.style});
+  final DateTime since;
+  final TextStyle? style;
+
+  @override
+  State<Elapsed> createState() => _ElapsedState();
+}
+
+class _ElapsedState extends State<Elapsed> {
+  late final Timer _tick = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+
+  @override
+  void initState() {
+    super.initState();
+    _tick;
+  }
+
+  @override
+  void dispose() {
+    _tick.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final d = DateTime.now().difference(widget.since);
+    String two(int n) => n.toString().padLeft(2, '0');
+    final h = d.inHours;
+    final text = h > 0 ? '$h:${two(d.inMinutes % 60)}:${two(d.inSeconds % 60)}' : '${d.inMinutes}:${two(d.inSeconds % 60)}';
+    return Text(text, style: widget.style?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]));
+  }
+}
+
+/// On a phone, at the top of a page while you're in a call somewhere else: where, and a tap takes you back.
+class ReturnToCallBar extends StatelessWidget {
+  const ReturnToCallBar(this.state, {super.key, this.channelId});
+  final AppState state;
+
+  /// The page's own chat: no bar when the call is this DM's (its call is shown in the chat).
+  final String? channelId;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([state, state.voice]),
+    builder: (context, _) {
+      final voice = state.voice;
+      final here = voice.dmCall && state.dms.any((d) => d.id == voice.groupId && d.channelId == channelId);
+      final show = (voice.connected || voice.connecting) && !here && MediaQuery.sizeOf(context).width < 820;
+      return AnimatedSize(
+        duration: const Duration(milliseconds: 180),
+        child: !show
+            ? const SizedBox(width: double.infinity)
+            : Material(
+                color: speakingGreen.withValues(alpha: .18),
+                child: InkWell(
+                  onTap: () => openCurrentCall(context, state),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    child: Row(
+                      children: [
+                        Icon(
+                          voice.dmCall ? Icons.phone_in_talk_rounded : Icons.volume_up_rounded,
+                          size: 18,
+                          color: speakingGreen,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _callPlace(state),
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                          ),
+                        ),
+                        if (voice.since != null) Elapsed(voice.since!, style: const TextStyle(fontSize: 12, color: mutedText)),
+                        const SizedBox(width: 4),
+                        const Icon(Icons.chevron_right, size: 18, color: mutedText),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+      );
+    },
+  );
+}
+
+/// At the top of a DM or group chat while its call is going: who's in it (lighting up as they talk), how long you've
+/// been in it, and the call's buttons; or, if you're not in it, who is and a Join button.
+class DmCallPanel extends StatelessWidget {
+  const DmCallPanel(this.state, this.channelId, {super.key});
+  final AppState state;
+  final String channelId;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([state, state.voice]),
+    builder: (context, _) {
+      final voice = state.voice;
+      final dm = state.dms.where((d) => d.channelId == channelId).firstOrNull;
+      final inIt = dm != null && state.inCallOf(dm);
+      final people = !inIt
+          ? [for (final u in dm?.inCall ?? const <User>[]) (id: u.id, name: u.username, speaking: false, muted: false)]
+          : voice.connected
+          ? [for (final m in voice.members) (id: m.id, name: m.name, speaking: m.speaking, muted: m.muted)]
+          : [
+              (id: state.user?.id ?? '', name: state.user?.username ?? '', speaking: false, muted: false),
+              for (final u in dm.inCall)
+                if (u.id != state.user?.id) (id: u.id, name: u.username, speaking: false, muted: false),
+            ];
+      final show = dm != null && (inIt || people.isNotEmpty);
+      return AnimatedSize(
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOut,
+        alignment: Alignment.topCenter,
+        child: !show
+            ? const SizedBox(width: double.infinity)
+            : Container(
+                width: double.infinity,
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                decoration: BoxDecoration(
+                  color: railColor,
+                  border: const Border(bottom: BorderSide(color: Colors.black26)),
+                ),
+                child: Column(
+                  children: [
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 18,
+                      runSpacing: 10,
+                      children: [
+                        for (final p in people)
+                          SizedBox(
+                            width: 72,
+                            child: Column(
+                              children: [
+                                Stack(
+                                  clipBehavior: Clip.none,
+                                  children: [
+                                    Opacity(
+                                      opacity: state.isBlocked(p.id) ? .35 : 1,
+                                      child: Avatar(p.name, size: 56, speaking: p.speaking),
+                                    ),
+                                    if (p.muted)
+                                      Positioned(
+                                        right: -4,
+                                        bottom: -4,
+                                        child: CircleAvatar(
+                                          radius: 11,
+                                          backgroundColor: railColor,
+                                          child: const Icon(Icons.mic_off, size: 14, color: danger),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  p.name,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: p.speaking ? speakingGreen : null,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    if (inIt)
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          if (voice.connecting || voice.reconnecting)
+                            Text(
+                              voice.connecting ? 'Connecting…' : 'Reconnecting…',
+                              style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.w600),
+                            )
+                          else ...[
+                            const Icon(Icons.phone_in_talk_rounded, size: 16, color: speakingGreen),
+                            const SizedBox(width: 6),
+                            const Text(
+                              'In call',
+                              style: TextStyle(color: speakingGreen, fontWeight: FontWeight.w700),
+                            ),
+                            if (voice.since != null) ...[
+                              const Text('  ·  ', style: TextStyle(color: mutedText)),
+                              Elapsed(voice.since!, style: const TextStyle(color: mutedText)),
+                            ],
+                            const SizedBox(width: 10),
+                            ConnectionSignal(voice, size: 16),
+                          ],
+                        ],
+                      )
+                    else
+                      Text(
+                        people.length == 1 ? '${people.first.name} is in a call' : '${people.length} people are in a call',
+                        style: const TextStyle(color: mutedText),
+                      ),
+                    const SizedBox(height: 10),
+                    if (inIt)
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          _RoundButton(
+                            small: true,
+                            icon: voice.micOn && !voice.deafened ? Icons.mic : Icons.mic_off,
+                            label: voice.micOn && !voice.deafened ? 'Mute' : 'Unmute',
+                            active: !(voice.micOn && !voice.deafened),
+                            onTap: voice.toggleMic,
+                          ),
+                          const SizedBox(width: 12),
+                          _RoundButton(
+                            small: true,
+                            icon: voice.deafened ? Icons.headset_off : Icons.headset,
+                            label: voice.deafened ? 'Undeafen' : 'Deafen',
+                            active: voice.deafened,
+                            onTap: voice.toggleDeafen,
+                          ),
+                          const SizedBox(width: 12),
+                          _RoundButton(small: true, icon: Icons.call_end, label: 'Hang up', color: danger, onTap: voice.leave),
+                        ],
+                      )
+                    else
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(backgroundColor: speakingGreen, foregroundColor: Colors.black),
+                        onPressed: () => state.callDm(dm).then((_) {
+                          if (context.mounted && state.voice.error != null) showError(context, state.voice.error!);
+                        }),
+                        icon: const Icon(Icons.call),
+                        label: const Text('Join call'),
+                      ),
+                  ],
+                ),
+              ),
+      );
+    },
+  );
 }
 
 class GameAudioChip extends StatelessWidget {

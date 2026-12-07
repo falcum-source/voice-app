@@ -1,0 +1,306 @@
+// The cards under a message with web addresses in it, like Discord: the site, the page's title and description,
+// and its picture. YouTube and Twitch videos get a big thumbnail with a play button; well-known sites (YouTube,
+// Twitch, TikTok, Kick, Spotify, SoundCloud, Steam, GitHub, Reddit, X, Instagram, Discord) get their own colour.
+// An address written inside <angle brackets> gets no card.
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../api.dart';
+import 'theme.dart';
+
+/// Cards (and their pictures) already fetched, kept for the next time the message is drawn.
+class LinkCards {
+  LinkCards._();
+  static final instance = LinkCards._();
+  static const _keepCards = 300;
+  static const _keepPictures = 60;
+
+  final _cards = <String, Future<LinkPreview?>>{};
+  final _pictures = <String, Future<Uint8List?>>{};
+
+  Future<LinkPreview?> card(Api api, String url) => _remember(_cards, url, _keepCards, () => api.linkPreview(url));
+  Future<Uint8List?> picture(Api api, String path) => _remember(_pictures, path, _keepPictures, () => api.linkImage(path));
+
+  static Future<T?> _remember<T>(Map<String, Future<T?>> map, String key, int keep, Future<T?> Function() load) {
+    final had = map.remove(key);
+    final value = had ?? load().catchError((Object _) => null);
+    map[key] = value; // most recently used last
+    if (had == null) unawaited(value.then((v) => v == null ? map.remove(key) : null)); // tried again next time
+    while (map.length > keep) {
+      map.remove(map.keys.first);
+    }
+    return value;
+  }
+
+  static final _links = RegExp(r'(<)?(https?://[^\s<>"]+[^\s<>".,;:!?)\]])', caseSensitive: false);
+
+  /// The addresses in [text] that get a card: at most three, each once, and not ones inside angle brackets.
+  static List<String> linksIn(String text) {
+    final found = <String>[];
+    for (final m in _links.allMatches(text)) {
+      if (m[1] != null) continue;
+      final url = m[2]!;
+      if (!found.contains(url)) found.add(url);
+      if (found.length == 3) break;
+    }
+    return found;
+  }
+}
+
+/// The cards for the addresses in a message's [text].
+class LinkCardList extends StatelessWidget {
+  const LinkCardList({super.key, required this.api, required this.text});
+  final Api api;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final links = LinkCards.linksIn(text);
+    if (links.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [for (final url in links) _LinkCard(api: api, url: url, key: ValueKey(url))],
+    );
+  }
+}
+
+class _LinkCard extends StatefulWidget {
+  const _LinkCard({super.key, required this.api, required this.url});
+  final Api api;
+  final String url;
+
+  @override
+  State<_LinkCard> createState() => _LinkCardState();
+}
+
+class _LinkCardState extends State<_LinkCard> {
+  late Future<LinkPreview?> card = LinkCards.instance.card(widget.api, widget.url);
+
+  void _open() => launchUrl(Uri.parse(widget.url), mode: LaunchMode.externalApplication);
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+    future: card,
+    builder: (context, snapshot) {
+      final c = snapshot.data;
+      if (c == null) return const SizedBox.shrink();
+      if (c.imageOnly && c.image != null) {
+        return Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400, maxHeight: 320),
+            child: _Picture(api: widget.api, path: c.image!, onTap: _open, radius: 8),
+          ),
+        );
+      }
+      return Padding(padding: const EdgeInsets.only(top: 6), child: _card(c));
+    },
+  );
+
+  Widget _card(LinkPreview c) {
+    final bar = Color(c.color ?? accent.toARGB32());
+    final small = c.image != null && !c.large;
+    final words = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (c.brand != null)
+              Padding(padding: const EdgeInsets.only(right: 6), child: _BrandMark(c.brand!, color: bar))
+            else if (c.icon != null)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: SizedBox.square(dimension: 16, child: _Picture(api: widget.api, path: c.icon!, radius: 3, quiet: true)),
+              ),
+            Flexible(
+              child: Text(
+                c.site,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, color: mutedText, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+        if (c.author != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(c.author!, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white)),
+          ),
+        if (c.title != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: InkWell(
+              onTap: _open,
+              child: Text(
+                c.title!,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Color(0xFF6CB6FF), height: 1.25),
+              ),
+            ),
+          ),
+        if (c.description != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              c.description!,
+              maxLines: c.large ? 3 : 4,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13.5, color: mutedText, height: 1.3),
+            ),
+          ),
+      ],
+    );
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 432),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Stack(
+          children: [
+            Container(
+              color: Colors.black.withValues(alpha: .24),
+              padding: const EdgeInsets.fromLTRB(16, 10, 12, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (small)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Flexible(child: words),
+                        const SizedBox(width: 12),
+                        SizedBox.square(
+                          dimension: 76,
+                          child: _Picture(api: widget.api, path: c.image!, onTap: _open, radius: 6, cover: true),
+                        ),
+                      ],
+                    )
+                  else
+                    words,
+                  if (c.image != null && c.large)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: c.video
+                          ? AspectRatio(
+                              aspectRatio: 16 / 9,
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  _Picture(api: widget.api, path: c.image!, onTap: _open, radius: 6, cover: true),
+                                  Center(child: _PlayButton(onTap: _open, color: bar)),
+                                ],
+                              ),
+                            )
+                          : ConstrainedBox(
+                              constraints: const BoxConstraints(maxHeight: 300),
+                              child: _Picture(api: widget.api, path: c.image!, onTap: _open, radius: 6),
+                            ),
+                    ),
+                ],
+              ),
+            ),
+            Positioned(left: 0, top: 0, bottom: 0, width: 4, child: ColoredBox(color: bar)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A link card's picture, fetched through the server. Decoded at the size it's shown (not full size), so big
+/// pictures don't use much memory or slow scrolling.
+class _Picture extends StatelessWidget {
+  const _Picture({required this.api, required this.path, this.onTap, this.radius = 0, this.cover = false, this.quiet = false});
+  final Api api;
+  final String path;
+  final VoidCallback? onTap;
+  final double radius;
+  final bool cover;
+  final bool quiet; // a small icon: nothing at all while loading or if missing
+
+  @override
+  Widget build(BuildContext context) {
+    final width = (MediaQuery.devicePixelRatioOf(context) * (quiet ? 16 : 420)).round();
+    return FutureBuilder(
+      future: LinkCards.instance.picture(api, path),
+      builder: (context, snapshot) {
+        final bytes = snapshot.data;
+        if (bytes == null) {
+          if (quiet || snapshot.connectionState == ConnectionState.done) return const SizedBox.shrink();
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(radius),
+            child: const AspectRatio(aspectRatio: 16 / 9, child: ColoredBox(color: Color(0x14FFFFFF))),
+          );
+        }
+        Widget image = Image.memory(
+          bytes,
+          cacheWidth: width,
+          fit: cover ? BoxFit.cover : BoxFit.contain,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        );
+        if (radius > 0) image = ClipRRect(borderRadius: BorderRadius.circular(radius), child: image);
+        if (onTap == null) return image;
+        return MouseRegion(cursor: SystemMouseCursors.click, child: GestureDetector(onTap: onTap, child: image));
+      },
+    );
+  }
+}
+
+/// The round play button on a video's thumbnail.
+class _PlayButton extends StatelessWidget {
+  const _PlayButton({required this.onTap, required this.color});
+  final VoidCallback onTap;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    cursor: SystemMouseCursors.click,
+    child: GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 58,
+        height: 58,
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: .62),
+          shape: BoxShape.circle,
+          border: Border.all(color: Colors.white24),
+        ),
+        child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 38),
+      ),
+    ),
+  );
+}
+
+/// A small mark for well-known sites, in their colour.
+class _BrandMark extends StatelessWidget {
+  const _BrandMark(this.brand, {required this.color});
+  final String brand;
+  final Color color;
+
+  static const _icons = <String, IconData>{
+    'youtube': Icons.smart_display_rounded,
+    'twitch': Icons.live_tv_rounded,
+    'kick': Icons.live_tv_rounded,
+    'tiktok': Icons.music_video_rounded,
+    'spotify': Icons.graphic_eq_rounded,
+    'soundcloud': Icons.cloud_rounded,
+    'steam': Icons.sports_esports_rounded,
+    'github': Icons.code_rounded,
+    'reddit': Icons.forum_rounded,
+    'x': Icons.alternate_email_rounded,
+    'instagram': Icons.photo_camera_rounded,
+    'discord': Icons.headset_mic_rounded,
+  };
+
+  @override
+  Widget build(BuildContext context) => Icon(_icons[brand] ?? Icons.link_rounded, size: 16, color: color);
+}

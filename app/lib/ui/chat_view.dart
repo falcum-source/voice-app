@@ -21,7 +21,9 @@ import '../state.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'emoji_picker.dart';
+import 'link_card.dart';
 import 'home_screen.dart' show MembersButton;
+import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'theme.dart';
 
 // Bubbles are dark with a thin outline; yours have a green tint.
@@ -55,7 +57,12 @@ class ChatScreen extends StatelessWidget {
           title: ListenableBuilder(listenable: chat, builder: (context, _) => _ChannelTitle(chat)),
           actions: [_ChatActions(state, chat)],
         ),
-        body: ChatView(state, chat, showHeader: false),
+        body: Column(
+          children: [
+            ReturnToCallBar(state, channelId: chat.channelId),
+            Expanded(child: ChatView(state, chat, showHeader: false)),
+          ],
+        ),
       ),
     );
   }
@@ -588,6 +595,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 ],
               ),
             ),
+          if (!chat.isServer) DmCallPanel(widget.state, chat.channelId),
           if (chat.error != null)
             Container(
               width: double.infinity,
@@ -639,7 +647,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       final endsRun = !joined(m, next);
       if (m.kind != null) {
         // Someone joined or left the server: a line of its own, not a message bubble.
-        rows.add(_Notice(m, key: ValueKey(m.id)));
+        rows.add(m.kind == 'call' ? _CallNotice(m, widget.state, chat, key: ValueKey(m.id)) : _Notice(m, key: ValueKey(m.id)));
         if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
         continue;
       }
@@ -981,6 +989,69 @@ class _Notice extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A call in a DM or group chat: who started it and when, then how long it lasted (or that nobody answered). While
+/// it's still going, a Join button.
+class _CallNotice extends StatelessWidget {
+  const _CallNotice(this.message, this.state, this.chat, {super.key});
+  final ChatMessage message;
+  final AppState state;
+  final ChannelChat chat;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([state, state.voice]),
+    builder: (context, _) {
+      final going = message.text == 'started a call';
+      final missed = message.text.contains('nobody answered');
+      final dm = state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
+      // Only the newest call line can be the one still going.
+      final newest = identical(chat.messages.lastWhere((m) => m.kind == 'call', orElse: () => message), message);
+      final canJoin = going && newest && dm != null && dm.inCall.isNotEmpty && !state.inCallOf(dm);
+      final (icon, color) = missed
+          ? (Icons.phone_missed_rounded, danger)
+          : going && newest
+          ? (Icons.phone_in_talk_rounded, speakingGreen)
+          : (Icons.call_end_rounded, mutedText);
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 18, color: color),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: message.mine ? 'You' : message.username,
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+                    ),
+                    TextSpan(text: ' ${message.text}'),
+                  ],
+                ),
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(TimeOfDay.fromDateTime(message.at).format(context), style: const TextStyle(fontSize: 11, color: mutedText)),
+            if (canJoin) ...[
+              const SizedBox(width: 8),
+              TextButton.icon(
+                style: TextButton.styleFrom(foregroundColor: speakingGreen, visualDensity: VisualDensity.compact),
+                onPressed: () => state.callDm(dm),
+                icon: const Icon(Icons.call, size: 16),
+                label: const Text('Join'),
+              ),
+            ],
+          ],
+        ),
+      );
+    },
+  );
 }
 
 /// At the very top: what this conversation is.
@@ -1420,6 +1491,7 @@ class _Bubble extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (m.text.isNotEmpty) _LinkText(m.text, color: ink),
+                          if (m.text.isNotEmpty && !m.pending) LinkCardList(api: chat.api, text: m.text),
                           if (m.editedAt != null)
                             Padding(
                               padding: const EdgeInsets.only(top: 2),
