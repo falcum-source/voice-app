@@ -1,17 +1,26 @@
-# Builds the server and website on each push to main and publishes them; the Android and Windows apps are built only
-# when the workflow is started by hand with "apps" ticked. Builds can be downloaded from the run's "Artifacts".
-# The phone and PC apps talk to https://destinovacall.com unless the repository variable API_URL says otherwise
-# (Settings → Secrets and variables → Actions → Variables).
+# Two sites:
+#   - the TEST site (test.destinovacall.com, branch deploy-test): every push to main goes there, so changes can be
+#     tried without bothering real users;
+#   - the LIVE site (destinovacall.com, branch deploy): only updated when the workflow is started by hand with
+#     "release" ticked, once the test site is good.
+# The Android and Windows apps are built only when started by hand with "apps" ticked: with "release" for everyone
+# (they talk to the live server), without it as test apps (they talk to the test server and update from it).
+# Repository variables API_URL and TEST_API_URL (Settings → Secrets and variables → Actions → Variables) can change
+# the two servers' addresses. Builds can be downloaded from the run's "Artifacts".
 name: Build
 
 on:
   push:
     branches: [main]
   pull_request:
-  # Pushes to main build and publish only the server and website. The phone and PC apps are built and published
-  # when this workflow is started by hand (or by Claude via the API) with "apps" ticked.
+  # Pushes to main build and publish the server and website to the test site. Started by hand (or by Claude via the
+  # API): "release" publishes to the live site instead, "apps" also builds the phone and PC apps.
   workflow_dispatch:
     inputs:
+      release:
+        description: Release to the LIVE site (destinovacall.com) instead of the test site
+        type: boolean
+        default: false
       apps:
         description: Also build and publish the Android and Windows apps
         type: boolean
@@ -25,6 +34,10 @@ env:
   FLUTTER_VERSION: 3.50.2
   # Every build gets a higher version number; the Windows app updates itself when the site has a newer one.
   APP_VERSION: 0.1.${{ github.run_number }}
+  # Where this build goes: the live site only for a release, the test site otherwise.
+  DEPLOY_BRANCH: ${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'deploy' || 'deploy-test' }}
+  # The server the apps talk to (and update from).
+  API_URL: ${{ (github.event_name == 'workflow_dispatch' && inputs.release) && (vars.API_URL || 'https://destinovacall.com') || (vars.TEST_API_URL || 'https://test.destinovacall.com') }}
 
 jobs:
   server:
@@ -52,8 +65,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: destinova-web, path: app/build/web }
 
-  # A ready-to-run copy of the server with the browser version and the app downloads inside, on the "deploy" branch.
-  # Hostinger deploys from that branch, so it never has to build the Flutter app itself.
+  # A ready-to-run copy of the server with the browser version and the app downloads inside, on the "deploy" branch
+  # (live) or "deploy-test" (test). Hostinger deploys each site from its branch, so it never builds the Flutter app.
   # Published in two steps so the website doesn't wait for the slow app builds:
   #   1. deploy-site: as soon as the server and the browser version are built, it goes out with the app downloads
   #      that are already on the site.
@@ -64,14 +77,14 @@ jobs:
     needs: [server, web]
     runs-on: ubuntu-latest
     permissions: { contents: write }
-    concurrency: { group: deploy-branch, cancel-in-progress: false }
+    concurrency: { group: "${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'deploy' || 'deploy-test' }}", cancel-in-progress: false }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: destinova-web, path: out/web }
       - name: Keep the app downloads already on the site
         run: |
-          if git clone -q --depth 1 -b deploy "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" previous; then
+          if git clone -q --depth 1 -b "$DEPLOY_BRANCH" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" previous; then
             if [ -d previous/web/downloads ]; then cp -r previous/web/downloads out/web/; fi
           fi
           ls -la out/web/downloads 2>/dev/null || echo "No app downloads yet: they arrive with deploy-apps."
@@ -79,27 +92,27 @@ jobs:
         run: |
           cp server/package.json server/package-lock.json server/*.mjs server/.env.example out/
           printf 'node_modules/\n.env\n' > out/.gitignore
-          printf '# Destinova server, ready to run\n\nMade automatically from main (%s). Do not edit here.\nStart: npm install && npm start\n' "${GITHUB_SHA::7}" > out/README.md
+          printf '# Destinova server, ready to run\n\nMade automatically from main (%s) for the %s site. Do not edit here.\nStart: npm install && npm start\n' "${GITHUB_SHA::7}" "$([ "$DEPLOY_BRANCH" = deploy ] && echo live || echo test)" > out/README.md
       - name: Publish to the deploy branch
         run: |
           cd out
-          git init -q -b deploy
+          git init -q -b "$DEPLOY_BRANCH"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git commit -q -m "Deploy site ${GITHUB_SHA::7}"
-          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" deploy
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" "$DEPLOY_BRANCH"
 
   deploy-apps:
     if: github.event_name == 'workflow_dispatch' && inputs.apps && github.ref == 'refs/heads/main'
     needs: [deploy-site, android, windows]
     runs-on: ubuntu-latest
     permissions: { contents: write }
-    concurrency: { group: deploy-branch, cancel-in-progress: false }
+    concurrency: { group: "${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'deploy' || 'deploy-test' }}", cancel-in-progress: false }
     steps:
       # Starts from whatever is on the deploy branch now, so a newer site published meanwhile is kept.
       - uses: actions/checkout@v4
-        with: { ref: deploy, path: out }
+        with: { ref: '${{ env.DEPLOY_BRANCH }}', path: out }
       - uses: actions/download-artifact@v4
         with: { name: destinova-windows-installer, path: out/web/downloads }
       - uses: actions/download-artifact@v4
@@ -118,7 +131,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git commit -q -m "Deploy apps ${APP_VERSION} (${GITHUB_SHA::7})"
-          git push origin deploy
+          git push origin "$DEPLOY_BRANCH"
 
   android:
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.apps)
@@ -131,7 +144,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       # Phones only (ARM): leaving out x86_64, which only emulators use, keeps the APK well under GitHub's 100 MB file limit.
-      - run: flutter build apk --release --target-platform android-arm,android-arm64 --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }}${{ vars.API_URL && format(' --dart-define=API_URL={0}', vars.API_URL) || '' }}
+      - run: flutter build apk --release --target-platform android-arm,android-arm64 --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=API_URL=${{ env.API_URL }}
       - run: cp build/app/outputs/flutter-apk/app-release.apk build/Destinova.apk
       - uses: actions/upload-artifact@v4
         with: { name: destinova-android, path: app/build/Destinova.apk }
@@ -144,7 +157,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
-      - run: flutter build windows --release --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }}${{ vars.API_URL && format(' --dart-define=API_URL={0}', vars.API_URL) || '' }}
+      - run: flutter build windows --release --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=API_URL=${{ env.API_URL }}
       # The Microsoft C++ runtime the app needs, so it also starts on PCs that don't have it installed.
       - name: Add the C++ runtime
         shell: pwsh
@@ -172,4 +185,4 @@ jobs:
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       # Checks that the iPhone app compiles. Installing it on a phone needs an Apple developer account (signing).
-      - run: flutter build ios --release --no-codesign${{ vars.API_URL && format(' --dart-define=API_URL={0}', vars.API_URL) || '' }}
+      - run: flutter build ios --release --no-codesign --dart-define=API_URL=${{ env.API_URL }}

@@ -132,10 +132,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     deleteMember: db.prepare('DELETE FROM members WHERE group_id = ? AND user_id = ?'),
     banned: db.prepare('SELECT 1 FROM bans WHERE group_id = ? AND user_id = ?'),
     insertBan: db.prepare('INSERT OR IGNORE INTO bans (group_id, user_id) VALUES (?, ?)'),
-    rooms: db.prepare('SELECT id, name FROM rooms WHERE group_id = ? ORDER BY created_at'),
+    rooms: db.prepare('SELECT id, name FROM rooms WHERE group_id = ? ORDER BY position IS NULL, position, created_at, id'),
+    setRoomPosition: db.prepare('UPDATE rooms SET position = ? WHERE id = ? AND group_id = ?'),
     room: db.prepare('SELECT * FROM rooms WHERE id = ?'),
     roomCount: db.prepare('SELECT COUNT(*) AS n FROM rooms WHERE group_id = ?'),
-    insertRoom: db.prepare('INSERT INTO rooms (id, group_id, name, created_at) VALUES (?, ?, ?, ?)'),
+    // A new room goes at the end.
+    insertRoom: db.prepare(`INSERT INTO rooms (id, group_id, name, created_at, position)
+      VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM rooms WHERE group_id = ?))`),
     renameRoom: db.prepare('UPDATE rooms SET name = ? WHERE id = ?'),
     deleteRoom: db.prepare('DELETE FROM rooms WHERE id = ?'),
     roomsOwnedBy: db.prepare('SELECT r.id FROM rooms r JOIN groups g ON g.id = r.group_id WHERE g.owner_id = ?'),
@@ -248,7 +251,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // The text channels of servers, DMs and group chats: any of them you're in.
   const chat = createChat({ db, fail, text, now, transaction, memberGroup: (...a) => memberOfAny(...a),
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
-    titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a),
+    titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a), groupChanged: id => groupChanged(id),
     keyVersion: (groupId, version) => Boolean(kq.version.get(groupId, version)),
     checkPicture: (...a) => moderation.checkPicture(...a),
     customEmoji: (group, value) => group?.kind === 'server' && Boolean(eq.byName.get(group.id, emojiNameIn(value))) });
@@ -632,7 +635,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     transaction(() => {
       q.insertGroup.run(id, name, req.user.id, inviteCode(), now());
       q.insertMember.run(id, req.user.id, now());
-      q.insertRoom.run(randomUUID(), id, 'Lobby', now());
+      q.insertRoom.run(randomUUID(), id, 'Lobby', now(), id);
       chat.addFirstChannel(id);
     });
     return { group: await groupDetail(q.group.get(id), req.user.id) };
@@ -1279,7 +1282,18 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.post('/api/groups/:groupId/rooms', auth, route(async req => {
     const group = allowedGroup(req, 'manage_channels');
     if (q.roomCount.get(group.id).n >= MAX_ROOMS) fail(400, `A server can have up to ${MAX_ROOMS} voice rooms.`);
-    q.insertRoom.run(randomUUID(), group.id, text(req.body.name, { max: 32, name: 'Room name' }), now());
+    q.insertRoom.run(randomUUID(), group.id, text(req.body.name, { max: 32, name: 'Room name' }), now(), group.id);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // The order of a server's voice rooms: { ids } as they should be listed. Ones left out go after.
+  app.put('/api/groups/:groupId/rooms/order', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_channels');
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : fail(400, 'Give the rooms in order.');
+    const all = q.rooms.all(group.id).map(r => r.id);
+    const order = [...new Set(ids.filter(id => all.includes(id))), ...all.filter(id => !ids.includes(id))];
+    transaction(() => order.forEach((id, position) => q.setRoomPosition.run(position, id, group.id)));
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -1494,6 +1508,60 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       calls.push({ chatId, title: chatTitle(group, me), isGroup: group.kind === 'group', from: ring.from, at: ring.at });
     }
     return { calls, mark: nextMark, dms: `${callsBoot}.${userLive.get(me)?.dms ?? 0}` };
+  }));
+
+  // Everything an open app follows, in one waiting request: calls ringing for you, the open server and the open
+  // channel. The host only lets a few requests through to this server at once, and apps that kept one waiting for
+  // each filled them all up, so everything else queued for up to 25 seconds. (The single ones above stay for older
+  // apps.) `w` is JSON: {"calls": mark, "group:<id>": mark, "channel:<id>": mark}. Answers {marks} as soon as one
+  // of them is no longer the mark given, or after 25 seconds; a mark is null when that thing can't be followed.
+  const liveEntry = (map, id) => {
+    let entry = map.get(id);
+    if (!entry) map.set(id, entry = { version: 0, waiters: new Set() });
+    return entry;
+  };
+  app.get('/api/live', auth, route(async (req, res) => {
+    let want;
+    try { want = JSON.parse(String(req.query.w ?? '{}')); } catch { fail(400, 'Bad request.'); }
+    if (!want || typeof want !== 'object' || Array.isArray(want)) fail(400, 'Bad request.');
+    const keys = Object.keys(want).slice(0, 10);
+    const look = () => {
+      const marks = {};
+      const entries = [];
+      for (const key of keys) {
+        marks[key] = null;
+        try {
+          if (key === 'calls') {
+            marks[key] = callsMark(req.user.id);
+            entries.push(liveEntry(userLive, req.user.id));
+          } else if (key.startsWith('group:')) {
+            const group = memberGroup(req, key.slice(6));
+            marks[key] = groupMark(group.id);
+            entries.push(liveEntry(groupLive, group.id));
+          } else if (key.startsWith('channel:')) {
+            const { mark, entry } = chat.liveChannel(req, key.slice(8));
+            marks[key] = mark;
+            entries.push(entry);
+          }
+        } catch {}
+      }
+      return { marks, entries };
+    };
+    const { marks, entries } = look();
+    if (!keys.length || keys.some(key => marks[key] === null || marks[key] !== want[key])) return { marks };
+    await new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        for (const entry of entries) entry.waiters.delete(done);
+        req.off('close', done);
+        resolve();
+      };
+      const timer = setTimeout(done, GROUP_WAIT_MS);
+      for (const entry of entries) entry.waiters.add(done);
+      req.once('close', done);
+    });
+    if (res.destroyed) return;
+    return { marks: look().marks };
   }));
 
   // ---------- Text channels ----------

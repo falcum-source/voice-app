@@ -641,7 +641,15 @@ class RoomsPanel extends StatelessWidget {
                     ],
                   ),
                 ),
-                for (final channel in group.channels) _ChannelTile(state, group, channel),
+                // Those who can manage channels put them in order by dragging them.
+                _Rearrangeable<TextChannel>(
+                  items: group.channels,
+                  idOf: (c) => c.id,
+                  enabled: group.can(ServerPermission.manageChannels),
+                  save: (ids) => state.api.reorderChannels(group.id, ids),
+                  reload: state.reloadGroup,
+                  builder: (channel) => _ChannelTile(state, group, channel),
+                ),
                 const SizedBox(height: 16),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(8, 0, 0, 6),
@@ -663,7 +671,14 @@ class RoomsPanel extends StatelessWidget {
                     ],
                   ),
                 ),
-                for (final room in group.rooms) _RoomTile(state, group, room, current: voice.roomId == room.id),
+                _Rearrangeable<VoiceRoom>(
+                  items: group.rooms,
+                  idOf: (r) => r.id,
+                  enabled: group.can(ServerPermission.manageChannels),
+                  save: (ids) => state.api.reorderRooms(group.id, ids),
+                  reload: state.reloadGroup,
+                  builder: (room) => _RoomTile(state, group, room, current: voice.roomId == room.id),
+                ),
                 const SizedBox(height: 16),
               ],
             ),
@@ -719,13 +734,17 @@ class _ChannelTile extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: () => openChannel(context, state, channel),
-        onLongPress: group.can(ServerPermission.manageChannels) ? () => channelMenu(context, state, group, channel) : null,
+        // On a phone, holding a channel picks it up to move it (see _Rearrangeable); its menu is on the … button.
+        onLongPress: group.can(ServerPermission.manageChannels) && !_touchFirst
+            ? () => channelMenu(context, state, group, channel)
+            : null,
         onSecondaryTap: group.can(ServerPermission.manageChannels) ? () => channelMenu(context, state, group, channel) : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           child: Row(
             children: [
-              Icon(Icons.tag, size: 20, color: bright ? Colors.white : mutedText),
+              // A lock on channels only some roles can see (shown to those who manage channels).
+              Icon(channel.viewRoles != null ? Icons.lock_outline : Icons.tag, size: 20, color: bright ? Colors.white : mutedText),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -762,6 +781,87 @@ class _ChannelTile extends StatelessWidget {
   }
 }
 
+/// Phones and tablets (also in a browser there): moving things starts with holding them, so the list still scrolls.
+bool get _touchFirst => defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+
+/// A list whose items can be dragged into another order (when [enabled]): with the mouse straight away, on a phone
+/// by holding one first. The new order shows at once and is then saved; if saving fails, the old order comes back.
+class _Rearrangeable<T> extends StatefulWidget {
+  const _Rearrangeable({
+    required this.items,
+    required this.idOf,
+    required this.enabled,
+    required this.save,
+    required this.reload,
+    required this.builder,
+  });
+  final List<T> items;
+  final String Function(T) idOf;
+  final bool enabled;
+  final Future<void> Function(List<String> ids) save;
+  final Future<void> Function() reload;
+  final Widget Function(T) builder;
+
+  @override
+  State<_Rearrangeable<T>> createState() => _RearrangeableState<T>();
+}
+
+class _RearrangeableState<T> extends State<_Rearrangeable<T>> {
+  List<String>? moved; // the order just chosen, until the server has it
+
+  List<T> get _items {
+    final order = moved;
+    if (order == null) return widget.items;
+    final byId = {for (final item in widget.items) widget.idOf(item): item};
+    return [
+      for (final id in order) ?byId[id],
+      ...widget.items.where((item) => !order.contains(widget.idOf(item))),
+    ];
+  }
+
+  Future<void> _move(int from, int to) async {
+    final ids = _items.map(widget.idOf).toList();
+    if (from == to) return;
+    ids.insert(to, ids.removeAt(from));
+    setState(() => moved = ids);
+    try {
+      await widget.save(ids);
+      await widget.reload();
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => moved = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = _items;
+    if (!widget.enabled) return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [for (final i in items) widget.builder(i)]);
+    return ReorderableListView(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      buildDefaultDragHandles: false,
+      onReorderItem: _move,
+      proxyDecorator: (child, _, _) => Material(
+        color: cardColor,
+        elevation: 6,
+        borderRadius: BorderRadius.circular(8),
+        child: child,
+      ),
+      children: [
+        for (final (index, item) in items.indexed)
+          KeyedSubtree(
+            key: ValueKey(widget.idOf(item)),
+            child: _touchFirst
+                ? ReorderableDelayedDragStartListener(index: index, child: widget.builder(item))
+                : ReorderableDragStartListener(index: index, child: widget.builder(item)),
+          ),
+      ],
+    );
+  }
+}
+
 /// Opens a channel: beside the list on a PC or tablet, as its own page on a phone.
 void openChannel(BuildContext context, AppState state, TextChannel channel) {
   state.openChannel(channel);
@@ -794,6 +894,11 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
             onTap: () => Navigator.pop(context, 'rename'),
           ),
           ListTile(
+            leading: const Icon(Icons.lock_outline),
+            title: const Text('Who can see and write'),
+            onTap: () => Navigator.pop(context, 'access'),
+          ),
+          ListTile(
             leading: const Icon(Icons.delete_outline, color: danger),
             title: const Text('Delete channel', style: TextStyle(color: danger)),
             onTap: () => Navigator.pop(context, 'delete'),
@@ -804,7 +909,14 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
   );
   if (!context.mounted || choice == null) return;
   try {
-    if (choice == 'rename') {
+    if (choice == 'access') {
+      final access = await showAppDialog<(List<String>?, List<String>?)>(
+        context: context,
+        builder: (_) => _ChannelAccessDialog(group, channel),
+      );
+      if (access == null) return;
+      await state.api.setChannelAccess(channel.id, viewRoles: access.$1, sendRoles: access.$2);
+    } else if (choice == 'rename') {
       final name = await askText(context, title: 'Rename channel', label: 'Channel name', initial: channel.name, action: 'Save');
       if (name != null) await state.api.renameChannel(channel.id, name);
     } else if (await confirm(
@@ -819,6 +931,93 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
   } catch (e) {
     if (context.mounted) showError(context, e);
   }
+}
+
+/// Who can see a channel, and who can send messages in it: everyone, or only some roles. The owner, admins and people
+/// who can manage channels always can. Gives (see, send): role ids, or null for everyone.
+class _ChannelAccessDialog extends StatefulWidget {
+  const _ChannelAccessDialog(this.group, this.channel);
+  final Group group;
+  final TextChannel channel;
+
+  @override
+  State<_ChannelAccessDialog> createState() => _ChannelAccessDialogState();
+}
+
+class _ChannelAccessDialogState extends State<_ChannelAccessDialog> {
+  late Set<String>? see = widget.channel.viewRoles?.toSet();
+  late Set<String>? send = widget.channel.sendRoles?.toSet();
+
+  Widget _part(String title, String everyone, Set<String>? chosen, void Function(Set<String>?) change) {
+    final roles = widget.group.roles;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 6),
+        SegmentedButton<bool>(
+          segments: [
+            ButtonSegment(value: false, label: Text(everyone)),
+            const ButtonSegment(value: true, label: Text('Only some roles')),
+          ],
+          selected: {chosen != null},
+          onSelectionChanged: (v) => change(v.first ? (chosen ?? <String>{}) : null),
+        ),
+        if (chosen != null) ...[
+          const SizedBox(height: 10),
+          if (roles.isEmpty)
+            const Text('This server has no roles yet. Make them in Server settings → Roles.', style: TextStyle(color: mutedText))
+          else
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final role in roles)
+                  FilterChip(
+                    label: Text(role.name),
+                    avatar: CircleAvatar(backgroundColor: roleColor(role.color), radius: 6),
+                    selected: chosen.contains(role.id),
+                    onSelected: (on) => change({...chosen.where((id) => id != role.id), if (on) role.id}),
+                  ),
+              ],
+            ),
+          if (roles.isNotEmpty && chosen.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text('No role chosen: only the people below can.', style: TextStyle(color: mutedText, fontSize: 12)),
+            ),
+        ],
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text('#${widget.channel.name}'),
+    content: SizedBox(
+      width: 460,
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _part('Who can see this channel', 'Everyone', see, (v) => setState(() => see = v)),
+            const SizedBox(height: 20),
+            _part('Who can send messages', 'Everyone who sees it', send, (v) => setState(() => send = v)),
+            const SizedBox(height: 16),
+            const Text(
+              'The server’s owner, admins and people who can manage channels can always see and write here.',
+              style: TextStyle(color: mutedText, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+      FilledButton(onPressed: () => Navigator.pop(context, (see?.toList(), send?.toList())), child: const Text('Save')),
+    ],
+  );
 }
 
 class _RoomTile extends StatelessWidget {
@@ -853,7 +1052,9 @@ class _RoomTile extends StatelessWidget {
                 : () => state.joinVoice(room).then((_) {
                     if (context.mounted && voice.error != null) showError(context, voice.error!);
                   }),
-            onLongPress: group.can(ServerPermission.manageChannels) ? () => roomMenu(context, state, group, room) : null,
+            onLongPress: group.can(ServerPermission.manageChannels) && !_touchFirst
+                ? () => roomMenu(context, state, group, room)
+                : null,
             onSecondaryTap: group.can(ServerPermission.manageChannels) ? () => roomMenu(context, state, group, room) : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),

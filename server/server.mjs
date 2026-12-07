@@ -16,7 +16,8 @@ const dataDir = env.DATA_DIR || join(homedir(), '.destinova');
 const db = openDatabase(dataDir);
 startBackups(db, dataDir);
 // Loaded once the server is up, so /api/health says at once whether it works.
-const scanner = pictureScanner({ enabled: env.SCAN_PICTURES !== '0' });
+// Off unless SCAN_PICTURES=1: the model made the whole server slow on the current hosting (see scanner.mjs).
+const scanner = pictureScanner({ enabled: env.SCAN_PICTURES === '1' });
 const app = createApp({
   db,
   // Trimmed: a stray space or line break pasted with a key makes LiveKit reject every pass.
@@ -29,7 +30,7 @@ const app = createApp({
   legal: { name: env.LEGAL_NAME?.trim(), address: env.LEGAL_ADDRESS?.trim(), email: env.LEGAL_EMAIL?.trim() },
   adminEmails: (env.ADMIN_EMAILS ?? '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean),
   trustProxy: env.TRUST_PROXY === '1',
-  // Checks pictures for sexual content before they're shown (see scanner.mjs); SCAN_PICTURES=0 turns it off.
+  // Checks pictures for sexual content before they're shown (see scanner.mjs); only with SCAN_PICTURES=1.
   scanner,
 });
 const port = Number(env.PORT) || 8080;

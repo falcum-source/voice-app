@@ -10,6 +10,7 @@ import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+import 'live.dart';
 import 'avatars.dart';
 import 'chat.dart';
 import 'voice.dart';
@@ -61,6 +62,8 @@ class AppState extends ChangeNotifier {
       };
     } catch (_) {}
     state.voice.onVolumesChanged = (volumes) => prefs.setString('userVolumes', jsonEncode(volumes));
+    state.voice.voiceVolume = prefs.getDouble('voiceVolume') ?? VoiceController.defaultVoiceVolume;
+    state.voice.onVoiceVolumeChanged = (volume) => prefs.setDouble('voiceVolume', volume);
     state.voice.outputId = prefs.getString('speakerDevice');
     final window = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
     if (window != null) state.wideLayout = window.physicalSize.width / window.devicePixelRatio >= 820;
@@ -76,7 +79,7 @@ class AppState extends ChangeNotifier {
         unawaited(state.loadFriends());
         unawaited(state.loadRecentEmojis().catchError((Object _) {}));
         unawaited(state.loadDms().catchError((Object _) {}));
-        unawaited(state._watchCalls());
+        state._watchCalls();
       } on ApiException catch (e) {
         if (e.status == 401) await state._forget();
         // Offline: keep the saved sign-in and try again later.
@@ -244,7 +247,7 @@ class AppState extends ChangeNotifier {
     await loadFriends();
     unawaited(loadRecentEmojis().catchError((Object _) {}));
     await loadDms().catchError((Object _) {});
-    unawaited(_watchCalls());
+    _watchCalls();
   }
 
   Future<void> signOut() async {
@@ -303,8 +306,8 @@ class AppState extends ChangeNotifier {
     group = null;
     _seen.clear();
     _opening = null;
-    _watchRun++;
-    _callsRun++;
+    _watchedGroup = null;
+    live.stop();
     incomingCalls = [];
     blocked = [];
     friends = Friends.empty();
@@ -364,6 +367,7 @@ class AppState extends ChangeNotifier {
     unawaited(_prefetchGroups());
     final last = _prefs.getString('lastGroup');
     if (group != null && !groups.any((g) => g.id == group!.id)) {
+      _unwatchGroup();
       group = null;
       if (chat?.isServer ?? false) closeChannel(notify: false);
     }
@@ -424,37 +428,41 @@ class AppState extends ChangeNotifier {
     _poll?.cancel();
     // The other groups' unread dots.
     _poll = Timer.periodic(const Duration(seconds: 15), (_) => unawaited(refreshGroups().catchError((Object _) {})));
-    unawaited(_watchGroup(g.id));
+    _watchGroup(g.id);
   }
 
-  int _watchRun = 0;
+  /// One waiting request for everything open (see live.dart).
+  late final live = LiveWatch(api);
+  String? _watchedGroup;
 
   /// Keeps the open group up to date as things happen: the server answers as soon as someone joins or leaves voice
   /// (or rooms and members change), and otherwise every 25 seconds, which also catches calls that ended by a crash.
-  Future<void> _watchGroup(String id) async {
-    final run = ++_watchRun;
-    var mark = '';
-    var failures = 0;
-    while (run == _watchRun && group?.id == id && signedIn) {
+  void _watchGroup(String id) {
+    _unwatchGroup();
+    _watchedGroup = id;
+    live.follow('group:$id', () async {
+      if (group?.id != id || !signedIn) return null;
       try {
-        final (fresh, next) = await api.groupWhenChanged(id, mark);
-        if (run != _watchRun || group?.id != id) return;
+        final (fresh, mark) = await api.groupWhenChanged(id, '');
+        if (group?.id != id) return null;
         _applyGroup(id, fresh);
-        mark = next;
-        failures = 0;
+        return mark;
       } on ApiException catch (e) {
-        if (run != _watchRun || group?.id != id) return;
-        if (e.status == 404) {
+        if (e.status == 404 && group?.id == id) {
+          _unwatchGroup();
           _seen.remove(id);
           group = null;
           await refreshGroups(openFirst: true);
-          return;
         }
-        // Offline or the server restarting: try again, a little later each time (up to 15 s).
-        failures++;
-        await Future<void>.delayed(Duration(seconds: min(15, 2 * failures)));
+        return null;
       }
-    }
+    });
+  }
+
+  void _unwatchGroup() {
+    final id = _watchedGroup;
+    _watchedGroup = null;
+    if (id != null) live.unfollow('group:$id');
   }
 
   /// Loads the groups not opened yet in the background, one at a time, so the first switch to them is quick too.
@@ -475,7 +483,7 @@ class AppState extends ChangeNotifier {
 
   void closeGroup() {
     _opening = null;
-    _watchRun++;
+    _unwatchGroup();
     _poll?.cancel();
     group = null;
     closeChannel(notify: false);
@@ -489,7 +497,7 @@ class AppState extends ChangeNotifier {
     }
     if (chat?.channelId == channel.id) return;
     _leaveChat();
-    chat = ChannelChat(api, channel.id, channelName: channel.name, myId: user!.id, myName: user!.username);
+    chat = ChannelChat(api, channel.id, channelName: channel.name, myId: user!.id, myName: user!.username, live: live);
     showFriends = false;
     notifyListeners();
   }
@@ -517,34 +525,26 @@ class AppState extends ChangeNotifier {
 
   /// Calls ringing for you right now ("… is calling").
   List<IncomingCall> incomingCalls = [];
-  int _callsRun = 0;
+  String _callsMark = '';
 
-  /// Waits on the server for calls to you: it answers the moment someone calls, answers or hangs up.
-  Future<void> _watchCalls() async {
-    final run = ++_callsRun;
-    var mark = '';
-    var failures = 0;
-    while (run == _callsRun && signedIn) {
-      try {
-        final (calls, next) = await api.incomingCalls(mark);
-        if (run != _callsRun) return;
-        final changed = mark.isNotEmpty && next != mark;
-        // While you're in a call, a call to that same conversation isn't shown as ringing.
-        incomingCalls = calls.where((c) => !(voice.dmCall && voice.roomId == c.chatId)).toList();
-        mark = next;
-        failures = 0;
-        notifyListeners();
-        if (changed) {
-          // Someone's status may have changed too: the friends list catches up with the DMs at once.
-          unawaited(loadDms().catchError((Object _) {}));
-          unawaited(loadFriends().catchError((Object _) {}));
-        }
-      } on ApiException {
-        if (run != _callsRun) return;
-        failures++;
-        await Future<void>.delayed(Duration(seconds: min(15, 2 * failures)));
+  /// Follows calls to you: the server answers the moment someone calls, answers or hangs up.
+  void _watchCalls() {
+    _callsMark = '';
+    live.follow('calls', () async {
+      if (!signedIn) return null;
+      final (calls, next) = await api.incomingCalls('');
+      final changed = _callsMark.isNotEmpty && next != _callsMark;
+      // While you're in a call, a call to that same conversation isn't shown as ringing.
+      incomingCalls = calls.where((c) => !(voice.dmCall && voice.roomId == c.chatId)).toList();
+      _callsMark = next;
+      notifyListeners();
+      if (changed) {
+        // Someone's status may have changed too: the friends list catches up with the DMs at once.
+        unawaited(loadDms().catchError((Object _) {}));
+        unawaited(loadFriends().catchError((Object _) {}));
       }
-    }
+      return next;
+    });
   }
 
   /// Whether you're in this DM's or group chat's call.
@@ -611,6 +611,7 @@ class AppState extends ChangeNotifier {
         myId: user!.id,
         myName: user!.username,
         kind: dm.isGroup ? 'group' : 'dm',
+        live: live,
       );
     }
     notifyListeners();
@@ -670,6 +671,7 @@ class AppState extends ChangeNotifier {
     } on ApiException catch (e) {
       if (e.status == 404) {
         _seen.remove(id);
+        _unwatchGroup();
         group = null;
         await refreshGroups(openFirst: true);
       } else if (!quiet) {
@@ -723,6 +725,7 @@ class AppState extends ChangeNotifier {
     } else {
       await api.leaveGroup(g.id);
     }
+    _unwatchGroup();
     group = null;
     closeChannel(notify: false);
     await refreshGroups(openFirst: true);

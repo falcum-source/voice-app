@@ -301,6 +301,20 @@ export function openDatabase(dataDir) {
     SELECT lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' ||
       substr('89ab', 1 + abs(random()) % 4, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))), g.id, 'general', g.created_at
     FROM groups g WHERE g.kind = 'server' AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.group_id = g.id)`);
+  // Channels and voice rooms can be put in any order (dragging them in the app): `position`, from 0. Ones made before
+  // keep the order they were made in.
+  for (const table of ['channels', 'rooms']) {
+    if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'position')) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN position INTEGER`);
+      db.exec(`UPDATE ${table} SET position = (SELECT COUNT(*) FROM ${table} o WHERE o.group_id = ${table}.group_id
+        AND (o.created_at < ${table}.created_at OR (o.created_at = ${table}.created_at AND o.id < ${table}.id)))`);
+    }
+  }
+  // Who can see a text channel, and who can send messages in it: role ids, comma-separated; NULL is everyone (who can
+  // see it). The owner, admins and whoever can manage channels always can.
+  for (const column of ['view_roles', 'send_roles']) {
+    if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === column)) db.exec(`ALTER TABLE channels ADD COLUMN ${column} TEXT`);
+  }
   return db;
 }
 

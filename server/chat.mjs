@@ -38,12 +38,20 @@ export function pictureType(bytes) {
 }
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {},
-  keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false }) {
+  keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {} }) {
   const q = {
-    channels: db.prepare('SELECT id, name FROM channels WHERE group_id = ? ORDER BY created_at, id'),
+    channels: db.prepare(`SELECT id, name, view_roles, send_roles FROM channels WHERE group_id = ?
+      ORDER BY position IS NULL, position, created_at, id`),
     channel: db.prepare('SELECT * FROM channels WHERE id = ?'),
     channelCount: db.prepare('SELECT COUNT(*) AS n FROM channels WHERE group_id = ?'),
-    insertChannel: db.prepare('INSERT INTO channels (id, group_id, name, created_at) VALUES (?, ?, ?, ?)'),
+    // A new channel goes at the end.
+    insertChannel: db.prepare(`INSERT INTO channels (id, group_id, name, created_at, position)
+      VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM channels WHERE group_id = ?))`),
+    setPosition: db.prepare('UPDATE channels SET position = ? WHERE id = ? AND group_id = ?'),
+    setAccess: db.prepare('UPDATE channels SET view_roles = ?, send_roles = ? WHERE id = ?'),
+    group: db.prepare('SELECT * FROM groups WHERE id = ?'),
+    myRoles: db.prepare('SELECT role_id FROM member_roles WHERE group_id = ? AND user_id = ?'),
+    roleIds: db.prepare('SELECT id FROM roles WHERE group_id = ?'),
     renameChannel: db.prepare('UPDATE channels SET name = ? WHERE id = ?'),
     deleteChannel: db.prepare('DELETE FROM channels WHERE id = ?'),
     // Messages from people you blocked and ones you deleted for yourself are left out.
@@ -212,10 +220,33 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return enc;
   }
 
-  function channelFor(req, id = req.params.channelId) {
+  // ---------- Who can see and write in a server's channel ----------
+  // A channel can be for some roles only (view_roles), and writing in it for some roles only (send_roles). The owner,
+  // admins and whoever can manage channels always can, so nobody can lock out the people who set it.
+  const roleList = value => (value == null ? null : String(value).split(',').filter(Boolean));
+  function access(channel, group, userId) {
+    const viewRoles = roleList(channel.view_roles);
+    const sendRoles = roleList(channel.send_roles);
+    if (group.kind !== 'server' || (!viewRoles && !sendRoles) || can(group, userId, 'manage_channels')) return { view: true, send: true };
+    const mine = new Set(q.myRoles.all(group.id, userId).map(r => r.role_id));
+    const view = !viewRoles || viewRoles.some(id => mine.has(id));
+    return { view, send: view && (!sendRoles || sendRoles.some(id => mine.has(id))) };
+  }
+  // The channels of a server you can see (in their order).
+  function visibleChannels(groupId, userId) {
+    const group = q.group.get(groupId);
+    return q.channels.all(groupId).filter(c => !group || access(c, group, userId).view);
+  }
+
+  // A channel you can see ({ send: true }: and write in), with its group.
+  function channelFor(req, id = req.params.channelId, { send = false } = {}) {
     const channel = q.channel.get(id);
     if (!channel) fail(404, 'That channel was not found.');
-    return { channel, group: memberGroup(req, channel.group_id) };
+    const group = memberGroup(req, channel.group_id);
+    const allowed = access(channel, group, req.user.id);
+    if (!allowed.view) fail(404, 'That channel was not found.');
+    if (send && !allowed.send) fail(403, `You can’t send messages in #${channel.name}.`);
+    return { channel, group };
   }
   function messageFor(req) {
     const message = q.message.get(req.params.messageId);
@@ -229,30 +260,44 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // ---------- What the group page shows ----------
   // In a server, a new message only lights its channel up; one that @mentions you or replies to you is counted, like
   // a notification. (In DMs and group chats every message is for you, so the unread count is shown.)
-  function mentionCounts(groupId, userId) {
+  function mentionCounts(groupId, userId, visible = new Set(visibleChannels(groupId, userId).map(c => c.id))) {
     const username = q.usernameOf.get(userId)?.username;
     const counts = new Map();
     if (!username) return counts;
     const named = new RegExp(`(?<![\\w@])@${username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_]|\\.[A-Za-z0-9_])`, 'i');
     for (const row of q.mentionsOf.all(groupId, userId, userId, userId, username, userId)) {
+      if (!visible.has(row.channel_id)) continue;
       if (row.reply_user === userId || named.test(row.text)) counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
     }
     return counts;
   }
+  // A server's channels as you see them: only those you can see, whether you can write in them, and (for those who
+  // can manage channels) which roles they're limited to.
   function channelsFor(groupId, userId) {
+    const group = q.group.get(groupId);
+    const channels = visibleChannels(groupId, userId);
+    const visible = new Set(channels.map(c => c.id));
     const counts = new Map(q.unread.all(userId, userId, userId, groupId).map(row => [row.id, row.n]));
-    const mentions = mentionCounts(groupId, userId);
-    return q.channels.all(groupId).map(c => ({ ...c, unread: counts.get(c.id) ?? 0, mentions: mentions.get(c.id) ?? 0 }));
+    const mentions = mentionCounts(groupId, userId, visible);
+    const managing = group?.kind === 'server' && can(group, userId, 'manage_channels');
+    const roles = managing ? new Set(q.roleIds.all(groupId).map(r => r.id)) : null;
+    const existing = list => list && list.filter(id => roles.has(id));
+    return channels.map(c => ({
+      id: c.id, name: c.name, unread: counts.get(c.id) ?? 0, mentions: mentions.get(c.id) ?? 0,
+      canSend: !group || access(c, group, userId).send,
+      ...(managing && { viewRoles: existing(roleList(c.view_roles)), sendRoles: existing(roleList(c.send_roles)) }),
+    }));
   }
   // For the server list: whether anything is new, and how many messages are for you.
   function unreadOf(groupId, userId) {
-    const unread = q.unread.all(userId, userId, userId, groupId).some(row => row.n > 0);
+    const visible = new Set(visibleChannels(groupId, userId).map(c => c.id));
+    const unread = q.unread.all(userId, userId, userId, groupId).some(row => row.n > 0 && visible.has(row.id));
     let mentions = 0;
-    if (unread) for (const n of mentionCounts(groupId, userId).values()) mentions += n;
+    if (unread) for (const n of mentionCounts(groupId, userId, visible).values()) mentions += n;
     return { unread, mentions };
   }
   const hasUnread = (groupId, userId) => unreadOf(groupId, userId).unread;
-  const addFirstChannel = (groupId, name = 'general') => q.insertChannel.run(randomUUID(), groupId, name, now());
+  const addFirstChannel = (groupId, name = 'general') => q.insertChannel.run(randomUUID(), groupId, name, now(), groupId);
   const firstChannel = groupId => q.firstChannel.get(groupId)?.id ?? null;
   // The newest message in a channel, for the DM list.
   function lastMessage(channelId, viewerId, encrypted = false) {
@@ -268,15 +313,41 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const group = allowedGroup(req, 'manage_channels');
       if (q.channelCount.get(group.id).n >= MAX_CHANNELS) fail(400, `A server can have up to ${MAX_CHANNELS} text channels.`);
       const id = randomUUID();
-      q.insertChannel.run(id, group.id, channelName(req.body.name), now());
+      q.insertChannel.run(id, group.id, channelName(req.body.name), now(), group.id);
+      groupChanged(group.id);
       return { channel: { id, name: q.channel.get(id).name } };
     }));
 
+    // The order of a server's channels: { ids } as they should be listed. Ones left out go after.
+    app.put('/api/groups/:groupId/channels/order', auth, route(req => {
+      const group = allowedGroup(req, 'manage_channels');
+      const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : fail(400, 'Give the channels in order.');
+      const all = q.channels.all(group.id).map(c => c.id);
+      const order = [...new Set(ids.filter(id => all.includes(id))), ...all.filter(id => !ids.includes(id))];
+      transaction(() => order.forEach((id, position) => q.setPosition.run(position, id, group.id)));
+      groupChanged(group.id);
+    }));
+
+    // Renaming a channel ({ name }), and who can see it and write in it ({ viewRoles, sendRoles }: role ids, or null
+    // for everyone). Each can be left out to keep it.
     app.patch('/api/channels/:channelId', auth, route(req => {
       const { channel, group } = channelFor(req);
       allowedGroup(req, 'manage_channels', group.id);
-      q.renameChannel.run(channelName(req.body.name), channel.id);
+      if (req.body.name != null) q.renameChannel.run(channelName(req.body.name), channel.id);
+      if ('viewRoles' in req.body || 'sendRoles' in req.body) {
+        if (group.kind !== 'server') fail(400, 'Only a server’s channels can be limited to some roles.');
+        const roles = new Set(q.roleIds.all(group.id).map(r => r.id));
+        const list = (key, current) => {
+          if (!(key in req.body)) return current;
+          const value = req.body[key];
+          if (value == null) return null;
+          if (!Array.isArray(value)) fail(400, 'Choose roles.');
+          return [...new Set(value.map(String).filter(id => roles.has(id)))].join(',');
+        };
+        q.setAccess.run(list('viewRoles', channel.view_roles), list('sendRoles', channel.send_roles), channel.id);
+      }
       bump(channel.id);
+      groupChanged(group.id);
     }));
 
     app.delete('/api/channels/:channelId', auth, route(req => {
@@ -286,6 +357,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       q.deleteChannel.run(channel.id);
       bump(channel.id);
       live.delete(channel.id);
+      groupChanged(group.id);
     }));
 
     // The newest page of messages (or the page before `before`), who has read how far, and who is typing.
@@ -310,7 +382,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     }));
 
     app.post('/api/channels/:channelId/messages', auth, sendLimit, route(req => {
-      const { channel, group } = channelFor(req);
+      const { channel, group } = channelFor(req, req.params.channelId, { send: true });
       // In a DM, someone who blocked you (or whom you blocked) can't be messaged.
       if (group.kind === 'dm' && q.otherMembers.all(group.id, req.user.id).some(o => q.blockedEither.get(req.user.id, o.user_id, o.user_id, req.user.id))) {
         fail(403, 'You can’t message this person.');
@@ -350,7 +422,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // A picture to send: its raw bytes (PNG, JPEG, WebP or GIF), with its size as ?width=&height=. The app makes big
     // photos smaller first. Sending a message with the returned id then shows it in the chat.
     app.post('/api/channels/:channelId/pictures', auth, pictureLimit, raw({ type: () => true, limit: MAX_PICTURE_BYTES }), route(async req => {
-      const { channel, group } = channelFor(req);
+      const { channel, group } = channelFor(req, req.params.channelId, { send: true });
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       // An encrypted picture can't be checked: it's only scrambled bytes until the people in the chat open it.
       const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
@@ -404,7 +476,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const { message } = messageFor(req);
       if (message.user_id !== req.user.id) fail(403, 'You can only edit your own messages.');
       if (message.deleted) fail(400, 'That message was deleted.');
-      const { group } = channelFor(req, message.channel_id);
+      const { group } = channelFor(req, message.channel_id, { send: true });
       const { words, enc } = messageWords(req, group);
       if (!words && !message.picture_id) fail(400, 'Write something, or delete the message instead.');
       // An older app can't open an encrypted message, so it can't edit one either.
@@ -482,5 +554,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     bump(row.channel_id);
   }
 
-  return { routes, erase, postNotice, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
+  // For /api/live: a channel's mark and its waiters, if `req`'s person may read it (throws if not).
+  function liveChannel(req, id) {
+    channelFor(req, id);
+    return { mark: markOf(id), entry: liveOf(id) };
+  }
+
+  return { routes, liveChannel, erase, postNotice, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
 }
