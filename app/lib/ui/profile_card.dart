@@ -214,7 +214,15 @@ class _ProfileCardState extends State<_ProfileCard> {
                     child: Container(
                       padding: const EdgeInsets.all(5),
                       decoration: BoxDecoration(color: panelColor, shape: BoxShape.circle),
-                      child: GifsPlay(playing: true, child: Avatar(person.username, size: 84)),
+                      child: GifsPlay(
+                        playing: true,
+                        child: Avatar(
+                          person.username,
+                          size: 84,
+                          status: isMe ? state.user?.status ?? 'online' : p?.user.status,
+                          statusRing: panelColor,
+                        ),
+                      ),
                     ),
                   ),
                   if (!isMe && p != null) Positioned(right: 8, top: 100, child: _moreMenu(p)),

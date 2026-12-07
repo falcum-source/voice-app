@@ -1233,13 +1233,17 @@ class MembersView extends StatelessWidget {
           style: const TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
         ),
         const SizedBox(height: 8),
-        for (final m in group.members)
+        // Online people first, then those offline (each in name order, as the server lists them).
+        for (final m in [
+          ...group.members.where((m) => m.status != 'offline'),
+          ...group.members.where((m) => m.status == 'offline'),
+        ])
           GestureDetector(
             onSecondaryTap: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
             child: PlayGifsOnHover(
               child: ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-              leading: Avatar(m.username),
+              leading: Avatar(m.username, status: m.status, statusRing: surfaceColor),
               title: Row(
                 children: [
                   Flexible(
@@ -1322,6 +1326,7 @@ class UserBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final voice = state.voice;
     final name = state.user?.username ?? '';
+    final status = state.user?.status ?? 'online';
     // Your own moving picture plays while the mouse is over this bar.
     return PlayGifsOnHover(
       child: Container(
@@ -1330,27 +1335,77 @@ class UserBar extends StatelessWidget {
       color: railColor,
       child: Row(
         children: [
-          Avatar(name, size: 36),
-          const SizedBox(width: 8),
+          // Press your picture or name to choose your status.
           Expanded(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-                Text(
-                  voice.connected
-                      ? 'In voice'
-                      : isPhone && state.gameAudio
-                      ? 'Game audio on'
-                      : 'Online',
-                  style: const TextStyle(fontSize: 11, color: mutedText),
-                ),
+            child: PopupMenuButton<String>(
+              tooltip: 'Set your status',
+              position: PopupMenuPosition.over,
+              offset: const Offset(0, -8),
+              initialValue: status,
+              onSelected: (chosen) async {
+                try {
+                  await state.setStatus(chosen);
+                } catch (e) {
+                  if (context.mounted) showError(context, e);
+                }
+              },
+              itemBuilder: (context) => [
+                for (final (value, hint) in const [
+                  ('online', null),
+                  ('dnd', 'People see you’re busy'),
+                  ('offline', 'You look offline to everyone else'),
+                ])
+                  PopupMenuItem(
+                    value: value,
+                    child: Row(
+                      children: [
+                        StatusDot(value, size: 12),
+                        const SizedBox(width: 12),
+                        Flexible(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(statusLook(value).$2, style: const TextStyle(fontWeight: FontWeight.w600)),
+                              if (hint != null) Text(hint, style: const TextStyle(fontSize: 12, color: mutedText)),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
               ],
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(
+                  children: [
+                    Avatar(name, size: 36, status: status, statusRing: railColor),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            name,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          Text(
+                            voice.connected
+                                ? 'In voice'
+                                : isPhone && state.gameAudio
+                                ? 'Game audio on'
+                                : statusLook(status).$2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11, color: mutedText),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
           IconButton(

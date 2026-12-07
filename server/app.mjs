@@ -63,7 +63,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminEmails = [], trustProxy = false, attemptsPerMinute = 10, messagesPer10s = 20 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminEmails = [], trustProxy = false, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3 }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -78,7 +78,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   });
 
   const q = {
-    userById: db.prepare('SELECT id, email, username, created_at FROM users WHERE id = ?'),
+    userById: db.prepare('SELECT id, email, username, created_at, status FROM users WHERE id = ?'),
+    setStatus: db.prepare('UPDATE users SET status = ? WHERE id = ?'),
     userByLogin: db.prepare('SELECT * FROM users WHERE email = ? OR username = ?'),
     insertUser: db.prepare('INSERT INTO users (id, email, username, password, created_at) VALUES (?, ?, ?, ?, ?)'),
     deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
@@ -115,7 +116,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     setInvite: db.prepare('UPDATE groups SET invite_code = ? WHERE id = ?'),
     deleteGroup: db.prepare('DELETE FROM groups WHERE id = ?'),
     member: db.prepare('SELECT 1 FROM members WHERE group_id = ? AND user_id = ?'),
-    members: db.prepare(`SELECT u.id, u.username FROM members m JOIN users u ON u.id = m.user_id
+    members: db.prepare(`SELECT u.id, u.username, u.status FROM members m JOIN users u ON u.id = m.user_id
       WHERE m.group_id = ? ORDER BY u.username COLLATE NOCASE`),
     insertMember: db.prepare('INSERT OR IGNORE INTO members (group_id, user_id, joined_at) VALUES (?, ?, ?)'),
     deleteMember: db.prepare('DELETE FROM members WHERE group_id = ? AND user_id = ?'),
@@ -154,7 +155,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     setPassword: db.prepare('UPDATE users SET password = ? WHERE id = ?'),
     deleteSessionsOf: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
     userByUsername: db.prepare('SELECT id, username FROM users WHERE username = ?'),
-    friendsOf: db.prepare(`SELECT u.id, u.username FROM friends f JOIN users u ON u.id = f.friend_id WHERE f.user_id = ?
+    friendsOf: db.prepare(`SELECT u.id, u.username, u.status FROM friends f JOIN users u ON u.id = f.friend_id WHERE f.user_id = ?
       ORDER BY u.username COLLATE NOCASE`),
     incoming: db.prepare(`SELECT u.id, u.username FROM friend_requests r JOIN users u ON u.id = r.from_id WHERE r.to_id = ?
       ORDER BY r.created_at DESC`),
@@ -176,7 +177,26 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   const transaction = work => { db.exec('BEGIN'); try { const out = work(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; } };
   const voiceRoom = roomId => 'room_' + roomId;
   const callRoom = chatId => 'call_' + chatId; // a DM's or group chat's call
-  const publicUser = user => ({ id: user.id, username: user.username, ...(user.email && { email: user.email }) });
+  const publicUser = user => ({ id: user.id, username: user.username, ...(user.email && { email: user.email }),
+    ...(user.status && { status: user.status }) });
+
+  // ---------- Status ----------
+  // Someone is online while their app keeps asking the server for things (it always has a wait open, renewed at least
+  // every 25 seconds); a minute without a word and they show as offline. Within that, they show the status they chose:
+  // online, do not disturb, or offline (they look offline to everyone else).
+  const STATUSES = ['online', 'dnd', 'offline'];
+  const ONLINE_MS = onlineMs;
+  const lastSeen = new Map(); // user id → when they last asked for anything
+  const statusOf = (userId, chosen) =>
+    now() - (lastSeen.get(userId) ?? 0) > ONLINE_MS || chosen === 'offline' ? 'offline' : STATUSES.includes(chosen) ? chosen : 'online';
+  const withStatus = ({ status, ...member }) => ({ ...member, status: statusOf(member.id, status) });
+  // Their servers show the change straight away (DM lists catch up at their next check, every few seconds).
+  const presenceChanged = userId => { for (const g of q.groupsOf.all(userId)) groupChanged(g.id); };
+  function seen(userId) {
+    const was = lastSeen.get(userId);
+    lastSeen.set(userId, now());
+    if (was === undefined || now() - was > ONLINE_MS) presenceChanged(userId);
+  }
 
   function startSession(userId) {
     const token = randomBytes(32).toString('base64url');
@@ -197,6 +217,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     if (now() - session.used_at > 3600e3) q.touchSession.run(now(), hashToken(token));
     req.user = user;
     req.tokenHash = hashToken(token);
+    seen(user.id);
     next();
   }
 
@@ -261,7 +282,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     const roleIdsOf = new Map();
     for (const r of rq.memberRoles.all(group.id)) roleIdsOf.set(r.user_id, [...(roleIdsOf.get(r.user_id) ?? []), r.role_id]);
     return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.invite_code, rooms,
-      members: members.map(m => ({ ...m, roleIds: roleIdsOf.get(m.id) ?? [] })),
+      members: members.map(m => ({ ...withStatus(m), roleIds: roleIdsOf.get(m.id) ?? [] })),
       roles: rq.roles.all(group.id).map(roleJson),
       channels: chat.channelsFor(group.id, viewerId),
       ...(isOwner && { settings: settingsJson(group.id) }) };
@@ -465,6 +486,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
       if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
       q.putAvatar.run(req.user.id, bytes, type, now());
     }));
+  app.put('/api/me/status', auth, route(req => {
+    const status = String(req.body.status ?? '');
+    if (!STATUSES.includes(status)) fail(400, 'Choose online, do not disturb or offline.');
+    q.setStatus.run(status, req.user.id);
+    presenceChanged(req.user.id);
+    for (const chat of q.chatsOf.all(req.user.id)) dmsChanged(chat.id);
+    return { status };
+  }));
   app.delete('/api/me/avatar', auth, route(req => { q.dropAvatar.run(req.user.id); }));
 
   // Anyone signed in can see anyone's picture, by username (the app shows people by name everywhere). The answer has
@@ -577,7 +606,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   // ---------- Friends ----------
   const MAX_PENDING = 100;
   const unfriend = (a, b) => { q.dropFriends.run(a, b, b, a); q.dropRequests.run(a, b, b, a); };
-  const friendList = userId => ({ friends: q.friendsOf.all(userId), incoming: q.incoming.all(userId), outgoing: q.outgoing.all(userId) });
+  const friendList = userId => ({ friends: q.friendsOf.all(userId).map(withStatus), incoming: q.incoming.all(userId), outgoing: q.outgoing.all(userId) });
   function befriend(a, b) {
     transaction(() => {
       q.dropRequests.run(a, b, b, a);
@@ -628,7 +657,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     if (!knows) fail(404, 'That person was not found.');
     const friend = q.isFriend.get(me, other.id) ? 'friends' : q.request.get(other.id, me) ? 'incoming' : q.request.get(me, other.id) ? 'outgoing' : null;
     return {
-      user: { id: other.id, username: other.username, joinedAt: other.created_at },
+      user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status) },
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
       friend, blocked: q.blocks.all(me).some(u => u.id === other.id),
@@ -648,7 +677,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     const channelId = chat.firstChannel(group.id);
     return {
       id: group.id, kind: group.kind, name: group.name || null, title: chatTitle(group, viewerId),
-      ownerId: group.owner_id, isOwner: group.owner_id === viewerId, members: q.members.all(group.id),
+      ownerId: group.owner_id, isOwner: group.owner_id === viewerId, members: q.members.all(group.id).map(withStatus),
       channelId, unread: chat.channelsFor(group.id, viewerId)[0]?.unread ?? 0,
       last: chat.lastMessage(channelId, viewerId), createdAt: group.created_at,
     };
