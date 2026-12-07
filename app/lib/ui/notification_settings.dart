@@ -123,6 +123,30 @@ class _NotificationSettingsState extends State<NotificationSettings> {
                   ),
                 ),
               ),
+            ListTile(
+              leading: const Icon(Icons.volume_down_outlined),
+              title: const Text('Sound volume'),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Make message and mention sounds softer. Plays one when you let go.'),
+                  Slider(
+                    value: alerts.soundVolume,
+                    min: .1,
+                    divisions: 9,
+                    label: '${(alerts.soundVolume * 100).round()}%',
+                    onChanged: (v) {
+                      alerts.setSoundVolume(v);
+                      _refresh();
+                    },
+                    onChangeEnd: (_) {
+                      alerts.saveSoundVolume();
+                      Sounds.instance.message();
+                    },
+                  ),
+                ],
+              ),
+            ),
             const ListTile(
               leading: Icon(Icons.tag),
               title: Text('Other server messages'),
