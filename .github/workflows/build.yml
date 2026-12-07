@@ -33,7 +33,7 @@ on:
         type: boolean
         default: true
       ios:
-        description: Also check the iPhone build (uses macOS minutes, which count 10x)
+        description: Also check the iPhone build (uses macOS minutes, which count 10x). A release always builds it, and uploads it to App Store Connect once the Apple keys are set
         type: boolean
         default: false
 
@@ -299,12 +299,50 @@ jobs:
         with: { name: destinova-windows-installer, path: app/build/installer/DestinovaSetup.exe }
 
   ios:
-    if: github.event_name == 'workflow_dispatch' && inputs.ios
+    # A release builds the iPhone app too; "ios" alone only checks that it compiles.
+    if: github.event_name == 'workflow_dispatch' && (inputs.ios || inputs.release)
     runs-on: macos-latest
     defaults: { run: { working-directory: app } }
+    env:
+      # The App Store Connect API key (App Store Connect → Users and Access → Integrations → App Store Connect API,
+      # role Admin) and the Apple team, as repository secrets. Without them the iPhone app is only checked.
+      ASC_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
+      ASC_KEY: ${{ secrets.APPSTORE_PRIVATE_KEY }}
+      TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
-      # Checks that the iPhone app compiles. Installing it on a phone needs an Apple developer account (signing).
-      - run: flutter build ios --release --no-codesign --dart-define=API_URL=${{ env.API_URL }}
+      - name: Check that it compiles (not a release, or no Apple keys yet)
+        if: ${{ !inputs.release || env.ASC_KEY_ID == '' }}
+        run: flutter build ios --release --no-codesign --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }}
+      # A release: signed with the team's certificate (made and kept by Apple, through the API key) and uploaded to
+      # App Store Connect, where it shows in TestFlight after Apple's processing (about 15 minutes). From there it
+      # can be sent to the App Store for review.
+      - name: Sign and upload to App Store Connect
+        if: ${{ inputs.release && env.ASC_KEY_ID != '' }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          printf '%s\n' "$ASC_KEY" > "$key"
+          auth=(-allowProvisioningUpdates -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          flutter build ios --release --config-only --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} \
+            --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }}
+          xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Runner.xcarchive" archive "${auth[@]}" \
+            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Development" | tail -n 40
+          cat > "$RUNNER_TEMP/export.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Runner.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/export.plist" \
+            -exportPath "$RUNNER_TEMP/export" "${auth[@]}"
+          rm -f "$key"
