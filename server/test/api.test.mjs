@@ -344,3 +344,31 @@ test('role permissions: admins, kicks, bans, channels, messages, and who is abov
   assert.equal((await api('POST', `/api/groups/${group.id}/members/${joe.user.id}/disconnect`, { token: mod.token })).status, 403);
   assert.equal((await api('POST', `/api/groups/${group.id}/members/${joe.user.id}/disconnect`, { token: admin.token })).status, 200);
 });
+
+test('invite links and friend links', async () => {
+  const owner = await signup('linkowner');
+  const guest = await signup('linkguest');
+  const { group } = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Link town' } })).body;
+  const link = `https://destinovacall.com/invite/${group.inviteCode}`;
+
+  // What the link leads to, then joining with the whole link pasted.
+  const { invite } = (await api('GET', `/api/invites/${group.inviteCode}`, { token: guest.token })).body;
+  assert.deepEqual([invite.name, invite.members, invite.joined], ['Link town', 1, false]);
+  assert.equal((await api('POST', '/api/groups/join', { token: guest.token, body: { code: link } })).body.group.id, group.id);
+  assert.equal((await api('GET', `/api/invites/${group.inviteCode.toLowerCase()}`, { token: guest.token })).body.invite.joined, true);
+  assert.equal((await api('GET', '/api/invites/NOPE2345', { token: guest.token })).status, 404);
+
+  // A friend link: the same one each time until a new one is made, which stops the old one.
+  const { code } = (await api('GET', '/api/me/friend-link', { token: owner.token })).body;
+  assert.equal((await api('GET', '/api/me/friend-link', { token: owner.token })).body.code, code);
+  const seen = (await api('GET', `/api/friend-links/${code}`, { token: guest.token })).body;
+  assert.deepEqual([seen.user.username, seen.friend], ['linkowner', null]);
+  assert.equal((await api('GET', `/api/friend-links/${code}`, { token: owner.token })).body.friend, 'you');
+  const asked = (await api('POST', `/api/friend-links/${code.toLowerCase()}`, { token: guest.token })).body;
+  assert.match(asked.message, /Friend request sent to linkowner/);
+  assert.equal((await api('GET', `/api/friend-links/${code}`, { token: owner.token })).body.friend, 'you');
+  assert.equal((await api('GET', `/api/friend-links/${code}`, { token: guest.token })).body.friend, 'outgoing');
+  const fresh = (await api('POST', '/api/me/friend-link', { token: owner.token })).body.code;
+  assert.notEqual(fresh, code);
+  assert.equal((await api('GET', `/api/friend-links/${code}`, { token: guest.token })).status, 404);
+});

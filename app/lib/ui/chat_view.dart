@@ -16,8 +16,10 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../chat.dart';
+import '../main.dart';
 import '../pictures.dart';
 import '../state.dart';
+import 'app_links.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'emoji_picker.dart';
@@ -1652,7 +1654,17 @@ class _LinkTextState extends State<_LinkText> {
         at = match.end;
         continue;
       }
-      final tap = TapGestureRecognizer()..onTap = () => launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      // Invite and friend links open here ("Join …?"); other addresses in the browser.
+      final tap = TapGestureRecognizer()
+        ..onTap = () {
+          final state = AppScope.of(context);
+          final link = appLinkOf(url, state.api);
+          if (link != null) {
+            unawaited(openAppLink(context, state, link));
+          } else {
+            unawaited(launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication));
+          }
+        };
       _taps.add(tap);
       spans.add(
         TextSpan(

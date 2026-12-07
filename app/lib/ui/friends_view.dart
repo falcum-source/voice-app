@@ -1,9 +1,12 @@
 // Friends: add people by username, answer requests, and add friends straight into your servers.
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../state.dart';
+import 'app_links.dart';
 import 'chat_view.dart';
 import 'dialogs.dart';
 import 'theme.dart';
@@ -93,6 +96,15 @@ class _FriendsViewState extends State<FriendsView> {
                     ),
                   ],
                 ),
+                const SizedBox(height: 18),
+                const Text('OR SEND YOUR FRIEND LINK', style: _sectionStyle),
+                const SizedBox(height: 4),
+                const Text(
+                  'Anyone who opens it can send you a friend request in one tap.',
+                  style: TextStyle(color: mutedText, fontSize: 13),
+                ),
+                const SizedBox(height: 10),
+                _FriendLink(state),
                 const SizedBox(height: 10),
                 Row(
                   children: [
@@ -302,4 +314,55 @@ class FriendsScreen extends StatelessWidget {
     appBar: AppBar(title: const Text('Friends')),
     body: ListenableBuilder(listenable: state, builder: (context, _) => FriendsView(state, showHeader: false)),
   );
+}
+
+/// Your "add me as a friend" link, with buttons to copy it and to make a new one (the old one stops working).
+class _FriendLink extends StatefulWidget {
+  const _FriendLink(this.state);
+  final AppState state;
+
+  @override
+  State<_FriendLink> createState() => _FriendLinkState();
+}
+
+class _FriendLinkState extends State<_FriendLink> {
+  static String? _code; // kept while the app runs
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_code == null) unawaited(_load());
+  }
+
+  Future<void> _load({bool fresh = false}) async {
+    try {
+      final code = await widget.state.api.friendLinkCode(fresh: fresh);
+      if (mounted) setState(() => _code = code);
+      if (fresh && mounted) showMessage(context, 'New friend link made. The old one doesn’t work anymore.');
+    } catch (e) {
+      if (mounted) setState(() => error = '$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final code = _code;
+    if (code == null) {
+      return error == null
+          ? const SizedBox(height: 52, child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
+          : Text(error!, style: const TextStyle(color: danger));
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        CopyLinkBox(link: friendLinkOf(widget.state.api, code), copied: 'Friend link copied'),
+        TextButton.icon(
+          onPressed: () => _load(fresh: true),
+          icon: const Icon(Icons.refresh, size: 18),
+          label: const Text('New link (old one stops working)'),
+        ),
+      ],
+    );
+  }
 }

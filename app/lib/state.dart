@@ -738,6 +738,14 @@ class AppState extends ChangeNotifier {
     return message;
   }
 
+  /// Sends a friend request through someone's friend link (…/add/CODE).
+  Future<String> addByFriendLink(String code) async {
+    final (fresh, message) = await api.addByFriendLink(code);
+    friends = fresh;
+    notifyListeners();
+    return message;
+  }
+
   Future<void> acceptFriend(String id) async {
     friends = await api.acceptFriend(id);
     notifyListeners();

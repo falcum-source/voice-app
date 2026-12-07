@@ -166,6 +166,11 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'status')) {
     db.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'online'");
   }
+  // Your personal "add me as a friend" link (…/add/<code>), made the first time you ask for it.
+  if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'friend_code')) {
+    db.exec('ALTER TABLE users ADD COLUMN friend_code TEXT');
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_by_friend_code ON users(friend_code)');
   // Pictures sent in chats. Uploaded first, then attached to the message that sends them (picture_id).
   db.exec(`CREATE TABLE IF NOT EXISTS pictures (
       id TEXT PRIMARY KEY,
