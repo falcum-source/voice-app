@@ -7,13 +7,24 @@ import 'package:flutter/foundation.dart';
 import 'api.dart';
 
 class ChannelChat extends ChangeNotifier {
-  ChannelChat(this.api, this.channelId, {required this.channelName, required this.myId, required this.myName}) {
+  ChannelChat(
+    this.api,
+    this.channelId, {
+    required this.channelName,
+    required this.myId,
+    required this.myName,
+    this.kind = 'server',
+  }) {
     unawaited(_follow());
   }
 
   final Api api;
   final String channelId;
   String channelName;
+
+  /// 'server', 'dm' or 'group' (a group chat).
+  String kind = 'server';
+  bool get isServer => kind == 'server';
   final String myId;
   final String myName;
 
@@ -64,6 +75,7 @@ class ChannelChat extends ChangeNotifier {
 
   void _apply(ChannelPage page) {
     channelName = page.name;
+    kind = page.kind;
     _mark = page.mark;
     reads = page.reads;
     typing = page.typing;

@@ -17,6 +17,7 @@ import '../api.dart';
 import '../chat.dart';
 import '../state.dart';
 import 'dialogs.dart';
+import 'dms_view.dart';
 import 'theme.dart';
 
 const _theirBubble = Color(0xFF2A2D34);
@@ -42,7 +43,8 @@ class ChatScreen extends StatelessWidget {
       child: Scaffold(
         appBar: AppBar(
           titleSpacing: 0,
-          title: ListenableBuilder(listenable: chat, builder: (context, _) => _ChannelTitle(chat.channelName)),
+          title: ListenableBuilder(listenable: chat, builder: (context, _) => _ChannelTitle(chat)),
+          actions: [_ChatActions(state, chat)],
         ),
         body: ChatView(state, chat, showHeader: false),
       ),
@@ -50,23 +52,60 @@ class ChatScreen extends StatelessWidget {
   }
 }
 
+/// # and the name for a server's channel, @ for a DM, a group icon for a group chat.
 class _ChannelTitle extends StatelessWidget {
-  const _ChannelTitle(this.name);
-  final String name;
+  const _ChannelTitle(this.chat);
+  final ChannelChat chat;
 
   @override
   Widget build(BuildContext context) => Row(
     children: [
-      const Icon(Icons.tag, color: mutedText, size: 22),
+      Icon(
+        switch (chat.kind) {
+          'dm' => Icons.alternate_email,
+          'group' => Icons.group_rounded,
+          _ => Icons.tag,
+        },
+        color: mutedText,
+        size: 22,
+      ),
       const SizedBox(width: 6),
       Flexible(
         child: Text(
-          name,
+          chat.channelName,
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
         ),
       ),
     ],
+  );
+}
+
+/// In the header: a DM's profile card, or a group chat's people and options.
+class _ChatActions extends StatelessWidget {
+  const _ChatActions(this.state, this.chat);
+  final AppState state;
+  final ChannelChat chat;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: state,
+    builder: (context, _) {
+      final dm = state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
+      if (dm == null) return const SizedBox();
+      final other = dm.other(state.user?.id ?? '');
+      return dm.isGroup
+          ? IconButton(
+              tooltip: 'People and options',
+              icon: const Icon(Icons.people_alt_outlined),
+              onPressed: () => groupChatMenu(context, state, dm),
+            )
+          : IconButton(
+              tooltip: 'Profile',
+              icon: const Icon(Icons.account_circle_outlined),
+              onPressed: other == null ? null : () => personMenu(context, state, other),
+            );
+    },
   );
 }
 
@@ -189,7 +228,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final rect = box.localToGlobal(Offset.zero) & box.size;
     unawaited(HapticFeedback.mediumImpact());
     final group = widget.state.group;
-    final canDeleteForAll = message.mine || (group?.isOwner ?? false);
+    // A server's owner can delete anyone's messages there; in DMs and group chats you delete only your own.
+    final canDeleteForAll = message.mine || (chat.isServer && (group?.isOwner ?? false));
     final actions = <_HoldAction>[
       if (!message.deleted) _HoldAction.reply,
       if (message.text.isNotEmpty) _HoldAction.copy,
@@ -252,7 +292,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         title: const Text('Delete this message?'),
         content: Text(
           canDeleteForAll && !message.deleted
-              ? 'Delete it for everyone in #${chat.channelName}, or only remove it for you. This can’t be undone.'
+              ? 'Delete it for everyone in ${chat.isServer ? '#' : ''}${chat.channelName}, or only remove it for you. This can’t be undone.'
               : 'It goes away for you; the others in the channel still see it.',
         ),
         actions: [
@@ -314,7 +354,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               decoration: const BoxDecoration(
                 border: Border(bottom: BorderSide(color: Colors.black26)),
               ),
-              child: Row(children: [Expanded(child: _ChannelTitle(chat.channelName))]),
+              child: Row(
+                children: [
+                  Expanded(child: _ChannelTitle(chat)),
+                  _ChatActions(widget.state, chat),
+                ],
+              ),
             ),
           if (chat.error != null)
             Container(
@@ -396,7 +441,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ),
       );
     } else {
-      rows.add(_ChannelStart(chat.channelName));
+      rows.add(_ChannelStart(chat));
     }
     return ListView.builder(
       controller: scroll,
@@ -476,7 +521,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       onChanged: (value) => chat.typingChanged(value.trim().isNotEmpty),
                       decoration: InputDecoration(
                         isDense: true,
-                        hintText: 'Message #${chat.channelName}',
+                        hintText:
+                            'Message ${switch (chat.kind) {
+                              'dm' => '@',
+                              'group' => '',
+                              _ => '#',
+                            }}${chat.channelName}',
                         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(22), borderSide: BorderSide.none),
                       ),
@@ -534,28 +584,49 @@ class _TimeLine extends StatelessWidget {
   );
 }
 
+/// At the very top: what this conversation is.
 class _ChannelStart extends StatelessWidget {
-  const _ChannelStart(this.name);
-  final String name;
+  const _ChannelStart(this.chat);
+  final ChannelChat chat;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 32, 20, 12),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
+  Widget build(BuildContext context) {
+    final name = chat.channelName;
+    final (Widget picture, String title, String line) = switch (chat.kind) {
+      'dm' => (Avatar(name, size: 64), name, 'This is the beginning of your direct messages with $name.'),
+      'group' => (
+        const CircleAvatar(
+          radius: 32,
+          backgroundColor: cardColor,
+          child: Icon(Icons.group_rounded, size: 34, color: accent),
+        ),
+        name,
+        'Welcome to the beginning of this group chat.',
+      ),
+      _ => (
         const CircleAvatar(
           radius: 30,
           backgroundColor: cardColor,
           child: Icon(Icons.tag, size: 34, color: accent),
         ),
-        const SizedBox(height: 12),
-        Text('Welcome to #$name', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
-        const SizedBox(height: 4),
-        const Text('This is the start of the channel.', style: TextStyle(color: mutedText)),
-      ],
-    ),
-  );
+        'Welcome to #$name',
+        'This is the start of the channel.',
+      ),
+    };
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 32, 20, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          picture,
+          const SizedBox(height: 12),
+          Text(title, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 4),
+          Text(line, style: const TextStyle(color: mutedText)),
+        ],
+      ),
+    );
+  }
 }
 
 /// One message with everything around it: the sender's name and picture, the bubble, its reactions, the hover bar
@@ -682,8 +753,8 @@ class _MessageRowState extends State<_MessageRow> {
       width: 34,
       child: !mine && widget.endsRun
           ? GestureDetector(
-              onTap: () => personMenu(context, widget.state, User(m.userId, m.username)),
-              onSecondaryTap: () => personMenu(context, widget.state, User(m.userId, m.username)),
+              onTap: () => _profile(context, User(m.userId, m.username)),
+              onSecondaryTap: () => _profile(context, User(m.userId, m.username)),
               child: Avatar(m.username, size: 30),
             )
           : null,
@@ -701,8 +772,8 @@ class _MessageRowState extends State<_MessageRow> {
               Padding(
                 padding: const EdgeInsets.only(left: 48, bottom: 3),
                 child: GestureDetector(
-                  onTap: () => personMenu(context, widget.state, User(m.userId, m.username)),
-                  onSecondaryTap: () => personMenu(context, widget.state, User(m.userId, m.username)),
+                  onTap: () => _profile(context, User(m.userId, m.username)),
+                  onSecondaryTap: () => _profile(context, User(m.userId, m.username)),
                   child: Text(
                     m.username,
                     style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: nameColor(m.username)),
@@ -742,6 +813,19 @@ class _MessageRowState extends State<_MessageRow> {
           ],
         ),
       ),
+    );
+  }
+
+  /// Their card, with the server (or group chat) this chat is in, so its owner can remove them from there.
+  Future<void> _profile(BuildContext context, User person) {
+    final state = widget.state;
+    final chat = widget.chat;
+    return personMenu(
+      context,
+      state,
+      person,
+      server: chat.isServer ? state.group : null,
+      groupChat: chat.kind == 'group' ? state.dms.where((d) => d.channelId == chat.channelId).firstOrNull : null,
     );
   }
 

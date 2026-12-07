@@ -1,5 +1,5 @@
-// What the app knows: who's signed in, their groups, the open group and text channel, friends, settings, and who
-// they've blocked.
+// What the app knows: who's signed in, their servers (the API's "groups"), the open server and text channel, their DMs
+// and group chats, friends, settings, and who they've blocked.
 import 'dart:async';
 import 'dart:math';
 
@@ -42,6 +42,7 @@ class AppState extends ChangeNotifier {
         unawaited(state.refreshGroups(openFirst: true));
         unawaited(state.loadBlocked());
         unawaited(state.loadFriends());
+        unawaited(state.loadDms().catchError((Object _) {}));
       } on ApiException catch (e) {
         if (e.status == 401) await state._forget();
         // Offline: keep the saved sign-in and try again later.
@@ -92,8 +93,16 @@ class AppState extends ChangeNotifier {
   List<User> blocked = [];
   Friends friends = Friends.empty();
 
-  /// The text channel that's open, if any.
+  /// The text channel that's open, if any: a server's channel, a DM or a group chat.
   ChannelChat? chat;
+
+  /// Your DMs and group chats, newest first.
+  List<DmChat> dms = [];
+
+  /// The DM or group chat that's open (its chat is [chat]).
+  DmChat? get openDm => chat == null || chat!.isServer ? null : dms.where((d) => d.channelId == chat!.channelId).firstOrNull;
+  int get dmUnread => dms.fold(0, (n, d) => n + (d.channelId == chat?.channelId ? 0 : d.unread));
+  Timer? _dmPoll;
 
   /// True while the Friends page is open instead of a group (PC/tablet layout).
   bool showFriends = false;
@@ -140,6 +149,7 @@ class AppState extends ChangeNotifier {
     await refreshGroups(openFirst: true);
     await loadBlocked();
     await loadFriends();
+    await loadDms().catchError((Object _) {});
   }
 
   Future<void> signOut() async {
@@ -170,6 +180,9 @@ class AppState extends ChangeNotifier {
     _poll?.cancel();
     _friendsPoll?.cancel();
     _friendsPoll = null;
+    _dmPoll?.cancel();
+    _dmPoll = null;
+    dms = [];
     closeChannel(notify: false);
     api.token = null;
     user = null;
@@ -242,7 +255,8 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _show(Group g) async {
-    if (group?.id != g.id) closeChannel(notify: false);
+    // A DM, or another server's channel, closes when a server opens.
+    if (group?.id != g.id || !(chat?.isServer ?? true)) closeChannel(notify: false);
     group = g;
     showFriends = false;
     notifyListeners();
@@ -309,13 +323,75 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Opens one of the group's text channels.
+  /// Opens one of the server's text channels.
   void openChannel(TextChannel channel) {
     if (chat?.channelId == channel.id) return;
     chat?.dispose();
     chat = ChannelChat(api, channel.id, channelName: channel.name, myId: user!.id, myName: user!.username);
     showFriends = false;
     notifyListeners();
+  }
+
+  /// Loads your DMs and group chats, and keeps them (and their unread counts) fresh every 8 seconds.
+  Future<void> loadDms() async {
+    _dmPoll ??= Timer.periodic(const Duration(seconds: 8), (_) {
+      if (signedIn) unawaited(loadDms().catchError((Object _) {}));
+    });
+    dms = await api.dms();
+    final open = chat;
+    if (open != null && !open.isServer) {
+      final dm = dms.where((d) => d.channelId == open.channelId).firstOrNull;
+      if (dm == null) {
+        closeChannel(notify: false); // removed from the group chat
+      } else {
+        open.channelName = dm.title;
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Opens a DM or group chat (in Home, next to Friends).
+  void openDmChat(DmChat dm) {
+    showFriends = true;
+    if (chat?.channelId != dm.channelId) {
+      chat?.dispose();
+      chat = ChannelChat(
+        api,
+        dm.channelId,
+        channelName: dm.title,
+        myId: user!.id,
+        myName: user!.username,
+        kind: dm.isGroup ? 'group' : 'dm',
+      );
+    }
+    notifyListeners();
+  }
+
+  /// Your DM with someone (started if needed), opened.
+  Future<DmChat> messageUser(String userId) async {
+    final dm = await api.startDm([userId]);
+    _remember(dm);
+    openDmChat(dm);
+    return dm;
+  }
+
+  Future<DmChat> startGroupChat(List<String> userIds, {String? name}) async {
+    final dm = await api.startDm(userIds, name: name, group: true);
+    _remember(dm);
+    openDmChat(dm);
+    return dm;
+  }
+
+  void _remember(DmChat dm) => dms = [dm, ...dms.where((d) => d.id != dm.id)];
+
+  /// Leave a group chat (your id) or, as its owner, remove someone.
+  Future<void> removeFromDm(DmChat dm, String userId) async {
+    await api.removeFromDm(dm.id, userId);
+    if (userId == user?.id) {
+      dms = dms.where((d) => d.id != dm.id).toList();
+      if (chat?.channelId == dm.channelId) closeChannel(notify: false);
+    }
+    await loadDms();
   }
 
   void closeChannel({bool notify = true}) {
@@ -414,10 +490,12 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Home: Friends and your DMs. Opens the Friends page (closing any open chat).
   void openFriends() {
     _opening = null;
     showFriends = true;
     closeChannel(notify: false);
+    unawaited(loadDms().catchError((Object _) {}));
     notifyListeners();
     unawaited(loadFriends().catchError((Object _) {}));
   }

@@ -1,0 +1,404 @@
+// Someone's profile card, opened by clicking their name or picture anywhere (a server's members, a chat, a voice room):
+// their picture on a coloured banner, their name, when they joined, the servers and friends you share, and what you
+// can do: message them, add them as a friend, block or report them. A server's owner can also remove or ban them from
+// that server, and a group chat's owner can remove them from it.
+import 'package:material_ui/material_ui.dart';
+
+import '../api.dart';
+import '../state.dart';
+import 'chat_view.dart';
+import 'dialogs.dart';
+import 'theme.dart';
+
+const _section = TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8);
+const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/// Shows the card: a dialog on a PC or tablet, a sheet from the bottom on a phone.
+Future<void> showProfile(BuildContext context, AppState state, User person, {Group? server, DmChat? groupChat}) async {
+  final wide = MediaQuery.sizeOf(context).width >= 820;
+  final card = _ProfileCard(state: state, person: person, server: server, groupChat: groupChat);
+  final next = wide
+      ? await showDialog<_After>(
+          context: context,
+          builder: (context) => Dialog(
+            clipBehavior: Clip.antiAlias,
+            insetPadding: const EdgeInsets.all(24),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 380, maxHeight: 640), child: card),
+          ),
+        )
+      : await showModalBottomSheet<_After>(
+          context: context,
+          isScrollControlled: true,
+          clipBehavior: Clip.antiAlias,
+          shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .85),
+          builder: (context) => card,
+        );
+  if (!context.mounted || next == null) return;
+  try {
+    switch (next) {
+      case _OpenDm():
+        await state.messageUser(person.id);
+        if (!wide && context.mounted && state.chat != null) {
+          // On a phone the DM opens as its own page, from the main screen.
+          final navigator = Navigator.of(context);
+          navigator.popUntil((route) => route.isFirst);
+          await navigator.push(MaterialPageRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+        }
+      case _OpenProfile(:final user):
+        await showProfile(context, state, user, server: server, groupChat: groupChat);
+      case _OpenServer(:final id):
+        if (!wide) Navigator.of(context).popUntil((route) => route.isFirst);
+        await state.openGroup(id);
+      case _Action(:final action):
+        await _act(context, state, person, action, server: server, groupChat: groupChat);
+    }
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}
+
+/// What to do once the card has closed.
+sealed class _After {}
+
+class _OpenDm extends _After {}
+
+class _OpenProfile extends _After {
+  _OpenProfile(this.user);
+  final User user;
+}
+
+class _OpenServer extends _After {
+  _OpenServer(this.id);
+  final String id;
+}
+
+class _Action extends _After {
+  _Action(this.action);
+  final String action;
+}
+
+Future<void> _act(BuildContext context, AppState state, User person, String action, {Group? server, DmChat? groupChat}) async {
+  final name = person.username;
+  switch (action) {
+    case 'unfriend':
+      if (await confirm(context, title: 'Remove $name?', message: 'You can send a new request later.', action: 'Remove')) {
+        await state.removeFriend(person.id);
+      }
+    case 'block':
+      if (await confirm(
+        context,
+        title: 'Block $name?',
+        message: 'You won’t hear them in voice or see their messages, and they can’t message you or send you requests.',
+        action: 'Block',
+      )) {
+        await state.setBlocked(person.id, true);
+        if (context.mounted) showMessage(context, '$name blocked');
+      }
+    case 'unblock':
+      await state.setBlocked(person.id, false);
+      if (context.mounted) showMessage(context, '$name unblocked');
+    case 'report':
+      final reason = await askText(context, title: 'Report $name', label: 'What happened?', action: 'Send report');
+      if (reason == null) return;
+      await state.api.report(person.id, reason, groupId: server?.id);
+      if (context.mounted &&
+          !state.isBlocked(person.id) &&
+          await confirm(context, title: 'Report sent', message: 'Thanks. Block $name too?', action: 'Block')) {
+        await state.setBlocked(person.id, true);
+      }
+    case 'remove' || 'ban':
+      if (server == null) return;
+      final ban = action == 'ban';
+      if (!await confirm(
+        context,
+        title: '${ban ? 'Ban' : 'Remove'} $name from ${server.name}?',
+        message: ban ? 'They are removed and can’t rejoin, even with a new code.' : 'They can rejoin with an invite code.',
+        action: ban ? 'Ban' : 'Remove',
+      )) {
+        return;
+      }
+      await state.api.removeMember(server.id, person.id, ban: ban);
+      await state.reloadGroup();
+    case 'removeFromChat':
+      if (groupChat == null) return;
+      if (await confirm(
+        context,
+        title: 'Remove $name?',
+        message: 'They leave ${groupChat.title} and stop seeing its messages.',
+        action: 'Remove',
+      )) {
+        await state.removeFromDm(groupChat, person.id);
+      }
+  }
+}
+
+class _ProfileCard extends StatefulWidget {
+  const _ProfileCard({required this.state, required this.person, this.server, this.groupChat});
+  final AppState state;
+  final User person;
+  final Group? server;
+  final DmChat? groupChat;
+
+  @override
+  State<_ProfileCard> createState() => _ProfileCardState();
+}
+
+class _ProfileCardState extends State<_ProfileCard> {
+  Profile? profile;
+  String? error;
+  bool busy = false;
+
+  AppState get state => widget.state;
+  bool get isMe => widget.person.id == state.user?.id;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final loaded = await state.api.profile(widget.person.id);
+      if (mounted) setState(() => profile = loaded);
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    }
+  }
+
+  /// Friend buttons act right here and the card shows the new state.
+  Future<void> _friend(Future<void> Function() action) async {
+    setState(() => busy = true);
+    try {
+      await action();
+      await _load();
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final person = widget.person;
+    final p = profile;
+    final banner = Avatar.colorFor(person.username);
+    return Material(
+      color: panelColor,
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // The banner, with the picture overlapping its bottom edge.
+            SizedBox(
+              height: 136,
+              child: Stack(
+                children: [
+                  Container(
+                    height: 92,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [banner, Color.lerp(banner, Colors.black, .45)!],
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 18,
+                    top: 46,
+                    child: Container(
+                      padding: const EdgeInsets.all(5),
+                      decoration: const BoxDecoration(color: panelColor, shape: BoxShape.circle),
+                      child: Avatar(person.username, size: 84),
+                    ),
+                  ),
+                  if (!isMe && p != null) Positioned(right: 8, top: 100, child: _moreMenu(p)),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          person.username,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      if (isMe) const _Chip('You'),
+                      if (p?.friend == 'friends') const _Chip('Friend', icon: Icons.check),
+                      if (p?.blocked ?? false) const _Chip('Blocked', color: danger),
+                      if (widget.server != null && widget.server!.ownerId == person.id)
+                        const _Chip('Owner', icon: Icons.star_rounded),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  if (error != null)
+                    Text(error!, style: const TextStyle(color: danger))
+                  else if (p == null)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 24),
+                      child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                    )
+                  else ...[
+                    if (!isMe) _buttons(p),
+                    const SizedBox(height: 18),
+                    _box([
+                      const Text('MEMBER SINCE', style: _section),
+                      const SizedBox(height: 6),
+                      Text('${p.joinedAt.day} ${_months[p.joinedAt.month - 1]} ${p.joinedAt.year}'),
+                    ]),
+                    if (p.mutualServers.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      _box([
+                        Text('MUTUAL SERVERS — ${p.mutualServers.length}', style: _section),
+                        const SizedBox(height: 4),
+                        for (final s in p.mutualServers)
+                          ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Avatar(s.name, size: 32, group: true),
+                            title: Text(s.name, overflow: TextOverflow.ellipsis),
+                            onTap: () => Navigator.pop(context, _OpenServer(s.id)),
+                          ),
+                      ]),
+                    ],
+                    if (p.mutualFriends.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      _box([
+                        Text('MUTUAL FRIENDS — ${p.mutualFriends.length}', style: _section),
+                        const SizedBox(height: 4),
+                        for (final f in p.mutualFriends)
+                          ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Avatar(f.username, size: 32),
+                            title: Text(f.username, overflow: TextOverflow.ellipsis),
+                            onTap: () => Navigator.pop(context, _OpenProfile(f)),
+                          ),
+                      ]),
+                    ],
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _box(List<Widget> children) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(color: railColor, borderRadius: BorderRadius.circular(12)),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+  );
+
+  Widget _buttons(Profile p) {
+    final name = widget.person.username;
+    final Widget friendButton = switch (p.friend) {
+      'friends' => OutlinedButton.icon(
+        onPressed: busy ? null : () => Navigator.pop(context, _Action('unfriend')),
+        icon: const Icon(Icons.person_remove_outlined, size: 18),
+        label: const Text('Unfriend'),
+      ),
+      'incoming' => FilledButton.tonalIcon(
+        onPressed: busy ? null : () => _friend(() => state.acceptFriend(widget.person.id)),
+        icon: const Icon(Icons.check, size: 18),
+        label: const Text('Accept'),
+      ),
+      'outgoing' => OutlinedButton.icon(
+        onPressed: busy ? null : () => _friend(() => state.removeFriend(widget.person.id)),
+        icon: const Icon(Icons.hourglass_top, size: 18),
+        label: const Text('Requested'),
+      ),
+      _ => FilledButton.tonalIcon(
+        onPressed: busy || p.blocked
+            ? null
+            : () => _friend(() async {
+                final message = await state.addFriend(name);
+                if (mounted) showMessage(context, message);
+              }),
+        icon: const Icon(Icons.person_add_alt_1, size: 18),
+        label: const Text('Add friend'),
+      ),
+    };
+    return Row(
+      children: [
+        Expanded(
+          child: FilledButton.icon(
+            onPressed: p.blocked ? null : () => Navigator.pop(context, _OpenDm()),
+            icon: const Icon(Icons.chat_bubble_rounded, size: 18),
+            label: const Text('Message'),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(child: friendButton),
+      ],
+    );
+  }
+
+  Widget _moreMenu(Profile p) {
+    final server = widget.server;
+    final chat = widget.groupChat;
+    final ownsServer = server != null && server.isOwner && server.members.any((m) => m.id == widget.person.id);
+    final ownsChat = chat != null && chat.isOwner && chat.members.any((m) => m.id == widget.person.id);
+    PopupMenuItem<String> item(String value, IconData icon, String label, {bool red = false}) => PopupMenuItem(
+      value: value,
+      child: ListTile(
+        leading: Icon(icon, color: red ? danger : null),
+        title: Text(label, style: TextStyle(color: red ? danger : null)),
+      ),
+    );
+    return PopupMenuButton<String>(
+      tooltip: 'More',
+      icon: const Icon(Icons.more_horiz),
+      onSelected: (action) => Navigator.pop(context, _Action(action)),
+      itemBuilder: (_) => [
+        if (p.blocked) item('unblock', Icons.volume_up_outlined, 'Unblock') else item('block', Icons.block, 'Block', red: true),
+        item('report', Icons.flag_outlined, 'Report', red: true),
+        if (ownsChat) item('removeFromChat', Icons.person_remove_outlined, 'Remove from group chat', red: true),
+        if (ownsServer) ...[
+          item('remove', Icons.person_remove_outlined, 'Remove from ${server.name}', red: true),
+          item('ban', Icons.gavel, 'Ban from ${server.name}', red: true),
+        ],
+      ],
+    );
+  }
+}
+
+class _Chip extends StatelessWidget {
+  const _Chip(this.label, {this.icon, this.color = accent});
+  final String label;
+  final IconData? icon;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    margin: const EdgeInsets.only(right: 6),
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+    decoration: BoxDecoration(color: color.withValues(alpha: .16), borderRadius: BorderRadius.circular(8)),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (icon != null) ...[Icon(icon, size: 13, color: color), const SizedBox(width: 3)],
+        Text(
+          label,
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color),
+        ),
+      ],
+    ),
+  );
+}
