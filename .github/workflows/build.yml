@@ -234,6 +234,9 @@ jobs:
           fi
           # Spaces and line breaks picked up when pasting the secret are left out.
           printf '%s' "$KEYSTORE" | tr -d ' \r\n\t' | base64 -d > "$RUNNER_TEMP/destinova-release.jks" || {
+            # Only lengths and counts (never the secrets themselves): the key's text is 5652 characters, the password 32.
+            key=$(printf '%s' "$KEYSTORE" | tr -d ' \r\n\t')
+            echo "ANDROID_KEYSTORE: ${#key} characters, $(printf '%s' "$key" | tr -d 'A-Za-z0-9+/=' | wc -c) that don't belong. ANDROID_KEYSTORE_PASSWORD: ${#PASSWORD} characters."
             echo "::error::Secret ANDROID_KEYSTORE isn't the whole text of ANDROID_KEYSTORE.txt: paste it again."
             exit 1
           }
