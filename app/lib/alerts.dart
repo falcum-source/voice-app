@@ -4,6 +4,7 @@
 // tab, and a flashing taskbar button. Servers you muted stay quiet and out of the number. Do not disturb keeps it all
 // quiet but the number. Your choices and muted servers follow your account (see settings_sync.dart); whether this
 // device shows notifications at all is kept on the device.
+import 'markdown.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -392,7 +393,7 @@ class Alerts extends ChangeNotifier {
       await _plugin.show(
         id: _nextId++,
         title: title,
-        body: body,
+        body: plainMarkdown(body),
         payload: target,
         notificationDetails: const NotificationDetails(
           android: AndroidNotificationDetails(

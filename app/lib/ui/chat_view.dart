@@ -17,6 +17,7 @@ import 'package:pasteboard/pasteboard.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
+import '../markdown.dart';
 import '../browser_pictures.dart';
 import '../chat.dart';
 import '../e2ee.dart';
@@ -1448,13 +1449,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       Expanded(
                         child: Align(
                           alignment: Alignment.centerLeft,
-                          child: RoleName.of('@${role.name}', role, style: const TextStyle(fontWeight: FontWeight.w600)),
+                          child: RoleName.of(
+                            '@${role.name}',
+                            role,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
                         ),
                       ),
                       Builder(
                         builder: (context) {
                           final n = widget.state.group?.members.where((m) => m.roleIds.contains(role.id)).length ?? 0;
-                          return Text(n == 1 ? '1 person' : '$n people', style: const TextStyle(fontSize: 12, color: mutedText));
+                          return Text(
+                            n == 1 ? '1 person' : '$n people',
+                            style: const TextStyle(fontSize: 12, color: mutedText),
+                          );
                         },
                       ),
                     ],
@@ -2408,8 +2416,12 @@ class _Bubble extends StatelessWidget {
     final me = AppScope.of(context).user?.id;
     final myPlatformRoles = group == null || me == null
         ? const <Role>[]
-        : group.roles.where((r) => r.platform != null && group.members.any((u) => u.id == me && u.roleIds.contains(r.id)));
-    final mentionsMe = !mine && !m.deleted &&
+        : group.roles.where(
+            (r) => r.platform != null && group.members.any((u) => u.id == me && u.roleIds.contains(r.id)),
+          );
+    final mentionsMe =
+        !mine &&
+        !m.deleted &&
         (_mentions(m.text, chat.myName) || myPlatformRoles.any((r) => _mentions(m.text, r.name)));
     const ink = Colors.white;
     const r = Radius.circular(14);
@@ -2604,7 +2616,7 @@ class _ReplyQuote extends StatelessWidget {
             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
           ),
           Text(
-            reply.deleted ? 'Message deleted' : reply.text,
+            reply.deleted ? 'Message deleted' : plainMarkdown(reply.text),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
@@ -2648,6 +2660,15 @@ class _LinkTextState extends State<_LinkText> {
     super.dispose();
   }
 
+  /// Spoilers tapped open, by line and spoiler.
+  final _revealed = <String>{};
+
+  @override
+  void didUpdateWidget(_LinkText old) {
+    super.didUpdateWidget(old);
+    if (old.text != widget.text) _revealed.clear();
+  }
+
   @override
   Widget build(BuildContext context) {
     for (final t in _taps) {
@@ -2655,10 +2676,109 @@ class _LinkTextState extends State<_LinkText> {
     }
     _taps.clear();
     final style = TextStyle(color: widget.color, fontSize: 14.5, height: 1.3);
+    // Markdown (see markdown.dart): bold, italics, code, spoilers, quotes, lists and headings.
+    if (!hasMarkdown(widget.text)) return Text.rich(TextSpan(style: style, children: _plain(widget.text)));
+    final blocks = parseBlocks(widget.text);
+    var lineNo = 0;
+    List<InlineSpan> lines(List<MdLine> lines) => [
+      for (final (i, line) in lines.indexed) ...[
+        if (i > 0) const TextSpan(text: '\n'),
+        if (line.bullet != null) TextSpan(text: '${'    ' * line.indent}${line.bullet}  '),
+        TextSpan(
+          style: switch (line.heading) {
+            1 => const TextStyle(fontSize: 21, fontWeight: FontWeight.w800, height: 1.4),
+            2 => const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, height: 1.4),
+            3 => const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, height: 1.4),
+            _ => null,
+          },
+          children: _inline(line.text, '${lineNo++}'),
+        ),
+      ],
+    ];
+    if (blocks.length == 1 && blocks.single is MdWords) {
+      return Text.rich(TextSpan(style: style, children: lines((blocks.single as MdWords).lines)));
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final (i, block) in blocks.indexed)
+          Padding(
+            padding: EdgeInsets.only(top: i == 0 ? 0 : 4),
+            child: switch (block) {
+              MdWords(lines: final l) => Text.rich(TextSpan(style: style, children: lines(l))),
+              MdQuote(lines: final l) => Container(
+                padding: const EdgeInsets.only(left: 10),
+                decoration: BoxDecoration(
+                  border: Border(left: BorderSide(color: widget.color.withValues(alpha: .45), width: 3)),
+                ),
+                child: Text.rich(TextSpan(style: style, children: lines(l))),
+              ),
+              MdCode(:final code) => Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: .35),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.white10),
+                ),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Text(code, style: style.merge(_mono).copyWith(fontSize: 13.5)),
+                ),
+              ),
+            },
+          ),
+      ],
+    );
+  }
+
+  static const _mono = TextStyle(fontFamily: 'monospace', fontFamilyFallback: ['Consolas', 'Menlo', 'Courier New']);
+
+  /// One line's styled runs.
+  List<InlineSpan> _inline(String text, String line) {
+    final spans = <InlineSpan>[];
+    for (final run in parseInline(text)) {
+      if (run.text.isEmpty) continue;
+      final lines = [if (run.underline) TextDecoration.underline, if (run.strike) TextDecoration.lineThrough];
+      var style = TextStyle(
+        fontWeight: run.bold ? FontWeight.w800 : null,
+        fontStyle: run.italic ? FontStyle.italic : null,
+        decoration: lines.isEmpty ? null : TextDecoration.combine(lines),
+        decorationColor: widget.color,
+      );
+      if (run.code) {
+        style = style
+            .merge(_mono)
+            .copyWith(fontSize: 13.5, background: Paint()..color = Colors.black.withValues(alpha: .35));
+      }
+      final spoiler = run.spoiler == null ? null : '$line:${run.spoiler}';
+      if (spoiler != null && !_revealed.contains(spoiler)) {
+        // Hidden: a dark bar until tapped.
+        final tap = TapGestureRecognizer()..onTap = () => setState(() => _revealed.add(spoiler));
+        _taps.add(tap);
+        final bar = Colors.grey.shade800;
+        spans.add(
+          TextSpan(
+            text: run.text,
+            recognizer: tap,
+            style: style.copyWith(color: bar, background: Paint()..color = bar),
+          ),
+        );
+        continue;
+      }
+      if (spoiler != null) style = style.copyWith(background: Paint()..color = Colors.white.withValues(alpha: .08));
+      spans.add(run.code ? TextSpan(text: run.text, style: style) : TextSpan(style: style, children: _plain(run.text)));
+    }
+    return spans;
+  }
+
+  /// Words with their links (tap to open) and @mentions.
+  List<InlineSpan> _plain(String text) {
     final spans = <InlineSpan>[];
     var at = 0;
-    for (final match in _links.allMatches(widget.text)) {
-      if (match.start > at) spans.addAll(_words(widget.text.substring(at, match.start)));
+    for (final match in _links.allMatches(text)) {
+      if (match.start > at) spans.addAll(_words(text.substring(at, match.start)));
       final url = match[0]!;
       if (url.startsWith('@')) {
         spans.add(
@@ -2695,8 +2815,8 @@ class _LinkTextState extends State<_LinkText> {
       );
       at = match.end;
     }
-    if (at < widget.text.length) spans.addAll(_words(widget.text.substring(at)));
-    return Text.rich(TextSpan(style: style, children: spans));
+    if (at < text.length) spans.addAll(_words(text.substring(at)));
+    return spans;
   }
 
   List<InlineSpan> _words(String words) => withCustomEmojis(words, widget.group, 22);
