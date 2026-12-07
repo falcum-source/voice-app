@@ -1,7 +1,7 @@
 // Settings, split up like the dashboard's: a short list of sections, each opening its own page.
 import 'dart:math';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:image_picker/image_picker.dart';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:flutter/services.dart' show MaxLengthEnforcement;
@@ -62,9 +62,10 @@ class SettingsScreen extends StatelessWidget {
           ),
         ]),
         const SizedBox(height: 8),
+        // Which build this is, to tell us when something's wrong (selectable, to copy).
         Center(
-          child: Text(
-            '$appName version ${appVersion.isEmpty ? 'dev' : appVersion}',
+          child: SelectableText(
+            '$appName ${appVersion.isEmpty ? 'dev' : appVersion} · ${kIsWeb ? 'website' : isAndroid ? 'Android' : isIOS ? 'iPhone' : defaultTargetPlatform.name}',
             style: const TextStyle(color: mutedText, fontSize: 12),
           ),
         ),
@@ -390,7 +391,6 @@ class AppearanceSettings extends StatelessWidget {
                     glassStyles.firstWhere((s) => s.$1 == look.glassStyle, orElse: () => glassStyles.first).$3,
                     style: const TextStyle(fontSize: 13, color: mutedText),
                   ),
-                ]
                   const SizedBox(height: 10),
                   const Text(
                     'Glass grey or not showing? Try these:\n'
