@@ -12,7 +12,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'alerts.dart';
 import 'api.dart';
 import 'live.dart';
-import 'updater.dart' show runUpdate;
 import 'settings_sync.dart';
 import 'avatars.dart';
 import 'chat.dart';
@@ -130,24 +129,6 @@ class AppState extends ChangeNotifier {
     unawaited(_prefs.setString('saved.me', jsonEncode(me.toJson())));
     unawaited(_prefs.setBool('saved.admin', admin));
     unawaited(_prefs.setString('saved.groups', jsonEncode([for (final g in groups) g.toJson()])));
-  }
-
-  /// The Windows app: a newer version, downloaded in the background, that installs when you restart (see main.dart).
-  String? updateReady;
-  String? _updatePath;
-
-  void updateDownloaded(String version, String path) {
-    updateReady = version;
-    _updatePath = path;
-    notifyListeners();
-  }
-
-  /// Hangs up (if you're in a call), then installs the downloaded version, which reopens the app.
-  Future<void> restartToUpdate() async {
-    final path = _updatePath;
-    if (path == null) return;
-    await leaveVoiceBeforeExit();
-    await runUpdate(path);
   }
 
   /// True while the app, opened signed in, is still loading your servers, chats and friends.

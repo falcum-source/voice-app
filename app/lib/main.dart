@@ -27,34 +27,17 @@ Future<void> main() async {
   await setUpWindow();
   await Appearance.instance.load();
   if (!canAutoUpdate) return launch(await prepare());
-  // The Windows app: asks whether there's a newer version while it gets ready, at the same time. The answer
-  // normally comes at once: a newer version is installed first (like Discord), else the app opens. If the server is
-  // slow to answer, the app opens anyway, and a newer version found later is downloaded quietly and offered with a
-  // "Restart" bar (never closing the app on its own, for example during a call).
+  // The Windows app: asks whether there's a newer version while it gets ready, at the same time. A newer version is
+  // installed first (like Discord); otherwise the app opens as soon as the answer comes.
   runApp(const UpdateScreen());
   final server = (await SharedPreferences.getInstance()).getString('server') ?? builtInServer;
-  var answered = false;
-  final checking = findUpdate(server).whenComplete(() => answered = true);
   final preparing = prepare();
-  await Future.any([checking, Future<void>.delayed(const Duration(milliseconds: 1500))]);
-  if (answered) {
-    final update = await checking;
-    if (update != null) {
-      runApp(UpdateScreen(key: ValueKey(update.version), update: update, onFailed: () async => launch(await preparing)));
-      return;
-    }
-    return launch(await preparing);
+  final update = await findUpdate(server);
+  if (update != null) {
+    runApp(UpdateScreen(key: ValueKey(update.version), update: update, onFailed: () async => launch(await preparing)));
+    return;
   }
-  final state = await preparing;
-  launch(state);
-  final update = await checking;
-  if (update == null) return;
-  try {
-    final path = await downloadUpdate(update);
-    if (path != null) state.updateDownloaded(update.version, path);
-  } catch (e) {
-    debugPrint('Update download failed: $e'); // the next start tries again
-  }
+  launch(await preparing);
 }
 
 /// Everything the app needs before it opens (quick: signed in, it opens on what was saved and loads the rest after).
@@ -166,19 +149,7 @@ class DestinovaApp extends StatelessWidget {
         // On the website, a bar along the top offers the apps until it's closed.
         // The "… is calling" popup sits above every page.
         builder: (context, child) => _sized(context, AppBackground(child: !kIsWeb
-            ? WindowFrame(
-                child: ListenableBuilder(
-                  listenable: state,
-                  builder: (context, _) => Column(
-                    children: [
-                      // A newer version, downloaded in the background: installs when you restart.
-                      if (state.updateReady case final version?)
-                        UpdateBar(version: version, onRestart: state.restartToUpdate),
-                      Expanded(child: _withCalls(child!)),
-                    ],
-                  ),
-                ),
-              )
+            ? WindowFrame(child: _withCalls(child!))
             : ListenableBuilder(
                 listenable: state,
                 builder: (context, _) => OverlayHost(child: Column(
