@@ -390,6 +390,18 @@ class AppearanceSettings extends StatelessWidget {
                     glassStyles.firstWhere((s) => s.$1 == look.glassStyle, orElse: () => glassStyles.first).$3,
                     style: const TextStyle(fontSize: 13, color: mutedText),
                   ),
+                ]
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Glass grey or not showing? Try these:\n'
+                    '\u2022 Turn on Windows Settings \u2192 Personalization \u2192 Colors \u2192 Transparency effects.\n'
+                    '\u2022 Turn off energy saver (Windows Settings \u2192 System \u2192 Power & battery): it turns '
+                    'transparency off.\n'
+                    '\u2022 Windows acrylic goes grey while another window is in front. Pick Clear to keep it see-through.\n'
+                    '\u2022 Turn See-through window off and on again, or restart the app.\n'
+                    '\u2022 Remote desktop, some graphics drivers and high-contrast themes also turn Windows\u2019 glass off.',
+                    style: TextStyle(fontSize: 12, color: mutedText, height: 1.4),
+                  ),
                 ],
               ),
             ),

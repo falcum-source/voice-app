@@ -55,7 +55,7 @@ class Appearance extends ChangeNotifier {
   double textScale = 1;
   bool frosted = false;
   bool seeThrough = false; // the Windows app's window shows what's behind it (see glass_window.dart)
-  String glassStyle = 'clear'; // ...in which of the glassStyles (see glass_window.dart)
+  String glassStyle = defaultGlassStyle; // ...in which of the glassStyles (see glass_window.dart)
   double glassLevel = .5; // how see-through the glass is: 0 nearly solid, 1 nearly clear
   double glassTint = .5; // how dark the see-through window's tint is, from [glassLevel] (see _apply)
   SharedPreferences? _prefs;
@@ -117,9 +117,9 @@ class Appearance extends ChangeNotifier {
     _changed(byUser: true);
   }
 
-  // [style] if this PC has it, else the default (clear).
+  // [style] if this PC has it, else the default (Windows acrylic where Windows has it, else clear).
   static String _knownStyle(String? style) =>
-      glassStyles.any((s) => s.$1 == style) ? style! : 'clear';
+      glassStyles.any((s) => s.$1 == style) ? style! : defaultGlassStyle;
 
   void setGlassLevel(double level) {
     glassLevel = level.clamp(0, 1);
@@ -137,7 +137,7 @@ class Appearance extends ChangeNotifier {
     glassLevel = .5;
     if (seeThrough) unawaited(setSeeThrough(false));
     seeThrough = false;
-    glassStyle = 'clear';
+    glassStyle = defaultGlassStyle;
     accentColor = defaultAccent;
     textScale = 1;
     frosted = false;
