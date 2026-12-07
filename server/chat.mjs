@@ -269,6 +269,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (r.user_id === viewerId) group.mine = true;
       reactions.set(r.message_id, list);
     }
+    const polls = pollsOf(rows.filter(row => !row.deleted).map(row => row.id), viewerId);
     return rows.map(row => ({
       id: row.id, seq: row.seq, userId: row.user_id, username: row.username, mine: row.user_id === viewerId,
       text: row.deleted ? '' : row.text, at: row.created_at,
@@ -281,6 +282,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       ...(row.kind && { kind: row.kind }),
       ...(row.forwarded && !row.deleted && { forwarded: true }),
       ...(row.pinned_at && !row.deleted && { pinned: true }),
+      ...(polls.has(row.id) && { poll: polls.get(row.id) }),
     }));
   }
 
@@ -725,6 +727,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (message.deleted) fail(400, 'That message was deleted.');
       // A line like "ana joined" or a call's is written by the server, not a message to edit.
       if (message.kind) fail(400, 'That can’t be edited.');
+      // A poll's words are its question and options: changing them after people voted would change what they voted for.
+      if (pq.poll.get(message.id)) fail(400, 'A poll can’t be edited.');
       const { group } = channelFor(req, message.channel_id, { send: true });
       mayWriteIn(group, req.user.id);
       const { words, enc } = messageWords(req, group);
@@ -808,6 +812,127 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     })));
 
     ticketRoutes(app, { auth, route, sendLimit });
+    pollRoutes(app, { auth, route, sendLimit });
+  }
+
+  // ---------- Polls ----------
+  // A poll is a message with a question and 2–10 options people vote on (one, or several with `multi`), open until
+  // its time is up (or for good) or its creator ends it. The message's own text is a readable stand-in ("📊 Poll: …"
+  // with the options) for apps from before polls, which don't know the `poll` field; newer apps show the poll instead.
+  // Server channels only: DMs and group chats are end-to-end encrypted, and a poll's question and options would be
+  // readable by the server, so they'd quietly be the one thing in the chat that isn't private.
+  const MAX_POLL_OPTIONS = 10;
+  const MAX_QUESTION = 300;
+  const MAX_OPTION = 80;
+  const MAX_POLL_SECONDS = 30 * 24 * 3600;
+  const pq = {
+    poll: db.prepare('SELECT * FROM polls WHERE message_id = ?'),
+    polls: db.prepare('SELECT * FROM polls WHERE message_id IN (SELECT value FROM json_each(?))'),
+    votes: db.prepare('SELECT message_id, user_id, option FROM poll_votes WHERE message_id IN (SELECT value FROM json_each(?))'),
+    insert: db.prepare('INSERT INTO polls (message_id, question, options, multi, ends_at) VALUES (?, ?, ?, ?, ?)'),
+    vote: db.prepare('INSERT INTO poll_votes (message_id, user_id, option, created_at) VALUES (?, ?, ?, ?)'),
+    unvote: db.prepare('DELETE FROM poll_votes WHERE message_id = ? AND user_id = ?'),
+    end: db.prepare('UPDATE polls SET ended_at = ? WHERE message_id = ? AND ended_at IS NULL'),
+  };
+  const pollEnded = poll => poll.ended_at != null || (poll.ends_at != null && now() >= poll.ends_at);
+
+  // The polls among these messages (message id → what the app shows): each option's votes and whether you picked
+  // it, how many people voted, and when it ends or ended.
+  function pollsOf(ids, viewerId) {
+    const found = new Map();
+    if (!ids.length) return found;
+    const list = JSON.stringify(ids);
+    const polls = pq.polls.all(list);
+    if (!polls.length) return found;
+    const votes = pq.votes.all(list);
+    for (const poll of polls) {
+      const options = JSON.parse(poll.options).map(text => ({ text, votes: 0, mine: false }));
+      const voters = new Set();
+      for (const v of votes) {
+        if (v.message_id !== poll.message_id || !options[v.option]) continue;
+        options[v.option].votes++;
+        if (v.user_id === viewerId) options[v.option].mine = true;
+        voters.add(v.user_id);
+      }
+      const ended = pollEnded(poll);
+      found.set(poll.message_id, {
+        question: poll.question, options, multi: Boolean(poll.multi), voters: voters.size, ended,
+        ...(poll.ends_at != null && { endsAt: poll.ends_at }),
+        ...(ended && { endedAt: poll.ended_at ?? poll.ends_at }),
+      });
+    }
+    return found;
+  }
+
+  function pollFor(req) {
+    const found = messageFor(req);
+    const poll = found.message.deleted ? null : pq.poll.get(found.message.id);
+    if (!poll) fail(404, 'That poll is gone.');
+    return { ...found, poll };
+  }
+  const shaped = (req, id) => ({ message: shape([q.message.get(id)], req.user.id, readsEncrypted(req))[0] });
+
+  function pollRoutes(app, { auth, route, sendLimit }) {
+    // A new poll: { question, options: [2–10 words], multi?: bool, duration?: seconds (none or 0: no end) }.
+    app.post('/api/channels/:channelId/polls', auth, sendLimit, route(req => {
+      const { channel, group } = channelFor(req, req.params.channelId, { send: true });
+      if (group.kind !== 'server') fail(400, 'Polls work in server channels only: this chat is end-to-end encrypted, and a poll wouldn’t be.');
+      if (channel.kind === 'tickets') fail(400, `#${channel.name} takes tickets, not messages: open a ticket instead.`);
+      mayWriteIn(group, req.user.id);
+      const clean = value => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+      const question = clean(req.body?.question);
+      if (!question || question.length > MAX_QUESTION) fail(400, `Ask a question of up to ${MAX_QUESTION} characters.`);
+      const given = Array.isArray(req.body?.options) ? req.body.options.map(clean).filter(Boolean) : [];
+      if (given.length < 2 || given.length > MAX_POLL_OPTIONS) fail(400, `A poll needs 2–${MAX_POLL_OPTIONS} options.`);
+      if (given.some(o => o.length > MAX_OPTION)) fail(400, `Options can be up to ${MAX_OPTION} characters.`);
+      if (new Set(given.map(o => o.toLowerCase())).size !== given.length) fail(400, 'Each option must be different.');
+      const duration = req.body?.duration == null ? 0 : Number(req.body.duration);
+      if (!Number.isInteger(duration) || duration < 0 || (duration > 0 && duration < 60) || duration > MAX_POLL_SECONDS) {
+        fail(400, 'Choose how long the poll runs (up to 30 days).');
+      }
+      const id = randomUUID();
+      const at = now();
+      // What apps from before polls show: the question and the options, and that updating lets them vote.
+      const standIn = `📊 Poll: ${question}\n${given.map((o, i) => `${i + 1}. ${o}`).join('\n')}\nUpdate Destinova to vote.`;
+      transaction(() => {
+        q.insertMessage.run(id, channel.id, req.user.id, standIn, null, at, null, null, 0);
+        pq.insert.run(id, question, JSON.stringify(given), req.body?.multi === true ? 1 : 0, duration ? at + duration * 1000 : null);
+        q.markRead.run(channel.id, req.user.id, q.message.get(id).seq, at);
+      });
+      setTyping(channel.id, req.user, false);
+      bump(channel.id);
+      onServerMessage(group, channel, req.user);
+      return shaped(req, id);
+    }));
+
+    // Your vote: { options: [indexes] } replaces what you picked before (one at most unless several answers are
+    // allowed); an empty list takes your vote back.
+    app.put('/api/messages/:messageId/vote', auth, route(req => {
+      const { message, group, poll } = pollFor(req);
+      notMuted(group, req.user.id);
+      if (pollEnded(poll)) fail(400, 'This poll has ended.');
+      const count = JSON.parse(poll.options).length;
+      const picked = Array.isArray(req.body?.options) ? [...new Set(req.body.options.map(Number))] : null;
+      if (!picked || picked.some(i => !Number.isInteger(i) || i < 0 || i >= count)) fail(400, 'Choose one of the poll’s options.');
+      if (!poll.multi && picked.length > 1) fail(400, 'This poll takes one answer.');
+      transaction(() => {
+        pq.unvote.run(message.id, req.user.id);
+        for (const i of picked) pq.vote.run(message.id, req.user.id, i, now());
+      });
+      bump(message.channel_id);
+      return shaped(req, message.id);
+    }));
+
+    // Ends a poll now: its creator, or (as they can delete it anyway) someone who can manage messages.
+    app.post('/api/messages/:messageId/poll/end', auth, route(req => {
+      const { message, group, poll } = pollFor(req);
+      if (message.user_id !== req.user.id && !can(group, req.user.id, 'manage_messages')) fail(403, 'Only whoever made the poll can end it.');
+      if (!pollEnded(poll)) {
+        pq.end.run(now(), message.id);
+        bump(message.channel_id);
+      }
+      return shaped(req, message.id);
+    }));
   }
 
   // ---------- Tickets channels ----------

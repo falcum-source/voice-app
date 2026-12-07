@@ -516,6 +516,24 @@ export function openDatabase(dataDir) {
     ['level_text', "TEXT NOT NULL DEFAULT ''"], ['level_announce', 'INTEGER NOT NULL DEFAULT 1']]) {
     if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === column)) db.exec(`ALTER TABLE server_settings ADD COLUMN ${column} ${type}`);
   }
+  // Polls: a message (its text a readable stand-in for apps from before polls) with a question and 2–10 options.
+  // `multi`: several answers allowed. `ends_at`: when voting stops on its own (NULL: no end); `ended_at`: when its
+  // creator ended it early. Votes are one row per person per option they picked.
+  db.exec(`CREATE TABLE IF NOT EXISTS polls (
+      message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+      question TEXT NOT NULL,
+      options TEXT NOT NULL,
+      multi INTEGER NOT NULL DEFAULT 0,
+      ends_at INTEGER,
+      ended_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS poll_votes (
+      message_id TEXT NOT NULL REFERENCES polls(message_id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      option INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (message_id, user_id, option)
+    )`);
   // Everyone's name ends in # and 4 digits (ana#4821): the name is what people see, and the whole thing is how they're
   // added as a friend, so names don't have to be unique. Accounts from before get theirs here. The two accounts with
   // an .invalid email (Deleted user, the app review account) keep a plain name.

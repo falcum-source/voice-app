@@ -379,6 +379,72 @@ class ChannelChat extends ChangeNotifier {
     }
   }
 
+  /// Starts a poll here; it shows once the server has it (a poll has no words to show while it's sending).
+  Future<void> sendPoll({
+    required String question,
+    required List<String> options,
+    bool multi = false,
+    Duration? duration,
+  }) async {
+    final sent = await api.createPoll(
+      channelId,
+      question: question,
+      options: options,
+      multi: multi,
+      duration: duration,
+    );
+    if (_closed || messages.any((m) => m.id == sent.id)) return;
+    // In order: before any newer message that already came in, and before your messages still sending.
+    messages = [
+      ...messages.where((m) => m.seq > 0 && m.seq < sent.seq),
+      sent,
+      ...messages.where((m) => m.seq > sent.seq),
+      ...messages.where((m) => m.seq == 0),
+    ];
+    notifyListeners();
+  }
+
+  /// Votes [option] on [message]'s poll: picks it (instead of your earlier pick, unless several answers are
+  /// allowed) or, picked already, takes it back. Shown at once, put back if it fails.
+  Future<void> votePoll(ChatMessage message, int option) async {
+    final poll = message.poll;
+    if (poll == null || poll.isOver) return;
+    final mine = [for (final (i, o) in poll.options.indexed) if (o.mine) i];
+    final picked = mine.contains(option) ? ([...mine]..remove(option)) : (poll.multi ? [...mine, option] : [option]);
+    // Counted here first so the bar moves straight away; the server's answer replaces it.
+    final hadVote = mine.isNotEmpty;
+    message.poll = Poll(
+      question: poll.question,
+      multi: poll.multi,
+      ended: poll.ended,
+      endsAt: poll.endsAt,
+      voters: poll.voters + (picked.isEmpty ? -1 : 0) + (!hadVote && picked.isNotEmpty ? 1 : 0),
+      options: [
+        for (final (i, o) in poll.options.indexed)
+          PollOption(
+            text: o.text,
+            votes: o.votes - (o.mine ? 1 : 0) + (picked.contains(i) ? 1 : 0),
+            mine: picked.contains(i),
+          ),
+      ],
+    );
+    notifyListeners();
+    try {
+      message.poll = await api.votePoll(message.id, picked) ?? message.poll;
+    } catch (e) {
+      message.poll = poll;
+      rethrow;
+    } finally {
+      if (!_closed) notifyListeners();
+    }
+  }
+
+  /// Ends [message]'s poll now.
+  Future<void> endPoll(ChatMessage message) async {
+    message.poll = await api.endPoll(message.id) ?? message.poll;
+    if (!_closed) notifyListeners();
+  }
+
   Future<void> delete(ChatMessage message, {required bool forEveryone}) async {
     await api.deleteMessage(message.id, forEveryone: forEveryone);
     // Gone from the chat, for you and (for everyone) everyone else.

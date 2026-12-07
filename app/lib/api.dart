@@ -816,7 +816,11 @@ class ChatMessage {
     this.kind,
     this.forwarded = false,
     this.pinned = false,
+    this.poll,
   });
+
+  /// A poll (server channels only): shown instead of [text], which is a readable stand-in for apps from before polls.
+  Poll? poll;
 
   /// Pinned in its channel (listed under the pin at the top of the chat).
   bool pinned;
@@ -875,6 +879,55 @@ class ChatMessage {
     kind: json['kind'] as String?,
     forwarded: json['forwarded'] == true,
     pinned: json['pinned'] == true,
+    poll: json['poll'] == null ? null : Poll.fromJson(json['poll'] as Map<String, dynamic>),
+  );
+}
+
+/// One option of a [Poll]: its words, how many picked it, and whether you did.
+class PollOption {
+  PollOption({required this.text, required this.votes, required this.mine});
+  final String text;
+  final int votes;
+  final bool mine;
+}
+
+/// A poll in a server channel: a question with 2–10 options, one answer or several ([multi]), open until [endsAt]
+/// (or for good when null) or until its creator ends it.
+class Poll {
+  Poll({
+    required this.question,
+    required this.options,
+    this.multi = false,
+    this.voters = 0,
+    this.ended = false,
+    this.endsAt,
+  });
+  final String question;
+  final List<PollOption> options;
+  final bool multi;
+
+  /// How many people voted (with several answers, one person can count for more than one option).
+  final int voters;
+  final bool ended;
+  final DateTime? endsAt;
+
+  /// Ended by its creator, or its time ran out since the server sent it.
+  bool get isOver => ended || (endsAt != null && !DateTime.now().isBefore(endsAt!));
+
+  factory Poll.fromJson(Map<String, dynamic> json) => Poll(
+    question: json['question'] as String? ?? '',
+    options: [
+      for (final o in json['options'] as List? ?? const [])
+        PollOption(
+          text: (o as Map<String, dynamic>)['text'] as String? ?? '',
+          votes: (o['votes'] as num?)?.toInt() ?? 0,
+          mine: o['mine'] == true,
+        ),
+    ],
+    multi: json['multi'] == true,
+    voters: (json['voters'] as num?)?.toInt() ?? 0,
+    ended: json['ended'] == true,
+    endsAt: json['endsAt'] == null ? null : DateTime.fromMillisecondsSinceEpoch((json['endsAt'] as num).toInt()),
   );
 }
 
@@ -1873,6 +1926,35 @@ class Api {
   /// Pins or unpins a message in its channel.
   Future<void> pin(String messageId, bool pinned) =>
       _send('POST', '/api/messages/$messageId/pin', {'pinned': pinned});
+
+  /// Starts a poll in a server channel. [duration]: how long it runs (null: until its creator ends it).
+  Future<ChatMessage> createPoll(
+    String channelId, {
+    required String question,
+    required List<String> options,
+    bool multi = false,
+    Duration? duration,
+  }) async {
+    final json = await _send('POST', '/api/channels/$channelId/polls', {
+      'question': question,
+      'options': options,
+      'multi': multi,
+      if (duration != null) 'duration': duration.inSeconds,
+    });
+    return ChatMessage.fromJson(json['message'] as Map<String, dynamic>);
+  }
+
+  /// Sets your vote on a poll to [options] (their indexes; empty takes it back). Gives the poll as it is now.
+  Future<Poll?> votePoll(String messageId, List<int> options) async {
+    final json = await _send('PUT', '/api/messages/$messageId/vote', {'options': options});
+    return ChatMessage.fromJson(json['message'] as Map<String, dynamic>).poll;
+  }
+
+  /// Ends a poll now (its creator, or a moderator).
+  Future<Poll?> endPoll(String messageId) async {
+    final json = await _send('POST', '/api/messages/$messageId/poll/end');
+    return ChatMessage.fromJson(json['message'] as Map<String, dynamic>).poll;
+  }
 
   /// A channel's pinned messages, newest pin first (opened when they're encrypted).
   Future<List<ChatMessage>> pins(String channelId) async {
