@@ -895,15 +895,24 @@ class _RoomTile extends StatelessWidget {
                 Avatar(p.name, size: 26, speaking: p.speaking),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text(
-                    p.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: state.isBlocked(p.id) ? mutedText : Colors.white70,
-                      decoration: state.isBlocked(p.id) ? TextDecoration.lineThrough : null,
-                    ),
-                  ),
+                  child: state.isBlocked(p.id)
+                      ? Text(
+                          p.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 14, color: mutedText, decoration: TextDecoration.lineThrough),
+                        )
+                      // In their role's colours, with its icon.
+                      : Align(
+                          alignment: Alignment.centerLeft,
+                          child: MemberName(
+                            p.name,
+                            group: group,
+                            userId: p.id,
+                            fallback: Colors.white70,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 14),
+                          ),
+                        ),
                 ),
                 if (p.muted) const Icon(Icons.mic_off, size: 15, color: mutedText),
               ],
@@ -1284,9 +1293,10 @@ class MembersView extends StatelessWidget {
                 children: [
                   Flexible(
                     // In their highest role's colours.
-                    child: RoleName.of(
+                    child: MemberName(
                       m.username + (m.id == state.user?.id ? ' (you)' : ''),
-                      group.topRoleOf(m.id),
+                      group: group,
+                      userId: m.id,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),

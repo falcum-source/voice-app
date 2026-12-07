@@ -1,12 +1,16 @@
 // A server's settings: its name, roles (made, coloured, ordered, given permissions, given to people, or given to everyone
 // who joins), bans, and the messages posted when someone joins or leaves. The owner sees all of it; others see the
 // parts their roles' permissions let them manage.
+import 'package:flutter/foundation.dart' show Uint8List;
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
+import '../avatars.dart' show isGif, squarePicture;
 import '../main.dart';
 import '../state.dart';
 import 'dialogs.dart';
+import 'emoji_picker.dart' show pickEmoji;
 import 'role_name.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
@@ -174,17 +178,22 @@ class _RoleSettings extends StatelessWidget {
     final made = await editRole(context, group: group);
     if (made == null) return;
     try {
-      state.setGroup(
-        await state.api.createRole(
-          group.id,
-          made.name,
-          made.color,
-          auto: made.auto,
-          permissions: made.permissions,
-          color2: made.color2,
-          animated: made.animated,
-        ),
+      final before = {for (final r in group.roles) r.id};
+      var after = await state.api.createRole(
+        group.id,
+        made.name,
+        made.color,
+        auto: made.auto,
+        permissions: made.permissions,
+        color2: made.color2,
+        animated: made.animated,
       );
+      state.setGroup(after);
+      final newRole = after.roles.where((r) => !before.contains(r.id)).firstOrNull;
+      if (newRole != null && made.icon != null) {
+        after = await _saveIcon(state, after, newRole.id, made.icon);
+        state.setGroup(after);
+      }
     } catch (e) {
       if (context.mounted) showError(context, e);
     }
@@ -342,7 +351,12 @@ class _RoleRow extends StatelessWidget {
     final count = group.members.where((m) => m.roleIds.contains(role.id)).length;
     return ListTile(
       leading: RoleDot.of(role),
-      title: RoleName.of(role.name, role, style: const TextStyle(fontWeight: FontWeight.w700)),
+      title: Row(
+        children: [
+          Flexible(child: RoleName.of(role.name, role, style: const TextStyle(fontWeight: FontWeight.w700))),
+          if (role.hasIcon) ...[const SizedBox(width: 6), RoleIcon(role, size: 18)],
+        ],
+      ),
       subtitle: Text(
         [
           count == 1 ? '1 member' : '$count members',
@@ -399,17 +413,17 @@ class _RoleRow extends StatelessWidget {
     final changed = await editRole(context, group: group, role: role);
     if (changed == null) return;
     try {
-      state.setGroup(
-        await state.api.updateRole(
-          role.id,
-          name: changed.name,
-          color: changed.color,
-          auto: changed.auto,
-          permissions: changed.permissions,
-          color2: changed.color2,
-          animated: changed.animated,
-        ),
+      final after = await state.api.updateRole(
+        role.id,
+        name: changed.name,
+        color: changed.color,
+        auto: changed.auto,
+        permissions: changed.permissions,
+        color2: changed.color2,
+        animated: changed.animated,
       );
+      state.setGroup(after);
+      if (changed.icon != null) state.setGroup(await _saveIcon(state, after, role.id, changed.icon));
     } catch (e) {
       if (context.mounted) showError(context, e);
     }
@@ -445,7 +459,27 @@ class _RoleRow extends StatelessWidget {
 }
 
 /// A role's name, colour, whether newcomers get it and its permissions, as chosen in [editRole].
-typedef RoleChoice = ({String name, int color, int? color2, bool animated, bool auto, List<String> permissions});
+typedef RoleChoice = ({
+  String name,
+  int color,
+  int? color2,
+  bool animated,
+  bool auto,
+  List<String> permissions,
+  RoleIconChoice? icon,
+});
+
+/// A new icon for a role: an emoji, a picture (its bytes and type), or with all three null, none. Null in [RoleChoice]
+/// when the icon wasn't changed.
+typedef RoleIconChoice = ({String? emoji, Uint8List? bytes, String? type});
+
+/// Puts a role's new icon (if it was changed) on the server; gives the server as it is afterwards.
+Future<Group> _saveIcon(AppState state, Group group, String roleId, RoleIconChoice? icon) async {
+  if (icon == null) return group;
+  if (icon.emoji case final emoji?) return state.api.setRoleEmoji(roleId, emoji);
+  if (icon.bytes case final bytes?) return state.api.setRolePicture(roleId, bytes, icon.type ?? 'image/png');
+  return state.api.removeRoleIcon(roleId);
+}
 
 /// Opens a page for a role's name, colour, whether everyone who joins gets it, and what it lets people do. Null when
 /// left without saving. Permissions you don't have yourself can't be switched (the owner has them all).
@@ -470,6 +504,47 @@ class _RolePageState extends State<_RolePage> {
   late var color = widget.role?.color ?? roleColors[3];
   late int? color2 = widget.role?.color2;
   late var animated = widget.role?.animated ?? false;
+
+  /// The icon as changed here; null while it's as it was.
+  RoleIconChoice? icon;
+
+  /// The role as it will look, for the previews: with the icon as changed here.
+  Role get _shown => Role(
+    widget.role?.id ?? '',
+    name.text.trim(),
+    color,
+    color2: color2,
+    animated: animated,
+    icon: icon == null ? widget.role?.icon : icon!.emoji,
+    iconPicture: icon == null ? widget.role?.iconPicture : null,
+  );
+
+  bool get _hasIcon => icon == null ? (widget.role?.hasIcon ?? false) : (icon!.emoji != null || icon!.bytes != null);
+
+  Future<void> _pickIconEmoji() async {
+    final emoji = await pickEmoji(context);
+    if (emoji != null) setState(() => icon = (emoji: emoji, bytes: null, type: null));
+  }
+
+  Future<void> _pickIconPicture() async {
+    XFile? file;
+    try {
+      file = await ImagePicker().pickImage(source: ImageSource.gallery);
+    } catch (_) {
+      if (mounted) showError(context, 'Couldn’t open your pictures. Check that the app is allowed to see them.');
+      return;
+    }
+    if (file == null) return;
+    final bytes = await file.readAsBytes();
+    try {
+      // GIFs stay as they are (animated); anything else is made a small square.
+      final (Uint8List out, String type) = isGif(bytes) ? (bytes, 'image/gif') : (await squarePicture(bytes, size: 128), 'image/png');
+      if (out.length > 1024 * 1024) throw 'That GIF is too big. Role icons can be up to 1 MB.';
+      setState(() => icon = (emoji: null, bytes: out, type: type));
+    } catch (e) {
+      if (mounted) showError(context, e is String ? e : 'That file isn’t a picture the app can read. Try a PNG, JPEG or GIF.');
+    }
+  }
   late var auto = widget.role?.auto ?? false;
   late final perms = {...?widget.role?.permissions};
 
@@ -494,6 +569,7 @@ class _RolePageState extends State<_RolePage> {
         for (final p in ServerPermission.all)
           if (perms.contains(p.$1)) p.$1,
       ],
+      icon: icon,
     ));
   }
 
@@ -563,6 +639,7 @@ class _RolePageState extends State<_RolePage> {
                   style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 24),
                 ),
               ),
+              if (_hasIcon) ...[const SizedBox(width: 8), RoleIcon(_shown, size: 28, picture: icon?.bytes)],
             ],
           ),
         ),
@@ -605,6 +682,50 @@ class _RolePageState extends State<_RolePage> {
             ),
           ),
         ]),
+        SettingsSection('Icon · shows next to the names of people with this role', [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Container(
+                  width: 56,
+                  height: 56,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(color: Colors.white.withValues(alpha: .06), borderRadius: BorderRadius.circular(12)),
+                  child: _hasIcon
+                      ? RoleIcon(_shown, size: 36, picture: icon?.bytes)
+                      : const Icon(Icons.add_reaction_outlined, color: mutedText),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: _pickIconEmoji,
+                        icon: const Icon(Icons.emoji_emotions_outlined),
+                        label: const Text('Emoji'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _pickIconPicture,
+                        icon: const Icon(Icons.image_outlined),
+                        label: const Text('Picture'),
+                      ),
+                      if (_hasIcon)
+                        TextButton.icon(
+                          style: TextButton.styleFrom(foregroundColor: danger),
+                          onPressed: () => setState(() => icon = (emoji: null, bytes: null, type: null)),
+                          icon: const Icon(Icons.close),
+                          label: const Text('Remove'),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ]),
         SettingsSection('Gradient · names fade from the colour above into a second one', [
           SwitchListTile(
             value: color2 != null,
@@ -616,7 +737,7 @@ class _RolePageState extends State<_RolePage> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const Text('Second colour', style: TextStyle(color: mutedText, fontSize: 13)),
                   const SizedBox(height: 10),
@@ -877,10 +998,14 @@ class _MemberRow extends StatelessWidget {
     final canPick = group.roles.isNotEmpty && (member.id == me || group.outranks(me, member.id));
     return ListTile(
       leading: Avatar(member.username, size: 36),
-      title: RoleName.of(
-        member.username + (member.id == group.ownerId ? '  (owner)' : ''),
-        group.topRoleOf(member.id),
-        style: const TextStyle(fontWeight: FontWeight.w600),
+      title: Align(
+        alignment: Alignment.centerLeft,
+        child: MemberName(
+          member.username + (member.id == group.ownerId ? '  (owner)' : ''),
+          group: group,
+          userId: member.id,
+          style: const TextStyle(fontWeight: FontWeight.w600),
+        ),
       ),
       subtitle: roles.isEmpty
           ? const Text('No roles', style: TextStyle(color: mutedText))

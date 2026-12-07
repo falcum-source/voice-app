@@ -7,7 +7,7 @@ import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, tim
 import { existsSync, readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
-import { createChat, readsEncrypted } from './chat.mjs';
+import { createChat, isEmoji, readsEncrypted } from './chat.mjs';
 import { createLinks } from './links.mjs';
 import { legalRoutes } from './legal.mjs';
 
@@ -359,7 +359,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // who joins gets those. A server can also post a message in a text channel when someone joins or leaves.
   const MAX_ROLES = 50;
   const rq = {
-    roles: db.prepare('SELECT * FROM roles WHERE group_id = ? ORDER BY position, created_at'),
+    roles: db.prepare(`SELECT r.*, i.updated_at AS icon_at FROM roles r LEFT JOIN role_icons i ON i.role_id = r.id
+      WHERE r.group_id = ? ORDER BY r.position, r.created_at`),
+    setIcon: db.prepare('UPDATE roles SET icon = ? WHERE id = ?'),
+    roleIcon: db.prepare('SELECT image, type, updated_at FROM role_icons WHERE role_id = ?'),
+    putRoleIcon: db.prepare(`INSERT INTO role_icons (role_id, image, type, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(role_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
+    dropRoleIcon: db.prepare('DELETE FROM role_icons WHERE role_id = ?'),
     role: db.prepare('SELECT * FROM roles WHERE id = ?'),
     roleCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS top FROM roles WHERE group_id = ?'),
     insertRole: db.prepare(`INSERT INTO roles (id, group_id, name, color, position, auto, created_at, permissions, color2, animated)
@@ -381,7 +387,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     channelOf: db.prepare('SELECT id FROM channels WHERE id = ? AND group_id = ?'),
   };
   const roleJson = r => ({ id: r.id, name: r.name, color: r.color, auto: r.auto === 1, permissions: permsOf(r),
-    ...(r.color2 != null && { color2: r.color2, animated: r.animated === 1 }) });
+    ...(r.color2 != null && { color2: r.color2, animated: r.animated === 1 }),
+    ...(r.icon && { icon: r.icon }),
+    // The picture's version: it changes when a new one is put up, so apps know to fetch it again.
+    ...(r.icon_at && { iconPicture: r.icon_at.toString(36) }) });
   // A gradient's second colour: null (or leaving it out) for one colour.
   const secondColor = value => value == null ? null : roleColor(value);
   const defaultWelcome = 'Welcome {user} to {server}!';
@@ -1032,6 +1041,51 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
+
+  // A role's icon: an emoji (PUT with { emoji }) or a picture (PUT with the image's bytes, PNG, JPEG, WebP or GIF,
+  // up to 1 MB). One replaces the other. DELETE takes it away.
+  const MAX_ROLE_ICON_BYTES = 1024 * 1024;
+  const roleIconBody = express.raw({ type: t => !String(t.headers['content-type'] ?? '').includes('json'), limit: MAX_ROLE_ICON_BYTES });
+  const readRoleIcon = (req, res, next) => roleIconBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Role icons can be up to 1 MB.') : error));
+  app.put('/api/roles/:roleId/icon', auth, limiter(60, 3600e3, req => req.user.id), readRoleIcon, route(async req => {
+    const { role, group } = managedRole(req);
+    if (Buffer.isBuffer(req.body)) {
+      const type = req.body.length && imageType(req.body);
+      if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+      transaction(() => {
+        rq.putRoleIcon.run(role.id, req.body, type, now());
+        rq.setIcon.run(null, role.id);
+      });
+    } else {
+      const emoji = String(req.body?.emoji ?? '');
+      if (!isEmoji(emoji)) fail(400, 'Choose an emoji.');
+      transaction(() => {
+        rq.dropRoleIcon.run(role.id);
+        rq.setIcon.run(emoji, role.id);
+      });
+    }
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  app.delete('/api/roles/:roleId/icon', auth, route(async req => {
+    const { role, group } = managedRole(req);
+    transaction(() => {
+      rq.dropRoleIcon.run(role.id);
+      rq.setIcon.run(null, role.id);
+    });
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  // Anyone signed in can see a role's picture (like profile pictures), with an ETag for cheap re-checks.
+  app.get('/api/roles/:roleId/icon', auth, (req, res, next) => {
+    const icon = rq.roleIcon.get(req.params.roleId);
+    if (!icon) return next(new ApiError(404, 'No icon.'));
+    const etag = `"${icon.updated_at.toString(36)}"`;
+    res.set({ etag, 'cache-control': 'private, max-age=86400' });
+    if (req.get('if-none-match') === etag) return res.status(304).end();
+    res.set('content-type', icon.type).end(Buffer.from(icon.image));
+  });
 
   app.delete('/api/roles/:roleId', auth, route(async req => {
     const { role, group } = managedRole(req);

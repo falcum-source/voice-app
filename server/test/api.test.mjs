@@ -390,3 +390,35 @@ test('roles can have gradient names, kept when an older app edits the role', asy
   assert.equal(g.roles[0].color2, undefined);
   assert.equal(g.roles[0].animated, undefined);
 });
+
+test('roles can have an emoji or a picture as their icon', async () => {
+  const owner = await signup('iconowner');
+  const other = await signup('iconother');
+  const { group } = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Icons' } })).body;
+  const [role] = (await api('POST', `/api/groups/${group.id}/roles`, { token: owner.token, body: { name: 'Star', color: 0xffd200 } })).body.group.roles;
+
+  // An emoji.
+  let g = (await api('PUT', `/api/roles/${role.id}/icon`, { token: owner.token, body: { emoji: '⭐' } })).body.group;
+  assert.equal(g.roles[0].icon, '⭐');
+  assert.equal((await api('PUT', `/api/roles/${role.id}/icon`, { token: owner.token, body: { emoji: 'star' } })).status, 400);
+  assert.equal((await api('PUT', `/api/roles/${role.id}/icon`, { token: other.token, body: { emoji: '⭐' } })).status, 404);
+
+  // A picture replaces it, and anyone signed in can fetch it.
+  const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
+  const put = await fetch(`${base}/api/roles/${role.id}/icon`, { method: 'PUT', body: png,
+    headers: { 'content-type': 'image/png', authorization: 'Bearer ' + owner.token } });
+  g = (await put.json()).group;
+  assert.equal(g.roles[0].icon, undefined);
+  assert.ok(g.roles[0].iconPicture);
+  const got = await fetch(`${base}/api/roles/${role.id}/icon`, { headers: { authorization: 'Bearer ' + other.token } });
+  assert.equal(got.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await got.arrayBuffer()), png);
+  const bad = await fetch(`${base}/api/roles/${role.id}/icon`, { method: 'PUT', body: Buffer.from('nope'),
+    headers: { 'content-type': 'image/png', authorization: 'Bearer ' + owner.token } });
+  assert.equal(bad.status, 400);
+
+  // Taking it away.
+  g = (await api('DELETE', `/api/roles/${role.id}/icon`, { token: owner.token })).body.group;
+  assert.equal(g.roles[0].iconPicture, undefined);
+  assert.equal((await fetch(`${base}/api/roles/${role.id}/icon`, { headers: { authorization: 'Bearer ' + other.token } })).status, 404);
+});

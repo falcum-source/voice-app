@@ -221,6 +221,16 @@ export function openDatabase(dataDir) {
     db.exec('ALTER TABLE roles ADD COLUMN color2 INTEGER');
     db.exec('ALTER TABLE roles ADD COLUMN animated INTEGER NOT NULL DEFAULT 0');
   }
+  // A role's icon, shown next to its members' names: an emoji (icon) or a small picture (role_icons).
+  if (!db.prepare('PRAGMA table_info(roles)').all().some(column => column.name === 'icon')) {
+    db.exec('ALTER TABLE roles ADD COLUMN icon TEXT');
+  }
+  db.exec(`CREATE TABLE IF NOT EXISTS role_icons (
+    role_id TEXT PRIMARY KEY REFERENCES roles(id) ON DELETE CASCADE,
+    image BLOB NOT NULL,
+    type TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`);
   // Join and leave notices are messages too, shown differently: kind 'join' or 'leave' (normal messages: NULL).
   if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'kind')) {
     db.exec('ALTER TABLE messages ADD COLUMN kind TEXT');
