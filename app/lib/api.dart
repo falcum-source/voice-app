@@ -629,8 +629,19 @@ class Api {
   Future<ProfileLook> setProfile({required String bio, int? bannerColor}) async => ProfileLook.fromJson(
     (await _send('PUT', '/api/me/profile', {'bio': bio, 'bannerColor': bannerColor}))['profile'] as Map<String, dynamic>,
   );
-  Future<void> setBanner(Uint8List bytes, String type) => _bytes('PUT', '/api/me/banner', body: bytes, type: type);
-  Future<void> removeBanner() => _bytes('DELETE', '/api/me/banner');
+
+  /// Sets or removes your banner picture: a wide PNG (see widePicture), or a GIF as it is. Gives your profile as it
+  /// is now (with the new banner's version).
+  Future<ProfileLook> setBanner(Uint8List bytes, String type) async =>
+      _lookFrom(await _bytes('PUT', '/api/me/banner', body: bytes, type: type, timeout: const Duration(seconds: 90)));
+  Future<ProfileLook> removeBanner() async => _lookFrom(await _bytes('DELETE', '/api/me/banner'));
+  ProfileLook _lookFrom(Uint8List? body) {
+    try {
+      return ProfileLook.fromJson((jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)['profile'] as Map<String, dynamic>);
+    } catch (_) {
+      return const ProfileLook();
+    }
+  }
 
   /// Someone's banner picture ([version] from their [ProfileLook], so a new one isn't served from the cache).
   Future<Uint8List?> banner(String userId, String version) => _bytes('GET', '/api/banners/$userId?v=$version');

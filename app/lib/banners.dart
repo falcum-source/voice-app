@@ -1,0 +1,140 @@
+// Banner pictures across the top of profile cards: fetched by user and version (so a new one is never mixed up with
+// the old), kept for the most recently seen people, and made wide (3:1) on this device before they're uploaded (GIFs
+// go as they are, to stay animated).
+import 'dart:math';
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
+
+import 'api.dart';
+import 'avatars.dart';
+
+class Banners {
+  Banners._();
+  static final instance = Banners._();
+
+  /// How many banners are kept in memory (each is up to a few hundred KB).
+  static const _keep = 24;
+  final _pictures = <String, Uint8List>{}; // in the order they were last used
+  final _loading = <String, Future<Uint8List?>>{};
+  Api? _api;
+
+  static String _key(String userId, String version) => '$userId@$version';
+
+  // Pictures come from the server the app's signed in to, the same one profile pictures come from; a new server (or
+  // signing out) starts afresh.
+  Api? get _current {
+    final api = Avatars.instance.api;
+    if (!identical(api, _api)) {
+      _api = api;
+      _pictures.clear();
+      _loading.clear();
+    }
+    return api;
+  }
+
+  /// The banner if it's already here (so it shows without a flicker).
+  Uint8List? ready(String userId, String version) {
+    _current;
+    final key = _key(userId, version);
+    final bytes = _pictures.remove(key);
+    if (bytes != null) _pictures[key] = bytes;
+    return bytes;
+  }
+
+  /// Someone's banner picture, [version] from their ProfileLook. Null when they have none or it couldn't be loaded.
+  Future<Uint8List?> of(String userId, String version) {
+    final have = ready(userId, version);
+    if (have != null) return SynchronousFuture(have);
+    final api = _current;
+    if (api == null) return SynchronousFuture(null);
+    final key = _key(userId, version);
+    return _loading[key] ??= () async {
+      try {
+        final bytes = await api.banner(userId, version);
+        if (bytes != null && identical(api, _api)) _put(key, bytes);
+        return bytes;
+      } catch (_) {
+        return null; // offline or a server error: the card shows its colour instead
+      } finally {
+        if (identical(api, _api)) _loading.remove(key);
+      }
+    }();
+  }
+
+  /// Keeps a banner you just uploaded, so your card shows it without downloading it again.
+  void put(String userId, String version, Uint8List bytes) {
+    _current;
+    _put(_key(userId, version), bytes);
+  }
+
+  void _put(String key, Uint8List bytes) {
+    _pictures.remove(key);
+    _pictures[key] = bytes;
+    while (_pictures.length > _keep) {
+      _pictures.remove(_pictures.keys.first);
+    }
+  }
+}
+
+/// A banner's shape: three times as wide as it's tall.
+const bannerAspect = 3.0;
+
+/// Gets a chosen banner ready to upload: (bytes, type). GIFs stay as they are, so they keep moving (they're shown
+/// cropped to fit); anything else becomes a 960 x 320 PNG of [area] (see [widePicture]).
+Future<(Uint8List, String)> prepareBanner(Uint8List bytes, {Rect? area}) async {
+  if (isGif(bytes)) {
+    if (bytes.length > maxGifBytes) throw ApiException(413, 'That GIF is too big. Banners can be up to 5 MB.');
+    return (bytes, 'image/gif');
+  }
+  try {
+    return (await widePicture(bytes, area: area), 'image/png');
+  } catch (_) {
+    throw ApiException(0, 'That file isn’t a picture the app can read. Try a JPEG, PNG or GIF.');
+  }
+}
+
+/// Makes a picture a [width] x [height] PNG. [area]: the part to keep, as fractions of the picture's width and height
+/// (as the framing dialog gives it); without, the widest strip of the right shape from the middle.
+Future<Uint8List> widePicture(Uint8List bytes, {int width = 960, int height = 320, Rect? area}) async {
+  final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+  // Decoded at no more than about the final size of the part kept, so big phone photos don't use lots of memory.
+  final codec = await ui.instantiateImageCodecWithSize(
+    buffer,
+    getTargetSize: (w, h) {
+      final kept = area == null ? min(w.toDouble(), h * width / height) : area.width * w;
+      final scale = width * 1.5 / kept;
+      if (scale >= 1) return ui.TargetImageSize(width: w, height: h);
+      return ui.TargetImageSize(width: max(1, (w * scale).round()), height: max(1, (h * scale).round()));
+    },
+  );
+  final image = (await codec.getNextFrame()).image;
+  codec.dispose();
+  final Rect from;
+  if (area == null) {
+    final w = min(image.width.toDouble(), image.height * width / height);
+    final h = w * height / width;
+    from = Rect.fromLTWH((image.width - w) / 2, (image.height - h) / 2, w, h);
+  } else {
+    from = Rect.fromLTWH(
+      area.left * image.width,
+      area.top * image.height,
+      area.width * image.width,
+      area.height * image.height,
+    );
+  }
+  final recorder = ui.PictureRecorder();
+  ui.Canvas(recorder).drawImageRect(
+    image,
+    from,
+    Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+    ui.Paint()..filterQuality = ui.FilterQuality.high,
+  );
+  final picture = await recorder.endRecording().toImage(width, height);
+  image.dispose();
+  final png = await picture.toByteData(format: ui.ImageByteFormat.png);
+  picture.dispose();
+  if (png == null) throw ApiException(0, 'That picture couldn’t be read.');
+  return png.buffer.asUint8List();
+}

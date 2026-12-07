@@ -1,6 +1,6 @@
 // Someone's profile card, opened by clicking their name or picture anywhere (a server's members, a chat, a voice room):
-// their picture on a coloured banner, their name, when they joined, the servers and friends you share, and what you
-// can do: message them, add them as a friend, block or report them. A server's owner can also remove or ban them from
+// their picture on their banner (a picture or colour they chose), their name and bio, when they joined, the servers
+// and friends you share, and what you can do: message them, add them as a friend, block or report them. A server's owner can also remove or ban them from
 // that server, and a group chat's owner can remove them from it.
 import 'package:material_ui/material_ui.dart';
 
@@ -8,6 +8,7 @@ import '../api.dart';
 import '../state.dart';
 import 'chat_view.dart';
 import 'dialogs.dart';
+import 'profile_banner.dart';
 import 'server_settings.dart' show RoleChip;
 import 'theme.dart';
 
@@ -190,7 +191,6 @@ class _ProfileCardState extends State<_ProfileCard> {
   Widget build(BuildContext context) {
     final person = widget.person;
     final p = profile;
-    final banner = Avatar.colorFor(person.username);
     return Material(
       color: panelColor,
       child: SingleChildScrollView(
@@ -200,22 +200,13 @@ class _ProfileCardState extends State<_ProfileCard> {
           children: [
             // The banner, with the picture overlapping its bottom edge.
             SizedBox(
-              height: 136,
+              height: 160,
               child: Stack(
                 children: [
-                  Container(
-                    height: 92,
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [banner, Color.lerp(banner, Colors.black, .45)!],
-                      ),
-                    ),
-                  ),
+                  ProfileBanner(userId: person.id, username: person.username, look: p?.look, height: 116),
                   Positioned(
                     left: 18,
-                    top: 46,
+                    top: 70,
                     child: Container(
                       padding: const EdgeInsets.all(5),
                       decoration: BoxDecoration(color: panelColor, shape: BoxShape.circle),
@@ -230,7 +221,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                       ),
                     ),
                   ),
-                  if (!isMe && p != null) Positioned(right: 8, top: 100, child: _moreMenu(p)),
+                  if (!isMe && p != null) Positioned(right: 8, top: 122, child: _moreMenu(p)),
                 ],
               ),
             ),
@@ -265,8 +256,15 @@ class _ProfileCardState extends State<_ProfileCard> {
                       child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
                     )
                   else ...[
-                    if (!isMe) _buttons(p),
-                    const SizedBox(height: 18),
+                    if (!isMe) ...[_buttons(p), const SizedBox(height: 18)],
+                    if (p.look.bio.isNotEmpty) ...[
+                      _box([
+                        const Text('ABOUT ME', style: _section),
+                        const SizedBox(height: 6),
+                        SelectableText(p.look.bio),
+                      ]),
+                      const SizedBox(height: 12),
+                    ],
                     _box([
                       const Text('MEMBER SINCE', style: _section),
                       const SizedBox(height: 6),

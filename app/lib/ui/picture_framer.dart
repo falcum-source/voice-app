@@ -1,5 +1,6 @@
-// Framing a new profile picture before it goes up: drag it to move it, pinch, scroll or use the slider to zoom. The
-// circle shows what people will see; the square around it is what's kept.
+// Framing a new profile picture or banner before it goes up: drag it to move it, pinch, scroll or use the slider to
+// zoom. For a profile picture the circle shows what people will see and the square around it is what's kept; for a
+// banner ([aspect] 3) the whole wide frame is kept.
 import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -9,31 +10,38 @@ import 'package:material_ui/material_ui.dart';
 
 import 'theme.dart';
 
-/// Asks how to frame [bytes]. Gives the square to keep, as fractions of the picture's width and height (for
-/// squarePicture), or null when cancelled.
-Future<Rect?> framePicture(BuildContext context, Uint8List bytes) async {
+/// Asks how to frame [bytes]. Gives the part to keep (a square, or [aspect] times as wide as it's tall), as fractions
+/// of the picture's width and height (for squarePicture or widePicture), or null when cancelled.
+Future<Rect?> framePicture(BuildContext context, Uint8List bytes, {double aspect = 1}) async {
   // Throws when it isn't a picture the app can read.
   final codec = await ui.instantiateImageCodec(bytes);
   final image = (await codec.getNextFrame()).image;
   codec.dispose();
   if (!context.mounted) return null;
+  // A square frame 280 wide; a wide one as wide as fits on the screen, up to 420.
+  final width = aspect == 1 ? 280.0 : min(420.0, MediaQuery.sizeOf(context).width - 140);
   try {
-    return await showDialog<Rect>(context: context, builder: (context) => _Framer(image));
+    return await showDialog<Rect>(
+      context: context,
+      builder: (context) =>
+          _Framer(image, Size(width, width / aspect), title: aspect == 1 ? 'Frame your picture' : 'Frame your banner'),
+    );
   } finally {
     image.dispose();
   }
 }
 
 class _Framer extends StatefulWidget {
-  const _Framer(this.image);
+  const _Framer(this.image, this.view, {required this.title});
   final ui.Image image;
+  final Size view; // the frame, in pixels on screen
+  final String title;
 
   @override
   State<_Framer> createState() => _FramerState();
 }
 
 class _FramerState extends State<_Framer> {
-  static const view = 280.0; // the frame, in pixels on screen
   static const maxZoom = 5.0;
   double zoom = 1; // 1: the picture just covers the frame
   Offset offset = Offset.zero; // where the picture's top left corner is, from the frame's
@@ -41,18 +49,21 @@ class _FramerState extends State<_Framer> {
 
   double get _w => widget.image.width.toDouble();
   double get _h => widget.image.height.toDouble();
-  double get _scale => view / min(_w, _h) * zoom; // screen pixels per picture pixel
+  Size get _view => widget.view;
+  bool get _round => _view.width == _view.height;
+  // Screen pixels per picture pixel: at zoom 1 the picture just covers the frame.
+  double get _scale => max(_view.width / _w, _view.height / _h) * zoom;
 
   @override
   void initState() {
     super.initState();
     // Centred to start with.
-    offset = Offset((view - _w * _scale) / 2, (view - _h * _scale) / 2);
+    offset = Offset((_view.width - _w * _scale) / 2, (_view.height - _h * _scale) / 2);
   }
 
   // Keeps the picture covering the whole frame.
   Offset _clamp(Offset o) =>
-      Offset(o.dx.clamp(view - _w * _scale, 0).toDouble(), o.dy.clamp(view - _h * _scale, 0).toDouble());
+      Offset(o.dx.clamp(_view.width - _w * _scale, 0).toDouble(), o.dy.clamp(_view.height - _h * _scale, 0).toDouble());
 
   // Zooms to [next], keeping the point [focus] (in the frame) where it is.
   void _zoomTo(double next, Offset focus) {
@@ -63,12 +74,12 @@ class _FramerState extends State<_Framer> {
 
   Rect get _area {
     final s = _scale;
-    return Rect.fromLTWH(-offset.dx / s / _w, -offset.dy / s / _h, view / s / _w, view / s / _h);
+    return Rect.fromLTWH(-offset.dx / s / _w, -offset.dy / s / _h, _view.width / s / _w, _view.height / s / _h);
   }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Frame your picture'),
+    title: Text(widget.title),
     content: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -88,8 +99,8 @@ class _FramerState extends State<_Framer> {
             }),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(12),
-              child: SizedBox.square(
-                dimension: view,
+              child: SizedBox.fromSize(
+                size: _view,
                 child: Stack(
                   children: [
                     Positioned(
@@ -100,9 +111,10 @@ class _FramerState extends State<_Framer> {
                       child: RawImage(image: widget.image, fit: BoxFit.fill, filterQuality: FilterQuality.medium),
                     ),
                     // Darkens what's outside the circle people will see.
-                    const Positioned.fill(
-                      child: IgnorePointer(child: CustomPaint(painter: _CircleMask())),
-                    ),
+                    if (_round)
+                      const Positioned.fill(
+                        child: IgnorePointer(child: CustomPaint(painter: _CircleMask())),
+                      ),
                   ],
                 ),
               ),
@@ -111,7 +123,7 @@ class _FramerState extends State<_Framer> {
         ),
         const SizedBox(height: 8),
         SizedBox(
-          width: view,
+          width: _view.width,
           child: Row(
             children: [
               const Icon(Icons.zoom_out, size: 18, color: mutedText),
@@ -120,7 +132,7 @@ class _FramerState extends State<_Framer> {
                   value: zoom,
                   min: 1,
                   max: maxZoom,
-                  onChanged: (v) => setState(() => _zoomTo(v, const Offset(view / 2, view / 2))),
+                  onChanged: (v) => setState(() => _zoomTo(v, _view.center(Offset.zero))),
                 ),
               ),
               const Icon(Icons.zoom_in, size: 18, color: mutedText),
