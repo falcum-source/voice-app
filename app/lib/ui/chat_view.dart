@@ -9,12 +9,15 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pasteboard/pasteboard.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
+import '../browser_pictures.dart';
 import '../chat.dart';
 import '../e2ee.dart';
 import '../main.dart';
@@ -252,6 +255,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   final attached = <OutgoingPicture>[];
   bool preparing = false;
 
+  /// Files are being dragged over the chat: it shows where to drop them.
+  bool dropping = false;
+
+  /// The chats open, the newest last: a picture pasted (or dropped on the website) goes to the newest.
+  static final _open = <_ChatViewState>[];
+  void Function()? _stopBrowserPictures;
+
   /// People to @mention for what's typed after the @ before the cursor, most likely first; [picked] is highlighted.
   /// What's being typed could be: people (after @) or the server's emojis (after :).
   List<Object> suggestions = [];
@@ -269,6 +279,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     input.addListener(() => setState(_findMention));
     focus.onKeyEvent = _key;
     HardwareKeyboard.instance.addHandler(_typedAnywhere);
+    _open.add(this);
+    _stopBrowserPictures = listenForBrowserPictures(
+      wanted: () => _open.lastOrNull == this && (ModalRoute.of(context)?.isCurrent ?? true),
+      onPictures: _addPictures,
+      onDrop: () => setState(() => dropping = false),
+    );
     _focusSoon();
   }
 
@@ -300,6 +316,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   // had been clicked first.
   bool _typedAnywhere(KeyEvent event) {
     if (!_hasKeyboard || event is! KeyDownEvent || focus.hasFocus || !mounted) return false;
+    if (_isPaste(event)) {
+      // Ctrl+V with nothing else taking the keys: a copied picture goes into the message box.
+      if (_open.lastOrNull == this && (ModalRoute.of(context)?.isCurrent ?? true) && !_anotherTextBox) {
+        unawaited(_pasteClipboard());
+      }
+      return false;
+    }
     final character = event.character;
     if (character == null || character.isEmpty || character.codeUnitAt(0) < 32 || character.codeUnitAt(0) == 127) {
       return false;
@@ -307,11 +330,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final keys = HardwareKeyboard.instance;
     if (keys.isControlPressed || keys.isAltPressed || keys.isMetaPressed) return false;
     if (!(ModalRoute.of(context)?.isCurrent ?? true) || focus.context == null) return false;
-    // Another text box has the keys (a search, a dialog's field).
-    final current = FocusManager.instance.primaryFocus?.context;
-    if (current != null && (current.widget is EditableText || current.findAncestorWidgetOfExactType<EditableText>() != null)) {
-      return false;
-    }
+    if (_anotherTextBox) return false;
     focus.requestFocus();
     final at = input.selection.isValid ? input.selection : TextSelection.collapsed(offset: input.text.length);
     input.value = TextEditingValue(
@@ -321,8 +340,24 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     return true;
   }
 
+  // Another text box has the keys (a search, a dialog's field).
+  static bool get _anotherTextBox {
+    final current = FocusManager.instance.primaryFocus?.context;
+    return current != null &&
+        (current.widget is EditableText || current.findAncestorWidgetOfExactType<EditableText>() != null);
+  }
+
+  static bool _isPaste(KeyEvent event) {
+    final keys = HardwareKeyboard.instance;
+    return event.logicalKey == LogicalKeyboardKey.keyV &&
+        (keys.isControlPressed || keys.isMetaPressed) &&
+        !keys.isAltPressed;
+  }
+
   @override
   void dispose() {
+    _stopBrowserPictures?.call();
+    _open.remove(this);
     HardwareKeyboard.instance.removeHandler(_typedAnywhere);
     WidgetsBinding.instance.removeObserver(this);
     scroll.dispose();
@@ -367,6 +402,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       }
     }
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    // Ctrl+V: words paste as always; a copied picture (and nothing to type) is added to the message.
+    if (_isPaste(event)) unawaited(_pasteClipboard());
     if (event.logicalKey == LogicalKeyboardKey.escape && (editing != null || replyTo != null)) {
       _cancelCompose();
       return KeyEventResult.handled;
@@ -435,9 +472,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   // ---------- Pictures ----------
+  static const _maxAttached = 10;
+  static final _pictureFile = RegExp(r'\.(png|jpe?g|gif|webp)$', caseSensitive: false);
+
   Future<void> _pickPictures() async {
-    final room = 10 - attached.length;
-    if (room <= 0) return showMessage(context, 'You can send up to 10 pictures at a time.');
+    final room = _maxAttached - attached.length;
+    if (room <= 0) return showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
     List<XFile> files;
     try {
       // Phones and browsers make big photos smaller here already; preparePicture does the rest.
@@ -450,19 +490,93 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       return;
     }
     if (files.isEmpty || !mounted) return;
+    await _addPictures([for (final file in files) file.readAsBytes()], 0);
+  }
+
+  /// Whether pictures can go into the message box now (not while editing, nor where you can't write).
+  bool _canAttach() {
+    if (chat.error == 'This channel was deleted.') return false;
+    final here = _group?.channels.where((c) => c.id == chat.channelId).firstOrNull;
+    if (here != null && !here.canSend) return false;
+    if (editing != null) {
+      showMessage(context, 'Pictures can’t be added while editing a message.');
+      return false;
+    }
+    return true;
+  }
+
+  /// Picked, pasted or dropped pictures, added to the message (up to [_maxAttached]); [others] is how many files that
+  /// weren't pictures came with them.
+  Future<void> _addPictures(List<Future<Uint8List>> pictures, int others) async {
+    if (!mounted || (pictures.isEmpty && others == 0) || !_canAttach()) return;
+    if (pictures.isEmpty) return showMessage(context, 'Only pictures can be sent here (PNG, JPEG, WebP or GIF).');
+    if (attached.length >= _maxAttached) return showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
     setState(() => preparing = true);
-    for (final file in files.take(room)) {
+    var tooMany = false;
+    for (final bytes in pictures) {
+      if (attached.length >= _maxAttached) {
+        tooMany = true;
+        break;
+      }
       try {
-        final picture = await preparePicture(await file.readAsBytes());
+        final picture = await preparePicture(await bytes);
         if (!mounted) return;
+        if (attached.length >= _maxAttached) {
+          tooMany = true;
+          break;
+        }
         setState(() => attached.add(picture));
       } catch (e) {
-        if (mounted) showError(context, e);
+        if (mounted) showError(context, e is ApiException ? e : 'That picture couldn’t be opened.');
       }
     }
     if (!mounted) return;
     setState(() => preparing = false);
+    if (tooMany) {
+      showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
+    } else if (others > 0) {
+      showMessage(context, 'Only the pictures were added (PNG, JPEG, WebP or GIF).');
+    }
     focus.requestFocus();
+  }
+
+  /// Ctrl+V in the apps: a copied picture, or copied picture files (on a computer), are added to the message. Copied
+  /// words win: they paste into the message box as always (copying from Word puts a picture on the clipboard too).
+  /// The website gets its pastes from the browser instead (see browser_pictures.dart).
+  Future<void> _pasteClipboard() async {
+    if (kIsWeb) return;
+    try {
+      final desktop = defaultTargetPlatform == TargetPlatform.windows ||
+          defaultTargetPlatform == TargetPlatform.macOS ||
+          defaultTargetPlatform == TargetPlatform.linux;
+      final files = desktop ? await Pasteboard.files() : const <String>[];
+      final pictureFiles = files.where(_pictureFile.hasMatch).toList();
+      if (pictureFiles.isNotEmpty) {
+        await _addPictures([for (final path in pictureFiles) XFile(path).readAsBytes()], files.length - pictureFiles.length);
+        return;
+      }
+      final words = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+      if (words.trim().isNotEmpty) return;
+      final image = await Pasteboard.image;
+      if (image != null && image.isNotEmpty) await _addPictures([Future.value(image)], 0);
+    } catch (_) {
+      // Nothing that can be read as a picture: the paste stays what it was.
+    }
+  }
+
+  /// Files dropped onto the chat in the apps (the website's drops come from browser_pictures.dart).
+  void _dropped(DropDoneDetails details) {
+    setState(() => dropping = false);
+    if (kIsWeb) return;
+    final files = details.files.whereType<DropItemFile>().toList();
+    final pictures = files.where((f) => _pictureFile.hasMatch(f.name) || _pictureFile.hasMatch(f.path)).toList();
+    unawaited(_addPictures([for (final file in pictures) file.readAsBytes()], details.files.length - pictures.length));
+  }
+
+  /// A Gboard-style keyboard sending a picture or GIF (from its clipboard strip or its GIFs) on a phone.
+  void _keyboardInserted(KeyboardInsertedContent content) {
+    final bytes = content.data;
+    if (bytes != null && bytes.isNotEmpty) unawaited(_addPictures([Future.value(bytes)], 0));
   }
 
   // ---------- @mentions ----------
@@ -955,6 +1069,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    return DropTarget(
+      onDragEntered: (_) => setState(() => dropping = true),
+      onDragExited: (_) => setState(() => dropping = false),
+      onDragDone: _dropped,
+      child: Stack(
+        children: [
+          _chat(),
+          if (dropping) const Positioned.fill(child: IgnorePointer(child: _DropHere())),
+        ],
+      ),
+    );
+  }
+
+  Widget _chat() {
     return ListenableBuilder(
       listenable: chat,
       builder: (context, _) => Column(
@@ -1343,6 +1471,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
                       textCapitalization: TextCapitalization.sentences,
                       keyboardType: TextInputType.multiline,
+                      contentInsertionConfiguration: ContentInsertionConfiguration(
+                        allowedMimeTypes: const ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
+                        onContentInserted: _keyboardInserted,
+                      ),
                       // A command isn't a message: nobody sees you "typing" it.
                       onChanged: (value) => chat.typingChanged(
                         value.trim().isNotEmpty && !(value.startsWith('/') && _myCommands.isNotEmpty),
@@ -3007,4 +3139,34 @@ class _NamedEmoji {
   const _NamedEmoji(this.name, this.emoji);
   final String name;
   final String emoji;
+}
+
+/// Shown over the chat while files are dragged onto it.
+class _DropHere extends StatelessWidget {
+  const _DropHere();
+
+  @override
+  Widget build(BuildContext context) => Container(
+    color: Colors.black.withValues(alpha: .55),
+    padding: const EdgeInsets.all(16),
+    child: Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: accent, width: 2),
+        color: panelColor.withValues(alpha: .6),
+      ),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.add_photo_alternate_outlined, size: 48, color: accent),
+            const SizedBox(height: 12),
+            const Text('Drop pictures to send', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            const Text('Up to 10 at a time', style: TextStyle(color: mutedText)),
+          ],
+        ),
+      ),
+    ),
+  );
 }

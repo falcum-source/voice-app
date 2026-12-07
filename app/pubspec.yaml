@@ -47,6 +47,9 @@ dependencies:
   url_launcher: ^6.3.3
   window_manager: ^0.5.1
   image_picker: ^1.2.0
+  desktop_drop: ^0.8.0 # dropping pictures onto a chat
+  pasteboard: ^0.6.2 # pasting pictures into a chat (apps; the website uses the browser's paste)
+  web: ^1.1.1 # the website's own pasting and dropping of pictures
   audioplayers: ^6.8.1
   win32_registry: ^3.0.3 # reading Windows' transparency setting (see-through window)
   cryptography: ^2.9.0
