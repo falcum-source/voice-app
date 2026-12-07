@@ -50,6 +50,9 @@ The user relies on it and it has broken before. When changing anything near it:
 - When the user asks for an update or a release, write the notes for everything since the last ones (plain, no
   emojis, not AI-sounding), **show them to the user in a copyable code block and let them edit. Commit them only
   once the user says they're good**, with a new id (e.g. the date and a word). Never push changed notes without that OK.
+- New notes cover only what's new since the last ones: never repeat anything already in earlier notes (check
+  `git log -p -- server/update-notes.md`).
+- Never mention the app review account (`applereview`, review-account.mjs) or its sign-ins in the notes.
 
 ## Tickets (when the user asks, e.g. "check the tickets")
 - Read them from both sites: `curl -s https://destinovacall.com/api/admin/tickets?status=open,in_progress` and the
