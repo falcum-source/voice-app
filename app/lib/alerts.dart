@@ -1,6 +1,6 @@
 // Telling you something's new: a sound and a notification (when the app isn't in front) for a DM, a group chat
 // message, an @mention or a reply to you in a server, each as you chose in Settings → Notifications (by default a
-// sound only for DMs, group chats and @mentions); the unread number on the Windows taskbar button and in the website's
+// sound for each); the unread number on the Windows taskbar button and in the website's
 // tab, and a flashing taskbar button. Servers you muted stay quiet and out of the number. Do not disturb keeps it all
 // quiet but the number. Your choices and muted servers follow your account (see settings_sync.dart); whether this
 // device shows notifications at all is kept on the device.
@@ -45,13 +45,14 @@ const _defaultChoices = {
   AlertKind.dm: AlertChoice(sound: true, notify: true),
   AlertKind.groupChat: AlertChoice(sound: true, notify: true),
   AlertKind.mention: AlertChoice(sound: true, notify: true),
-  AlertKind.reply: AlertChoice(sound: false, notify: true),
+  AlertKind.reply: AlertChoice(sound: true, notify: true),
 };
 
 class Alerts extends ChangeNotifier {
   Alerts(this._prefs) {
     notificationsOn = _prefs.getBool('alerts.notifications') ?? !kIsWeb; // the website asks first (see setNotifications)
     Sounds.instance.voiceSounds = _prefs.getBool('alerts.voiceSounds') ?? true;
+    Sounds.instance.setAlertVolume(_prefs.getDouble('alerts.soundVolume') ?? 1);
     try {
       _applyJson(jsonDecode(_prefs.getString('alerts.choices') ?? '{}') as Map<String, dynamic>);
     } catch (_) {}
@@ -119,6 +120,18 @@ class Alerts extends ChangeNotifier {
     _changed();
   }
 
+  /// How loud message and mention sounds are, from 0.1 to 1. Saved by [saveSoundVolume] once the slider is let go.
+  double get soundVolume => Sounds.instance.alertVolume;
+  void setSoundVolume(double volume) {
+    Sounds.instance.setAlertVolume(volume);
+    notifyListeners();
+  }
+
+  void saveSoundVolume() {
+    unawaited(_prefs.setDouble('alerts.soundVolume', Sounds.instance.alertVolume));
+    _changed();
+  }
+
   /// Muted servers: no sounds or notifications from them, and they don't count in the unread number.
   bool isMuted(String groupId) => _muted.contains(groupId);
   Set<String> get muted => Set.unmodifiable(_muted);
@@ -140,6 +153,7 @@ class Alerts extends ChangeNotifier {
     'choices': {for (final kind in AlertKind.values) kind.name: _choices[kind]!.toJson()},
     'muted': _muted.toList(),
     'voice': Sounds.instance.voiceSounds,
+    'volume': Sounds.instance.alertVolume,
   };
 
   /// Takes on the choices saved on your account.
@@ -147,6 +161,7 @@ class Alerts extends ChangeNotifier {
     _applyJson(json);
     unawaited(_prefs.setString('alerts.choices', jsonEncode(toJson())));
     unawaited(_prefs.setBool('alerts.voiceSounds', Sounds.instance.voiceSounds));
+    unawaited(_prefs.setDouble('alerts.soundVolume', Sounds.instance.alertVolume));
     _updateCount();
     notifyListeners();
   }
@@ -171,6 +186,7 @@ class Alerts extends ChangeNotifier {
         ..addAll(muted.whereType<String>());
     }
     if (json['voice'] is bool) Sounds.instance.voiceSounds = json['voice'] as bool;
+    if (json['volume'] is num) Sounds.instance.setAlertVolume((json['volume'] as num).toDouble());
   }
 
   /// Signed out: the next account starts from the defaults (its own come from its settings).
@@ -180,8 +196,10 @@ class Alerts extends ChangeNotifier {
       ..addAll(_defaultChoices);
     _muted.clear();
     Sounds.instance.voiceSounds = true;
+    Sounds.instance.setAlertVolume(1);
     unawaited(_prefs.remove('alerts.choices'));
     unawaited(_prefs.remove('alerts.voiceSounds'));
+    unawaited(_prefs.remove('alerts.soundVolume'));
     notifyListeners();
   }
 
