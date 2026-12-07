@@ -793,7 +793,11 @@ class ChatMessage {
     this.outgoing,
     this.kind,
     this.forwarded = false,
+    this.pinned = false,
   });
+
+  /// Pinned in its channel (listed under the pin at the top of the chat).
+  bool pinned;
 
   /// Sent on with "Forward" from another chat: shown as forwarded, so it isn't taken for the sender's own words.
   final bool forwarded;
@@ -848,6 +852,7 @@ class ChatMessage {
         : null,
     kind: json['kind'] as String?,
     forwarded: json['forwarded'] == true,
+    pinned: json['pinned'] == true,
   );
 }
 
@@ -1824,6 +1829,19 @@ class Api {
       _send('DELETE', '/api/messages/$messageId${forEveryone ? '' : '?for=me'}');
   Future<void> react(String messageId, String emoji) =>
       _send('POST', '/api/messages/$messageId/react', {'emoji': emoji});
+
+  /// Pins or unpins a message in its channel.
+  Future<void> pin(String messageId, bool pinned) =>
+      _send('POST', '/api/messages/$messageId/pin', {'pinned': pinned});
+
+  /// A channel's pinned messages, newest pin first (opened when they're encrypted).
+  Future<List<ChatMessage>> pins(String channelId) async {
+    final json = await _send('GET', '/api/channels/$channelId/pins');
+    final list = json['messages'] as List? ?? const [];
+    final chatId = e2ee.chatOf(channelId);
+    if (chatId != null) await e2ee.openMessages(chatId, list);
+    return [for (final m in list) ChatMessage.fromJson(m as Map<String, dynamic>)];
+  }
 
   // ---------- Profile cards ----------
   Future<Profile> profile(String userId) async => Profile.fromJson(await _send('GET', '/api/users/$userId'));

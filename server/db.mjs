@@ -366,6 +366,11 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'forwarded')) {
     db.exec('ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0');
   }
+  // Pinned messages: when (pinned_at; NULL when not pinned) and by whom.
+  if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'pinned_at')) {
+    db.exec('ALTER TABLE messages ADD COLUMN pinned_at INTEGER');
+    db.exec('ALTER TABLE messages ADD COLUMN pinned_by TEXT');
+  }
   // Profile: a short "about me" (bio), a banner colour, and the app's settings that follow you to every device
   // (settings: JSON, such as the accent colour), and the style of their profile card (card_style; NULL: the plain one).
   for (const [column, type] of [['bio', 'TEXT'], ['banner_color', 'INTEGER'], ['settings', 'TEXT'], ['card_style', 'TEXT']]) {

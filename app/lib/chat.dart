@@ -320,6 +320,19 @@ class ChannelChat extends ChangeNotifier {
     }
   }
 
+  /// Pins or unpins [message]; shown at once, put back if it fails.
+  Future<void> setPinned(ChatMessage message, bool pinned) async {
+    message.pinned = pinned;
+    notifyListeners();
+    try {
+      await api.pin(message.id, pinned);
+    } catch (e) {
+      message.pinned = !pinned;
+      notifyListeners();
+      rethrow;
+    }
+  }
+
   Future<void> delete(ChatMessage message, {required bool forEveryone}) async {
     await api.deleteMessage(message.id, forEveryone: forEveryone);
     // Gone from the chat, for you and (for everyone) everyone else.

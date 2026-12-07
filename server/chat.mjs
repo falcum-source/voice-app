@@ -19,6 +19,7 @@ const RECENT_EMOJIS = 5;
 const MAX_CHANNELS = 30;
 const PAGE = 50;
 const MAX_TEXT = 2000;
+const MAX_PINS = 50;
 const TYPING_MS = 6000;
 const WAIT_MS = 25000;
 export const MAX_PICTURE_BYTES = 6 * 1024 * 1024;
@@ -127,6 +128,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
       ORDER BY m.seq DESC LIMIT 500`),
     usernameOf: db.prepare('SELECT username FROM users WHERE id = ?'),
+    pin: db.prepare('UPDATE messages SET pinned_at = ?, pinned_by = ? WHERE id = ?'),
+    pinCount: db.prepare('SELECT COUNT(*) AS n FROM messages WHERE channel_id = ? AND pinned_at IS NOT NULL AND deleted = 0'),
+    // A channel's pinned messages, newest pin first (not from people you blocked, nor ones you deleted for yourself).
+    pins: db.prepare(`SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id
+      WHERE m.channel_id = ? AND m.pinned_at IS NOT NULL AND m.deleted = 0
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
+        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
+      ORDER BY m.pinned_at DESC LIMIT ?`),
     follows: db.prepare('SELECT channel_id, follow FROM channel_follows WHERE user_id = ?'),
     setFollow: db.prepare(`INSERT INTO channel_follows (channel_id, user_id, follow) VALUES (?, ?, ?)
       ON CONFLICT (channel_id, user_id) DO UPDATE SET follow = excluded.follow`),
@@ -271,6 +280,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       reactions: row.deleted ? [] : reactions.get(row.id) ?? [],
       ...(row.kind && { kind: row.kind }),
       ...(row.forwarded && !row.deleted && { forwarded: true }),
+      ...(row.pinned_at && !row.deleted && { pinned: true }),
     }));
   }
 
@@ -677,6 +687,33 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     app.post('/api/channels/:channelId/typing', auth, route(req => {
       const { channel } = channelFor(req);
       setTyping(channel.id, req.user, Boolean(req.body?.typing));
+    }));
+
+    // ---------- Pinned messages ----------
+    // Pin or unpin a message ({ pinned }): in a server, whoever can manage messages; in a DM or group chat, anyone in it.
+    app.post('/api/messages/:messageId/pin', auth, route(req => {
+      const { message, channel, group } = messageFor(req);
+      if (message.deleted || message.kind) fail(400, 'That message can’t be pinned.');
+      if (group.kind === 'server' && !can(group, req.user.id, 'manage_messages')) fail(403, 'Only people who can manage messages can pin them here.');
+      if (group.kind !== 'server') mayWriteIn(group, req.user.id);
+      const pinned = req.body?.pinned !== false;
+      if (pinned && !message.pinned_at && q.pinCount.get(channel.id).n >= MAX_PINS) {
+        fail(400, `A channel can have up to ${MAX_PINS} pinned messages. Unpin one first.`);
+      }
+      if (pinned !== Boolean(message.pinned_at)) {
+        q.pin.run(pinned ? now() : null, pinned ? req.user.id : null, message.id);
+        if (group.kind === 'server') {
+          const whose = message.user_id === req.user.id ? 'their own message' : `a message by ${shownName(q.usernameOf.get(message.user_id)?.username ?? 'someone')}`;
+          audit(group.id, req.user.id, `${pinned ? 'pinned' : 'unpinned'} ${whose} in #${channel.name}`);
+        }
+        bump(channel.id);
+      }
+      return { message: shape([q.message.get(message.id)], req.user.id, readsEncrypted(req))[0] };
+    }));
+
+    app.get('/api/channels/:channelId/pins', auth, route(req => {
+      const { channel } = channelFor(req);
+      return { messages: shape(q.pins.all(channel.id, req.user.id, req.user.id, MAX_PINS), req.user.id, readsEncrypted(req)) };
     }));
 
     // Edit your own message.

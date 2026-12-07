@@ -200,9 +200,14 @@ class _ChatActions extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([state, state.voice]),
     builder: (context, _) {
-      if (chat.isServer) return MembersButton(state);
+      final pins = IconButton(
+        tooltip: 'Pinned messages',
+        icon: const Icon(Icons.push_pin_outlined),
+        onPressed: () => showPins(context, state, chat),
+      );
+      if (chat.isServer) return Row(mainAxisSize: MainAxisSize.min, children: [pins, MembersButton(state)]);
       final dm = state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
-      if (dm == null) return const SizedBox();
+      if (dm == null) return pins;
       final other = dm.other(state.user?.id ?? '');
       final inCall = state.inCallOf(dm);
       final othersInCall = dm.inCall.where((u) => u.id != state.user?.id).length;
@@ -230,9 +235,102 @@ class _ChatActions extends StatelessWidget {
               icon: const Icon(Icons.account_circle_outlined),
               onPressed: other == null ? null : () => personMenu(context, state, other),
             );
-      return Row(mainAxisSize: MainAxisSize.min, children: [callButton, menuButton]);
+      return Row(mainAxisSize: MainAxisSize.min, children: [pins, callButton, menuButton]);
     },
   );
+}
+
+/// The channel's pinned messages, newest pin first, with Unpin for whoever may.
+Future<void> showPins(BuildContext context, AppState state, ChannelChat chat) => showAppDialog<void>(
+  context: context,
+  builder: (context) => _PinsDialog(state: state, chat: chat),
+);
+
+class _PinsDialog extends StatefulWidget {
+  const _PinsDialog({required this.state, required this.chat});
+  final AppState state;
+  final ChannelChat chat;
+
+  @override
+  State<_PinsDialog> createState() => _PinsDialogState();
+}
+
+class _PinsDialogState extends State<_PinsDialog> {
+  List<ChatMessage>? pins;
+  String? error;
+
+  bool get _canUnpin => !widget.chat.isServer || (widget.state.group?.can(ServerPermission.manageMessages) ?? false);
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final loaded = await widget.chat.api.pins(widget.chat.channelId);
+      if (mounted) setState(() => pins = loaded);
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    }
+  }
+
+  Future<void> _unpin(ChatMessage m) async {
+    try {
+      final shown = widget.chat.messages.where((x) => x.id == m.id).firstOrNull;
+      if (shown != null) {
+        await widget.chat.setPinned(shown, false);
+      } else {
+        await widget.chat.api.pin(m.id, false);
+      }
+      if (mounted) setState(() => pins = [...?pins]..remove(m));
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = pins;
+    return AlertDialog(
+      title: const Row(children: [Icon(Icons.push_pin_outlined), SizedBox(width: 8), Text('Pinned messages')]),
+      content: SizedBox(
+        width: 440,
+        child: error != null
+            ? Text(error!, style: const TextStyle(color: danger))
+            : list == null
+            ? const SizedBox(height: 80, child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
+            : list.isEmpty
+            ? const Text(
+                'Nothing pinned yet. Hold or right-click a message and choose Pin to keep it here.',
+                style: TextStyle(color: mutedText),
+              )
+            : ListView.separated(
+                shrinkWrap: true,
+                itemCount: list.length,
+                separatorBuilder: (_, _) => const Divider(height: 1),
+                itemBuilder: (context, i) {
+                  final m = list[i];
+                  final words = m.text.isNotEmpty ? m.text : (m.hasVideo ? '🎬 Video' : (m.hasPicture ? '📷 Photo' : ''));
+                  return ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Avatar(m.username, size: 32),
+                    title: Text(
+                      '${shownName(m.username)} · ${m.at.day}/${m.at.month}/${m.at.year}',
+                      style: const TextStyle(fontSize: 13, color: mutedText),
+                    ),
+                    subtitle: Text(words, maxLines: 4, overflow: TextOverflow.ellipsis),
+                    trailing: _canUnpin
+                        ? IconButton(tooltip: 'Unpin', icon: const Icon(Icons.close, size: 18), onPressed: () => _unpin(m))
+                        : null,
+                  );
+                },
+              ),
+      ),
+      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
+    );
+  }
 }
 
 class ChatView extends StatefulWidget {
@@ -1052,6 +1150,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (!message.deleted) _HoldAction.reply,
         if (!message.deleted) _HoldAction.forward,
         if (message.text.isNotEmpty) _HoldAction.copy,
+        if (_canPin(message)) message.pinned ? _HoldAction.unpin : _HoldAction.pin,
         if (message.mine && !message.deleted) _HoldAction.edit,
         _HoldAction.delete,
         if (!message.mine && !message.deleted && message.kind == null) _HoldAction.report,
@@ -1099,6 +1198,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         case _HoldAction.copy:
           await Clipboard.setData(ClipboardData(text: message.text));
           if (mounted) showMessage(context, 'Copied');
+        case _HoldAction.pin:
+        case _HoldAction.unpin:
+          await chat.setPinned(message, picked == _HoldAction.pin);
+          if (mounted) showMessage(context, picked == _HoldAction.pin ? 'Pinned' : 'Unpinned');
         case _HoldAction.edit:
           _startEdit(message);
         case _HoldAction.delete:
@@ -1145,6 +1248,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       await widget.state.setBlocked(message.userId, true);
     }
   }
+
+  /// In a server, whoever can manage messages pins them; in a DM or group chat, anyone in it.
+  bool _canPin(ChatMessage message) =>
+      !message.deleted &&
+      message.kind == null &&
+      message.seq > 0 &&
+      (!chat.isServer || (widget.state.group?.can(ServerPermission.manageMessages) ?? false));
 
   // A server's owner can delete anyone's messages there; in DMs and group chats you delete only your own.
   bool _canDeleteForAll(ChatMessage message) =>
@@ -2688,6 +2798,27 @@ class _Bubble extends StatelessWidget {
         ],
       );
     }
+    // Pinned: says so above it.
+    if (m.pinned && !m.deleted) {
+      body = Column(
+        crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(4, 0, 4, 3),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.push_pin, size: 13, color: mutedText),
+                SizedBox(width: 4),
+                Text('Pinned', style: TextStyle(fontSize: 12, color: mutedText)),
+              ],
+            ),
+          ),
+          body,
+        ],
+      );
+    }
     if (m.pending) body = Opacity(opacity: .6, child: body);
 
     if (m.reactions.isEmpty) return body;
@@ -3099,6 +3230,8 @@ enum _HoldAction {
   reply('Reply', Icons.undo_rounded),
   forward('Forward', Icons.redo_rounded),
   copy('Copy', Icons.copy_rounded),
+  pin('Pin', Icons.push_pin_outlined),
+  unpin('Unpin', Icons.push_pin),
   edit('Edit', Icons.edit_outlined),
   delete('Delete', Icons.delete_outline),
   report('Report', Icons.flag_outlined);
