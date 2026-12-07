@@ -2383,6 +2383,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       syncPlatformRoles(group.id);
       groupChanged(group.id);
     }
+    // Levels are on in that server: turned on once, the first time the server starts with that invite, so its owners
+    // can still turn them off afterwards.
+    if (group && !db.prepare('SELECT 1 FROM everyone_levels WHERE code = ?').get(code)) {
+      transaction(() => {
+        db.prepare(`INSERT INTO server_settings (group_id, levels_on) VALUES (?, 1)
+          ON CONFLICT(group_id) DO UPDATE SET levels_on = 1`).run(group.id);
+        db.prepare('INSERT INTO everyone_levels (code, at) VALUES (?, ?)').run(code, now());
+      });
+      groupChanged(group.id);
+    }
   }
 
   // ---------- The app review account (see review-account.mjs) ----------

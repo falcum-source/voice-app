@@ -384,6 +384,8 @@ export function openDatabase(dataDir) {
 
   // Invites everyone already here was put in once (AUTO_JOIN_INVITE, see app.mjs), so leaving it sticks.
   db.exec('CREATE TABLE IF NOT EXISTS everyone_joined (code TEXT PRIMARY KEY, at INTEGER NOT NULL)');
+  // The everyone server whose levels were turned on at start (once, so its owners can still turn them off).
+  db.exec('CREATE TABLE IF NOT EXISTS everyone_levels (code TEXT PRIMARY KEY, at INTEGER NOT NULL)');
 
   // Stands in for people who deleted their account: their messages stay (as Discord's do), shown as from
   // "Deleted user". Nobody can sign in as it (no password), find it (the space isn't allowed in usernames) or add it.
