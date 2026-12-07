@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The only folder Android's installer may read: where lib/updater_install_io.dart saves an update. -->
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>

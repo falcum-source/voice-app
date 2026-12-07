@@ -86,4 +86,6 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    // FileProvider, which hands a downloaded update to Android's installer (MainActivity.kt).
+    implementation("androidx.core:core:1.13.1")
 }

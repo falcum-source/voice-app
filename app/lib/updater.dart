@@ -1,7 +1,10 @@
-// Auto-update for the Windows app, like Discord: on every start it asks the server which version is newest
-// (/downloads/latest.json, written by each GitHub build). If it's newer than this copy, it downloads the
-// installer, checks its fingerprint (SHA-256), runs it silently and closes; the installer reopens the new version.
-// The app gets ready while it waits for the answer (see main.dart), so it opens as soon as the answer comes.
+// Auto-update for the apps. On every start they ask the server which version is newest (/downloads/latest.json,
+// written by each GitHub build) and download a newer one, checking its fingerprint (SHA-256).
+//   - Windows, like Discord: runs the installer silently and closes; the installer reopens the new version. The app
+//     gets ready while it waits for the answer (see main.dart), so it opens as soon as the answer comes.
+//   - Android: the app opens at once and checks in the background (see android_update.dart). Android doesn't let an
+//     app replace itself unasked, so once the update is downloaded the person taps Install, and Android asks them to
+//     confirm.
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -13,6 +16,9 @@ import 'updater_install_stub.dart' if (dart.library.io) 'updater_install_io.dart
 const appVersion = String.fromEnvironment('APP_VERSION');
 
 bool get canAutoUpdate => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows && appVersion.isNotEmpty;
+
+/// The Android app updates itself too, but in the background, after it has opened.
+bool get canUpdateInBackground => !kIsWeb && defaultTargetPlatform == TargetPlatform.android && appVersion.isNotEmpty;
 
 class AvailableUpdate {
   AvailableUpdate(this.version, this.url, this.sha256);
@@ -32,27 +38,40 @@ bool isNewer(String a, String b) {
   return false;
 }
 
-/// The newer Windows version on [server], or null if this copy is up to date (or the server can't be reached).
+/// The newer version of this app on [server], or null if this copy is up to date (or the server can't be reached).
 Future<AvailableUpdate?> findUpdate(String server) async {
-  if (!canAutoUpdate || server.isEmpty) return null;
+  if (!(canAutoUpdate || canUpdateInBackground) || server.isEmpty) return null;
   try {
     final base = Uri.parse(server.endsWith('/') ? server : '$server/');
     final response = await http.get(base.resolve('downloads/latest.json')).timeout(const Duration(seconds: 6));
     if (response.statusCode != 200) return null;
     final json = jsonDecode(response.body) as Map<String, dynamic>;
-    final version = json['version'] as String? ?? '';
-    final windows = json['windows'] as Map<String, dynamic>?;
-    if (windows == null || !isNewer(version, appVersion)) return null;
-    return AvailableUpdate(version, base.resolve(windows['url'] as String), (windows['sha256'] as String).toLowerCase());
+    // Android has its own version: a build can leave Android out. "version" at the top is the Windows app's.
+    final android = canUpdateInBackground;
+    final entry = json[android ? 'android' : 'windows'] as Map<String, dynamic>?;
+    final version = (android ? (entry?['version']) : json['version']) as String? ?? '';
+    final sha256 = entry?['sha256'] as String?;
+    if (entry == null || sha256 == null || !isNewer(version, appVersion)) return null;
+    return AvailableUpdate(version, base.resolve(entry['url'] as String), sha256.toLowerCase());
   } catch (e) {
     debugPrint('Update check failed: $e');
     return null;
   }
 }
 
-/// Downloads the installer (checking its fingerprint). Returns where it was saved, to [runUpdate] it.
+/// Downloads the installer or APK (checking its fingerprint; one already downloaded is used again). Returns where it was saved, to [runUpdate] it.
 Future<String?> downloadUpdate(AvailableUpdate update, [void Function(double progress)? onProgress]) =>
     install.download(update.url, update.sha256, onProgress ?? (_) {});
 
-/// Starts a downloaded installer and closes the app; the installer reopens the new version.
+/// Windows: starts a downloaded installer and closes the app; the installer reopens the new version.
+/// Android: opens Android's own "update this app?" screen for the downloaded APK.
 Future<void> runUpdate(String path) => install.run(path);
+
+/// Android: deletes a downloaded APK once it's no longer needed (the update is installed).
+Future<void> clearDownloadedUpdate() => install.clear();
+
+/// Android: whether the person has allowed Destinova to install its updates (asked once, in Android's settings).
+Future<bool> canInstallUpdates() => install.canInstall();
+
+/// Android: opens the setting that allows Destinova to install its updates.
+Future<void> openInstallSettings() => install.openInstallSettings();

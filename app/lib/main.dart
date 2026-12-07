@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'android_update.dart';
 import 'audio_mode.dart';
 import 'crash_reports.dart';
 import 'sounds.dart';
@@ -58,6 +59,8 @@ void launch(AppState state) {
   unawaited(CrashReports.check(state.prefs, state.api).then((report) {
     if (report != null) app.showCrash(report);
   }));
+  // Android: looks for a newer version in the background and offers to install it once it's downloaded.
+  unawaited(checkForAndroidUpdate(state.api.baseUrl, app.showUpdate));
   // destinovacall.com/download opens straight on the download page, signed in or not.
   if (kIsWeb && Uri.base.path == '/download') {
     WidgetsBinding.instance.addPostFrameCallback((_) => app.openDownloads());
@@ -135,6 +138,11 @@ class DestinovaApp extends StatelessWidget {
   void showCrash(String report) => WidgetsBinding.instance.addPostFrameCallback((_) {
     final context = _navigator.currentState?.overlay?.context;
     if (context != null) unawaited(showCrashReport(context, report));
+  });
+
+  void showUpdate(AvailableUpdate update, String path) => WidgetsBinding.instance.addPostFrameCallback((_) {
+    final context = _navigator.currentState?.overlay?.context;
+    if (context != null) unawaited(showAndroidUpdate(context, update, path));
   });
 
   /// Opens the download page, with its own address (…/download) in the address bar while it's open, to share.
