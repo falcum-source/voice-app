@@ -88,6 +88,11 @@ test('opening tickets, adding to them, voting, and the most voted first', async 
   // Editing: whoever opened it, or a moderator.
   assert.equal((await api('PATCH', `/api/tickets/${bug.id}`, { token: cy.token, body: { title: 'Mine now' } })).status, 403);
   assert.equal((await api('PATCH', `/api/tickets/${bug.id}`, { token: ben.token, body: { title: 'Crash on start (Windows)' } })).body.ticket.title, 'Crash on start (Windows)');
+  const edited = (await api('PATCH', `/api/tickets/${bug.id}`, { token: ben.token, body: { kind: 'question', body: 'Does it crash for you?' } })).body.ticket;
+  assert.equal(edited.kind, 'question');
+  assert.ok(edited.editedAt);
+  assert.equal((await api('GET', `/api/tickets/${bug.id}`, { token: cy.token })).body.ticket.body, 'Does it crash for you?');
+  assert.equal((await api('PATCH', `/api/tickets/${bug.id}`, { token: ben.token, body: { kind: 'nope' } })).status, 400);
 
   // Deleting: whoever opened it, or a moderator (which the audit log shows).
   assert.equal((await api('DELETE', `/api/tickets/${idea.id}`, { token: ben.token })).status, 403);

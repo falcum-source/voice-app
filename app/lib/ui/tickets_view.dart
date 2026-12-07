@@ -4,6 +4,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
@@ -11,7 +12,6 @@ import '../audio_mode.dart';
 import '../chat.dart';
 import '../state.dart';
 import '../updater.dart';
-import 'dialogs.dart';
 import 'theme.dart';
 
 /// (id, name, icon, colour, what to write in the description).
@@ -387,10 +387,17 @@ class _TicketRow extends StatelessWidget {
 }
 
 /// "New ticket": its kind, a title and a description. The app's version and platform go with it on their own.
-Future<Ticket?> openTicketDialog(BuildContext context, AppState state, String channelId, {String? kind}) {
-  final title = TextEditingController();
-  final body = TextEditingController();
-  var chosen = kind ?? 'bug';
+/// With [editing]: the same form, filled in, to change that ticket.
+Future<Ticket?> openTicketDialog(
+  BuildContext context,
+  AppState state,
+  String channelId, {
+  String? kind,
+  Ticket? editing,
+}) {
+  final title = TextEditingController(text: editing?.title ?? '');
+  final body = TextEditingController(text: editing?.body ?? '');
+  var chosen = editing?.kind ?? kind ?? 'bug';
   var sending = false;
   return showAppDialog<Ticket>(
     context: context,
@@ -404,14 +411,21 @@ Future<Ticket?> openTicketDialog(BuildContext context, AppState state, String ch
             if (body.text.trim().isEmpty) return showMessage(context, 'Add a description.');
             setState(() => sending = true);
             try {
-              final ticket = await state.api.openTicket(
-                channelId,
-                kind: chosen,
-                title: title.text.trim(),
-                body: body.text.trim(),
-                appVersion: appVersion.isEmpty ? 'dev' : appVersion,
-                platform: _platform,
-              );
+              final ticket = editing != null
+                  ? await state.api.changeTicket(
+                      editing.id,
+                      kind: chosen,
+                      title: title.text.trim(),
+                      body: body.text.trim(),
+                    )
+                  : await state.api.openTicket(
+                      channelId,
+                      kind: chosen,
+                      title: title.text.trim(),
+                      body: body.text.trim(),
+                      appVersion: appVersion.isEmpty ? 'dev' : appVersion,
+                      platform: _platform,
+                    );
               if (context.mounted) Navigator.pop(context, ticket);
             } catch (e) {
               if (context.mounted) {
@@ -423,7 +437,7 @@ Future<Ticket?> openTicketDialog(BuildContext context, AppState state, String ch
 
           final hint = _kind(chosen).$5;
           return AlertDialog(
-            title: const Text('New ticket'),
+            title: Text(editing == null ? 'New ticket' : 'Edit ticket #${editing.number}'),
             content: SizedBox(
               width: 480,
               child: SingleChildScrollView(
@@ -470,17 +484,18 @@ Future<Ticket?> openTicketDialog(BuildContext context, AppState state, String ch
                       keyboardType: TextInputType.multiline,
                       decoration: InputDecoration(labelText: 'Description', hintText: hint, alignLabelWithHint: true),
                     ),
-                    Text(
-                      'Sent with it: $appName ${appVersion.isEmpty ? 'dev' : appVersion} on $_platform.',
-                      style: const TextStyle(fontSize: 12, color: mutedText),
-                    ),
+                    if (editing == null)
+                      Text(
+                        'Sent with it: $appName ${appVersion.isEmpty ? 'dev' : appVersion} on $_platform.',
+                        style: const TextStyle(fontSize: 12, color: mutedText),
+                      ),
                   ],
                 ),
               ),
             ),
             actions: [
               TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-              FilledButton(onPressed: sending ? null : send, child: const Text('Open ticket')),
+              FilledButton(onPressed: sending ? null : send, child: Text(editing == null ? 'Open ticket' : 'Save')),
             ],
           );
         },
@@ -564,33 +579,10 @@ class _TicketScreenState extends State<TicketScreen> {
     }
   }
 
+  /// The same form as a new ticket, filled in: its type, title and description.
   Future<void> _edit(Ticket ticket) async {
-    final title = await askText(context, title: 'Edit title', label: 'Title', action: 'Save', initial: ticket.title);
-    if (title == null || title == ticket.title || !mounted) return;
-    await _do(() => api.changeTicket(ticket.id, title: title));
-  }
-
-  Future<void> _editBody(Ticket ticket) async {
-    final field = TextEditingController(text: ticket.body ?? '');
-    final body = await showAppDialog<String>(
-      context: context,
-      builder: (context) => DisposeWith(
-        [field],
-        child: AlertDialog(
-          title: const Text('Edit description'),
-          content: SizedBox(
-            width: 480,
-            child: TextField(controller: field, autofocus: true, minLines: 5, maxLines: 12, maxLength: 5000),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(context, field.text.trim()), child: const Text('Save')),
-          ],
-        ),
-      ),
-    );
-    if (body == null || body.isEmpty || body == ticket.body || !mounted) return;
-    await _do(() => api.changeTicket(ticket.id, body: body));
+    final changed = await openTicketDialog(context, widget.state, '', editing: ticket);
+    if (changed != null && mounted) await _load();
   }
 
   Future<void> _delete(Ticket ticket) async {
@@ -629,14 +621,12 @@ class _TicketScreenState extends State<TicketScreen> {
           if (ticket != null && (detail!.mine || detail.canManage))
             PopupMenuButton<String>(
               onSelected: (choice) => switch (choice) {
-                'title' => _edit(ticket),
-                'body' => _editBody(ticket),
+                'edit' => _edit(ticket),
                 'delete' => _delete(ticket),
                 _ => null,
               },
               itemBuilder: (context) => const [
-                PopupMenuItem(value: 'title', child: Text('Edit title')),
-                PopupMenuItem(value: 'body', child: Text('Edit description')),
+                PopupMenuItem(value: 'edit', child: Text('Edit ticket')),
                 PopupMenuItem(
                   value: 'delete',
                   child: Text('Delete ticket', style: TextStyle(color: danger)),
@@ -739,17 +729,31 @@ class _TicketScreenState extends State<TicketScreen> {
                   Text(
                     '#${ticket.number} · opened by ${ticket.authorName} ${_ago(ticket.createdAt)}'
                     '${ticket.appVersion == null ? '' : ' · ${ticket.appVersion}'}'
-                    '${ticket.platform == null ? '' : ' on ${ticket.platform}'}',
+                    '${ticket.platform == null ? '' : ' on ${ticket.platform}'}'
+                    '${ticket.editedAt == null ? '' : ' · edited ${_ago(ticket.editedAt!)}'}',
                     style: const TextStyle(fontSize: 12, color: mutedText),
                   ),
                 ],
               ),
-              if (!detail.canManage && (canClose || canReopen))
+              if (detail.mine || detail.canManage || canClose || canReopen)
                 Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: OutlinedButton(
-                    onPressed: () => _do(() => api.changeTicket(ticket.id, status: canClose ? 'closed' : 'open')),
-                    child: Text(canClose ? 'Close ticket' : 'Open it again'),
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      if (detail.mine || detail.canManage)
+                        OutlinedButton.icon(
+                          onPressed: () => _edit(ticket),
+                          icon: const Icon(Icons.edit_outlined, size: 16),
+                          label: const Text('Edit'),
+                        ),
+                      if (!detail.canManage && (canClose || canReopen))
+                        OutlinedButton(
+                          onPressed: () => _do(() => api.changeTicket(ticket.id, status: canClose ? 'closed' : 'open')),
+                          child: Text(canClose ? 'Close ticket' : 'Open it again'),
+                        ),
+                    ],
                   ),
                 ),
             ],
@@ -822,15 +826,22 @@ class _TicketScreenState extends State<TicketScreen> {
       child: Row(
         children: [
           Expanded(
-            child: TextField(
-              controller: reply,
-              minLines: 1,
-              maxLines: 6,
-              maxLength: 3000,
-              textCapitalization: TextCapitalization.sentences,
-              decoration: const InputDecoration(
-                hintText: 'Add to this: more details, ideas, or the same problem',
-                counterText: '',
+            // With a keyboard (PC, website), Enter sends and Shift+Enter starts a new line, as in chats.
+            child: CallbackShortcuts(
+              bindings: {
+                if (defaultTargetPlatform != TargetPlatform.android && defaultTargetPlatform != TargetPlatform.iOS)
+                  const SingleActivator(LogicalKeyboardKey.enter): _send,
+              },
+              child: TextField(
+                controller: reply,
+                minLines: 1,
+                maxLines: 6,
+                maxLength: 3000,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(
+                  hintText: 'Add to this: more details, ideas, or the same problem',
+                  counterText: '',
+                ),
               ),
             ),
           ),

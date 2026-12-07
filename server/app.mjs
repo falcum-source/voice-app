@@ -77,7 +77,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, reviewAccount = null, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, reviewAccount = null, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -1950,6 +1950,36 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     });
   }));
   app.delete('/api/blocks/:userId', auth, route(req => { q.deleteBlock.run(req.user.id, req.params.userId); }));
+
+  // ---------- Tickets, for Claude ----------
+  // Every ticket in every tickets channel, with its replies, read with the key in TICKETS_KEY (Authorization: Bearer
+  // <key>) instead of an account, so Claude can read what people ask for when the owner says to. Read only: it changes
+  // nothing. Without TICKETS_KEY (or with one shorter than 24 characters) it isn't there. ?status=open,in_progress keeps
+  // those (default: all).
+  const ticketsKeyHash = typeof ticketsKey === 'string' && ticketsKey.length >= 24 ? createHash('sha256').update(ticketsKey).digest() : null;
+  const tx = {
+    all: db.prepare(`SELECT t.*, u.username, c.name AS channel_name, g.name AS group_name,
+        (SELECT COUNT(*) FROM ticket_votes v WHERE v.ticket_id = t.id) AS votes
+      FROM tickets t JOIN users u ON u.id = t.user_id JOIN channels c ON c.id = t.channel_id JOIN groups g ON g.id = c.group_id
+      ORDER BY t.updated_at DESC LIMIT 500`),
+    replies: db.prepare(`SELECT r.kind, r.text, r.created_at, u.username FROM ticket_replies r JOIN users u ON u.id = r.user_id
+      WHERE r.ticket_id = ? ORDER BY r.created_at, r.rowid LIMIT 200`),
+  };
+  app.get('/api/admin/tickets', limiter(30, 60e3, req => req.ip), route(req => {
+    if (!ticketsKeyHash) fail(404, 'Not found.');
+    const given = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1] ?? '';
+    if (!timingSafeEqual(createHash('sha256').update(given).digest(), ticketsKeyHash)) fail(401, 'Wrong key.');
+    const statuses = String(req.query.status ?? '').split(',').map(x => x.trim()).filter(Boolean);
+    const iso = ms => new Date(ms).toISOString();
+    return {
+      tickets: tx.all.all().filter(t => !statuses.length || statuses.includes(t.status)).map(t => ({
+        server: t.group_name, channel: t.channel_name, number: t.number, kind: t.kind, status: t.status, title: t.title,
+        body: t.body, author: t.username, votes: t.votes, appVersion: t.app_version ?? null, platform: t.platform ?? null,
+        createdAt: iso(t.created_at), updatedAt: iso(t.updated_at),
+        replies: tx.replies.all(t.id).map(r => ({ author: r.username, text: r.text, ...(r.kind && { kind: r.kind }), at: iso(r.created_at) })),
+      })),
+    };
+  }));
 
   // Reports, read and acted on by the app's admins (ADMIN_EMAILS).
   moderation.routes(app, { auth, route, limiter, raw: express.raw, removeMessage: message => chat.erase(message) });

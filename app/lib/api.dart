@@ -259,6 +259,7 @@ class Ticket {
     this.appVersion,
     this.platform,
     this.body,
+    this.editedAt,
   });
 
   factory Ticket.fromJson(Map<String, dynamic> json) => Ticket(
@@ -277,6 +278,7 @@ class Ticket {
     appVersion: json['appVersion'] as String?,
     platform: json['platform'] as String?,
     body: json['body'] as String?,
+    editedAt: json['editedAt'] is num ? DateTime.fromMillisecondsSinceEpoch((json['editedAt'] as num).toInt()) : null,
   );
 
   final String id;
@@ -302,6 +304,9 @@ class Ticket {
 
   /// The description (only when the ticket itself was asked for).
   final String? body;
+
+  /// When its type, title or description was last changed (null: never).
+  final DateTime? editedAt;
 }
 
 class TicketList {
@@ -393,15 +398,8 @@ class TextChannel {
   final bool? follow;
 
   /// The same channel with nothing unread (you've just read it). Everything else stays as it was.
-  TextChannel read() => TextChannel(
-    id,
-    name,
-    canSend: canSend,
-    viewRoles: viewRoles,
-    sendRoles: sendRoles,
-    kind: kind,
-    follow: follow,
-  );
+  TextChannel read() =>
+      TextChannel(id, name, canSend: canSend, viewRoles: viewRoles, sendRoles: sendRoles, kind: kind, follow: follow);
 
   factory TextChannel.fromJson(Map<String, dynamic> json) => TextChannel(
     json['id'] as String,
@@ -1318,10 +1316,16 @@ class Api {
       TicketDetail.fromJson(await _send('GET', '/api/tickets/$ticketId'));
   Future<void> replyToTicket(String ticketId, String text) =>
       _send('POST', '/api/tickets/$ticketId/replies', {'text': text});
-  Future<Ticket> changeTicket(String ticketId, {String? status, String? title, String? body}) async => Ticket.fromJson(
-    (await _send('PATCH', '/api/tickets/$ticketId', {'status': ?status, 'title': ?title, 'body': ?body}))['ticket']
-        as Map<String, dynamic>,
-  );
+  Future<Ticket> changeTicket(String ticketId, {String? status, String? kind, String? title, String? body}) async =>
+      Ticket.fromJson(
+        (await _send('PATCH', '/api/tickets/$ticketId', {
+              'status': ?status,
+              'kind': ?kind,
+              'title': ?title,
+              'body': ?body,
+            }))['ticket']
+            as Map<String, dynamic>,
+      );
   Future<Ticket> voteTicket(String ticketId, bool vote) async => Ticket.fromJson(
     (await _send('PUT', '/api/tickets/$ticketId/vote', {'vote': vote}))['ticket'] as Map<String, dynamic>,
   );

@@ -56,6 +56,8 @@ const app = createApp({
   autoJoinInvite: env.AUTO_JOIN_INVITE ?? 'DN4BPG92',
   // The account app reviewers sign in with, the only one made without an email (see review-account.mjs).
   reviewAccount: REVIEW_ACCOUNT,
+  // Lets Claude read the tickets (GET /api/admin/tickets with this key); off without it.
+  ticketsKey: env.TICKETS_KEY?.trim() || null,
 });
 const port = Number(env.PORT) || 8080;
 app.listen(port, () => {
