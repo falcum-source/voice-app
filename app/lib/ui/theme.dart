@@ -476,33 +476,3 @@ class _FadeTransitions extends PageTransitionsBuilder {
   ) => FadeTransition(opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut), child: child);
 }
 
-/// One pane of glass in the glass looks: rounded, with a thin light edge and a faint sheen along its top, like light
-/// catching it. It doesn't blur anything itself (Windows, or the still background, does), so it costs nothing.
-class GlassPanel extends StatelessWidget {
-  const GlassPanel({super.key, required this.child, this.color});
-  final Widget child;
-  final Color? color; // its tint, if the parts inside don't paint their own
-
-  static final _radius = BorderRadius.circular(14);
-
-  @override
-  Widget build(BuildContext context) {
-    final base = color ?? Colors.transparent;
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: _radius,
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color.alphaBlend(Colors.white.withValues(alpha: .05), base), base],
-          stops: const [0, .3],
-        ),
-      ),
-      foregroundDecoration: BoxDecoration(
-        borderRadius: _radius,
-        border: Border.all(color: Colors.white.withValues(alpha: .1)),
-      ),
-      child: ClipRRect(borderRadius: _radius, child: child),
-    );
-  }
-}

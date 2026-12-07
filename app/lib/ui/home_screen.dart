@@ -40,15 +40,10 @@ class _WideLayout extends StatelessWidget {
   const _WideLayout(this.state);
   final AppState state;
 
-  // The gap between the glass panels.
-  static const double _gap = 10;
-
   @override
   Widget build(BuildContext context) {
     final group = state.group;
     final inThisGroup = state.voice.connected && state.voice.groupId == group?.id;
-    // In the glass looks (see-through window, frosted glass) the parts float as separate rounded panes of glass.
-    final glass = Appearance.instance.glassy;
     // The servers and the channels, with you at the bottom across both (so there's no empty corner beside you).
     final side = SizedBox(
       width: 72 + 264,
@@ -99,37 +94,16 @@ class _WideLayout extends StatelessWidget {
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
               curve: Curves.easeOut,
-              width: state.showMembers ? _membersWidth + (glass ? _gap : 0) : 0,
-              color: glass ? null : panelColor,
+              width: state.showMembers ? _membersWidth : 0,
+              color: panelColor,
               child: OverflowBox(
                 alignment: Alignment.centerLeft,
-                minWidth: _membersWidth + (glass ? _gap : 0),
-                maxWidth: _membersWidth + (glass ? _gap : 0),
-                child: glass
-                    ? Padding(
-                        padding: const EdgeInsets.only(left: _gap),
-                        child: GlassPanel(color: panelColor, child: MembersView(state, group, showHeader: false)),
-                      )
-                    : MembersView(state, group, showHeader: false),
+                minWidth: _membersWidth,
+                maxWidth: _membersWidth,
+                child: MembersView(state, group, showHeader: false),
               ),
             ),
           );
-    if (glass) {
-      return Scaffold(
-        backgroundColor: Colors.transparent,
-        body: Padding(
-          padding: const EdgeInsets.all(_gap),
-          child: Row(
-            children: [
-              GlassPanel(child: side),
-              const SizedBox(width: _gap),
-              Expanded(child: GlassPanel(color: surfaceColor, child: main)),
-              ?members,
-            ],
-          ),
-        ),
-      );
-    }
     return Scaffold(
       body: Row(children: [side, Expanded(child: main), ?members]),
     );
