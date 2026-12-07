@@ -722,7 +722,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     reply: db.prepare('INSERT INTO ticket_replies (id, ticket_id, user_id, kind, text, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
     touch: db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?'),
     status: db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?'),
-    edit: db.prepare('UPDATE tickets SET title = ?, body = ?, updated_at = ? WHERE id = ?'),
+    edit: db.prepare('UPDATE tickets SET kind = ?, title = ?, body = ?, updated_at = ?, edited_at = ? WHERE id = ?'),
     remove: db.prepare('DELETE FROM tickets WHERE id = ?'),
   };
 
@@ -737,6 +737,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   const ticketShape = row => ({
     id: row.id, number: row.number, kind: row.kind, title: row.title, status: row.status,
     author: { id: row.user_id, username: row.username }, createdAt: row.created_at, updatedAt: row.updated_at,
+    ...(row.edited_at && { editedAt: row.edited_at }),
     ...(row.replies != null && { replies: row.replies }),
     votes: row.votes ?? 0, voted: Boolean(row.voted),
     ...(row.app_version && { appVersion: row.app_version }), ...(row.platform && { platform: row.platform }),
@@ -824,13 +825,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           });
         }
       }
-      if (req.body?.title !== undefined || req.body?.body !== undefined) {
+      if (req.body?.title !== undefined || req.body?.body !== undefined || req.body?.kind !== undefined) {
         if (!manager && !mine) fail(403, 'Only the person who opened it, or a moderator, can change it.');
         mayWriteIn(group, req.user.id);
+        const kind = req.body.kind === undefined ? ticket.kind
+          : TICKET_KINDS.includes(req.body.kind) ? req.body.kind : fail(400, 'Choose what kind of ticket it is.');
         tq.edit.run(
+          kind,
           req.body.title === undefined ? ticket.title : text(req.body.title, { min: 3, max: 120, name: 'The title' }),
           req.body.body === undefined ? ticket.body : longText(req.body.body, { min: 1, max: 5000, name: 'The description' }),
-          at, ticket.id,
+          at, at, ticket.id,
         );
       }
       bump(ticket.channel_id);

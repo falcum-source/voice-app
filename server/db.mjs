@@ -406,6 +406,10 @@ export function openDatabase(dataDir) {
     updated_at INTEGER NOT NULL
   )`);
   db.exec('CREATE INDEX IF NOT EXISTS tickets_by_channel ON tickets (channel_id, updated_at)');
+  // When the person who opened it (or a moderator) last changed its type, title or description.
+  if (!db.prepare('PRAGMA table_info(tickets)').all().some(column => column.name === 'edited_at')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN edited_at INTEGER');
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS ticket_replies (
     id TEXT PRIMARY KEY,
     ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
