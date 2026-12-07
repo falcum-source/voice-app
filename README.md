@@ -41,7 +41,7 @@ family chat:
   bar beside each message does the same.
 - **Reactions:** one per person, shown as a badge on the bubble's corner; tap it to see who reacted.
 - **Seen:** under your newest message it says Sent, then "Seen by …" (or "Seen by everyone").
-- **Typing:** "ana is typing" with bouncing dots. Unread channels are bold with a count, and servers get a dot.
+- **Typing:** "ana is typing" with bouncing dots. In a server, a new message just puts a dot beside its channel (and on the server); only messages that @mention you or reply to you get a red count. DMs and group chats count every new message.
 - **Replies, editing, deleting** for everyone (your own; owners can delete anyone's) or only for you. Blocked people's
   messages are hidden.
 - **Pictures:** the + beside the message box sends up to 10 at a time (the words go with the first). Big photos are

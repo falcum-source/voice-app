@@ -59,25 +59,41 @@ class ServerSettings {
 }
 
 class GroupSummary {
-  GroupSummary(this.id, this.name, this.isOwner, {this.unread = false});
+  GroupSummary(this.id, this.name, this.isOwner, {this.unread = false, this.mentions = 0});
   final String id;
   final String name;
   final bool isOwner;
 
   /// Something new in one of its text channels.
   final bool unread;
-  factory GroupSummary.fromJson(Map<String, dynamic> json) =>
-      GroupSummary(json['id'] as String, json['name'] as String, json['isOwner'] == true, unread: json['unread'] == true);
+
+  /// Unread messages that @mention you or reply to you: the only ones a server counts.
+  final int mentions;
+  factory GroupSummary.fromJson(Map<String, dynamic> json) => GroupSummary(
+    json['id'] as String,
+    json['name'] as String,
+    json['isOwner'] == true,
+    unread: json['unread'] == true,
+    mentions: (json['mentions'] as num?)?.toInt() ?? 0,
+  );
 }
 
 /// A text channel in a group, with how many messages you haven't seen yet.
 class TextChannel {
-  TextChannel(this.id, this.name, {this.unread = 0});
+  TextChannel(this.id, this.name, {this.unread = 0, this.mentions = 0});
   final String id;
   final String name;
   final int unread;
-  factory TextChannel.fromJson(Map<String, dynamic> json) =>
-      TextChannel(json['id'] as String, json['name'] as String, unread: (json['unread'] as num?)?.toInt() ?? 0);
+
+  /// How many of the unread messages @mention you or reply to you.
+  final int mentions;
+
+  factory TextChannel.fromJson(Map<String, dynamic> json) => TextChannel(
+    json['id'] as String,
+    json['name'] as String,
+    unread: (json['unread'] as num?)?.toInt() ?? 0,
+    mentions: (json['mentions'] as num?)?.toInt() ?? 0,
+  );
 }
 
 class VoiceRoom {
@@ -659,8 +675,13 @@ class IncomingCall {
   final String fromName;
   factory IncomingCall.fromJson(Map<String, dynamic> json) {
     final from = json['from'] as Map<String, dynamic>;
-    return IncomingCall(json['chatId'] as String, json['title'] as String, json['isGroup'] == true, from['id'] as String,
-        from['username'] as String);
+    return IncomingCall(
+      json['chatId'] as String,
+      json['title'] as String,
+      json['isGroup'] == true,
+      from['id'] as String,
+      from['username'] as String,
+    );
   }
 }
 

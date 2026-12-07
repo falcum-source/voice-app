@@ -1,0 +1,55 @@
+// In servers, new messages only light a channel up; @mentions of you and replies to you are counted.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../app.mjs';
+import { openDatabase } from '../db.mjs';
+import { liveKit } from '../livekit.mjs';
+
+let server, base;
+before(async () => {
+  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000 }).listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => { server.closeAllConnections(); server.close(); });
+
+async function api(method, path, { token, body } = {}) {
+  const response = await fetch(base + path, {
+    method, headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) },
+    ...(body && { body: JSON.stringify(body) }),
+  });
+  return { status: response.status, body: await response.json() };
+}
+async function person(username) {
+  const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
+  return { token: body.token, id: body.user.id, username };
+}
+
+test('a server counts only mentions and replies; other messages just mark the channel', async () => {
+  const [ana, ben, ann] = [await person('ana'), await person('ben'), await person('ana.b')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Squad' } })).body.group;
+  for (const p of [ben, ann]) await api('POST', '/api/groups/join', { token: p.token, body: { code: group.inviteCode } });
+  const channelId = (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels[0].id;
+  const say = (who, text, replyTo) => api('POST', `/api/channels/${channelId}/messages`, { token: who.token, body: { text, replyTo } });
+  const mine = (await say(ana, 'anyone on?')).body.message;
+  await api('POST', `/api/channels/${channelId}/read`, { token: ana.token });
+  const channel = async () => (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels[0];
+  const listed = async () => (await api('GET', '/api/groups', { token: ana.token })).body.groups[0];
+
+  await say(ben, 'just a message');
+  await say(ben, 'hey @ana.b'); // someone else whose name starts the same
+  await say(ben, 'mail me at x@ana.com');
+  assert.deepEqual([(await channel()).unread, (await channel()).mentions], [3, 0]);
+  assert.deepEqual([(await listed()).unread, (await listed()).mentions], [true, 0]);
+
+  await say(ben, '@ANA you coming?');
+  await say(ben, 'yes', mine.id);
+  assert.equal((await channel()).mentions, 2);
+  assert.deepEqual([(await listed()).unread, (await listed()).mentions], [true, 2]);
+  assert.equal((await api('GET', `/api/groups/${group.id}`, { token: ann.token })).body.group.channels[0].mentions, 1);
+
+  // Opening the channel clears both.
+  await api('POST', `/api/channels/${channelId}/read`, { token: ana.token });
+  assert.deepEqual([(await channel()).unread, (await channel()).mentions], [0, 0]);
+  assert.deepEqual([(await listed()).unread, (await listed()).mentions], [false, 0]);
+});

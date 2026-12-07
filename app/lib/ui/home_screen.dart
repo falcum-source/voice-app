@@ -179,16 +179,7 @@ class GroupRail extends StatelessWidget {
           ),
           // Unread DMs and group chats, like Discord: their picture under Home; a tap opens the conversation, and
           // once it's open (so read) it leaves this list.
-          for (final dm in state.dms.where((d) => d.unread > 0 && d.channelId != state.chat?.channelId))
-            _RailItem(
-              selected: false,
-              tooltip: dm.title,
-              onTap: () => openDm(context, state, dm),
-              child: Badge(
-                label: Text('${dm.unread}'),
-                child: DmAvatar(dm, myId: state.user?.id ?? '', size: 48),
-              ),
-            ),
+          _UnreadDms(state),
           const Padding(padding: EdgeInsets.fromLTRB(20, 0, 20, 8), child: Divider(height: 1)),
           for (final g in state.groups)
             Padding(
@@ -222,7 +213,9 @@ class GroupRail extends StatelessWidget {
                         clipBehavior: Clip.none,
                         children: [
                           Avatar(g.name, size: 48, group: true),
-                          if (state.voice.groupId == g.id)
+                          if (g.mentions > 0 && state.group?.id != g.id)
+                            Positioned(right: -4, bottom: -4, child: _MentionCount(g.mentions)),
+                          if (state.voice.groupId == g.id && (g.mentions == 0 || state.group?.id == g.id))
                             const Positioned(
                               right: -2,
                               bottom: -2,
@@ -252,6 +245,127 @@ class GroupRail extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// The pictures of unread DMs and group chats under Home. Each one grows and fades in when a message arrives, and
+/// shrinks away when the conversation is opened.
+class _UnreadDms extends StatefulWidget {
+  const _UnreadDms(this.state);
+  final AppState state;
+
+  @override
+  State<_UnreadDms> createState() => _UnreadDmsState();
+}
+
+class _ShownDm {
+  _ShownDm(this.dm, this.controller)
+    : curve = CurvedAnimation(parent: controller, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic),
+      pop = CurvedAnimation(parent: controller, curve: Curves.easeOutBack, reverseCurve: Curves.easeInCubic);
+  DmChat dm;
+  final AnimationController controller;
+  final CurvedAnimation curve;
+  final CurvedAnimation pop;
+  bool leaving = false;
+
+  void dispose() {
+    curve.dispose();
+    pop.dispose();
+    controller.dispose();
+  }
+}
+
+class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
+  final _shown = <_ShownDm>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _sync(animate: false); // already there when the app opens: no animation
+  }
+
+  @override
+  void didUpdateWidget(_UnreadDms old) {
+    super.didUpdateWidget(old);
+    _sync();
+  }
+
+  void _sync({bool animate = true}) {
+    final state = widget.state;
+    final now = state.dms.where((d) => d.unread > 0 && d.channelId != state.chat?.channelId).toList();
+    final ids = {for (final d in now) d.id};
+    for (final s in _shown) {
+      if (ids.contains(s.dm.id) || s.leaving) continue;
+      s.leaving = true;
+      s.controller.reverse().whenComplete(() {
+        if (!mounted || !s.leaving) return;
+        setState(() => _shown.remove(s));
+        s.dispose();
+      });
+    }
+    for (var i = 0; i < now.length; i++) {
+      final dm = now[i];
+      final existing = _shown.where((s) => s.dm.id == dm.id).firstOrNull;
+      if (existing != null) {
+        existing.dm = dm;
+        if (existing.leaving) {
+          existing.leaving = false;
+          existing.controller.forward();
+        }
+        continue;
+      }
+      final controller = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 320),
+        reverseDuration: const Duration(milliseconds: 220),
+        value: animate ? 0 : 1,
+      );
+      // Placed after the conversation that comes before it, so the order matches the DM list.
+      final before = i == 0 ? -1 : _shown.indexWhere((s) => s.dm.id == now[i - 1].id);
+      _shown.insert(before + 1, _ShownDm(dm, controller));
+      if (animate) controller.forward();
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final s in _shown) {
+      s.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    return Column(
+      children: [
+        for (final s in _shown)
+          SizeTransition(
+            key: ValueKey(s.dm.id),
+            sizeFactor: s.curve,
+            axisAlignment: -1,
+            child: FadeTransition(
+              opacity: s.curve,
+              child: ScaleTransition(
+                scale: Tween<double>(begin: .4, end: 1).animate(s.pop),
+                child: IgnorePointer(
+                  ignoring: s.leaving,
+                  child: _RailItem(
+                    selected: false,
+                    tooltip: s.dm.title,
+                    onTap: () => openDm(context, state, s.dm),
+                    child: Badge(
+                      label: Text('${s.dm.unread}'),
+                      child: DmAvatar(s.dm, myId: state.user?.id ?? '', size: 48),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -345,12 +459,19 @@ class GroupList extends StatelessWidget {
         ),
         for (final g in state.groups)
           ListTile(
-            leading: Badge(
-              isLabelVisible: g.unread && state.group?.id != g.id,
-              backgroundColor: Colors.white,
-              smallSize: 10,
-              child: Avatar(g.name, size: 40, group: true),
-            ),
+            leading: g.mentions > 0 && state.group?.id != g.id
+                ? Badge(
+                    label: Text(g.mentions > 99 ? '99+' : '${g.mentions}'),
+                    backgroundColor: danger,
+                    textColor: Colors.white,
+                    child: Avatar(g.name, size: 40, group: true),
+                  )
+                : Badge(
+                    isLabelVisible: g.unread && state.group?.id != g.id,
+                    backgroundColor: Colors.white,
+                    smallSize: 10,
+                    child: Avatar(g.name, size: 40, group: true),
+                  ),
             title: Text(g.name, style: TextStyle(fontWeight: g.unread ? FontWeight.w700 : null)),
             selected: state.group?.id == g.id,
             trailing: state.voice.groupId == g.id ? const Icon(Icons.volume_up, color: speakingGreen) : null,
@@ -489,52 +610,76 @@ class _ChannelTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final open = state.chat?.channelId == channel.id;
     final unread = open ? 0 : channel.unread;
+    // Like Discord: a new message just puts a dot beside the channel; one for you (an @mention or a reply) is counted.
+    final mentions = open ? 0 : channel.mentions;
     final bright = open || unread > 0;
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
-      child: Material(
-        color: open ? cardColor : Colors.transparent,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          if (unread > 0)
+            Positioned(
+              left: -7,
+              top: 0,
+              bottom: 0,
+              child: Center(
+                child: Container(
+                  width: 6,
+                  height: 6,
+                  decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+                ),
+              ),
+            ),
+          _tile(context, open, unread, mentions, bright),
+        ],
+      ),
+    );
+  }
+
+  Widget _tile(BuildContext context, bool open, int unread, int mentions, bool bright) {
+    return Material(
+      color: open ? cardColor : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
         borderRadius: BorderRadius.circular(8),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: () => openChannel(context, state, channel),
-          onLongPress: group.isOwner ? () => channelMenu(context, state, group, channel) : null,
-          onSecondaryTap: group.isOwner ? () => channelMenu(context, state, group, channel) : null,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            child: Row(
-              children: [
-                Icon(Icons.tag, size: 20, color: bright ? Colors.white : mutedText),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    channel.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontWeight: unread > 0 ? FontWeight.w800 : FontWeight.w600,
-                      color: bright ? Colors.white : mutedText,
-                    ),
+        onTap: () => openChannel(context, state, channel),
+        onLongPress: group.isOwner ? () => channelMenu(context, state, group, channel) : null,
+        onSecondaryTap: group.isOwner ? () => channelMenu(context, state, group, channel) : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: Row(
+            children: [
+              Icon(Icons.tag, size: 20, color: bright ? Colors.white : mutedText),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  channel.name,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontWeight: unread > 0 ? FontWeight.w800 : FontWeight.w600,
+                    color: bright ? Colors.white : mutedText,
                   ),
                 ),
-                if (unread > 0)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                    decoration: BoxDecoration(color: danger, borderRadius: BorderRadius.circular(10)),
-                    child: Text(
-                      unread > 99 ? '99+' : '$unread',
-                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white),
-                    ),
+              ),
+              if (mentions > 0)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  decoration: BoxDecoration(color: danger, borderRadius: BorderRadius.circular(10)),
+                  child: Text(
+                    mentions > 99 ? '99+' : '$mentions',
+                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white),
                   ),
-                if (group.isOwner)
-                  InkWell(
-                    onTap: () => channelMenu(context, state, group, channel),
-                    child: const Padding(
-                      padding: EdgeInsets.all(2),
-                      child: Icon(Icons.more_horiz, size: 18, color: mutedText),
-                    ),
+                ),
+              if (group.isOwner)
+                InkWell(
+                  onTap: () => channelMenu(context, state, group, channel),
+                  child: const Padding(
+                    padding: EdgeInsets.all(2),
+                    child: Icon(Icons.more_horiz, size: 18, color: mutedText),
                   ),
-              ],
-            ),
+                ),
+            ],
           ),
         ),
       ),
@@ -1099,4 +1244,26 @@ class UserBar extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The red count on a server's picture: messages there that @mention you or reply to you.
+class _MentionCount extends StatelessWidget {
+  const _MentionCount(this.count);
+  final int count;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    constraints: const BoxConstraints(minWidth: 20),
+    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+    decoration: BoxDecoration(
+      color: danger,
+      borderRadius: BorderRadius.circular(10),
+      border: Border.all(color: railColor, width: 3),
+    ),
+    child: Text(
+      count > 99 ? '99+' : '$count',
+      textAlign: TextAlign.center,
+      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white),
+    ),
+  );
 }
