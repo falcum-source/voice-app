@@ -39,6 +39,7 @@ import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'theme.dart';
 import 'tickets_view.dart';
+import 'video_view.dart';
 import 'window_active.dart';
 
 // Bubbles are dark with a thin outline; yours have a green tint.
@@ -502,24 +503,31 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   // ---------- Pictures ----------
   static const _maxAttached = 10;
-  static final _pictureFile = RegExp(r'\.(png|jpe?g|gif|webp|bmp)$', caseSensitive: false);
+  static final _pictureFile = RegExp(r'\.(png|jpe?g|gif|webp|bmp|mp4|m4v|mov|webm)$', caseSensitive: false);
+
+  /// A picked, pasted or dropped file's bytes; refused straight away when it's bigger than anything that can be sent
+  /// (so a long video isn't read into memory first).
+  static Future<Uint8List> _read(XFile file) async {
+    if (await file.length() > maxVideoBytes) throw ApiException(413, 'Videos can be up to 25 MB.');
+    return file.readAsBytes();
+  }
 
   Future<void> _pickPictures() async {
     final room = _maxAttached - attached.length;
     if (room <= 0) return showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
     List<XFile> files;
     try {
-      // Phones and browsers make big photos smaller here already; preparePicture does the rest.
+      // Phones and browsers make big photos smaller here already; preparePicture does the rest. Videos go as they are.
       final picker = ImagePicker();
       files = room == 1
-          ? [?await picker.pickImage(source: ImageSource.gallery, maxWidth: 2048, maxHeight: 2048, imageQuality: 85)]
-          : await picker.pickMultiImage(limit: room, maxWidth: 2048, maxHeight: 2048, imageQuality: 85);
+          ? [?await picker.pickMedia(maxWidth: 2048, maxHeight: 2048, imageQuality: 85)]
+          : await picker.pickMultipleMedia(limit: room, maxWidth: 2048, maxHeight: 2048, imageQuality: 85);
     } catch (e) {
-      if (mounted) showError(context, 'Couldn’t open your pictures.');
+      if (mounted) showError(context, 'Couldn’t open your pictures and videos.');
       return;
     }
     if (files.isEmpty || !mounted) return;
-    await _addPictures([for (final file in files) file.readAsBytes()], 0);
+    await _addPictures([for (final file in files) _read(file)], 0);
   }
 
   /// Whether pictures can go into the message box now (not while editing, nor where you can't write).
@@ -538,7 +546,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// weren't pictures came with them.
   Future<void> _addPictures(List<Future<Uint8List>> pictures, int others) async {
     if (!mounted || (pictures.isEmpty && others == 0) || !_canAttach()) return;
-    if (pictures.isEmpty) return showMessage(context, 'Only pictures can be sent here (PNG, JPEG, WebP, GIF or BMP).');
+    if (pictures.isEmpty) {
+      return showMessage(context, 'Only pictures and videos can be sent here (PNG, JPEG, WebP, GIF, BMP, MP4, MOV or WebM).');
+    }
     if (attached.length >= _maxAttached) {
       return showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
     }
@@ -550,7 +560,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         break;
       }
       try {
-        final picture = await preparePicture(await bytes);
+        final read = await bytes;
+        // A video goes as it is (up to 25 MB), with its size from its own header (else wide, as most are).
+        final videoType = videoTypeOf(read);
+        if (videoType != null && read.length > maxVideoBytes) throw ApiException(413, 'Videos can be up to 25 MB.');
+        final (videoWidth, videoHeight) = videoType == null ? (0, 0) : videoSizeOf(read) ?? (1280, 720);
+        final picture = videoType != null
+            ? OutgoingPicture(read, videoType, videoWidth, videoHeight)
+            : await preparePicture(read);
         if (!mounted) return;
         if (attached.length >= _maxAttached) {
           tooMany = true;
@@ -558,7 +575,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         }
         setState(() => attached.add(picture));
       } catch (e) {
-        if (mounted) showError(context, e is ApiException ? e : 'That picture couldn’t be opened.');
+        if (mounted) showError(context, e is ApiException ? e : 'That picture or video couldn’t be opened.');
       }
     }
     if (!mounted) return;
@@ -566,7 +583,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (tooMany) {
       showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
     } else if (others > 0) {
-      showMessage(context, 'Only the pictures were added (PNG, JPEG, WebP or GIF).');
+      showMessage(context, 'Only the pictures and videos were added.');
     }
     focus.requestFocus();
   }
@@ -585,7 +602,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       final pictureFiles = files.where(_pictureFile.hasMatch).toList();
       if (pictureFiles.isNotEmpty) {
         await _addPictures([
-          for (final path in pictureFiles) XFile(path).readAsBytes(),
+          for (final path in pictureFiles) _read(XFile(path)),
         ], files.length - pictureFiles.length);
         return;
       }
@@ -604,7 +621,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (kIsWeb) return;
     final files = details.files.whereType<DropItemFile>().toList();
     final pictures = files.where((f) => _pictureFile.hasMatch(f.name) || _pictureFile.hasMatch(f.path)).toList();
-    unawaited(_addPictures([for (final file in pictures) file.readAsBytes()], details.files.length - pictures.length));
+    unawaited(_addPictures([for (final file in pictures) _read(file)], details.files.length - pictures.length));
   }
 
   /// A Gboard-style keyboard sending a picture or GIF (from its clipboard strip or its GIFs) on a phone.
@@ -1101,7 +1118,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       content: encrypted ? message.text : null,
     );
     final picture = message.picture;
-    if (wantsPicture && picture != null) {
+    // A video is too big to go with a report: the admins see the words, and can ask.
+    if (wantsPicture && picture != null && !picture.video) {
       final bytes = await Pictures.instance.load(api, picture);
       if (bytes != null) await api.reportPicture(reportId, bytes).catchError((Object _) {});
     }
@@ -1137,9 +1155,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     OutgoingPicture? picture;
     final sent = message.picture;
     if (sent != null) {
-      final bytes = await Pictures.instance.load(api, sent);
-      if (bytes == null) throw ApiException(404, 'That picture couldn’t be loaded.');
-      picture = OutgoingPicture(bytes, pictureType(bytes) ?? 'image/png', sent.width, sent.height);
+      final bytes = sent.video ? await api.picture(sent) : await Pictures.instance.load(api, sent);
+      if (bytes == null) throw ApiException(404, 'That ${sent.video ? 'video' : 'picture'} couldn’t be loaded.');
+      picture = OutgoingPicture(
+        bytes,
+        sent.video ? videoTypeOf(bytes) ?? 'video/mp4' : pictureType(bytes) ?? 'image/png',
+        sent.width,
+        sent.height,
+      );
     }
     final uploaded = picture == null ? null : await api.uploadPicture(to.$1, picture);
     await api.sendMessage(to.$1, message.text, pictureId: uploaded?.id, forwarded: true);
@@ -1541,7 +1564,24 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               children: [
                 ClipRRect(
                   borderRadius: BorderRadius.circular(10),
-                  child: Image.memory(picture.bytes, width: 74, height: 74, fit: BoxFit.cover),
+                  child: picture.video
+                      ? Container(
+                          width: 74,
+                          height: 74,
+                          color: Colors.black,
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.play_circle_outline, color: Colors.white, size: 28),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${(picture.bytes.length / (1024 * 1024)).toStringAsFixed(1)} MB',
+                                style: const TextStyle(color: Colors.white70, fontSize: 11),
+                              ),
+                            ],
+                          ),
+                        )
+                      : Image.memory(picture.bytes, width: 74, height: 74, fit: BoxFit.cover),
                 ),
                 Positioned(
                   top: -6,
@@ -1669,7 +1709,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 children: [
                   _RoundButton(
                     icon: Icons.add,
-                    tooltip: 'Send pictures',
+                    tooltip: 'Send pictures or videos',
                     onPressed: editing == null && !preparing ? _pickPictures : null,
                   ),
                   const SizedBox(width: 8),
@@ -2571,7 +2611,7 @@ class _Bubble extends StatelessWidget {
       // A picture on its own (no words, no reply) shows bare, without a bubble around it.
       final bare = picture && !words && m.replyTo == null;
       body = bare
-          ? _PictureView(m, api: chat.api)
+          ? (m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api))
           : Container(
               padding: picture ? const EdgeInsets.all(3) : textPad,
               decoration: BoxDecoration(
@@ -2595,7 +2635,7 @@ class _Bubble extends StatelessWidget {
                         group: chat.isServer ? AppScope.of(context).group : null,
                       ),
                     ),
-                  if (picture) _PictureView(m, api: chat.api),
+                  if (picture) m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api),
                   if (words)
                     Padding(
                       padding: picture ? textPad.copyWith(top: 6) : EdgeInsets.zero,

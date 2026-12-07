@@ -204,3 +204,25 @@ test('channel types: announcements and rules take messages from moderators only;
   assert.equal((await api('DELETE', `/api/messages/${lines[0].id}`, { token: ana.token })).status, 403);
   assert.equal((await api('POST', `/api/channels/${log}/clear`, { token: ana.token, body: { count: 5 } })).status, 403);
 });
+
+test('videos: sent like pictures, shown as a video (apps from before videos see no picture)', async () => {
+  const ana = await person('vidana');
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Clips' } })).body.group;
+  const general = group.channels[0].id;
+  const upload = bytes => fetch(`${base}/api/channels/${general}/videos?width=1280&height=720`, {
+    method: 'POST', headers: { authorization: 'Bearer ' + ana.token, 'content-type': 'application/octet-stream' }, body: bytes,
+  });
+  assert.equal((await upload(Buffer.from('not a video at all'))).status, 400);
+  const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), Buffer.alloc(2048)]);
+  const uploaded = await upload(mp4);
+  assert.equal(uploaded.status, 200);
+  const { video } = await uploaded.json();
+  assert.deepEqual([video.width, video.height], [1280, 720]);
+  const sent = (await api('POST', `/api/channels/${general}/messages`, { token: ana.token, body: { text: '', pictureId: video.id } })).body.message;
+  assert.equal(sent.video.id, video.id);
+  assert.equal(sent.picture, undefined);
+  const got = await fetch(`${base}/api/pictures/${video.id}`, { headers: { authorization: 'Bearer ' + ana.token } });
+  assert.equal(got.headers.get('content-type'), 'video/mp4');
+  assert.equal(Buffer.from(await got.arrayBuffer()).length, mp4.length);
+  assert.equal((await upload(Buffer.concat([mp4, Buffer.alloc(26 * 1024 * 1024)]))).status, 413);
+});

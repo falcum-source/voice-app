@@ -383,10 +383,12 @@ class E2ee extends ChangeNotifier {
     if (cipher is String && enc != null) {
       m['text'] = await decryptText(chatId, enc, cipher) ?? unreadableText;
       if (m['text'] == '' && m['hasPicture'] == true) m['text'] = '📷 Photo';
+      if (m['text'] == '' && m['hasVideo'] == true) m['text'] = '🎬 Video';
     }
     final reply = m['replyTo'];
     if (reply is Map<String, dynamic>) await openMessage(chatId, reply);
-    final picture = m['picture'];
-    if (picture is Map<String, dynamic>) picture['chat'] = chatId;
+    for (final attached in [m['picture'], m['video']]) {
+      if (attached is Map<String, dynamic>) attached['chat'] = chatId;
+    }
   }
 }

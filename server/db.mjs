@@ -186,6 +186,10 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'picture_id')) {
     db.exec('ALTER TABLE messages ADD COLUMN picture_id TEXT REFERENCES pictures(id) ON DELETE SET NULL');
   }
+  // Videos are sent the same way as pictures, and kept with them (video = 1).
+  if (!db.prepare('PRAGMA table_info(pictures)').all().some(column => column.name === 'video')) {
+    db.exec('ALTER TABLE pictures ADD COLUMN video INTEGER NOT NULL DEFAULT 0');
+  }
   // Server roles: named and coloured, given to members by the owner (or automatically when someone joins).
   db.exec(`CREATE TABLE IF NOT EXISTS roles (
       id TEXT PRIMARY KEY,

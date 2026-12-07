@@ -723,13 +723,16 @@ class ChatMessage {
   bool pending;
   bool failed;
 
-  /// The picture sent with it, if any.
+  /// The picture (or video, [ChatPicture.video]) sent with it, if any.
   ChatPicture? picture;
 
   /// While your picture is still sending: its bytes, shown straight away.
   final OutgoingPicture? outgoing;
 
   bool get hasPicture => picture != null || outgoing != null;
+
+  /// What's sent with it is a video.
+  bool get hasVideo => picture?.video ?? outgoing?.video ?? false;
 
   String? get myReaction => reactions.where((r) => r.mine).firstOrNull?.emoji;
 
@@ -745,7 +748,11 @@ class ChatMessage {
     deleted: json['deleted'] == true,
     replyTo: json['replyTo'] == null ? null : ReplyPreview.fromJson(json['replyTo'] as Map<String, dynamic>),
     reactions: [for (final r in json['reactions'] as List? ?? []) Reaction.fromJson(r as Map<String, dynamic>)],
-    picture: json['picture'] == null ? null : ChatPicture.fromJson(json['picture'] as Map<String, dynamic>),
+    picture: json['picture'] != null
+        ? ChatPicture.fromJson(json['picture'] as Map<String, dynamic>)
+        : json['video'] != null
+        ? ChatPicture.fromJson(json['video'] as Map<String, dynamic>, video: true)
+        : null,
     kind: json['kind'] as String?,
     forwarded: json['forwarded'] == true,
   );
@@ -753,21 +760,25 @@ class ChatMessage {
 
 /// A picture sent in a chat, and its size (to save its space before it has loaded).
 class ChatPicture {
-  ChatPicture(this.id, this.width, this.height, {this.chatId, this.enc});
+  ChatPicture(this.id, this.width, this.height, {this.chatId, this.enc, this.video = false});
   final String id;
   final int width;
   final int height;
+
+  /// A video, not a picture (fetched the same way).
+  final bool video;
 
   /// For an end-to-end encrypted picture: its conversation and the key version it was locked with.
   final String? chatId;
   final int? enc;
 
-  factory ChatPicture.fromJson(Map<String, dynamic> json) => ChatPicture(
+  factory ChatPicture.fromJson(Map<String, dynamic> json, {bool video = false}) => ChatPicture(
     json['id'] as String,
     (json['width'] as num).toInt(),
     (json['height'] as num).toInt(),
     chatId: json['chat'] as String?,
     enc: (json['enc'] as num?)?.toInt(),
+    video: video,
   );
 }
 
@@ -778,6 +789,22 @@ class OutgoingPicture {
   final String type;
   final int width;
   final int height;
+
+  /// A video (video/mp4, video/quicktime or video/webm), not a picture.
+  bool get video => type.startsWith('video/');
+}
+
+/// The most a video sent in a chat can be.
+const maxVideoBytes = 25 * 1024 * 1024;
+
+/// What kind of video some bytes are (MP4, MOV or WebM), from their first bytes; null for anything else.
+String? videoTypeOf(Uint8List bytes) {
+  if (bytes.length < 12) return null;
+  if (String.fromCharCodes(bytes.sublist(4, 8)) == 'ftyp') {
+    return String.fromCharCodes(bytes.sublist(8, 12)) == 'qt  ' ? 'video/quicktime' : 'video/mp4';
+  }
+  if (bytes[0] == 0x1a && bytes[1] == 0x45 && bytes[2] == 0xdf && bytes[3] == 0xa3) return 'video/webm';
+  return null;
 }
 
 /// How far someone else has read in a channel.
@@ -1606,19 +1633,20 @@ class Api {
     return ChatMessage.fromJson(message);
   }
 
-  /// Uploads a picture to send in a channel; the message that sends it names the returned id.
+  /// Uploads a picture (or a video) to send in a channel; the message that sends it names the returned id.
   Future<ChatPicture> uploadPicture(String channelId, OutgoingPicture picture) async {
     final lock = await _lockFor(channelId);
+    final what = picture.video ? 'video' : 'picture';
     final body = await _bytes(
       'POST',
-      '/api/channels/$channelId/pictures?width=${picture.width}&height=${picture.height}${lock == null ? '' : '&enc=${lock.$2.$2}'}',
+      '/api/channels/$channelId/${what}s?width=${picture.width}&height=${picture.height}${lock == null ? '' : '&enc=${lock.$2.$2}'}',
       body: lock == null ? picture.bytes : await e2ee.encryptBytes(lock.$1, lock.$2, picture.bytes),
       type: lock == null ? picture.type : 'application/octet-stream',
-      timeout: const Duration(minutes: 2),
+      timeout: Duration(minutes: picture.video ? 10 : 2),
     );
-    final json = (jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)['picture'] as Map<String, dynamic>;
+    final json = (jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)[what] as Map<String, dynamic>;
     if (lock != null) json['chat'] = lock.$1;
-    return ChatPicture.fromJson(json);
+    return ChatPicture.fromJson(json, video: picture.video);
   }
 
   /// A picture sent in a chat (null when it's gone).
@@ -1638,7 +1666,11 @@ class Api {
   Future<Uint8List?> linkImage(String path) => _bytes('GET', path);
 
   Future<Uint8List?> picture(ChatPicture picture) async {
-    final bytes = await _bytes('GET', '/api/pictures/${picture.id}', timeout: const Duration(minutes: 1));
+    final bytes = await _bytes(
+      'GET',
+      '/api/pictures/${picture.id}',
+      timeout: Duration(minutes: picture.video ? 10 : 1),
+    );
     final (chatId, enc) = (picture.chatId, picture.enc);
     if (bytes == null || chatId == null || enc == null) return bytes;
     return e2ee.openPicture(chatId, enc, bytes);
