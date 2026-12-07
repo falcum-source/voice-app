@@ -1460,7 +1460,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 const Icon(Icons.lock_outline, size: 18, color: mutedText),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text('You can’t send messages in #${here.name}.', style: const TextStyle(color: mutedText)),
+                  child: Text(
+                    switch (here.kind) {
+                      'announcement' => 'Only people who can manage messages post in #${here.name}.',
+                      'rules' => 'Only people who can manage channels write in #${here.name}.',
+                      'audit' => 'The audit log fills itself with what moderators do. Nobody can write in it.',
+                      _ => 'You can’t send messages in #${here.name}.',
+                    },
+                    style: const TextStyle(color: mutedText),
+                  ),
                 ),
               ],
             ),
@@ -1634,13 +1642,14 @@ class _TimeLine extends StatelessWidget {
   );
 }
 
-/// A server's notice that someone joined (green arrow in) or left (grey arrow out).
+/// A server's notice that someone joined (green arrow in) or left (grey arrow out), or a line of the audit log.
 class _Notice extends StatelessWidget {
   const _Notice(this.message, {super.key});
   final ChatMessage message;
 
   @override
   Widget build(BuildContext context) {
+    if (message.kind == 'audit') return _AuditLine(message);
     final joined = message.kind == 'join';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -1658,6 +1667,43 @@ class _Notice extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           Text(TimeOfDay.fromDateTime(message.at).format(context), style: const TextStyle(fontSize: 11, color: mutedText)),
+        ],
+      ),
+    );
+  }
+}
+
+/// A line of a server's audit log: who did what, and when.
+class _AuditLine extends StatelessWidget {
+  const _AuditLine(this.message);
+  final ChatMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final at = message.at;
+    final now = DateTime.now();
+    final today = at.year == now.year && at.month == now.month && at.day == now.day;
+    final time = TimeOfDay.fromDateTime(at).format(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.shield_outlined, size: 18, color: accent),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(text: message.username, style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white)),
+                  TextSpan(text: ' ${message.text}'),
+                ],
+              ),
+              style: const TextStyle(color: Colors.white70),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(today ? time : '${at.day}/${at.month}/${at.year} $time', style: const TextStyle(fontSize: 11, color: mutedText)),
         ],
       ),
     );
@@ -1842,26 +1888,39 @@ class _MessageRowState extends State<_MessageRow> {
   final toolsShown = OverlayPortalController();
   Timer? leaving;
 
+  // Only one message shows its actions at a time: the one the pointer moved onto last. (Each hides after a moment's
+  // grace, so without this, moving quickly down a chat left several bars showing at once.)
+  static _MessageRowState? _shown;
+
   @override
   void dispose() {
     squeeze?.cancel();
     leaving?.cancel();
+    if (_shown == this) _shown = null;
     super.dispose();
   }
 
   void _hover(bool on) {
     leaving?.cancel();
     if (on) {
+      if (_shown != this) {
+        _shown?._unhover();
+        _shown = this;
+      }
       if (!hovering) setState(() => hovering = true);
       if (!toolsShown.isShowing) toolsShown.show();
       return;
     }
     // A moment's grace, so moving from the message up onto its actions doesn't hide them.
-    leaving = Timer(const Duration(milliseconds: 120), () {
-      if (!mounted) return;
-      setState(() => hovering = false);
-      if (toolsShown.isShowing) toolsShown.hide();
-    });
+    leaving = Timer(const Duration(milliseconds: 120), _unhover);
+  }
+
+  void _unhover() {
+    leaving?.cancel();
+    if (_shown == this) _shown = null;
+    if (!mounted) return;
+    if (hovering) setState(() => hovering = false);
+    if (toolsShown.isShowing) toolsShown.hide();
   }
 
   void _press(bool down) {

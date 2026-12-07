@@ -69,7 +69,7 @@ test('reports, decisions and suspensions', async () => {
   // The admin removes it and suspends the account for 7 days.
   await api('POST', `/api/admin/reports/${queue[0].id}/resolve`, { token: mod.token, body: { removeMessage: true, suspendDays: 7, note: 'threats' } });
   const page = (await api('GET', `/api/channels/${channel}/messages`, { token: ana.token })).body.messages;
-  assert.equal(page.find(m => m.id === bad.id).deleted, true);
+  assert.ok(!page.some(m => m.id === bad.id)); // deleted messages are gone from the chat
   assert.equal((await api('GET', '/api/admin/reports', { token: mod.token })).body.reports.length, 0);
   const done = (await api('GET', '/api/admin/reports?all=1', { token: mod.token })).body.reports[0];
   assert.match(done.action, /removed the message, suspended the account for 7 days/);

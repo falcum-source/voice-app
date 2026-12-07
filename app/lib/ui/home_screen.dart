@@ -756,7 +756,7 @@ class _ChannelTile extends StatelessWidget {
           child: Row(
             children: [
               // A lock on channels only some roles can see (shown to those who manage channels).
-              Icon(channel.viewRoles != null ? Icons.lock_outline : Icons.tag, size: 20, color: bright ? Colors.white : mutedText),
+              Icon(channelIcon(channel), size: 20, color: bright ? Colors.white : mutedText),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -882,11 +882,81 @@ void openChannel(BuildContext context, AppState state, TextChannel channel) {
   }
 }
 
+/// The kinds of text channel a server can have, as (id, name, what it's for, icon).
+const channelKinds = [
+  ('text', 'Text channel', 'Everyone can chat.', Icons.tag),
+  ('announcement', 'Announcements', 'Everyone reads; only people who can manage messages post.', Icons.campaign_outlined),
+  ('rules', 'Rules', 'Everyone reads; only people who can manage channels write.', Icons.gavel_rounded),
+  ('audit', 'Audit log', 'Lists what moderators do (kicks, bans, mutes, deleted messages, roles, channels). Only '
+      'moderators see it, and nobody can write in it.', Icons.shield_outlined),
+];
+
+/// A channel's icon in the list: its kind's, or a lock on a normal channel only some roles can see.
+IconData channelIcon(TextChannel channel) => channel.kind == 'text'
+    ? (channel.viewRoles != null ? Icons.lock_outline : Icons.tag)
+    : channelKinds.firstWhere((k) => k.$1 == channel.kind, orElse: () => channelKinds.first).$4;
+
 Future<void> addChannel(BuildContext context, AppState state, Group group) async {
-  final name = await askText(context, title: 'New text channel', label: 'Channel name', action: 'Create');
-  if (name == null) return;
+  final field = TextEditingController();
+  var kind = 'text';
+  final made = await showAppDialog<(String, String)>(
+    context: context,
+    builder: (context) => DisposeWith(
+      [field],
+      child: StatefulBuilder(
+        builder: (context, setState) {
+          void done() {
+            final name = field.text.trim();
+            if (name.isNotEmpty) Navigator.pop(context, (name, kind));
+          }
+
+          return AlertDialog(
+            title: const Text('New channel'),
+            content: SizedBox(
+              width: 420,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: field,
+                      autofocus: true,
+                      decoration: const InputDecoration(labelText: 'Channel name'),
+                      onSubmitted: (_) => done(),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text('Channel type', style: TextStyle(fontSize: 13, color: mutedText, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 6),
+                    for (final (id, name, about, icon) in channelKinds)
+                      ListTile(
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        selected: kind == id,
+                        selectedTileColor: accent.withValues(alpha: .12),
+                        leading: Icon(icon),
+                        title: Text(name),
+                        subtitle: Text(about, style: const TextStyle(fontSize: 12)),
+                        trailing: kind == id ? Icon(Icons.check_circle, color: accent) : null,
+                        onTap: () => setState(() => kind = id),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+              FilledButton(onPressed: done, child: const Text('Create')),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+  if (made == null) return;
+  final (name, chosen) = made;
   try {
-    await state.api.addChannel(group.id, name);
+    await state.api.addChannel(group.id, name, kind: chosen);
     await state.reloadGroup();
   } catch (e) {
     if (context.mounted) showError(context, e);
@@ -1232,7 +1302,7 @@ class GroupMenu extends StatelessWidget {
         if (group.can(ServerPermission.manageChannels))
           const PopupMenuItem(
             value: 'channel',
-            child: ListTile(leading: Icon(Icons.tag), title: Text('Add a text channel')),
+            child: ListTile(leading: Icon(Icons.tag), title: Text('Add a channel')),
           ),
         if (group.can(ServerPermission.manageChannels))
           const PopupMenuItem(

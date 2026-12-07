@@ -324,6 +324,8 @@ export function openDatabase(dataDir) {
   for (const column of ['view_roles', 'send_roles']) {
     if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === column)) db.exec(`ALTER TABLE channels ADD COLUMN ${column} TEXT`);
   }
+  // A channel's type: NULL a normal one, 'announcement', 'rules' or 'audit' (see access in chat.mjs).
+  if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === 'kind')) db.exec('ALTER TABLE channels ADD COLUMN kind TEXT');
   // A message sent on with "Forward": shown as forwarded, so it isn't taken for the sender's own words.
   if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'forwarded')) {
     db.exec('ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0');

@@ -169,7 +169,7 @@ class AppState extends ChangeNotifier {
       unawaited(loadRecentEmojis().catchError((Object _) {}));
       unawaited(loadDms().catchError((Object _) {}));
       _watchCalls();
-      await _restoreView().catchError((Object _) {});
+      await _restoreView().catchError((Object _) => unawaited(_retryGroups()));
     } on ApiException catch (e) {
       if (e.status == 401) await _forget();
       // Offline: keep the saved sign-in and try again later.
@@ -383,19 +383,48 @@ class AppState extends ChangeNotifier {
     admin = await api.isAdmin().catchError((Object _) => false);
     notifyListeners();
     await clearLeftoverVoice();
-    await refreshGroups(openFirst: true);
-    await loadBlocked();
-    await loadFriends();
-    unawaited(loadRecentEmojis().catchError((Object _) {}));
-    await loadDms().catchError((Object _) {});
+    // Each list loads on its own: one that fails (a slow or dropped connection right after signing in) mustn't
+    // leave the others empty, and the servers are tried again until they come.
+    await Future.wait([
+      refreshGroups(openFirst: true).catchError((Object _) => unawaited(_retryGroups())),
+      loadBlocked().catchError((Object _) {}),
+      loadFriends().catchError((Object _) {}),
+      loadRecentEmojis().catchError((Object _) {}),
+      loadDms().catchError((Object _) {}),
+    ]);
     _watchCalls();
   }
 
+  /// Your servers didn't load: tries again every few seconds until they do (or you sign out).
+  Future<void> _retryGroups() async {
+    final session = api.token;
+    for (var wait = 3; ; wait = min(wait * 2, 30)) {
+      await Future<void>.delayed(Duration(seconds: wait));
+      if (!signedIn || api.token != session) return;
+      try {
+        await refreshGroups(openFirst: group == null && chat == null && !showFriends);
+        return;
+      } catch (_) {}
+    }
+  }
+
   Future<void> signOut() async {
+    // What keeps checking the server stops first, so nothing still asks with the old sign-in once it's ended.
+    _stopPolls();
+    live.stop();
     try {
       await api.signOut();
     } catch (_) {}
     await _forget();
+  }
+
+  void _stopPolls() {
+    _poll?.cancel();
+    _poll = null;
+    _friendsPoll?.cancel();
+    _friendsPoll = null;
+    _dmPoll?.cancel();
+    _dmPoll = null;
   }
 
   Future<void> deleteAccount(String password) async {
@@ -430,16 +459,17 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _forget() async {
+    // Hanging up can take a while: if you've signed in again by then (as yourself or someone else), that sign-in
+    // stays.
+    final session = api.token;
+    _stopPolls();
+    await voice.leave();
+    if (api.token != session) return;
     settingsSync.stop();
     ChatCache.clear();
     api.e2ee.forget();
     admin = false;
-    await voice.leave();
-    _poll?.cancel();
-    _friendsPoll?.cancel();
-    _friendsPoll = null;
-    _dmPoll?.cancel();
-    _dmPoll = null;
+    _stopPolls();
     dms = [];
     closeChannel(notify: false);
     api.token = null;
@@ -517,8 +547,9 @@ class AppState extends ChangeNotifier {
     // Two checks can overlap (the regular one and one woken by a ping): an older answer that comes back last is
     // dropped, so it can't undo a newer one's mentions and throw the ping sounds off.
     final ticket = ++_groupsAsked;
+    final session = api.token;
     final loaded = await api.groups();
-    if (ticket < _groupsShown) return;
+    if (ticket < _groupsShown || api.token != session) return; // or it's for an account since signed out
     _groupsShown = ticket;
     groups = loaded;
     _save();
@@ -682,8 +713,9 @@ class AppState extends ChangeNotifier {
     // Loads overlap (the poll, a call or message waking the app, opening Home): an older answer that comes back last
     // is dropped, so it can't put back older unread counts (and play a new message's sound a second time).
     final ticket = ++_dmsAsked;
+    final session = api.token;
     final loaded = await api.dms();
-    if (ticket < _dmsShown) return;
+    if (ticket < _dmsShown || api.token != session) return;
     _dmsShown = ticket;
     dms = loaded;
     alerts.dmsLoaded(dms);
@@ -923,7 +955,10 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> loadBlocked() async {
-    blocked = await api.blocked();
+    final session = api.token;
+    final loaded = await api.blocked();
+    if (api.token != session) return;
+    blocked = loaded;
     voice.blocked = blocked.map((u) => u.id).toSet();
     notifyListeners();
   }
@@ -946,7 +981,10 @@ class AppState extends ChangeNotifier {
     _friendsPoll ??= Timer.periodic(const Duration(seconds: 15), (_) {
       if (signedIn) unawaited(loadFriends().catchError((Object _) {}));
     });
-    friends = await api.friends();
+    final session = api.token;
+    final loaded = await api.friends();
+    if (api.token != session) return;
+    friends = loaded;
     _noteStatuses(friends.friends);
     notifyListeners();
   }

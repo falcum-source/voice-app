@@ -197,10 +197,15 @@ class TextChannel {
     this.canSend = true,
     this.viewRoles,
     this.sendRoles,
+    this.kind = 'text',
   });
   final String id;
   final String name;
   final int unread;
+
+  /// What kind of channel it is: 'text' (a normal one), 'announcement' and 'rules' (only moderators write in them) or
+  /// 'audit' (the audit log: what moderators did, written by the server; only moderators see it).
+  final String kind;
 
   /// How many of the unread messages @mention you or reply to you.
   final int mentions;
@@ -220,6 +225,7 @@ class TextChannel {
     canSend: json['canSend'] as bool? ?? true,
     viewRoles: (json['viewRoles'] as List?)?.cast<String>(),
     sendRoles: (json['sendRoles'] as List?)?.cast<String>(),
+    kind: json['kind'] as String? ?? 'text',
   );
 }
 
@@ -583,6 +589,7 @@ class Api {
     http.Client? client,
   ]) async {
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
+    final sentWith = token;
     final request = http.Request(method, uri)
       ..headers['content-type'] = 'application/json'
       // Tells the server this app can open encrypted messages (older apps get a note to update instead).
@@ -600,7 +607,11 @@ class Api {
       json = jsonDecode(response.body) as Map<String, dynamic>;
     } catch (_) {}
     if (response.statusCode >= 400) {
-      if (response.statusCode == 401 && token != null && path != '/api/me' && method != 'DELETE') onSignedOut?.call();
+      // Only when it's this sign-in that's no longer valid: a request still out from before signing out (or from
+      // another account) mustn't sign out the one now in use.
+      if (response.statusCode == 401 && token != null && token == sentWith && path != '/api/me' && method != 'DELETE') {
+        onSignedOut?.call();
+      }
       throw ApiException(response.statusCode, json['error'] as String? ?? 'Something went wrong (${response.statusCode}).');
     }
     return json;
@@ -1012,7 +1023,8 @@ class Api {
   Future<void> unsuspend(String userId) => _send('POST', '/api/admin/users/$userId/unsuspend');
 
   // ---------- Text channels ----------
-  Future<void> addChannel(String groupId, String name) => _send('POST', '/api/groups/$groupId/channels', {'name': name});
+  Future<void> addChannel(String groupId, String name, {String kind = 'text'}) =>
+      _send('POST', '/api/groups/$groupId/channels', {'name': name, if (kind != 'text') 'kind': kind});
   Future<void> renameChannel(String channelId, String name) => _send('PATCH', '/api/channels/$channelId', {'name': name});
   Future<void> deleteChannel(String channelId) => _send('DELETE', '/api/channels/$channelId');
 
