@@ -69,6 +69,7 @@ class AppState extends ChangeNotifier {
         state.user = await state.api.me();
         // Unlocks this device's encryption key (kept from signing in), before the DMs are opened.
         await state.api.e2ee.start().catchError((Object _) {});
+        state.admin = await state.api.isAdmin().catchError((Object _) => false);
         await state.clearLeftoverVoice();
         unawaited(state._restoreView());
         unawaited(state.loadBlocked());
@@ -121,6 +122,9 @@ class AppState extends ChangeNotifier {
   final Api api;
   final voice = VoiceController();
   User? user;
+
+  /// Whether you're one of Destinova's admins: Settings then has the moderation queue.
+  bool admin = false;
   List<GroupSummary> groups = [];
   Group? group;
   List<User> blocked = [];
@@ -232,6 +236,7 @@ class AppState extends ChangeNotifier {
     user = me;
     await _prefs.setString('token', token);
     await api.e2ee.start(password: password).catchError((Object _) {});
+    admin = await api.isAdmin().catchError((Object _) => false);
     notifyListeners();
     await clearLeftoverVoice();
     await refreshGroups(openFirst: true);
@@ -283,6 +288,7 @@ class AppState extends ChangeNotifier {
   Future<void> _forget() async {
     ChatCache.clear();
     api.e2ee.forget();
+    admin = false;
     await voice.leave();
     _poll?.cancel();
     _friendsPoll?.cancel();

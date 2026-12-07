@@ -10,6 +10,7 @@ import { codeEmail } from './mail.mjs';
 import { createChat, readsEncrypted } from './chat.mjs';
 import { createLinks } from './links.mjs';
 import { legalRoutes } from './legal.mjs';
+import { createModeration } from './moderation.mjs';
 
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
@@ -65,7 +66,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, trustProxy = false, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3 }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -80,7 +81,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   });
 
   const q = {
-    userById: db.prepare('SELECT id, email, username, created_at, status FROM users WHERE id = ?'),
+    userById: db.prepare('SELECT id, email, username, created_at, status, suspended_until, suspended_reason FROM users WHERE id = ?'),
     setStatus: db.prepare('UPDATE users SET status = ? WHERE id = ?'),
     userByLogin: db.prepare('SELECT * FROM users WHERE email = ? OR username = ?'),
     insertUser: db.prepare('INSERT INTO users (id, email, username, password, created_at, terms_at) VALUES (?, ?, ?, ?, ?, ?)'),
@@ -135,11 +136,6 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ORDER BY u.username COLLATE NOCASE`),
     insertBlock: db.prepare('INSERT OR IGNORE INTO blocks (user_id, blocked_id) VALUES (?, ?)'),
     deleteBlock: db.prepare('DELETE FROM blocks WHERE user_id = ? AND blocked_id = ?'),
-    insertReport: db.prepare(`INSERT INTO reports (id, reporter_id, target_id, target_name, group_id, reason, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`),
-    openReports: db.prepare(`SELECT r.id, r.reason, r.created_at, r.target_id, r.target_name, r.group_id, u.username AS reporter
-      FROM reports r LEFT JOIN users u ON u.id = r.reporter_id WHERE r.resolved_at IS NULL ORDER BY r.created_at DESC LIMIT 200`),
-    resolveReport: db.prepare('UPDATE reports SET resolved_at = ? WHERE id = ?'),
     userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
     userByName: db.prepare('SELECT 1 FROM users WHERE username = ?'),
     pendingByName: db.prepare('SELECT 1 FROM pending_signups WHERE username = ? COLLATE NOCASE AND email != ? AND expires_at > ?'),
@@ -216,6 +212,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!session || now() - session.used_at > SESSION_DAYS * 864e5) return next(new ApiError(401, 'Please sign in again.'));
     const user = q.userById.get(session.user_id);
     if (!user) return next(new ApiError(401, 'Please sign in again.'));
+    const suspended = moderation.suspension(user);
+    if (suspended) return next(new ApiError(401, suspended));
     if (now() - session.used_at > 3600e3) q.touchSession.run(now(), hashToken(token));
     req.user = user;
     req.tokenHash = hashToken(token);
@@ -227,7 +225,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const chat = createChat({ db, fail, text, now, transaction, memberGroup: (...a) => memberOfAny(...a),
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
     titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a),
-    keyVersion: (groupId, version) => Boolean(kq.version.get(groupId, version)) });
+    keyVersion: (groupId, version) => Boolean(kq.version.get(groupId, version)),
+    checkPicture: (...a) => moderation.checkPicture(...a) });
+  // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
+  const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner });
 
   function memberOfAny(req, groupId) {
     const group = q.group.get(groupId);
@@ -513,12 +514,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const user = login && q.userByLogin.get(login.toLowerCase(), login);
     const ok = user && await checkPassword(String(req.body.password ?? ''), user.password);
     if (!ok) fail(401, 'Wrong email/username or password.');
+    const suspended = moderation.suspension(user);
+    if (suspended) fail(403, suspended);
     q.deleteOldSessions.run(now() - SESSION_DAYS * 864e5);
     return { token: startSession(user.id), user: publicUser(user) };
   }));
 
   app.post('/api/logout', auth, route(req => { q.deleteSession.run(req.tokenHash); }));
-  app.get('/api/me', auth, route(req => ({ user: publicUser(req.user), admin: adminEmails.includes(req.user.email) })));
+  app.get('/api/me', auth, route(req => ({ user: publicUser(req.user), admin: moderation.isAdmin(req.user) })));
 
   // Deleting an account removes the person, their sign-ins, memberships, blocks and the servers they own.
   app.delete('/api/me', auth, signLimit, route(async req => {
@@ -548,10 +551,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
   };
   app.put('/api/me/avatar', auth, limiter(30, 3600e3, req => req.user.id),
-    readAvatar, route(req => {
+    readAvatar, route(async req => {
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const type = bytes.length && imageType(bytes);
       if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+      await moderation.checkPicture(bytes, type, req.user, { where: 'a profile picture' });
       q.putAvatar.run(req.user.id, bytes, type, now());
     }));
   app.put('/api/me/status', auth, route(req => {
@@ -1275,18 +1279,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }));
   app.delete('/api/blocks/:userId', auth, route(req => { q.deleteBlock.run(req.user.id, req.params.userId); }));
 
-  app.post('/api/reports', auth, limiter(20, 3600e3), route(req => {
-    const target = q.userById.get(String(req.body.userId ?? ''));
-    if (!target) fail(404, 'That person was not found.');
-    const reason = text(req.body.reason, { min: 3, max: 1000, name: 'Reason' });
-    const groupId = req.body.groupId ? String(req.body.groupId) : null;
-    q.insertReport.run(randomUUID(), req.user.id, target.id, target.username, groupId, reason, now());
-  }));
-
-  // Reports are read by the app's admins (ADMIN_EMAILS).
-  const admin = (req, _res, next) => next(adminEmails.includes(req.user.email) ? undefined : new ApiError(403, 'Admins only.'));
-  app.get('/api/admin/reports', auth, admin, route(() => ({ reports: q.openReports.all() })));
-  app.post('/api/admin/reports/:reportId/resolve', auth, admin, route(req => { q.resolveReport.run(now(), req.params.reportId); }));
+  // Reports, read and acted on by the app's admins (ADMIN_EMAILS).
+  moderation.routes(app, { auth, route, limiter, raw: express.raw, removeMessage: message => chat.erase(message) });
 
   // ---------- Your data (GDPR right of access and portability) ----------
   // Everything the server has about you, as one JSON file. The app asks for a one-time link (valid a few minutes) and
@@ -1341,7 +1335,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     };
   }
 
-  app.get('/api/health', async (_req, res) => res.json({ ok: true, voice: await liveKit.status(), email: mail.ready }));
+  app.get('/api/health', async (_req, res) => res.json({ ok: true, voice: await liveKit.status(), email: mail.ready,
+    pictureCheck: Boolean(scanner?.enabled) }));
   app.use('/api', (_req, _res, next) => next(new ApiError(404, 'Not found.')));
 
   // ---------- Privacy policy and terms of use (see legal.mjs) ----------

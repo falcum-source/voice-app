@@ -76,8 +76,13 @@ encryption</td><td>Contract (b)</td></tr>
 <tr><td>Web addresses in messages (also in encrypted chats, when the app shows a link preview)</td><td>Our server fetches
 the page to show a link preview, so the website doesn't see your IP address. Previews are kept in memory for a few
 hours, not stored</td><td>Contract (b)</td></tr>
-<tr><td>Reports you make or that are made about you</td><td>Keeping the community safe, handling illegal content</td>
+<tr><td>Reports you make or that are made about you, with a copy of the reported message or picture, and any
+suspension of your account and its reason</td><td>Keeping the community safe, handling illegal content</td>
 <td>Legitimate interest (f) and legal obligation (c)</td></tr>
+<tr><td>Pictures that are not end-to-end encrypted (profile pictures, pictures in server channels)</td><td>Checked
+automatically when sent, on our own server, for sexual content: clearly sexual pictures are refused, borderline ones
+are sent and shown to a person on our team to check. Nothing is sent to anyone else for this, and the check makes no
+other decision about you</td><td>Legitimate interest (f): protecting users, many of them young</td></tr>
 <tr><td>IP address, kept in memory only, for at most an hour</td><td>Limiting sign-in attempts to stop password guessing
 and abuse</td><td>Legitimate interest (f)</td></tr>
 <tr><td>When you accepted these terms</td><td>Proof of agreement</td><td>Legitimate interest (f)</td></tr>
@@ -116,8 +121,8 @@ servers you own.</li>
 <li>A message or picture you delete for everyone is erased at once.</li>
 <li>Pictures uploaded but never sent: 1 day. Sign-up and reset codes: 15 minutes. Sign-ins: 90 days without use.</li>
 <li>Backups of the database: up to 14 days, after which deleted data is gone from them too.</li>
-<li>Reports: until they are handled, and then as long as needed for safety or legal reasons, at most 1 year unless
-required longer by law.</li>
+<li>Reports and the copies kept with them: until they are handled, and then as long as needed for safety or legal
+reasons, at most 1 year unless required longer by law. A suspension is kept while it lasts.</li>
 </ul>
 
 <h2>6. Your rights</h2>
@@ -168,8 +173,10 @@ for keeping your password secret and for what happens on your account.</p>
 it to, for as long as it is on the service. You confirm you have the right to share it.</p>
 
 <h2>4. Reporting and moderation</h2>
-<p>Anyone can block or report someone from their profile card. Server owners and moderators can delete messages, remove
-and ban members in their servers. You can also report illegal content to us at ${mail}: say what the content is, where
+<p>Anyone can block or report someone from their profile card, and report a message by holding or right-clicking it;
+you can see what came of your reports in Settings → Privacy &amp; safety. Server owners and moderators can delete
+messages, remove and ban members in their servers. Pictures that are not end-to-end encrypted are checked
+automatically, and clearly sexual ones are refused. You can also report illegal content to us at ${mail}: say what the content is, where
 it is, and why you believe it is illegal. We handle reports carefully and without delay. If we remove content or
 restrict an account, we tell the person concerned why, unless the law forbids it, and they can contest the decision by
 replying to ${mail}; a person reviews it. Because direct messages are end-to-end encrypted, we can only see such messages
@@ -177,8 +184,10 @@ if someone in the conversation sends them to us with a report.</p>
 <p>Single point of contact for authorities and users under the EU Digital Services Act: ${mail} (in English).</p>
 
 <h2>5. Ending your account</h2>
-<p>You can delete your account at any time in Settings. We may suspend or close accounts that seriously or repeatedly
-break these terms or the law, after a warning where reasonable.</p>
+<p>You can delete your account at any time in Settings. We may remove content, and suspend an account for a time or for
+good (a ban), when it seriously or repeatedly breaks these terms or the law, after a warning where reasonable; threats,
+and anything sexual involving minors, lead to a ban straight away. Someone suspended is told why and until when when they
+try to sign in, and can contest it at ${mail}.</p>
 
 <h2>6. The service</h2>
 <p>Destinova is free. We work to keep it running, but cannot promise it is always available or without faults, and we

@@ -488,6 +488,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (message.text.isNotEmpty) _HoldAction.copy,
         if (message.mine && !message.deleted) _HoldAction.edit,
         _HoldAction.delete,
+        if (!message.mine && !message.deleted && message.kind == null) _HoldAction.report,
       ],
     ];
     // Your current reaction stays in the bar (to take it off), even if it's not one of your recent ones.
@@ -542,9 +543,43 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           focus.requestFocus();
         case _HoldAction.delete:
           await _delete(message, canDeleteForAll);
+        case _HoldAction.report:
+          await _report(message);
       }
     } catch (e) {
       if (mounted) showError(context, e);
+    }
+  }
+
+  /// Reports someone's message to Destinova's admins. In an encrypted chat the server can't read it, so what this app
+  /// shows (the words, and the picture) goes with the report.
+  Future<void> _report(ChatMessage message) async {
+    final reason = await askText(
+      context,
+      title: 'Report this message',
+      label: 'What’s wrong with it?',
+      action: 'Send report',
+    );
+    if (reason == null || reason.trim().isEmpty || !mounted) return;
+    final api = chat.api;
+    final encrypted = message.picture?.enc != null || chat.api.e2ee.security[chat.chatId] == ChatSecurity.encrypted;
+    final (reportId, wantsPicture) = await api.reportMessage(message.id, reason.trim(), content: encrypted ? message.text : null);
+    final picture = message.picture;
+    if (wantsPicture && picture != null) {
+      final bytes = await Pictures.instance.load(api, picture);
+      if (bytes != null) await api.reportPicture(reportId, bytes).catchError((Object _) {});
+    }
+    if (!mounted) return;
+    final person = message.username;
+    if (await confirm(
+          context,
+          title: 'Report sent',
+          message: 'Thanks. An admin will look at it; you can see what came of it in Settings → Privacy & safety. '
+              'Block $person too?',
+          action: 'Block',
+        ) &&
+        mounted) {
+      await widget.state.setBlocked(message.userId, true);
     }
   }
 
@@ -753,6 +788,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             if (mounted) showError(context, e);
           }),
           onDelete: () => _delete(m, _canDeleteForAll(m)).catchError((Object e) {
+            if (mounted) showError(context, e);
+          }),
+          onReport: () => _report(m).catchError((Object e) {
             if (mounted) showError(context, e);
           }),
         ),
@@ -1195,6 +1233,7 @@ class _MessageRow extends StatefulWidget {
     required this.onReactions,
     required this.onForward,
     required this.onDelete,
+    required this.onReport,
   });
   final ChatMessage message;
   final ChannelChat chat;
@@ -1208,6 +1247,7 @@ class _MessageRow extends StatefulWidget {
   final VoidCallback onReactions;
   final VoidCallback onForward;
   final VoidCallback onDelete;
+  final VoidCallback onReport;
 
   @override
   State<_MessageRow> createState() => _MessageRowState();
@@ -1314,6 +1354,7 @@ class _MessageRowState extends State<_MessageRow> {
               if (!m.deleted) _ToolButton(Icons.undo_rounded, 'Reply', widget.onReply),
               if (!m.deleted) _ToolButton(Icons.redo_rounded, 'Forward', widget.onForward),
               _ToolButton(Icons.delete_outline_rounded, 'Delete', widget.onDelete),
+              if (!m.mine && !m.deleted && m.kind == null) _ToolButton(Icons.flag_outlined, 'Report', widget.onReport),
             ],
           ),
         ),
@@ -1862,7 +1903,8 @@ enum _HoldAction {
   forward('Forward', Icons.redo_rounded),
   copy('Copy', Icons.copy_rounded),
   edit('Edit', Icons.edit_outlined),
-  delete('Delete', Icons.delete_outline);
+  delete('Delete', Icons.delete_outline),
+  report('Report', Icons.flag_outlined);
 
   const _HoldAction(this.label, this.icon);
   final String label;
@@ -2042,10 +2084,17 @@ class _HoldLayer extends StatelessWidget {
                                     Expanded(
                                       child: Text(
                                         a.label,
-                                        style: TextStyle(fontSize: 15.5, color: a == _HoldAction.delete ? danger : Colors.white),
+                                        style: TextStyle(
+                                          fontSize: 15.5,
+                                          color: a == _HoldAction.delete || a == _HoldAction.report ? danger : Colors.white,
+                                        ),
                                       ),
                                     ),
-                                    Icon(a.icon, size: 20, color: a == _HoldAction.delete ? danger : Colors.white70),
+                                    Icon(
+                                      a.icon,
+                                      size: 20,
+                                      color: a == _HoldAction.delete || a == _HoldAction.report ? danger : Colors.white70,
+                                    ),
                                   ],
                                 ),
                               ),

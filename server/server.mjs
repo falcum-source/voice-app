@@ -8,6 +8,7 @@ import { createApp } from './app.mjs';
 import { openDatabase, startBackups } from './db.mjs';
 import { liveKit } from './livekit.mjs';
 import { mailer } from './mail.mjs';
+import { pictureScanner } from './scanner.mjs';
 
 const env = process.env;
 // Kept outside the deployment folder by default, so a redeploy never wipes accounts and groups.
@@ -26,6 +27,8 @@ const app = createApp({
   legal: { name: env.LEGAL_NAME?.trim(), address: env.LEGAL_ADDRESS?.trim(), email: env.LEGAL_EMAIL?.trim() },
   adminEmails: (env.ADMIN_EMAILS ?? '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean),
   trustProxy: env.TRUST_PROXY === '1',
+  // Checks pictures for sexual content before they're shown (see scanner.mjs); SCAN_PICTURES=0 turns it off.
+  scanner: pictureScanner({ enabled: env.SCAN_PICTURES !== '0' }),
 });
 const port = Number(env.PORT) || 8080;
 app.listen(port, () => console.log(`Destinova server on http://localhost:${port}`));

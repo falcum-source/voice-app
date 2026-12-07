@@ -1,0 +1,135 @@
+// Reporting messages, the admins' decisions (removing, suspending, banning), what reporters and suspended people are
+// told, and the picture check (with a stand-in for the classifier).
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../app.mjs';
+import { openDatabase } from '../db.mjs';
+import { liveKit } from '../livekit.mjs';
+import { verdictOf } from '../scanner.mjs';
+
+const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4b40000000049454e44ae426082', 'hex');
+const verdicts = new Map(); // a picture's last byte → what the stand-in classifier says
+const scanner = { check: async bytes => verdicts.get(bytes.at(-1)) ?? { explicit: 0, sexy: 0, verdict: 'ok' } };
+const picture = last => Buffer.concat([PNG, Buffer.from([last])]);
+
+let server, base;
+before(async () => {
+  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000,
+    adminEmails: ['mod@example.com'], legal: { email: 'safety@example.com' }, scanner }).listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => { server.closeAllConnections(); server.close(); });
+
+async function api(method, path, { token, body } = {}) {
+  const response = await fetch(base + path, {
+    method, headers: { 'content-type': 'application/json', 'x-e2ee': '1', ...(token && { authorization: 'Bearer ' + token }) },
+    ...(body && { body: JSON.stringify(body) }),
+  });
+  return { status: response.status, body: await response.json() };
+}
+async function person(username) {
+  const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
+  return { token: body.token, id: body.user.id, username };
+}
+const upload = (path, token, bytes) => fetch(base + path, {
+  method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'image/png' }, body: bytes,
+}).then(async r => ({ status: r.status, body: await r.json() }));
+
+test('the classifier’s scores become a verdict', () => {
+  assert.equal(verdictOf({ Neutral: 0.9, Porn: 0.05 }).verdict, 'ok');
+  assert.equal(verdictOf({ Porn: 0.5, Hentai: 0.1 }).verdict, 'review');
+  assert.equal(verdictOf({ Sexy: 0.9 }).verdict, 'review');
+  assert.equal(verdictOf({ Porn: 0.6, Hentai: 0.3 }).verdict, 'block');
+});
+
+test('reports, decisions and suspensions', async () => {
+  const [mod, ana, troll] = [await person('mod'), await person('ana'), await person('troll')];
+  assert.equal((await api('GET', '/api/me', { token: mod.token })).body.admin, true);
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Squad' } })).body.group;
+  await api('POST', '/api/groups/join', { token: troll.token, body: { code: group.inviteCode } });
+  const channel = (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels[0].id;
+  const bad = (await api('POST', `/api/channels/${channel}/messages`, { token: troll.token, body: { text: 'something awful' } })).body.message;
+
+  // Reporting a message keeps a copy of it, even once it's deleted.
+  const made = await api('POST', '/api/reports', { token: ana.token, body: { messageId: bad.id, reason: 'Threatening people' } });
+  assert.equal(made.status, 200);
+  assert.equal((await api('POST', '/api/reports', { token: troll.token, body: { messageId: bad.id, reason: 'me me' } })).status, 400);
+  const outsider = await person('outsider');
+  assert.equal((await api('POST', '/api/reports', { token: outsider.token, body: { messageId: bad.id, reason: 'nosy' } })).status, 404);
+  let queue = (await api('GET', '/api/admin/reports', { token: mod.token })).body.reports;
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].content, 'something awful');
+  assert.equal(queue[0].target.username, 'troll');
+  assert.equal(queue[0].where.name, 'Squad');
+  assert.equal(queue[0].messageThere, true);
+  assert.equal((await api('GET', '/api/admin/reports', { token: ana.token })).status, 403);
+  assert.equal((await api('GET', '/api/me/reports', { token: ana.token })).body.reports[0].outcome, 'We’re looking at it.');
+
+  // The admin removes it and suspends the account for 7 days.
+  await api('POST', `/api/admin/reports/${queue[0].id}/resolve`, { token: mod.token, body: { removeMessage: true, suspendDays: 7, note: 'threats' } });
+  const page = (await api('GET', `/api/channels/${channel}/messages`, { token: ana.token })).body.messages;
+  assert.equal(page.find(m => m.id === bad.id).deleted, true);
+  assert.equal((await api('GET', '/api/admin/reports', { token: mod.token })).body.reports.length, 0);
+  const done = (await api('GET', '/api/admin/reports?all=1', { token: mod.token })).body.reports[0];
+  assert.match(done.action, /removed the message, suspended the account for 7 days/);
+  assert.equal((await api('GET', '/api/me/reports', { token: ana.token })).body.reports[0].outcome, 'We took action. Thanks for reporting.');
+
+  // Suspended: signed out everywhere, and told why, until when, and how to appeal.
+  assert.equal((await api('GET', '/api/me', { token: troll.token })).status, 401);
+  const login = await api('POST', '/api/login', { body: { login: 'troll', password: 'password123' } });
+  assert.equal(login.status, 403);
+  assert.match(login.body.error, /suspended until .*: threats\. If you think this is a mistake, email safety@example\.com\./);
+  await api('POST', `/api/admin/users/${troll.id}/unsuspend`, { token: mod.token });
+  assert.equal((await api('POST', '/api/login', { body: { login: 'troll', password: 'password123' } })).status, 200);
+
+  // A dismissed report tells the reporter no rule was broken; a ban is for good.
+  const second = (await api('POST', '/api/reports', { token: ana.token, body: { userId: troll.id, reason: 'Annoying' } })).body.report;
+  await api('POST', `/api/admin/reports/${second.id}/resolve`, { token: mod.token, body: {} });
+  assert.match((await api('GET', '/api/me/reports', { token: ana.token })).body.reports[0].outcome, /didn’t find a rule broken/);
+  const third = (await api('POST', '/api/reports', { token: ana.token, body: { userId: troll.id, reason: 'Again threats' } })).body.report;
+  await api('POST', `/api/admin/reports/${third.id}/resolve`, { token: mod.token, body: { suspendDays: -1 } });
+  assert.match((await api('POST', '/api/login', { body: { login: 'troll', password: 'password123' } })).body.error, /suspended permanently/);
+});
+
+test('pictures: clearly sexual ones refused, borderline ones reported; encrypted messages reported with what the app showed', async () => {
+  const [ben, cy] = [await person('ben'), await person('cy')];
+  const group = (await api('POST', '/api/groups', { token: ben.token, body: { name: 'Pics' } })).body.group;
+  const channel = (await api('GET', `/api/groups/${group.id}`, { token: ben.token })).body.group.channels[0].id;
+  verdicts.set(1, { explicit: 0.95, sexy: 0.02, verdict: 'block' });
+  verdicts.set(2, { explicit: 0.5, sexy: 0.1, verdict: 'review' });
+  assert.equal((await upload(`/api/channels/${channel}/pictures?width=1&height=1`, ben.token, picture(0))).status, 200);
+  const refused = await upload(`/api/channels/${channel}/pictures?width=1&height=1`, ben.token, picture(1));
+  assert.equal(refused.status, 400);
+  assert.match(refused.body.error, /sexual content/);
+  assert.equal((await upload(`/api/channels/${channel}/pictures?width=1&height=1`, ben.token, picture(2))).status, 200);
+  const avatar = await fetch(base + '/api/me/avatar', { method: 'PUT', headers: { authorization: 'Bearer ' + cy.token, 'content-type': 'image/png' }, body: picture(1) });
+  assert.equal(avatar.status, 400);
+
+  const admin = await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } });
+  const queue = (await api('GET', '/api/admin/reports', { token: admin.body.token })).body.reports.filter(r => r.source === 'auto');
+  assert.deepEqual(queue.map(r => [r.target.username, r.hasPicture]).sort(), [['ben', false], ['ben', true], ['cy', false]]);
+  const kept = queue.find(r => r.hasPicture);
+  const evidence = await fetch(`${base}/api/admin/reports/${kept.id}/picture`, { headers: { authorization: 'Bearer ' + admin.body.token } });
+  assert.ok(Buffer.from(await evidence.arrayBuffer()).equals(picture(2)));
+
+  // An encrypted DM: the server can't read it, so the report carries what the reporter's app showed.
+  await api('POST', '/api/friends', { token: ben.token, body: { username: 'cy' } });
+  await api('POST', `/api/friends/${ben.id}/accept`, { token: cy.token });
+  const dm = (await api('POST', '/api/dms', { token: ben.token, body: { userIds: [cy.id] } })).body.dm;
+  const b64 = n => Buffer.alloc(n, 3).toString('base64');
+  for (const who of [ben, cy]) await api('PUT', '/api/me/keys', { token: who.token, body: { publicKey: b64(32), privateKey: b64(60), salt: b64(16), iterations: 310000 } });
+  const state = (await api('GET', `/api/dms/${dm.id}/keys`, { token: ben.token })).body;
+  await api('POST', `/api/dms/${dm.id}/keys`, { token: ben.token, body: { version: 1, keys: state.members.map(m => ({ userId: m.id, publicKey: m.publicKey, key: b64(92) })) } });
+  const scrambled = await fetch(`${base}/api/channels/${dm.channelId}/pictures?width=1&height=1&enc=1`, {
+    method: 'POST', headers: { authorization: 'Bearer ' + ben.token, 'content-type': 'application/octet-stream' }, body: Buffer.alloc(64, 9) });
+  const pic = (await scrambled.json()).picture;
+  const msg = (await api('POST', `/api/channels/${dm.channelId}/messages`, { token: ben.token, body: { cipher: b64(40), enc: 1, pictureId: pic.id } })).body.message;
+  const report = (await api('POST', '/api/reports', { token: cy.token, body: { messageId: msg.id, reason: 'Sent me something gross', content: 'what it said' } })).body.report;
+  assert.equal(report.picture, true);
+  assert.equal((await upload(`/api/reports/${report.id}/picture`, cy.token, picture(7))).status, 200);
+  const dmReport = (await api('GET', '/api/admin/reports', { token: admin.body.token })).body.reports.find(r => r.id === report.id);
+  assert.equal(dmReport.content, 'what it said');
+  assert.equal(dmReport.hasPicture, true);
+  assert.equal(dmReport.where.kind, 'dm');
+});

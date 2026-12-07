@@ -692,6 +692,41 @@ class Api {
   ];
   Future<void> block(String userId) => _send('POST', '/api/blocks/$userId');
   Future<void> unblock(String userId) => _send('DELETE', '/api/blocks/$userId');
+  /// Reports someone's message: (the report's id, whether its picture should follow with [reportPicture], as the server
+  /// can't see an encrypted one). [content]: what an encrypted message said, as this app shows it.
+  Future<(String, bool)> reportMessage(String messageId, String reason, {String? content}) async {
+    final report =
+        (await _send('POST', '/api/reports', {'messageId': messageId, 'reason': reason, 'content': ?content}))['report']
+            as Map<String, dynamic>;
+    return (report['id'] as String, report['picture'] == true);
+  }
+
+  Future<void> reportPicture(String reportId, Uint8List bytes) =>
+      _bytes('POST', '/api/reports/$reportId/picture', body: bytes, type: 'application/octet-stream');
+
+  /// Your reports and what came of them.
+  Future<List<MyReport>> myReports() async => [
+    for (final r in (await _send('GET', '/api/me/reports'))['reports'] as List) MyReport.fromJson(r as Map<String, dynamic>),
+  ];
+
+  /// Whether you're one of Destinova's admins (who see the moderation queue).
+  Future<bool> isAdmin() async => (await _send('GET', '/api/me'))['admin'] == true;
+
+  /// The admins' moderation queue: open reports, or with [all] the handled ones too.
+  Future<List<Map<String, dynamic>>> moderationQueue({bool all = false}) async => [
+    for (final r in (await _send('GET', '/api/admin/reports${all ? '?all=1' : ''}'))['reports'] as List)
+      r as Map<String, dynamic>,
+  ];
+  Future<Uint8List?> reportedPicture(String reportId) => _bytes('GET', '/api/admin/reports/$reportId/picture');
+
+  /// An admin's decision. [suspendDays]: 0 no, -1 for good. [note]: why, told to the person suspended.
+  Future<void> resolveReport(String reportId, {bool removeMessage = false, int suspendDays = 0, String note = ''}) => _send(
+    'POST',
+    '/api/admin/reports/$reportId/resolve',
+    {'removeMessage': removeMessage, 'suspendDays': suspendDays, 'note': note},
+  );
+  Future<void> unsuspend(String userId) => _send('POST', '/api/admin/users/$userId/unsuspend');
+
   Future<void> report(String userId, String reason, {String? groupId}) =>
       _send('POST', '/api/reports', {'userId': userId, 'reason': reason, 'groupId': ?groupId});
 
@@ -837,6 +872,23 @@ class Api {
 
   /// The owner removes someone; your own id leaves the group chat.
   Future<void> removeFromDm(String id, String userId) => _send('DELETE', '/api/dms/$id/members/$userId');
+}
+
+/// One of your reports, and what came of it.
+class MyReport {
+  MyReport(this.about, this.reason, this.at, this.outcome, {this.resolved = false});
+  final String about;
+  final String reason;
+  final DateTime at;
+  final String outcome;
+  final bool resolved;
+  factory MyReport.fromJson(Map<String, dynamic> json) => MyReport(
+    json['about'] as String,
+    json['reason'] as String,
+    DateTime.fromMillisecondsSinceEpoch((json['at'] as num).toInt()),
+    json['outcome'] as String,
+    resolved: json['resolvedAt'] != null,
+  );
 }
 
 /// Someone's profile card: who they are, what you share, and how you're connected.

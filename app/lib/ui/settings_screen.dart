@@ -13,6 +13,7 @@ import '../avatars.dart';
 import '../main.dart';
 import '../state.dart';
 import '../updater.dart';
+import 'moderation_view.dart';
 import 'dialogs.dart';
 import 'glass_window.dart';
 import 'theme.dart';
@@ -25,6 +26,7 @@ class SettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final state = AppScope.of(context);
     void open(Widget page) => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
     return SettingsPage(
       title: 'Settings',
@@ -34,6 +36,10 @@ class SettingsScreen extends StatelessWidget {
           SettingsNavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
           SettingsNavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
         ]),
+        if (state.admin)
+          SettingsSection('Admin', [
+            SettingsNavRow(icon: Icons.gavel_rounded, title: 'Moderation', onTap: () => open(const ModerationScreen())),
+          ]),
         SettingsSection('App settings', [
           SettingsNavRow(icon: Icons.palette_outlined, title: 'Appearance', onTap: () => open(const AppearanceSettings())),
         ]),
@@ -534,6 +540,7 @@ class SafetySettings extends StatelessWidget {
               ),
             ),
         ]),
+        const SettingsSection('Your reports', [_MyReports()]),
         SettingsSection('Your data', [
           ListTile(
             leading: const Icon(Icons.download_outlined),
@@ -569,6 +576,48 @@ class SafetySettings extends StatelessWidget {
       ],
     );
   }
+}
+
+/// The reports you've sent and what came of them.
+class _MyReports extends StatefulWidget {
+  const _MyReports();
+  @override
+  State<_MyReports> createState() => _MyReportsState();
+}
+
+class _MyReportsState extends State<_MyReports> {
+  late final Future<List<MyReport>> reports = AppScope.of(context).api.myReports();
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+    future: reports,
+    builder: (context, snapshot) {
+      final list = snapshot.data;
+      if (list == null) {
+        return ListTile(
+          leading: const Icon(Icons.flag_outlined),
+          title: Text(snapshot.hasError ? 'Couldn’t load your reports.' : 'Loading…'),
+        );
+      }
+      if (list.isEmpty) {
+        return const ListTile(
+          leading: Icon(Icons.flag_outlined),
+          title: Text('None'),
+          subtitle: Text('Report a message by holding it (or right-clicking it), or a person from their profile card.'),
+        );
+      }
+      return Column(
+        children: [
+          for (final r in list)
+            ListTile(
+              leading: Icon(r.resolved ? Icons.check_circle_outline : Icons.hourglass_empty_rounded),
+              title: Text('${r.about}: ${r.reason}', maxLines: 2, overflow: TextOverflow.ellipsis),
+              subtitle: Text(r.outcome),
+            ),
+        ],
+      );
+    },
+  );
 }
 
 /// A settings page: a title bar, then its sections in a centred column, kept up to date with the app's state.

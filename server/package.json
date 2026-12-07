@@ -13,5 +13,10 @@
   "dependencies": {
     "express": "5.2.1",
     "nodemailer": "^10.6.4"
+  },
+  "optionalDependencies": {
+    "@tensorflow/tfjs": "^4.22.0",
+    "nsfwjs": "^4.3.0",
+    "sharp": "^0.35.6"
   }
 }
