@@ -1,0 +1,114 @@
+// Importing a Discord server from one of its server template links (discord.new/CODE). Discord gives a template's
+// layout to anyone with the link, without signing in: the server's name, its roles (names, colours, permissions) and
+// its channels (text, voice, categories) with who can see and write in them. Messages and members aren't in a
+// template, so they can't come along.
+
+// Discord's permission bits that mean something here.
+const BIT = {
+  kick: 1n << 1n, ban: 1n << 2n, admin: 1n << 3n, manageChannels: 1n << 4n, manageServer: 1n << 5n,
+  view: 1n << 10n, send: 1n << 11n, manageMessages: 1n << 13n, mute: 1n << 22n, move: 1n << 24n,
+  manageRoles: 1n << 28n, timeout: 1n << 40n,
+};
+const has = (bits, bit) => (bits & bit) === bit;
+const bigint = value => { try { return BigInt(value ?? 0); } catch { return 0n; } };
+
+/// The template code in a link someone pasted: discord.new/CODE, discord.com/template/CODE, or the code alone.
+export function templateCode(link) {
+  const text = String(link ?? '').trim();
+  const found = text.match(/(?:discord\.new\/|discord(?:app)?\.com\/template\/|^)([A-Za-z0-9-]{2,64})\/?(?:[?#].*)?$/);
+  return found ? found[1] : null;
+}
+
+/// Asks Discord for a template. Gives its JSON, or throws an Error whose message can be shown.
+export async function fetchTemplate(code) {
+  let response;
+  try {
+    response = await fetch(`https://discord.com/api/v10/guilds/templates/${encodeURIComponent(code)}`, {
+      headers: { 'user-agent': 'DestinovaServerImport (https://destinovacall.com, 1.0)' }, signal: AbortSignal.timeout(10e3),
+    });
+  } catch {
+    throw new Error('Discord couldn’t be reached. Try again in a moment.');
+  }
+  if (response.status === 404) throw new Error('Discord doesn’t know that template link. Check it, or make a new one.');
+  if (!response.ok) throw new Error(`Discord answered ${response.status}. Try again in a moment.`);
+  return response.json();
+}
+
+/// Destinova's permissions for a Discord role's.
+export function permissionsOf(bits) {
+  const b = bigint(bits);
+  if (has(b, BIT.admin)) return ['admin'];
+  return [
+    has(b, BIT.manageServer) && 'manage_server',
+    has(b, BIT.manageRoles) && 'manage_roles',
+    has(b, BIT.manageChannels) && 'manage_channels',
+    has(b, BIT.manageMessages) && 'manage_messages',
+    has(b, BIT.kick) && 'kick',
+    has(b, BIT.ban) && 'ban',
+    has(b, BIT.move) && 'disconnect',
+    has(b, BIT.move) && 'move',
+    (has(b, BIT.mute) || has(b, BIT.timeout)) && 'mute',
+  ].filter(Boolean);
+}
+
+/// What to make from a template: { name, roles, channels, rooms, skipped }. Roles are highest first; channels and rooms
+/// in Discord's order (categories in turn, each with its channels). A channel's viewRoles / sendRoles are indexes into
+/// roles, or null for everyone. [limits]: { channels, rooms, roles }, the most of each a server can have.
+export function planImport(template, limits) {
+  const source = template?.serialized_source_guild ?? {};
+  const roles = (Array.isArray(source.roles) ? source.roles : []).filter(r => String(r.id) !== '0' && r.name !== '@everyone');
+  // Discord lists them lowest first; here the first is the highest.
+  const ordered = roles.slice().reverse().slice(0, limits.roles).map(r => ({
+    id: String(r.id), name: String(r.name ?? 'role').trim().slice(0, 32) || 'role', color: Number(r.color) || null,
+    permissions: permissionsOf(r.permissions),
+  }));
+  const roleIndex = new Map(ordered.map((r, i) => [r.id, i]));
+
+  const all = Array.isArray(source.channels) ? source.channels : [];
+  const byId = new Map(all.map(c => [String(c.id), c]));
+  const position = c => Number(c.position) || 0;
+  const categories = all.filter(c => c.type === 4).sort((a, b) => position(a) - position(b));
+  const inCategory = id => all.filter(c => c.type !== 4 && String(c.parent_id ?? '') === id);
+  // Discord shows channels without a category first, then each category's.
+  const sorted = [];
+  for (const group of [inCategory(''), ...categories.map(cat => inCategory(String(cat.id)))]) {
+    sorted.push(...group.sort((a, b) => position(a) - position(b)));
+  }
+
+  // Who can see / write in a channel, from its own permission overwrites (or its category's when it has none):
+  // @everyone denied it, and the roles allowed it.
+  function limitedTo(channel, bit) {
+    let overwrites = channel.permission_overwrites;
+    if (!overwrites?.length && channel.parent_id != null) overwrites = byId.get(String(channel.parent_id))?.permission_overwrites;
+    if (!Array.isArray(overwrites)) return null;
+    const everyone = overwrites.find(o => String(o.id) === '0');
+    if (!everyone || !has(bigint(everyone.deny), bit)) return null;
+    return overwrites.filter(o => String(o.id) !== '0' && (o.type === 0 || o.type === '0' || o.type === 'role') && has(bigint(o.allow), bit))
+      .map(o => roleIndex.get(String(o.id))).filter(i => i != null);
+  }
+  const kindOf = channel => {
+    const name = String(channel.name ?? '').toLowerCase();
+    if (/audit|mod-?log/.test(name)) return 'audit';
+    if (/rule/.test(name)) return 'rules';
+    if (channel.type === 5 || /announce|news/.test(name)) return 'announcement';
+    return 'text';
+  };
+
+  const channels = [], rooms = [];
+  const skipped = { channels: 0, rooms: 0, roles: Math.max(0, roles.length - ordered.length) };
+  for (const c of sorted) {
+    const name = String(c.name ?? '').trim();
+    if (!name) continue;
+    if (c.type === 2 || c.type === 13) {
+      if (rooms.length < limits.rooms) rooms.push(name.slice(0, 32));
+      else skipped.rooms++;
+    } else if (c.type === 0 || c.type === 5 || c.type === 15 || c.type === 16) {
+      if (channels.length >= limits.channels) { skipped.channels++; continue; }
+      channels.push({ name, kind: kindOf(c), viewRoles: limitedTo(c, BIT.view), sendRoles: limitedTo(c, BIT.send) });
+    }
+  }
+  return {
+    name: String(source.name ?? template?.name ?? 'Imported server').trim().slice(0, 40) || 'Imported server',
+    roles: ordered, channels, rooms, skipped,
+  };
+}

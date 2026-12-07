@@ -41,3 +41,22 @@ test('everyone is put in the invite’s server; leaving sticks', async () => {
   assert.deepEqual(await members(), ['eowner']);
   s.stop();
 });
+
+test('levels are turned on in the invite’s server once, and stay off if its owner turns them off', async () => {
+  const db = openDatabase(':memory:');
+  let s = await start(db, null);
+  const owner = await s.person('lowner');
+  const group = (await s.api('POST', '/api/groups', { token: owner.token, body: { name: 'Everyone' } })).body.group;
+  const levelsOn = async () => (await s.api('GET', `/api/groups/${group.id}`, { token: owner.token })).body.group.settings.levelsOn;
+  assert.equal(await levelsOn(), false);
+  s.stop();
+
+  s = await start(db, group.inviteCode);
+  assert.equal(await levelsOn(), true);
+  await s.api('PATCH', `/api/groups/${group.id}/settings`, { token: owner.token, body: { levelsOn: false } });
+  s.stop();
+
+  s = await start(db, group.inviteCode);
+  assert.equal(await levelsOn(), false);
+  s.stop();
+});
