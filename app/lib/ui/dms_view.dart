@@ -130,7 +130,8 @@ class DmTile extends StatelessWidget {
               : ''}${dm.lastText}';
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
-      child: Material(
+      child: PlayGifsOnHover(
+        child: Material(
         color: open ? cardColor : Colors.transparent,
         borderRadius: BorderRadius.circular(8),
         child: InkWell(
@@ -187,6 +188,7 @@ class DmTile extends StatelessWidget {
           ),
         ),
       ),
+    ),
     );
   }
 }

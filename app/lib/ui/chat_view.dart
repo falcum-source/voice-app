@@ -1188,7 +1188,9 @@ class _MessageRowState extends State<_MessageRow> {
     return MouseRegion(
       onEnter: (_) => _hover(true),
       onExit: (_) => _hover(false),
-      child: Padding(
+      child: GifsPlay(
+        playing: hovering,
+        child: Padding(
         padding: EdgeInsets.fromLTRB(10, widget.startsRun ? 8 : 2, 10, widget.endsRun ? 2 : 0),
         child: Column(
           crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
@@ -1239,6 +1241,7 @@ class _MessageRowState extends State<_MessageRow> {
               ),
           ],
         ),
+      ),
       ),
     );
   }

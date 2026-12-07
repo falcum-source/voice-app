@@ -345,7 +345,7 @@ class _ProfileState extends State<_Profile> {
                             dimension: 88,
                             child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator(strokeWidth: 3)),
                           )
-                        : Avatar(name, size: 88),
+                        : GifsPlay(playing: true, child: Avatar(name, size: 88)),
                     const Positioned(
                       right: 0,
                       bottom: 0,
