@@ -121,7 +121,8 @@ class Appearance extends ChangeNotifier {
     railColor = glass ? const Color(0x8C0B0C0F) : const Color(0xFF111215);
     panelColor = glass ? const Color(0x66121317) : const Color(0xFF151619);
     surfaceColor = glass ? const Color(0x4D181A1F) : const Color(0xFF191B20);
-    dialogColor = glass ? const Color(0xA61E2026) : const Color(0xFF1E2026);
+    // Dialogs and menus stay nearly solid, so what's behind doesn't show through their words.
+    dialogColor = glass ? const Color(0xF21E2026) : const Color(0xFF1E2026);
     cardColor = Color.alphaBlend(accent.withValues(alpha: .1), const Color(0xFF1C1E22));
     if (glass) cardColor = cardColor.withValues(alpha: .8);
   }
@@ -212,6 +213,10 @@ ThemeData buildTheme() {
   );
   return ThemeData(
     colorScheme: scheme,
+    // In frosted glass, pages just fade: the usual zoom paints a solid backdrop over the glow while it runs.
+    pageTransitionsTheme: Appearance.instance.glassy
+        ? PageTransitionsTheme(builders: {for (final p in TargetPlatform.values) p: const _FadeTransitions()})
+        : null,
     scaffoldBackgroundColor: surfaceColor,
     canvasColor: panelColor,
     dividerColor: Colors.white10,
@@ -443,4 +448,18 @@ class StatusDot extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Pages fade in and out, and nothing else is drawn behind them, so the frosted glow stays in view.
+class _FadeTransitions extends PageTransitionsBuilder {
+  const _FadeTransitions();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) => FadeTransition(opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut), child: child);
 }

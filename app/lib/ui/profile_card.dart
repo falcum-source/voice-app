@@ -113,14 +113,18 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
       final ban = action == 'ban';
       if (!await confirm(
         context,
-        title: '${ban ? 'Ban' : 'Remove'} $name from ${server.name}?',
+        title: '${ban ? 'Ban' : 'Kick'} $name from ${server.name}?',
         message: ban ? 'They are removed and can’t rejoin, even with a new code.' : 'They can rejoin with an invite code.',
-        action: ban ? 'Ban' : 'Remove',
+        action: ban ? 'Ban' : 'Kick',
       )) {
         return;
       }
       await state.api.removeMember(server.id, person.id, ban: ban);
       await state.reloadGroup();
+    case 'disconnect':
+      if (server == null) return;
+      await state.api.disconnectMember(server.id, person.id);
+      if (context.mounted) showMessage(context, '$name was disconnected from voice');
     case 'removeFromChat':
       if (groupChat == null) return;
       if (await confirm(
@@ -361,7 +365,13 @@ class _ProfileCardState extends State<_ProfileCard> {
   Widget _moreMenu(Profile p) {
     final server = widget.server;
     final chat = widget.groupChat;
-    final ownsServer = server != null && server.isOwner && server.members.any((m) => m.id == widget.person.id);
+    // Kicking, banning and disconnecting: with the permission, and only people below you in the server's roles.
+    final me = state.user?.id ?? '';
+    final inServer = server != null && server.members.any((m) => m.id == widget.person.id);
+    final above = inServer && server.outranks(me, widget.person.id);
+    final canKick = above && server.can(ServerPermission.kick);
+    final canBan = above && server.can(ServerPermission.ban);
+    final canDisconnect = above && server.can(ServerPermission.disconnect);
     final ownsChat = chat != null && chat.isOwner && chat.members.any((m) => m.id == widget.person.id);
     PopupMenuItem<String> item(String value, IconData icon, String label, {bool red = false}) => PopupMenuItem(
       value: value,
@@ -378,10 +388,9 @@ class _ProfileCardState extends State<_ProfileCard> {
         if (p.blocked) item('unblock', Icons.volume_up_outlined, 'Unblock') else item('block', Icons.block, 'Block', red: true),
         item('report', Icons.flag_outlined, 'Report', red: true),
         if (ownsChat) item('removeFromChat', Icons.person_remove_outlined, 'Remove from group chat', red: true),
-        if (ownsServer) ...[
-          item('remove', Icons.person_remove_outlined, 'Remove from ${server.name}', red: true),
-          item('ban', Icons.gavel, 'Ban from ${server.name}', red: true),
-        ],
+        if (canDisconnect) item('disconnect', Icons.phone_disabled_outlined, 'Disconnect from voice'),
+        if (canKick) item('remove', Icons.person_remove_outlined, 'Kick from ${server.name}', red: true),
+        if (canBan) item('ban', Icons.gavel, 'Ban from ${server.name}', red: true),
       ],
     );
   }

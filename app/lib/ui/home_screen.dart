@@ -47,24 +47,37 @@ class _WideLayout extends StatelessWidget {
     return Scaffold(
       body: Row(
         children: [
-          GroupRail(state),
+          // The servers and the channels, with you at the bottom across both (so there's no empty corner beside you).
           SizedBox(
-            width: 264,
-            child: ColoredBox(
-              color: panelColor,
-              child: Column(
-                children: [
-                  Expanded(
-                    child: state.showFriends
-                        ? HomeSidebar(state)
-                        : group == null
-                        ? const SizedBox()
-                        : RoomsPanel(state, group),
+            width: 72 + 264,
+            child: Column(
+              children: [
+                Expanded(
+                  child: Row(
+                    children: [
+                      GroupRail(state),
+                      Expanded(
+                        child: ColoredBox(
+                          color: panelColor,
+                          child: Column(
+                            children: [
+                              Expanded(
+                                child: state.showFriends
+                                    ? HomeSidebar(state)
+                                    : group == null
+                                    ? const SizedBox()
+                                    : RoomsPanel(state, group),
+                              ),
+                              if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
-                  UserBar(state),
-                ],
-              ),
+                ),
+                UserBar(state),
+              ],
             ),
           ),
           Expanded(
@@ -586,7 +599,7 @@ class RoomsPanel extends StatelessWidget {
                           style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
                         ),
                       ),
-                      if (group.isOwner)
+                      if (group.can(ServerPermission.manageChannels))
                         IconButton(
                           tooltip: 'Add a text channel',
                           visualDensity: VisualDensity.compact,
@@ -608,7 +621,7 @@ class RoomsPanel extends StatelessWidget {
                           style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
                         ),
                       ),
-                      if (group.isOwner)
+                      if (group.can(ServerPermission.manageChannels))
                         IconButton(
                           tooltip: 'Add a room',
                           visualDensity: VisualDensity.compact,
@@ -682,8 +695,8 @@ class _ChannelTile extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: () => openChannel(context, state, channel),
-        onLongPress: group.isOwner ? () => channelMenu(context, state, group, channel) : null,
-        onSecondaryTap: group.isOwner ? () => channelMenu(context, state, group, channel) : null,
+        onLongPress: group.can(ServerPermission.manageChannels) ? () => channelMenu(context, state, group, channel) : null,
+        onSecondaryTap: group.can(ServerPermission.manageChannels) ? () => channelMenu(context, state, group, channel) : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           child: Row(
@@ -709,7 +722,7 @@ class _ChannelTile extends StatelessWidget {
                     style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white),
                   ),
                 ),
-              if (group.isOwner)
+              if (group.can(ServerPermission.manageChannels))
                 InkWell(
                   onTap: () => channelMenu(context, state, group, channel),
                   child: const Padding(
@@ -816,8 +829,8 @@ class _RoomTile extends StatelessWidget {
                 : () => state.joinVoice(room).then((_) {
                     if (context.mounted && voice.error != null) showError(context, voice.error!);
                   }),
-            onLongPress: group.isOwner ? () => roomMenu(context, state, group, room) : null,
-            onSecondaryTap: group.isOwner ? () => roomMenu(context, state, group, room) : null,
+            onLongPress: group.can(ServerPermission.manageChannels) ? () => roomMenu(context, state, group, room) : null,
+            onSecondaryTap: group.can(ServerPermission.manageChannels) ? () => roomMenu(context, state, group, room) : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
               child: Row(
@@ -832,7 +845,7 @@ class _RoomTile extends StatelessWidget {
                   ),
                   if (current && voice.connecting)
                     const SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-                  if (group.isOwner)
+                  if (group.can(ServerPermission.manageChannels))
                     InkWell(
                       onTap: () => roomMenu(context, state, group, room),
                       child: const Padding(
@@ -928,22 +941,22 @@ class GroupMenu extends StatelessWidget {
           value: 'invite',
           child: ListTile(leading: Icon(Icons.person_add_alt), title: Text('Invite people')),
         ),
-        if (group.isOwner)
+        if (group.canManage)
           const PopupMenuItem(
             value: 'settings',
             child: ListTile(leading: Icon(Icons.settings_outlined), title: Text('Server settings')),
           ),
-        if (group.isOwner)
+        if (group.can(ServerPermission.manageChannels))
           const PopupMenuItem(
             value: 'channel',
             child: ListTile(leading: Icon(Icons.tag), title: Text('Add a text channel')),
           ),
-        if (group.isOwner)
+        if (group.can(ServerPermission.manageChannels))
           const PopupMenuItem(
             value: 'room',
             child: ListTile(leading: Icon(Icons.add), title: Text('Add a voice room')),
           ),
-        if (group.isOwner)
+        if (group.can(ServerPermission.manageServer))
           const PopupMenuItem(
             value: 'rename',
             child: ListTile(leading: Icon(Icons.edit_outlined), title: Text('Rename server')),
@@ -1049,7 +1062,7 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
           ],
         ),
         actions: [
-          if (group.isOwner)
+          if (group.can(ServerPermission.manageServer))
             TextButton(
               onPressed: () async {
                 try {
@@ -1218,7 +1231,7 @@ class MembersView extends StatelessWidget {
                 icon: const Icon(Icons.person_add_alt),
                 label: const Text('Invite people'),
               ),
-              if (group.isOwner)
+              if (group.canManage)
                 FilledButton.tonalIcon(
                   onPressed: () => openServerSettings(context),
                   icon: const Icon(Icons.settings_outlined),
