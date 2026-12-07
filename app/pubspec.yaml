@@ -48,7 +48,6 @@ dependencies:
   window_manager: ^0.5.1
   image_picker: ^1.2.0
   audioplayers: ^6.8.1
-  flutter_acrylic: ^1.1.4
   win32_registry: ^3.0.3 # reading Windows' transparency setting (see-through window)
   cryptography: ^2.9.0
 

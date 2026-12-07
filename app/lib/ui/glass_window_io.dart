@@ -1,10 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart';
-import 'package:flutter_acrylic/flutter_acrylic.dart' as acrylic;
+import 'package:flutter/services.dart';
 import 'package:win32_registry/win32_registry.dart';
-import 'package:window_manager/window_manager.dart';
 
 /// Whether this app can make its window see-through (the Windows app only).
 bool get canSeeThrough => defaultTargetPlatform == TargetPlatform.windows;
@@ -12,35 +10,34 @@ bool get canSeeThrough => defaultTargetPlatform == TargetPlatform.windows;
 // Which Windows this is, from e.g. '"Windows 11 Home" 10.0 (Build 22631)'.
 int get _build => int.tryParse(RegExp(r'Build (\d+)').firstMatch(Platform.operatingSystemVersion)?.group(1) ?? '') ?? 0;
 
-bool _ready = false;
 bool _on = false;
+bool _acrylic = false;
+const _glass = MethodChannel('destinova/glass'); // in windows/runner/flutter_window.cpp
 
-/// Turns the see-through window on or off.
+/// Whether this PC can choose Windows 11's own acrylic instead of the clear blur (Windows 11 22H2 and later).
+bool get canChooseAcrylic => canSeeThrough && _build >= 22523;
+
+/// Turns the see-through window on or off. [acrylic]: Windows 11's own acrylic, as the Start menu has, instead of the
+/// clear blur.
 ///
-/// Windows 11 22H2 and later get the acrylic backdrop the Start menu uses; older Windows 11 gets Mica (the wallpaper,
-/// blurred); Windows 10 the plain blur behind. The plain blur is not used on Windows 11: there it's drawn only while
-/// the window is being dragged, and the window looks solid the rest of the time. The app puts a black tint on top
-/// (see AppBackground) so Windows' own milky layer doesn't make it bright, and the slider sets how dark it is.
-Future<void> setSeeThrough(bool on) async {
-  if (!canSeeThrough || on == _on) return;
+/// The clear blur is Windows' acrylic blur without the milky layer Windows 11 puts over its own acrylic, so the
+/// windows behind stay recognisable; the app's dark tint (see AppBackground) sets how dark it is. Windows 10 gets the
+/// plain blur, as its acrylic makes dragging the window stutter. Windows 11's own acrylic looks nearly solid grey, and
+/// goes solid when the window isn't the active one.
+Future<void> setSeeThrough(bool on, {bool acrylic = false}) async {
+  if (!canSeeThrough || (on == _on && acrylic == _acrylic)) return;
   _on = on;
+  _acrylic = acrylic;
+  final build = _build;
+  final (accent, backdrop) = !on
+      ? (0, 1)
+      : acrylic && build >= 22523
+      ? (0, 3)
+      : build >= 22000
+      ? (4, 1)
+      : (3, 1);
   try {
-    if (!_ready) {
-      await acrylic.Window.initialize();
-      _ready = true;
-    }
-    if (on) {
-      final build = _build;
-      final effect = build >= 22523
-          ? acrylic.WindowEffect.acrylic
-          : build >= 22000
-          ? acrylic.WindowEffect.mica
-          : acrylic.WindowEffect.aero;
-      await acrylic.Window.setEffect(effect: effect, color: const Color(0x00000000), dark: true);
-    } else {
-      await acrylic.Window.setEffect(effect: acrylic.WindowEffect.disabled);
-      await windowManager.setBackgroundColor(const Color(0xFF111215));
-    }
+    await _glass.invokeMethod('set', {'accent': accent, 'tint': 0x10000000, 'backdrop': backdrop});
   } catch (e) {
     debugPrint('See-through window: $e');
   }

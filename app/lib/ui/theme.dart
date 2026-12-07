@@ -51,6 +51,7 @@ class Appearance extends ChangeNotifier {
   double textScale = 1;
   bool frosted = false;
   bool seeThrough = false; // the Windows app's window shows what's behind it (see glass_window.dart)
+  bool windowsAcrylic = false; // ...through Windows 11's own acrylic rather than the clear blur
   double glassLevel = .5; // how see-through the glass is: 0 nearly solid, 1 nearly clear
   SharedPreferences? _prefs;
 
@@ -68,7 +69,8 @@ class Appearance extends ChangeNotifier {
     glassLevel = (prefs.getDouble('appearance.glassLevel') ?? .5).clamp(0, 1);
     seeThrough = canSeeThrough && (prefs.getBool('appearance.seeThrough') ?? false);
     _apply();
-    if (seeThrough) unawaited(setSeeThrough(true));
+    windowsAcrylic = prefs.getBool('appearance.windowsAcrylic') ?? false;
+    if (seeThrough) unawaited(setSeeThrough(true, acrylic: windowsAcrylic));
   }
 
   void setAccent(Color color) {
@@ -92,7 +94,14 @@ class Appearance extends ChangeNotifier {
   void setSeeThroughWindow(bool on) {
     seeThrough = on && canSeeThrough;
     unawaited(_prefs?.setBool('appearance.seeThrough', seeThrough));
-    unawaited(setSeeThrough(seeThrough));
+    unawaited(setSeeThrough(seeThrough, acrylic: windowsAcrylic));
+    _changed();
+  }
+
+  void setWindowsAcrylic(bool on) {
+    windowsAcrylic = on;
+    unawaited(_prefs?.setBool('appearance.windowsAcrylic', on));
+    unawaited(setSeeThrough(seeThrough, acrylic: on));
     _changed();
   }
 
@@ -106,10 +115,11 @@ class Appearance extends ChangeNotifier {
     glassLevel = .5;
     if (seeThrough) unawaited(setSeeThrough(false));
     seeThrough = false;
+    windowsAcrylic = false;
     accentColor = defaultAccent;
     textScale = 1;
     frosted = false;
-    for (final key in ['appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel']) {
+    for (final key in ['appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.windowsAcrylic']) {
       unawaited(_prefs?.remove(key));
     }
     _changed();
