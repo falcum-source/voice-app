@@ -1315,6 +1315,17 @@ class GroupMenu extends StatelessWidget {
               }
             case 'settings':
               openServerSettings(context);
+            case final String updates when updates.startsWith('updates:'):
+              final channel = group.channels.firstWhere((c) => c.id == updates.substring(8));
+              final follow = channel.follow != true;
+              await state.api.followUpdates(channel.id, follow);
+              await state.reloadGroup(quiet: true);
+              if (context.mounted) {
+                showMessage(
+                  context,
+                  follow ? 'You\'ll get a notification for each new update' : 'Update notifications off',
+                );
+              }
             case 'channel':
               await addChannel(context, state, group);
             case 'room':
@@ -1358,6 +1369,15 @@ class GroupMenu extends StatelessWidget {
               ? const ListTile(leading: Icon(Icons.notifications_active_outlined), title: Text('Unmute server'))
               : const ListTile(leading: Icon(Icons.notifications_off_outlined), title: Text('Mute server')),
         ),
+        for (final c in group.channels.where((c) => c.kind == 'updates'))
+          PopupMenuItem(
+            value: 'updates:${c.id}',
+            child: ListTile(
+              leading: Icon(c.follow == true ? Icons.notifications_off_outlined : Icons.new_releases_outlined),
+              title: Text(c.follow == true ? 'Stop update notifications' : 'Notify me about updates'),
+              subtitle: group.channels.where((c) => c.kind == 'updates').length > 1 ? Text('#${c.name}') : null,
+            ),
+          ),
         if (group.canManage)
           const PopupMenuItem(
             value: 'settings',
