@@ -1697,6 +1697,40 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   moderation.routes(app, { auth, route, limiter, raw: express.raw, removeMessage: message => chat.erase(message) });
 
   // ---------- Numbers, for the admins ----------
+  // ---------- Crash reports ----------
+  // At its next start, an app that closed unexpectedly sends why (on Android, the record the phone keeps), so crashes
+  // can be found without the phone in hand. Signed in or not (a crash can come before signing in). Admins read them.
+  const MAX_CRASH_REPORTS = 500;
+  const crashText = (value, max) => typeof value === 'string' && value ? value.slice(0, max) : null;
+  app.post('/api/crash-reports', limiter(20, 3600e3), route(req => {
+    const token = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1];
+    const userId = token ? q.session.get(hashToken(token))?.user_id ?? null : null;
+    const body = req.body ?? {};
+    const reports = Array.isArray(body.reports) ? body.reports.slice(0, 5) : [];
+    const insert = db.prepare(`INSERT INTO crash_reports (created_at, crashed_at, user_id, platform, app_version, device, os,
+      reason, description, trace) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    transaction(() => {
+      for (const r of reports) {
+        if (!r || typeof r !== 'object') continue;
+        insert.run(now(), Number.isFinite(r.at) ? r.at : null, userId, crashText(body.platform, 20) ?? 'unknown',
+          crashText(body.appVersion, 40), crashText(body.device, 120), crashText(body.os, 80),
+          crashText(r.reason, 40) ?? 'unknown', crashText(r.description, 2000), crashText(r.trace, 20000));
+      }
+      db.prepare('DELETE FROM crash_reports WHERE id <= (SELECT id FROM crash_reports ORDER BY id DESC LIMIT 1 OFFSET ?)')
+        .run(MAX_CRASH_REPORTS);
+    });
+  }));
+  app.get('/api/admin/crash-reports', auth, route(req => {
+    if (!moderation.isAdmin(req.user)) fail(403, 'Admins only.');
+    return {
+      reports: db.prepare(`SELECT c.*, u.username FROM crash_reports c LEFT JOIN users u ON u.id = c.user_id
+        ORDER BY c.id DESC LIMIT 100`).all().map(c => ({
+        id: c.id, at: new Date(c.created_at).toISOString(), crashedAt: c.crashed_at ? new Date(c.crashed_at).toISOString() : null, username: c.username, platform: c.platform,
+        appVersion: c.app_version, device: c.device, os: c.os, reason: c.reason, description: c.description, trace: c.trace,
+      })),
+    };
+  }));
+
   // How many people signed up and use Destinova. "Online" is whose app is open now; "active" is who used it in that
   // time (a sign-in is marked used at most once an hour, so it's close, not exact).
   const statsQ = { count: (sql, ...args) => db.prepare(sql).get(...args).n };
