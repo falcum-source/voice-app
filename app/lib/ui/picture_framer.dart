@@ -17,7 +17,10 @@ Future<Rect?> framePicture(BuildContext context, Uint8List bytes, {double aspect
   final codec = await ui.instantiateImageCodec(bytes);
   final image = (await codec.getNextFrame()).image;
   codec.dispose();
-  if (!context.mounted) return null;
+  if (!context.mounted) {
+    image.dispose();
+    return null;
+  }
   // A square frame 280 wide; a wide one as wide as fits on the screen, up to 420.
   final width = aspect == 1 ? 280.0 : min(420.0, MediaQuery.sizeOf(context).width - 140);
   try {

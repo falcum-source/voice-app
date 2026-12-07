@@ -1318,7 +1318,7 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
               onPressed: () async {
                 try {
                   final fresh = await state.api.newInviteCode(group.id);
-                  setLocal(() => code = fresh);
+                  if (context.mounted) setLocal(() => code = fresh);
                   await state.reloadGroup();
                 } catch (e) {
                   if (context.mounted) showError(context, e);

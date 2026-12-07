@@ -34,12 +34,14 @@ class _NotificationSettingsState extends State<NotificationSettings> {
     final state = AppScope.of(context);
     final alerts = state.alerts;
     final phone = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
-    final mutedServers = state.groups.where((g) => alerts.isMuted(g.id)).toList();
     return ListenableBuilder(
       listenable: alerts,
       builder: (context, _) => SettingsPage(
         title: 'Notifications',
-        builder: () => [
+        builder: () {
+          // Worked out on each rebuild, so a server unmuted here leaves the list at once.
+          final mutedServers = state.groups.where((g) => alerts.isMuted(g.id)).toList();
+          return [
           SettingsSection('On this device', [
             SwitchListTile(
               value: alerts.notificationsOn,
@@ -188,7 +190,8 @@ class _NotificationSettingsState extends State<NotificationSettings> {
               style: TextStyle(color: mutedText, fontSize: 12),
             ),
           ),
-        ],
+          ];
+        },
       ),
     );
   }

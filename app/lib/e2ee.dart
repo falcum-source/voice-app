@@ -105,6 +105,7 @@ class E2ee extends ChangeNotifier {
     accountHasKey = true;
     security.clear();
     _checked.clear();
+    _lookedUp.clear();
     await loadChatKeys();
     notifyListeners();
     return true;
@@ -183,6 +184,7 @@ class E2ee extends ChangeNotifier {
     security.clear();
     _chatOf.clear();
     _checked.clear();
+    _lookedUp.clear();
     notifyListeners();
   }
 
@@ -316,7 +318,13 @@ class E2ee extends ChangeNotifier {
   }
 
   Future<String?> decryptText(String chatId, int version, String cipher) async {
-    final bytes = await _decrypt(chatId, version, base64.decode(cipher));
+    final List<int> raw;
+    try {
+      raw = base64.decode(cipher);
+    } on FormatException {
+      return null; // not valid base64 (the server only checks its letters): unreadable, not a page that can't load
+    }
+    final bytes = await _decrypt(chatId, version, raw);
     return bytes == null ? null : utf8.decode(bytes, allowMalformed: true);
   }
 
@@ -325,10 +333,15 @@ class E2ee extends ChangeNotifier {
     return Uint8List.fromList(box.concatenation());
   }
 
+  final _lookedUp = <String, DateTime>{};
+
   Future<List<int>?> _decrypt(String chatId, int version, List<int> bytes) async {
     var key = _chatKeys['$chatId:$version'];
-    if (key == null && _keyPair != null) {
-      // A version made since the keys were loaded.
+    final last = _lookedUp['$chatId:$version'];
+    // A version made since the keys were loaded. Looked up at most every half a minute: one that can't be opened
+    // (locked for a key pair from before a password reset) would otherwise cost a request per message on every refresh.
+    if (key == null && _keyPair != null && (last == null || DateTime.now().difference(last) > const Duration(seconds: 30))) {
+      _lookedUp['$chatId:$version'] = DateTime.now();
       try {
         await _useState(chatId, await send('GET', '/api/dms/$chatId/keys'));
       } catch (_) {}

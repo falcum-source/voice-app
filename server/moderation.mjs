@@ -194,6 +194,10 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     app.post('/api/reports/:reportId/picture', auth, raw({ type: () => true, limit: MAX_PICTURE_BYTES }), route(req => {
       const report = q.report.get(req.params.reportId);
       if (!report || report.reporter_id !== req.user.id) fail(404, 'That report was not found.');
+      // Only for an encrypted message with a picture (or one deleted since): the server keeps any other message's
+      // picture itself, and the admins mustn't be shown a picture as the reported message's that it never had.
+      const message = report.message_id && q.message.get(report.message_id);
+      if (!message?.picture_id || !(message.enc || message.deleted)) fail(400, 'That report has no picture to add.');
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const type = bytes.length ? pictureType(bytes) : undefined;
       if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');

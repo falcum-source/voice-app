@@ -136,8 +136,11 @@ class _FullScreen extends StatelessWidget {
     listenable: voice,
     builder: (context, child) {
       if (!voice.screens.any((s) => identical(s.track, screen.track))) {
+        // Only while this page is still on top: the voice notifies several times a frame, and a second pop would
+        // close the page under it (the voice page on phones).
+        final route = ModalRoute.of(context);
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (context.mounted) Navigator.maybePop(context);
+          if (context.mounted && route != null && route.isCurrent) Navigator.maybePop(context);
         });
       }
       return child!;
