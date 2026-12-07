@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The only folder Android's installer may read: where lib/updater_install_io.dart saves an update. -->
+<!-- The only folders other apps may read: where lib/updater_install_io.dart saves an update (for Android's installer),
+     and where lib/file_saver_io.dart saves a file from a chat (for the app chosen to open it). -->
 <paths>
     <cache-path name="updates" path="updates/" />
+    <cache-path name="files" path="files/" />
 </paths>

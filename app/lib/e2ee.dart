@@ -384,11 +384,30 @@ class E2ee extends ChangeNotifier {
       m['text'] = await decryptText(chatId, enc, cipher) ?? unreadableText;
       if (m['text'] == '' && m['hasPicture'] == true) m['text'] = '📷 Photo';
       if (m['text'] == '' && m['hasVideo'] == true) m['text'] = '🎬 Video';
+      // A file or voice message sent without words: the words after the mark are for apps from before them.
+      if ((m['text'] as String).startsWith(fallbackMark)) m['text'] = '';
+      if (m['text'] == '' && m['hasFile'] == true) m['text'] = '📎 File';
+      if (m['text'] == '' && m['hasVoice'] == true) m['text'] = '🎤 Voice message';
     }
     final reply = m['replyTo'];
     if (reply is Map<String, dynamic>) await openMessage(chatId, reply);
-    for (final attached in [m['picture'], m['video']]) {
+    for (final attached in [m['picture'], m['video'], m['file'], m['voice']]) {
       if (attached is Map<String, dynamic>) attached['chat'] = chatId;
     }
+    // A file's name and a voice message's loudness bars are scrambled like the words.
+    final file = m['file'];
+    final fileEnc = file is Map<String, dynamic> ? (file['enc'] as num?)?.toInt() : null;
+    if (file is Map<String, dynamic> && fileEnc != null && file['name'] is String) {
+      file['name'] = await decryptText(chatId, fileEnc, file['name'] as String) ?? 'file';
+    }
+    final voice = m['voice'];
+    final voiceEnc = voice is Map<String, dynamic> ? (voice['enc'] as num?)?.toInt() : null;
+    if (voice is Map<String, dynamic> && voiceEnc != null && voice['wave'] is String) {
+      voice['wave'] = await decryptText(chatId, voiceEnc, voice['wave'] as String) ?? '';
+    }
   }
+
+  /// Starts the words of an encrypted file or voice message sent without any: what follows is only for apps from
+  /// before them, and newer apps leave it out (an invisible character, so older apps show the words as they are).
+  static const fallbackMark = '\u2063';
 }

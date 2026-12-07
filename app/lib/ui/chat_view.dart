@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:file_selector/file_selector.dart' show openFiles;
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -25,7 +26,9 @@ import '../e2ee.dart';
 import '../main.dart';
 import '../pictures.dart';
 import '../state.dart';
+import '../voice_messages.dart';
 import 'app_links.dart';
+import 'attachments_view.dart';
 import 'dialogs.dart';
 import 'gif_picker.dart';
 import 'dms_view.dart';
@@ -321,7 +324,7 @@ class _PinsDialogState extends State<_PinsDialog> {
                 separatorBuilder: (_, _) => const Divider(height: 1),
                 itemBuilder: (context, i) {
                   final m = list[i];
-                  final words = m.text.isNotEmpty ? m.text : (m.hasVideo ? '🎬 Video' : (m.hasPicture ? '📷 Photo' : ''));
+                  final words = m.text.isNotEmpty ? m.text : m.attachmentPreview;
                   return ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: Avatar(m.username, size: 32),
@@ -374,6 +377,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   final attached = <OutgoingPicture>[];
   bool preparing = false;
 
+  /// Files picked (or dropped, or pasted) to send with the next message, each as a message of its own.
+  final attachedFiles = <OutgoingFile>[];
+
+  /// Records a voice message from the mic button; at 5 minutes it stops and sends what it has.
+  late final recorder = VoiceRecorder(onLimit: () => unawaited(_sendRecording()));
+
   /// Files are being dragged over the chat: it shows where to drop them.
   bool dropping = false;
 
@@ -406,6 +415,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       wanted: () => _open.lastOrNull == this && (ModalRoute.of(context)?.isCurrent ?? true),
       onPictures: _addPictures,
       onDrop: () => setState(() => dropping = false),
+      onFiles: (files) =>
+          unawaited(_addFiles([for (final f in files) (name: f.name, size: f.size, read: () => f.bytes)])),
     );
     _focusSoon();
   }
@@ -417,6 +428,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       replyTo = null;
       editing = null;
       attached.clear();
+      attachedFiles.clear();
+      unawaited(recorder.cancel());
       input.clear();
       _newSeen = false;
       _focusSoon();
@@ -487,6 +500,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     scroll.dispose();
     input.dispose();
     focus.dispose();
+    unawaited(recorder.cancel());
+    recorder.dispose();
     super.dispose();
   }
 
@@ -645,9 +660,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   Future<void> _submit() async {
     final words = input.text.trim();
     final pictures = editing == null ? [...attached] : <OutgoingPicture>[];
-    if (words.isEmpty && pictures.isEmpty) return;
+    final files = editing == null ? [...attachedFiles] : <OutgoingFile>[];
+    if (words.isEmpty && pictures.isEmpty && files.isEmpty) return;
     // A moderation command runs instead of being sent; if it can't, the words stay to be fixed.
-    final command = editing == null && pictures.isEmpty ? _commandIn(words) : null;
+    final command = editing == null && pictures.isEmpty && files.isEmpty ? _commandIn(words) : null;
     if (command != null) {
       input.clear();
       chat.typingChanged(false);
@@ -672,6 +688,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       editing = null;
       replyTo = null;
       attached.clear();
+      attachedFiles.clear();
     });
     if (editingNow != null) {
       try {
@@ -691,11 +708,127 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       for (final m in RegExp(r':[A-Za-z0-9_]{2,32}:').allMatches(words))
         if (_group?.emoji(m[0]!) != null) m[0]!,
     ]);
-    if (pictures.isEmpty) return chat.send(words, replyTo: answering);
+    if (pictures.isEmpty && files.isEmpty) return chat.send(words, replyTo: answering);
     // Each picture is a message of its own; the words (and the reply) go with the first.
     for (var i = 0; i < pictures.length; i++) {
       await chat.send(i == 0 ? words : '', replyTo: i == 0 ? answering : null, picture: pictures[i]);
     }
+    // And each file, after the pictures (with the words when there are no pictures).
+    for (var i = 0; i < files.length; i++) {
+      final first = pictures.isEmpty && i == 0;
+      await chat.send(first ? words : '', replyTo: first ? answering : null, file: files[i]);
+    }
+  }
+
+  // ---------- Files ----------
+  static const _maxFiles = 10;
+
+  /// The + button: pictures and videos, any file, or (in a server's channel) a poll. DMs and group chats are
+  /// end-to-end encrypted, and a poll wouldn't be.
+  Future<void> _attachMenu(BuildContext button) async {
+    final box = button.findRenderObject() as RenderBox?;
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (box == null || overlay == null) return _pickPictures();
+    // Over the button, as a popup menu button's menu opens (moved up to fit, as the button is at the bottom).
+    final at = Rect.fromPoints(
+      box.localToGlobal(Offset.zero, ancestor: overlay),
+      box.localToGlobal(box.size.bottomRight(Offset.zero), ancestor: overlay),
+    );
+    final choice = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(at, Offset.zero & overlay.size),
+      items: [
+        const PopupMenuItem(
+          value: 'pictures',
+          child: ListTile(leading: Icon(Icons.photo_library_outlined), title: Text('Pictures and videos')),
+        ),
+        const PopupMenuItem(
+          value: 'file',
+          child: ListTile(leading: Icon(Icons.attach_file), title: Text('File')),
+        ),
+        if (chat.isServer)
+          const PopupMenuItem(
+            value: 'poll',
+            child: ListTile(leading: Icon(Icons.poll_outlined), title: Text('Poll')),
+          ),
+      ],
+    );
+    if (!mounted) return;
+    if (choice == 'pictures') await _pickPictures();
+    if (choice == 'file') await _pickFiles();
+    if (choice == 'poll' && mounted) await showPollDialog(context, chat);
+  }
+
+  Future<void> _pickFiles() async {
+    if (!_canAttach()) return;
+    List<XFile> picked;
+    try {
+      picked = await openFiles();
+    } catch (_) {
+      if (mounted) showError(context, 'Couldn’t open your files.');
+      return;
+    }
+    await _addFiles([for (final file in picked) (name: file.name, size: null, read: () => _readFile(file))]);
+  }
+
+  /// A picked or dropped file's bytes; refused straight away when it's too big to send (so it isn't read first).
+  static Future<Uint8List> _readFile(XFile file) async {
+    if (await file.length() > maxFileBytes) throw ApiException(413, 'Files can be up to 25 MB.');
+    return file.readAsBytes();
+  }
+
+  /// Files to send as they are (any kind, up to 25 MB each), added to the message box (up to [_maxFiles]).
+  Future<void> _addFiles(List<({String name, int? size, Future<Uint8List> Function() read})> files) async {
+    if (!mounted || files.isEmpty || !_canAttach()) return;
+    setState(() => preparing = true);
+    try {
+      for (final file in files) {
+        if (attachedFiles.length >= _maxFiles) {
+          showMessage(context, 'You can send up to $_maxFiles files at a time.');
+          break;
+        }
+        try {
+          if ((file.size ?? 0) > maxFileBytes) throw ApiException(413, 'Files can be up to 25 MB.');
+          final bytes = await file.read();
+          if (!mounted) return;
+          if (bytes.length > maxFileBytes) throw ApiException(413, 'Files can be up to 25 MB.');
+          if (bytes.isEmpty) throw ApiException(400, '${file.name} is empty.');
+          setState(() => attachedFiles.add(OutgoingFile(bytes, file.name)));
+        } catch (e) {
+          if (mounted) showError(context, e is ApiException ? e : '${file.name} couldn’t be opened.');
+        }
+      }
+    } finally {
+      if (mounted) setState(() => preparing = false);
+    }
+    focus.requestFocus();
+  }
+
+  // ---------- Voice messages ----------
+  Future<void> _startRecording() async {
+    if (recorder.recording || !_canAttach()) return;
+    if (!await recorder.start()) {
+      if (mounted) showError(context, 'Couldn’t use your microphone. Check that $appName is allowed to use it.');
+      return;
+    }
+    if (mounted) setState(() {});
+  }
+
+  /// Stops recording and sends it (as a reply, when you're replying to someone).
+  Future<void> _sendRecording() async {
+    if (!recorder.recording) return;
+    final voice = await recorder.stop();
+    if (!mounted) return;
+    setState(() {});
+    if (voice == null) return showMessage(context, 'That was too short to send. Hold the mic while you talk.');
+    final answering = replyTo;
+    setState(() => replyTo = null);
+    await chat.send('', replyTo: answering, file: voice);
+  }
+
+  Future<void> _cancelRecording() async {
+    await recorder.cancel();
+    if (mounted) setState(() {});
   }
 
   // ---------- Pictures ----------
@@ -707,38 +840,6 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   static Future<Uint8List> _read(XFile file) async {
     if (await file.length() > maxVideoBytes) throw ApiException(413, 'Videos can be up to 25 MB.');
     return file.readAsBytes();
-  }
-
-  /// The + by the message box: in a server's channel, pictures and videos or a poll; elsewhere straight to pictures
-  /// (DMs and group chats are end-to-end encrypted, and a poll wouldn't be).
-  Future<void> _attachMenu() async {
-    if (!chat.isServer) return _pickPictures();
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('Pictures or videos'),
-              onTap: () => Navigator.pop(context, 'pictures'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.poll_outlined),
-              title: const Text('Poll'),
-              onTap: () => Navigator.pop(context, 'poll'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (!mounted) return;
-    if (choice == 'pictures') {
-      await _pickPictures();
-    } else if (choice == 'poll') {
-      await showPollDialog(context, chat);
-    }
   }
 
   Future<void> _pickPictures() async {
@@ -829,10 +930,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           defaultTargetPlatform == TargetPlatform.linux;
       final files = desktop ? await Pasteboard.files() : const <String>[];
       final pictureFiles = files.where(_pictureFile.hasMatch).toList();
-      if (pictureFiles.isNotEmpty) {
-        await _addPictures([
-          for (final path in pictureFiles) _read(XFile(path)),
-        ], files.length - pictureFiles.length);
+      final otherFiles = files.where((path) => !_pictureFile.hasMatch(path)).toList();
+      if (pictureFiles.isNotEmpty || otherFiles.isNotEmpty) {
+        if (pictureFiles.isNotEmpty) await _addPictures([for (final path in pictureFiles) _read(XFile(path))], 0);
+        await _addFiles([
+          for (final path in otherFiles) (name: XFile(path).name, size: null, read: () => _readFile(XFile(path))),
+        ]);
         return;
       }
       final words = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
@@ -850,7 +953,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (kIsWeb) return;
     final files = details.files.whereType<DropItemFile>().toList();
     final pictures = files.where((f) => _pictureFile.hasMatch(f.name) || _pictureFile.hasMatch(f.path)).toList();
-    unawaited(_addPictures([for (final file in pictures) _read(file)], details.files.length - pictures.length));
+    final others = files.where((f) => !pictures.contains(f)).toList();
+    // Folders can't be sent; everything else that isn't a picture or video goes as a file.
+    final skipped = details.files.length - files.length;
+    if (pictures.isNotEmpty || skipped > 0) {
+      unawaited(_addPictures([for (final file in pictures) _read(file)], skipped));
+    }
+    unawaited(_addFiles([for (final file in others) (name: file.name, size: null, read: () => _readFile(file))]));
   }
 
   /// A Gboard-style keyboard sending a picture or GIF (from its clipboard strip or its GIFs) on a phone.
@@ -1472,7 +1581,30 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       );
     }
     final uploaded = picture == null ? null : await api.uploadPicture(to.$1, picture);
-    await api.sendMessage(to.$1, message.text, pictureId: uploaded?.id, forwarded: true);
+    // A file or voice message is downloaded (and opened, if encrypted) and sent again, as it was.
+    final (file, voice) = (message.file, message.voice);
+    OutgoingFile? again;
+    if (file != null || voice != null) {
+      final bytes = await api.attachment(
+        file?.id ?? voice!.id,
+        chatId: file?.chatId ?? voice?.chatId,
+        enc: file?.enc ?? voice?.enc,
+      );
+      if (bytes == null) {
+        throw ApiException(404, 'That ${file != null ? 'file' : 'voice message'} couldn’t be loaded.');
+      }
+      again = file != null
+          ? OutgoingFile(bytes, file.name, type: file.type)
+          : OutgoingFile(bytes, 'voice-message', voice: true, duration: voice!.duration, wave: voice.wave);
+    }
+    final (sentFile, sentVoice) = again == null ? (null, null) : await api.uploadFile(to.$1, again);
+    await api.sendMessage(
+      to.$1,
+      message.text,
+      pictureId: uploaded?.id ?? sentFile?.id ?? sentVoice?.id,
+      forwarded: true,
+      fallback: again?.fallback,
+    );
     if (mounted) showMessage(context, 'Forwarded to ${to.$2}');
   }
 
@@ -1966,6 +2098,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               ],
             ),
           ),
+        for (final (i, file) in attachedFiles.indexed)
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: OutgoingFileChip(file, onRemove: () => setState(() => attachedFiles.removeAt(i))),
+          ),
         if (preparing)
           Container(
             width: 74,
@@ -2014,11 +2151,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ? (
             icon: Icons.reply,
             title: 'Replying to ${replyTo!.mine ? 'yourself' : _nameOf(replyTo!.username)}',
-            text: replyTo!.text,
+            text: replyTo!.text.isEmpty ? replyTo!.attachmentPreview : replyTo!.text,
           )
         : null;
     final wait = editing == null ? _slowWait() : Duration.zero;
-    final canSend = wait == Duration.zero && (input.text.trim().isNotEmpty || (editing == null && attached.isNotEmpty));
+    final canSend = wait == Duration.zero &&
+        (input.text.trim().isNotEmpty || (editing == null && (attached.isNotEmpty || attachedFiles.isNotEmpty)));
+    // With nothing to send yet, the send button is the mic. On a phone it stays while you hold it to record; on a
+    // computer the recording bar has its own Send button.
+    final recording = recorder.recording;
+    final mic = editing == null && wait == Duration.zero && (recording ? _touchDevice : !canSend);
     return Container(
       color: panelColor,
       child: SafeArea(
@@ -2026,7 +2168,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (attached.isNotEmpty || preparing) _attachedStrip(),
+            if (attached.isNotEmpty || attachedFiles.isNotEmpty || preparing) _attachedStrip(),
             AnimatedSize(
               duration: const Duration(milliseconds: 160),
               child: banner == null
@@ -2070,78 +2212,99 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  _RoundButton(
-                    icon: Icons.add,
-                    tooltip: chat.isServer ? 'Send pictures, videos or a poll' : 'Send pictures or videos',
-                    onPressed: editing == null && !preparing ? _attachMenu : null,
-                  ),
-                  const SizedBox(width: 8),
-                  _EmojiButton(onPick: _insertEmoji, group: _group),
-                  const SizedBox(width: 8),
-                  _RoundButton(icon: Icons.gif_box_outlined, tooltip: 'GIFs', onPressed: editing == null ? _sendGif : null),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: input,
-                      focusNode: focus,
-                      minLines: 1,
-                      maxLines: 6,
-                      maxLength: 2000,
-                      buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
-                      textCapitalization: TextCapitalization.sentences,
-                      keyboardType: TextInputType.multiline,
-                      contentInsertionConfiguration: ContentInsertionConfiguration(
-                        allowedMimeTypes: const ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
-                        onContentInserted: _keyboardInserted,
+                  if (recording)
+                    Expanded(
+                      child: VoiceRecordingBar(
+                        recorder: recorder,
+                        onCancel: () => unawaited(_cancelRecording()),
+                        onSend: () => unawaited(_sendRecording()),
                       ),
-                      // A command isn't a message: nobody sees you "typing" it.
-                      onChanged: (value) => chat.typingChanged(
-                        value.trim().isNotEmpty && !(value.startsWith('/') && _myCommands.isNotEmpty),
+                    ),
+                  if (!recording) ...[
+                    Builder(
+                      builder: (button) => _RoundButton(
+                        icon: Icons.add,
+                        tooltip: chat.isServer ? 'Send pictures, videos, files or a poll' : 'Send pictures, videos or files',
+                        onPressed: editing == null && !preparing ? () => unawaited(_attachMenu(button)) : null,
                       ),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        hintText:
-                            _mutedHint ??
-                            'Message ${switch (chat.kind) {
-                              'dm' => '@',
-                              'group' => '',
-                              _ => '#',
-                            }}${chat.channelName}',
-                        filled: true,
-                        fillColor: surfaceColor,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(22),
-                          borderSide: const BorderSide(color: _theirBorder),
+                    ),
+                    const SizedBox(width: 8),
+                    _EmojiButton(onPick: _insertEmoji, group: _group),
+                    const SizedBox(width: 8),
+                    _RoundButton(icon: Icons.gif_box_outlined, tooltip: 'GIFs', onPressed: editing == null ? _sendGif : null),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: input,
+                        focusNode: focus,
+                        minLines: 1,
+                        maxLines: 6,
+                        maxLength: 2000,
+                        buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
+                        textCapitalization: TextCapitalization.sentences,
+                        keyboardType: TextInputType.multiline,
+                        contentInsertionConfiguration: ContentInsertionConfiguration(
+                          allowedMimeTypes: const ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
+                          onContentInserted: _keyboardInserted,
                         ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(22),
-                          borderSide: BorderSide(color: accent),
+                        // A command isn't a message: nobody sees you "typing" it.
+                        onChanged: (value) => chat.typingChanged(
+                          value.trim().isNotEmpty && !(value.startsWith('/') && _myCommands.isNotEmpty),
+                        ),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText:
+                              _mutedHint ??
+                              'Message ${switch (chat.kind) {
+                                'dm' => '@',
+                                'group' => '',
+                                _ => '#',
+                              }}${chat.channelName}',
+                          filled: true,
+                          fillColor: surfaceColor,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(22),
+                            borderSide: const BorderSide(color: _theirBorder),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(22),
+                            borderSide: BorderSide(color: accent),
+                          ),
                         ),
                       ),
                     ),
-                  ),
+                  ],
                   const SizedBox(width: 8),
-                  AnimatedOpacity(
-                    opacity: canSend ? 1 : .8,
-                    duration: const Duration(milliseconds: 150),
-                    child: SizedBox(
-                      height: 42,
-                      child: FilledButton(
-                        onPressed: canSend ? _submit : null,
-                        style: FilledButton.styleFrom(
-                          backgroundColor: accent,
-                          foregroundColor: accentInk,
-                          disabledBackgroundColor: accent,
-                          disabledForegroundColor: accentInk,
-                          padding: const EdgeInsets.symmetric(horizontal: 18),
-                          shape: const StadiumBorder(),
-                          textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                  if (mic)
+                    MicButton(
+                      key: const ValueKey('mic'),
+                      recorder: recorder,
+                      onStart: _startRecording,
+                      onSend: () => unawaited(_sendRecording()),
+                      onCancel: () => unawaited(_cancelRecording()),
+                    )
+                  else if (!recording)
+                    AnimatedOpacity(
+                      opacity: canSend ? 1 : .8,
+                      duration: const Duration(milliseconds: 150),
+                      child: SizedBox(
+                        height: 42,
+                        child: FilledButton(
+                          onPressed: canSend ? _submit : null,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: accent,
+                            foregroundColor: accentInk,
+                            disabledBackgroundColor: accent,
+                            disabledForegroundColor: accentInk,
+                            padding: const EdgeInsets.symmetric(horizontal: 18),
+                            shape: const StadiumBorder(),
+                            textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                          ),
+                          child: Text(editing != null ? 'Save' : (wait > Duration.zero ? _waitLabel(wait) : 'Send')),
                         ),
-                        child: Text(editing != null ? 'Save' : (wait > Duration.zero ? _waitLabel(wait) : 'Send')),
                       ),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -3078,11 +3241,13 @@ class _Bubble extends StatelessWidget {
       );
     } else {
       // With a picture, the bubble hugs it (a few pixels around), and the words and the reply get their own padding.
-      final picture = m.hasPicture;
+      // A file or voice message sits in the bubble the way a picture does (but always with the bubble around it).
+      final attachment = m.hasFile || m.hasVoice;
+      final picture = m.hasPicture || attachment;
       final words = m.text.isNotEmpty || m.editedAt != null;
       const textPad = EdgeInsets.fromLTRB(12, 7, 12, 7);
       // A picture on its own (no words, no reply) shows bare, without a bubble around it.
-      final bare = picture && !words && m.replyTo == null;
+      final bare = picture && !attachment && !words && m.replyTo == null;
       body = bare
           ? (m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api))
           : Container(
@@ -3108,7 +3273,12 @@ class _Bubble extends StatelessWidget {
                         group: chat.isServer ? AppScope.of(context).group : null,
                       ),
                     ),
-                  if (picture) m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api),
+                  if (m.hasVoice)
+                    ChatVoiceBubble(m, api: chat.api)
+                  else if (m.hasFile)
+                    ChatFileCard(m, api: chat.api)
+                  else if (picture)
+                    m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api),
                   if (words)
                     Padding(
                       padding: picture ? textPad.copyWith(top: 6) : EdgeInsets.zero,

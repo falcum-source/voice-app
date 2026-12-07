@@ -5,5 +5,6 @@ void Function() listenForBrowserPictures({
   required bool Function() wanted,
   required void Function(List<Future<Uint8List>> pictures, int others) onPictures,
   required void Function() onDrop,
+  void Function(List<({String name, int size, Future<Uint8List> bytes})> files)? onFiles,
 }) =>
     () {};

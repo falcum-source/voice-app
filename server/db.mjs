@@ -195,6 +195,14 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(pictures)').all().some(column => column.name === 'video')) {
     db.exec('ALTER TABLE pictures ADD COLUMN video INTEGER NOT NULL DEFAULT 0');
   }
+  // Files and voice messages are kept with them too: `kind` says which ('file' or 'voice'; null for a picture or
+  // video), `name` is a file's name, `wave` a voice message's loudness (a digit 0-9 per bar), `duration` its length in
+  // milliseconds. In encrypted chats `name` and `wave` are scrambled like the words.
+  for (const [column, type] of [['kind', 'TEXT'], ['name', 'TEXT'], ['wave', 'TEXT'], ['duration', 'INTEGER']]) {
+    if (!db.prepare('PRAGMA table_info(pictures)').all().some(c => c.name === column)) {
+      db.exec(`ALTER TABLE pictures ADD COLUMN ${column} ${type}`);
+    }
+  }
   // Server roles: named and coloured, given to members by the owner (or automatically when someone joins).
   db.exec(`CREATE TABLE IF NOT EXISTS roles (
       id TEXT PRIMARY KEY,

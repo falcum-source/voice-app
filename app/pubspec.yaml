@@ -57,6 +57,7 @@ dependencies:
   file_selector: ^1.1.0
   video_player: ^2.10.0 # videos sent in chats
   video_player_win: ^3.2.0 # video_player on Windows (draws into a texture; doesn't touch the see-through window)
+  record: ^7.2.0 # voice messages (its Windows side records with Media Foundation; it doesn't touch the see-through window)
 
 dev_dependencies:
   flutter_test:
