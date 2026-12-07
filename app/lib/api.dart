@@ -1,9 +1,14 @@
 // Talks to the Destinova server: accounts, servers, DMs and group chats, friends, profile cards, voice rooms, text
 // channels and voice passes. (The server's API calls servers "groups".)
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:cryptography/cryptography.dart' show SecretKey;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'e2ee.dart';
 
 class ApiException implements Exception {
   ApiException(this.status, this.message);
@@ -323,13 +328,22 @@ class ChatMessage {
 
 /// A picture sent in a chat, and its size (to save its space before it has loaded).
 class ChatPicture {
-  ChatPicture(this.id, this.width, this.height);
+  ChatPicture(this.id, this.width, this.height, {this.chatId, this.enc});
   final String id;
   final int width;
   final int height;
 
-  factory ChatPicture.fromJson(Map<String, dynamic> json) =>
-      ChatPicture(json['id'] as String, (json['width'] as num).toInt(), (json['height'] as num).toInt());
+  /// For an end-to-end encrypted picture: its conversation and the key version it was locked with.
+  final String? chatId;
+  final int? enc;
+
+  factory ChatPicture.fromJson(Map<String, dynamic> json) => ChatPicture(
+    json['id'] as String,
+    (json['width'] as num).toInt(),
+    (json['height'] as num).toInt(),
+    chatId: json['chat'] as String?,
+    enc: (json['enc'] as num?)?.toInt(),
+  );
 }
 
 /// A picture you're about to send, made ready by preparePicture.
@@ -361,9 +375,13 @@ class ChannelPage {
     required this.typing,
     required this.reads,
     required this.members,
+    this.chatId,
     this.raw,
   });
   final String name;
+
+  /// The DM's or group chat's id (null for a server's channel).
+  final String? chatId;
 
   /// The page as the server sent it, to keep on the device (see ChatCache).
   final Map<String, dynamic>? raw;
@@ -388,6 +406,9 @@ class ChannelPage {
         ReadMark(r['userId'] as String, r['username'] as String, (r['seq'] as num).toInt()),
     ],
     members: (json['members'] as num?)?.toInt() ?? 0,
+    chatId: (json['channel'] as Map<String, dynamic>)['kind'] == 'server'
+        ? null
+        : (json['channel'] as Map<String, dynamic>)['groupId'] as String?,
     raw: json,
   );
 }
@@ -415,7 +436,13 @@ class VoicePass {
 }
 
 class Api {
-  Api(this.baseUrl, {this.token, this.device = ''});
+  Api(this.baseUrl, {this.token, this.device = '', SharedPreferences? prefs}) : e2ee = E2ee(prefs) {
+    e2ee.send = _send;
+  }
+
+  /// End-to-end encryption of DMs and group chats: messages and pictures are locked here before they're sent, and
+  /// opened here when they arrive (see e2ee.dart).
+  final E2ee e2ee;
 
   /// Identifies this install, so the server can clear a call a closed app left behind on this device only.
   final String device;
@@ -436,6 +463,8 @@ class Api {
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
     final request = http.Request(method, uri)
       ..headers['content-type'] = 'application/json'
+      // Tells the server this app can open encrypted messages (older apps get a note to update instead).
+      ..headers['x-e2ee'] = '1'
       ..headers.addAll({if (token != null) 'authorization': 'Bearer $token'});
     if (body != null) request.body = jsonEncode(body);
     late http.Response response;
@@ -465,7 +494,7 @@ class Api {
   }) async {
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
     final request = http.Request(method, uri)
-      ..headers.addAll({if (token != null) 'authorization': 'Bearer $token', 'content-type': ?type});
+      ..headers.addAll({if (token != null) 'authorization': 'Bearer $token', 'content-type': ?type, 'x-e2ee': '1'});
     if (body != null) request.bodyBytes = body;
     late http.Response response;
     try {
@@ -510,7 +539,12 @@ class Api {
   /// Starts a sign-up. Returns the account straight away when the server has no email set up; otherwise null,
   /// and the emailed code goes to [verifySignUp].
   Future<(String, User)?> signUp(String email, String username, String password) async {
-    final json = await _send('POST', '/api/signup', {'email': email, 'username': username, 'password': password});
+    final json = await _send('POST', '/api/signup', {
+      'email': email,
+      'username': username,
+      'password': password,
+      'acceptedTerms': true, // the sign-up screen only goes on once they're ticked
+    });
     if (json['verify'] == true) return null;
     return _session(json);
   }
@@ -532,6 +566,12 @@ class Api {
   }
 
   Future<void> signOut() => _send('POST', '/api/logout');
+
+  /// The privacy policy ('/privacy') or terms of use ('/terms') on the server's website.
+  Uri page(String path) => Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
+
+  /// A one-time link (valid a few minutes) that downloads everything the server has about you as a file.
+  Future<Uri> dataDownload() async => page((await _send('POST', '/api/me/export'))['url'] as String);
 
   /// Your most recently used emoji (newest first, up to 5), for the reactions bar.
   Future<List<String>> recentEmojis() async => [
@@ -663,37 +703,74 @@ class Api {
   /// The newest messages, or the ones before [before]. With [mark], the server holds the answer until something in
   /// the channel changes (or about 25 seconds pass), so new messages show at once.
   Future<ChannelPage> messages(String channelId, {int? before, String? mark}) async {
-    final query = [if (before != null) 'before=$before', if (mark != null) 'mark=${Uri.encodeQueryComponent(mark)}'].join('&');
-    return ChannelPage.fromJson(
-      await _send(
-        'GET',
-        '/api/channels/$channelId/messages${query.isEmpty ? '' : '?$query'}',
-        null,
-        Duration(seconds: mark != null ? 45 : 15),
-      ),
+    final query = [
+      if (before != null) 'before=$before',
+      if (mark != null) 'mark=${Uri.encodeQueryComponent(mark)}',
+    ].join('&');
+    final json = await _send(
+      'GET',
+      '/api/channels/$channelId/messages${query.isEmpty ? '' : '?$query'}',
+      null,
+      Duration(seconds: mark != null ? 45 : 15),
     );
+    final channel = json['channel'] as Map<String, dynamic>;
+    if (channel['kind'] != 'server' && channel['groupId'] is String) {
+      final chatId = channel['groupId'] as String;
+      e2ee.remember(channelId, chatId);
+      unawaited(e2ee.check(chatId));
+      await e2ee.openMessages(chatId, json['messages'] as List? ?? const []);
+    }
+    return ChannelPage.fromJson(json);
   }
 
-  Future<ChatMessage> sendMessage(String channelId, String text, {String? replyTo, String? pictureId}) async =>
-      ChatMessage.fromJson(
-        (await _send('POST', '/api/channels/$channelId/messages', {
-              'text': text,
-              'replyTo': ?replyTo,
-              'pictureId': ?pictureId,
-            }))['message']
-            as Map<String, dynamic>,
-      );
+  /// The key to lock a message or picture for [channelId] with: null for a server's channel, or a conversation that
+  /// can't be encrypted yet (someone in it has no key). Never sends a DM unencrypted when it could be encrypted.
+  Future<(String, (SecretKey, int))?> _lockFor(String channelId) async {
+    final chatId = e2ee.chatOf(channelId);
+    if (chatId == null) return null;
+    // Your conversations may be encrypted (your key is on another device): nothing goes out unencrypted until this
+    // device is unlocked.
+    if (e2ee.needsPassword && e2ee.accountHasKey) {
+      throw ApiException(0, 'Enter your password to unlock encrypted messages on this device first.');
+    }
+    final key = await e2ee.keyToSend(chatId);
+    if (key == null && e2ee.security[chatId] == ChatSecurity.encrypted) {
+      throw ApiException(0, 'Couldn’t encrypt the message. Try again.');
+    }
+    return key == null ? null : (chatId, key);
+  }
+
+  Future<ChatMessage> sendMessage(String channelId, String text, {String? replyTo, String? pictureId}) async {
+    final lock = await _lockFor(channelId);
+    final json = await _send('POST', '/api/channels/$channelId/messages', {
+      if (lock == null)
+        'text': text
+      else ...{
+        'cipher': await e2ee.encryptText(lock.$1, lock.$2, text),
+        'enc': lock.$2.$2,
+      },
+      'replyTo': ?replyTo,
+      'pictureId': ?pictureId,
+    });
+    final message = json['message'] as Map<String, dynamic>;
+    final chatId = e2ee.chatOf(channelId);
+    if (chatId != null) await e2ee.openMessage(chatId, message);
+    return ChatMessage.fromJson(message);
+  }
 
   /// Uploads a picture to send in a channel; the message that sends it names the returned id.
   Future<ChatPicture> uploadPicture(String channelId, OutgoingPicture picture) async {
+    final lock = await _lockFor(channelId);
     final body = await _bytes(
       'POST',
-      '/api/channels/$channelId/pictures?width=${picture.width}&height=${picture.height}',
-      body: picture.bytes,
-      type: picture.type,
+      '/api/channels/$channelId/pictures?width=${picture.width}&height=${picture.height}${lock == null ? '' : '&enc=${lock.$2.$2}'}',
+      body: lock == null ? picture.bytes : await e2ee.encryptBytes(lock.$1, lock.$2, picture.bytes),
+      type: lock == null ? picture.type : 'application/octet-stream',
       timeout: const Duration(minutes: 2),
     );
-    return ChatPicture.fromJson((jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)['picture'] as Map<String, dynamic>);
+    final json = (jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)['picture'] as Map<String, dynamic>;
+    if (lock != null) json['chat'] = lock.$1;
+    return ChatPicture.fromJson(json);
   }
 
   /// A picture sent in a chat (null when it's gone).
@@ -707,10 +784,27 @@ class Api {
   /// A picture of a link card, fetched through the server ([path] comes with the card).
   Future<Uint8List?> linkImage(String path) => _bytes('GET', path);
 
-  Future<Uint8List?> picture(String id) => _bytes('GET', '/api/pictures/$id', timeout: const Duration(minutes: 1));
+  Future<Uint8List?> picture(ChatPicture picture) async {
+    final bytes = await _bytes('GET', '/api/pictures/${picture.id}', timeout: const Duration(minutes: 1));
+    final (chatId, enc) = (picture.chatId, picture.enc);
+    if (bytes == null || chatId == null || enc == null) return bytes;
+    return e2ee.openPicture(chatId, enc, bytes);
+  }
+
   Future<void> markRead(String channelId, int seq) => _send('POST', '/api/channels/$channelId/read', {'seq': seq});
   Future<void> setTyping(String channelId, bool typing) => _send('POST', '/api/channels/$channelId/typing', {'typing': typing});
-  Future<void> editMessage(String messageId, String text) => _send('PATCH', '/api/messages/$messageId', {'text': text});
+  Future<void> editMessage(String messageId, String text, {required String channelId}) async {
+    final lock = await _lockFor(channelId);
+    await _send('PATCH', '/api/messages/$messageId', {
+      if (lock == null)
+        'text': text
+      else ...{
+        'cipher': await e2ee.encryptText(lock.$1, lock.$2, text),
+        'enc': lock.$2.$2,
+      },
+    });
+  }
+
   Future<void> deleteMessage(String messageId, {bool forEveryone = true}) =>
       _send('DELETE', '/api/messages/$messageId${forEveryone ? '' : '?for=me'}');
   Future<void> react(String messageId, String emoji) => _send('POST', '/api/messages/$messageId/react', {'emoji': emoji});
@@ -720,16 +814,25 @@ class Api {
 
   // ---------- DMs and group chats ----------
   Future<List<DmChat>> dms() async => [
-    for (final d in (await _send('GET', '/api/dms'))['dms'] as List) DmChat.fromJson(d as Map<String, dynamic>),
+    for (final d in (await _send('GET', '/api/dms'))['dms'] as List) await _dm(d as Map<String, dynamic>),
   ];
 
+  /// A DM list entry: its channel noted as encrypted-capable, and its last message opened.
+  Future<DmChat> _dm(Map<String, dynamic> json) async {
+    final chatId = json['id'] as String;
+    e2ee.remember(json['channelId'] as String, chatId);
+    final last = json['last'];
+    if (last is Map<String, dynamic>) await e2ee.openMessage(chatId, last);
+    return DmChat.fromJson(json);
+  }
+
   /// One person: your DM with them (made if needed). Several: a new group chat.
-  Future<DmChat> startDm(List<String> userIds, {String? name, bool group = false}) async => DmChat.fromJson(
+  Future<DmChat> startDm(List<String> userIds, {String? name, bool group = false}) async => _dm(
     (await _send('POST', '/api/dms', {'userIds': userIds, 'name': ?name, if (group) 'group': true}))['dm']
         as Map<String, dynamic>,
   );
   Future<DmChat> renameDm(String id, String name) async =>
-      DmChat.fromJson((await _send('PATCH', '/api/dms/$id', {'name': name}))['dm'] as Map<String, dynamic>);
+      _dm((await _send('PATCH', '/api/dms/$id', {'name': name}))['dm'] as Map<String, dynamic>);
   Future<void> addToDm(String id, String userId) => _send('POST', '/api/dms/$id/members', {'userId': userId});
 
   /// The owner removes someone; your own id leaves the group chat.

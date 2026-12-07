@@ -215,6 +215,40 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'kind')) {
     db.exec('ALTER TABLE messages ADD COLUMN kind TEXT');
   }
+  // End-to-end encryption for DMs and group chats (see e2ee in app.mjs). Each person has a key pair: the public half
+  // is here as it is; the private half only locked with a key made from their password on their own device, so the
+  // server can't open it. Each conversation has a key of its own (a new version whenever its people change), stored
+  // once per member, locked to that member's public key. Messages and pictures sent with it (`enc`: the version) are
+  // only the scrambled bytes here.
+  db.exec(`CREATE TABLE IF NOT EXISTS user_keys (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      public_key TEXT NOT NULL,
+      private_key TEXT NOT NULL,
+      salt TEXT NOT NULL,
+      iterations INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS chat_keys (
+      group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+      version INTEGER NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      public_key TEXT NOT NULL,
+      key TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (group_id, version, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS chat_keys_by_user ON chat_keys(user_id)`);
+  // When someone accepted the terms of use and privacy policy (null: before they were asked, or an older app).
+  for (const table of ['users', 'pending_signups']) {
+    if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'terms_at')) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN terms_at INTEGER`);
+    }
+  }
+  for (const table of ['messages', 'pictures']) {
+    if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'enc')) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN enc INTEGER`);
+    }
+  }
   // Groups made before text channels existed get a "general" channel.
   db.exec(`INSERT INTO channels (id, group_id, name, created_at)
     SELECT lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' ||

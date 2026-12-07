@@ -36,6 +36,9 @@ class ChannelChat extends ChangeNotifier {
 
   /// 'server', 'dm' or 'group' (a group chat).
   String kind = 'server';
+
+  /// The DM's or group chat's id (null for a server's channel, or until its first page has come).
+  String? chatId;
   bool get isServer => kind == 'server';
   final String myId;
   final String myName;
@@ -88,6 +91,7 @@ class ChannelChat extends ChangeNotifier {
   void _apply(ChannelPage page, {bool fromCache = false}) {
     channelName = page.name;
     kind = page.kind;
+    chatId = page.chatId ?? chatId;
     // Kept messages may be out of date: the first request to the server answers at once instead of waiting for a
     // change.
     _mark = fromCache ? null : page.mark;
@@ -254,7 +258,7 @@ class ChannelChat extends ChangeNotifier {
       ..editedAt = DateTime.now();
     notifyListeners();
     try {
-      await api.editMessage(message.id, words);
+      await api.editMessage(message.id, words, channelId: channelId);
     } catch (e) {
       message
         ..text = before.$1

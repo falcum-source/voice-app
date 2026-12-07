@@ -15,9 +15,10 @@ class Pictures {
 
   final _loaded = <String, Future<Uint8List?>>{};
 
-  Future<Uint8List?> load(Api api, String id) {
+  Future<Uint8List?> load(Api api, ChatPicture sent) {
+    final id = sent.id;
     final had = _loaded.remove(id);
-    final picture = had ?? api.picture(id).catchError((Object _) => null);
+    final picture = had ?? api.picture(sent).catchError((Object _) => null);
     _loaded[id] = picture;
     // A failed download is tried again next time.
     if (had == null) unawaited(picture.then((bytes) => bytes == null ? _loaded.remove(id) : null));

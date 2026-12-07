@@ -59,6 +59,29 @@ family chat:
   the app. Anyone whose app hasn't been in touch for a minute shows as offline.
 - New messages show at once: the app asks for a channel's news and the server answers as soon as something changes.
 
+**End-to-end encryption** (`app/lib/e2ee.dart`): direct messages and group chats (their words, replies, edits,
+pictures and the DM list's previews) are encrypted on the device, so the server, the host and anyone with a copy of the
+database only see scrambled bytes. Server text channels and voice are not.
+
+- Each person has a key pair (X25519). Its private half is kept on the server only locked with a key made from their
+  password on their device (PBKDF2-SHA256), so signing in on any device unlocks it. The server never sees that key.
+- Each conversation has its own key (AES-256-GCM), a copy locked for each member. A new version is made when its people
+  change, so someone added doesn't get older messages, and someone who left doesn't get newer ones.
+- A conversation is encrypted once everyone in it has a key (has signed in on a version with encryption); until then it
+  works as before, and the chat says it isn't encrypted yet. Encrypted ones show a lock beside their name. Someone
+  signed in from before is asked for their password once in the chat.
+- A forgotten password: the reset clears the key pair, so messages encrypted before can't be opened on that account.
+- Older apps get "🔒 Encrypted message. Update Destinova to read it." instead (the app sends `x-e2ee: 1`).
+- Still visible to the server: who is in a conversation, when messages are sent, reactions, read marks, and the web
+  addresses the app asks link previews for. The website's code comes from the server, so this protects against a
+  leaked or stolen database and the host, not against a server that has itself been taken over.
+
+**Privacy and the law** (`server/legal.mjs`): the privacy policy (`/privacy`) and terms of use (`/terms`) are pages on
+the website, linked from sign-up, sign-in and Settings → Privacy & safety. Fill in who runs the service in `.env`
+(`LEGAL_NAME`, `LEGAL_ADDRESS`, `LEGAL_EMAIL`); until then the pages show what's missing in red. Sign-up records when
+the terms were accepted, and Settings → Privacy & safety → Download your data gives everything the server has about
+you as a JSON file (GDPR right of access).
+
 **Safety, which app stores require for public chat apps:**
 
 - Sign-up asks people to accept the community rules and confirm they are 13 or older.
@@ -108,5 +131,6 @@ The iPhone build is checked on demand (Run workflow → "Also check the iPhone b
   version is released, so users get one update per release instead of a restart every few minutes.
 - **Store accounts:** Google Play ($25 once) and Apple Developer ($99/year). Apple builds come from GitHub's Mac machines and install through TestFlight.
 - **Android release key:** release builds are currently signed with a debug key, which is fine for testing but not for the Play Store.
-- **Legal pages:** a privacy policy and terms of use are needed for both stores.
+- **Legal pages:** done (`/privacy`, `/terms`), once `LEGAL_NAME`, `LEGAL_ADDRESS` and `LEGAL_EMAIL` are set. Have them
+  checked by someone who knows the law where you live before a public release.
 - **Password reset:** this needs an email-sending service.
