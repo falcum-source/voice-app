@@ -74,7 +74,7 @@ test('channels, messages, replies, reactions, seen, typing, edit and delete', as
   assert.deepEqual((await api('GET', `/api/channels/${general}/messages`, { token: ana.token })).body.typing, []);
 
   // Reactions: one per person; the same one again takes it off; only the six.
-  assert.equal((await api('POST', `/api/messages/${first.id}/react`, { token: ben.token, body: { emoji: '💩' } })).status, 400);
+  assert.equal((await api('POST', `/api/messages/${first.id}/react`, { token: ben.token, body: { emoji: 'lol' } })).status, 400);
   await api('POST', `/api/messages/${first.id}/react`, { token: ben.token, body: { emoji: '❤️' } });
   await api('POST', `/api/messages/${first.id}/react`, { token: ana.token, body: { emoji: '❤️' } });
   await api('POST', `/api/messages/${first.id}/react`, { token: ben.token, body: { emoji: '😂' } });
@@ -123,4 +123,38 @@ test('channels, messages, replies, reactions, seen, typing, edit and delete', as
   assert.equal((await api('DELETE', `/api/channels/${made.body.channel.id}`, { token: ana.token })).status, 200);
   assert.equal((await api('DELETE', `/api/channels/${general}`, { token: ana.token })).status, 400);
   assert.deepEqual((await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels.map(c => c.name), ['chat']);
+});
+
+test('react with any emoji; your 5 most recently used come back for the reactions bar', async () => {
+  const [dee, eve] = [await person('dee'), await person('eve')];
+  const group = (await api('POST', '/api/groups', { token: dee.token, body: { name: 'Emoji' } })).body.group;
+  await api('POST', '/api/groups/join', { token: eve.token, body: { code: group.inviteCode } });
+  const channel = group.channels[0].id;
+  const send = text => api('POST', `/api/channels/${channel}/messages`, { token: dee.token, body: { text } });
+  const recent = async () => (await api('GET', '/api/me/emojis', { token: dee.token })).body.emojis;
+
+  assert.deepEqual(await recent(), []);
+  const message = (await send('hello')).body.message;
+
+  // Any emoji works as a reaction, skin tones and flags too; words don't.
+  for (const emoji of ['💩', '👍🏽', '🇳🇱']) {
+    const reacted = await api('POST', `/api/messages/${message.id}/react`, { token: eve.token, body: { emoji } });
+    assert.equal(reacted.status, 200);
+    assert.equal(reacted.body.reacted, emoji);
+  }
+  for (const emoji of ['hi', '👍👍', '<b>']) {
+    assert.equal((await api('POST', `/api/messages/${message.id}/react`, { token: eve.token, body: { emoji } })).status, 400);
+  }
+
+  // Reacting and emoji in sent messages both count; newest first, each once, at most 5.
+  await api('POST', `/api/messages/${message.id}/react`, { token: dee.token, body: { emoji: '🔥' } });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await send('gg 😂 nice 🎉🎉 ok 👀');
+  assert.deepEqual(await recent(), ['👀', '🎉', '😂', '🔥']);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await api('POST', `/api/messages/${message.id}/react`, { token: dee.token, body: { emoji: '💀' } });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await api('POST', `/api/messages/${message.id}/react`, { token: dee.token, body: { emoji: '😂' } });
+  assert.deepEqual(await recent(), ['😂', '💀', '👀', '🎉', '🔥']);
+  assert.deepEqual((await api('GET', '/api/me/emojis', { token: eve.token })).body.emojis, ['🇳🇱', '👍🏽', '💩']);
 });

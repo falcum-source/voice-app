@@ -1,5 +1,5 @@
 // Text channels: each group has some next to its voice rooms, and the same texting as the dashboard's family chat.
-// Replies, one reaction per person (❤️ 👍 😂 😮 😢 🙏), "Seen by" under your newest message, who is typing, editing,
+// Replies, one reaction per person (any emoji), "Seen by" under your newest message, who is typing, editing,
 // and deleting for everyone or only for you.
 //
 // New messages show at once without asking every few seconds: a request for a channel's messages can name the mark
@@ -8,6 +8,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
 export const reactionEmojis = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
+// One emoji, as people see it: a picture character with its skin tone, variation and joined parts (👍🏽, ❤️, 👨‍👩‍👧),
+// a flag (🇳🇱) or a keycap (1️⃣).
+const EMOJI = '(?:\\p{Regional_Indicator}{2}|[0-9#*]\\ufe0f?\\u20e3|\\p{Extended_Pictographic}[\\ufe0f\\p{Emoji_Modifier}]*(?:\\u200d\\p{Extended_Pictographic}[\\ufe0f\\p{Emoji_Modifier}]*)*)';
+export const isEmoji = value => value.length <= 32 && new RegExp(`^${EMOJI}$`, 'u').test(value);
+export const emojisIn = text => text.match(new RegExp(EMOJI, 'gu')) ?? [];
+const RECENT_EMOJIS = 5;
 const MAX_CHANNELS = 30;
 const PAGE = 50;
 const MAX_TEXT = 2000;
@@ -37,6 +43,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
       ORDER BY m.seq DESC LIMIT ?`),
     message: db.prepare('SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?'),
+    useEmoji: db.prepare(`INSERT INTO recent_emojis (user_id, emoji, used_at) VALUES (?, ?, ?)
+      ON CONFLICT(user_id, emoji) DO UPDATE SET used_at = excluded.used_at`),
+    recentEmojis: db.prepare('SELECT emoji FROM recent_emojis WHERE user_id = ? ORDER BY used_at DESC LIMIT ?'),
+    dropOldEmojis: db.prepare(`DELETE FROM recent_emojis WHERE user_id = ? AND emoji NOT IN
+      (SELECT emoji FROM recent_emojis WHERE user_id = ? ORDER BY used_at DESC LIMIT 20)`),
     insertMessage: db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id) VALUES (?, ?, ?, ?, ?, ?, ?)'),
     insertPicture: db.prepare('INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
     pictureInfo: db.prepare('SELECT id, channel_id, user_id, width, height, attached FROM pictures WHERE id = ?'),
@@ -93,6 +104,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
     return entry;
   };
   const markOf = id => `${bootId}.${live.get(id)?.version ?? 0}`;
+  // Marks emoji as just used by someone, in order (the last one ends up the most recent); keeps their latest 20.
+  function useEmojis(userId, emojis) {
+    if (!emojis.length) return;
+    const t = now();
+    emojis.forEach((emoji, i) => q.useEmoji.run(userId, emoji, t - emojis.length + i + 1));
+    q.dropOldEmojis.run(userId, userId);
+  }
+
   function bump(id) {
     const entry = liveOf(id);
     entry.version++;
@@ -285,6 +304,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
         const { seq } = q.message.get(id);
         q.markRead.run(channel.id, req.user.id, seq, now());
       });
+      // Emoji in it count as recently used (the last one in the message the most recent).
+      useEmojis(req.user.id, emojisIn(words));
       setTyping(channel.id, req.user, false);
       bump(channel.id);
       // DMs and group chats: everyone in it sees the new message (and its unread number) at once.
@@ -369,18 +390,24 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
       return { deleted: true, forEveryone: everyone };
     }));
 
-    // React with one of the six emoji; the same one again (or an empty one) takes yours off.
+    // React with any emoji; the same one again (or an empty one) takes yours off.
     app.post('/api/messages/:messageId/react', auth, route(req => {
       const { message } = messageFor(req);
       if (message.deleted) fail(400, 'That message was deleted.');
       const emoji = String(req.body?.emoji ?? '');
-      if (emoji && !reactionEmojis.includes(emoji)) fail(400, 'Choose one of the reactions.');
+      if (emoji && !isEmoji(emoji)) fail(400, 'Choose an emoji to react with.');
+      if (emoji) useEmojis(req.user.id, [emoji]);
       const current = q.reactionsOn.all(JSON.stringify([message.id])).find(r => r.user_id === req.user.id)?.emoji;
       const adding = Boolean(emoji) && current !== emoji;
       if (adding) q.react.run(message.id, req.user.id, emoji, now()); else q.unreact.run(message.id, req.user.id);
       bump(message.channel_id);
       return { reacted: adding ? emoji : null };
     }));
+
+    // Your 5 most recently used emoji (newest first), for the reactions bar. Fewer if you haven't used 5 yet.
+    app.get('/api/me/emojis', auth, route(req => ({
+      emojis: q.recentEmojis.all(req.user.id, RECENT_EMOJIS).map(r => r.emoji),
+    })));
   }
 
   // A server's notice that someone joined or left ('join' / 'leave'), in one of its text channels.
