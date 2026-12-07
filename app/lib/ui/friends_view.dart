@@ -386,7 +386,7 @@ class _FriendLinkState extends State<_FriendLink> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        CopyLinkBox(link: friendLinkOf(widget.state.api, code), copied: 'Friend link copied'),
+        CopyLinkBox(link: friendLinkOf(widget.state.api, code)),
         TextButton.icon(
           onPressed: () => _load(fresh: true),
           icon: const Icon(Icons.refresh, size: 18),

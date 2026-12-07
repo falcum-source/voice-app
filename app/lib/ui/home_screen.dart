@@ -655,14 +655,6 @@ class RoomsPanel extends StatelessWidget {
                 ),
                 for (final room in group.rooms) _RoomTile(state, group, room, current: voice.roomId == room.id),
                 const SizedBox(height: 16),
-                if (group.rooms.every((r) => r.inVoice.isEmpty) && !voice.connected)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 12),
-                    child: Text(
-                      'Tap a room to hop in. Your game’s sound keeps playing while you talk.',
-                      style: TextStyle(color: mutedText, fontSize: 13),
-                    ),
-                  ),
               ],
             ),
           ),
@@ -1082,7 +1074,7 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
                 style: TextStyle(color: mutedText),
               ),
               const SizedBox(height: 16),
-              CopyLinkBox(link: inviteLinkOf(state.api, code), copied: 'Invite link copied'),
+              CopyLinkBox(link: inviteLinkOf(state.api, code)),
             ],
           ),
         ),
@@ -1311,14 +1303,8 @@ class MembersView extends StatelessWidget {
                     ),
                 ],
               ),
-              subtitle: state.isBlocked(m.id)
-                  ? const Text('Blocked', style: TextStyle(color: danger))
-                  : group.rolesOf(m).isEmpty
-                  ? null
-                  : Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Wrap(spacing: 6, runSpacing: 4, children: [for (final r in group.rolesOf(m)) RoleChip(r)]),
-                    ),
+              // Their roles show on their profile card (tap them), not here.
+              subtitle: state.isBlocked(m.id) ? const Text('Blocked', style: TextStyle(color: danger)) : null,
               trailing: m.id == state.user?.id ? null : const Icon(Icons.more_vert),
               onTap: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
               onLongPress: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
