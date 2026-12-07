@@ -11,30 +11,31 @@ bool get canSeeThrough => defaultTargetPlatform == TargetPlatform.windows;
 int get _build => int.tryParse(RegExp(r'Build (\d+)').firstMatch(Platform.operatingSystemVersion)?.group(1) ?? '') ?? 0;
 
 bool _on = false;
-bool _acrylic = false;
+bool _wallpaper = false;
 const _glass = MethodChannel('destinova/glass'); // in windows/runner/flutter_window.cpp
 
-/// Whether this PC can choose Windows 11's own acrylic instead of the clear blur (Windows 11 22H2 and later).
-bool get canChooseAcrylic => canSeeThrough && _build >= 22523;
+/// Whether this PC can choose the lighter wallpaper glass (Mica) instead of acrylic (Windows 11 22H2 and later).
+bool get canChooseWallpaperGlass => canSeeThrough && _build >= 22523;
 
-/// Turns the see-through window on or off. [acrylic]: Windows 11's own acrylic, as the Start menu has, instead of the
-/// clear blur.
+/// Turns the see-through window on or off. [wallpaper]: Windows 11's Mica, which shows only the desktop wallpaper,
+/// blurred, instead of acrylic, which shows the windows behind too.
 ///
-/// The clear blur is Windows' acrylic blur without the milky layer Windows 11 puts over its own acrylic, so the
-/// windows behind stay recognisable; the app's dark tint (see AppBackground) sets how dark it is. Windows 10 gets the
-/// plain blur, as its acrylic makes dragging the window stutter. Windows 11's own acrylic looks nearly solid grey, and
-/// goes solid when the window isn't the active one.
-Future<void> setSeeThrough(bool on, {bool acrylic = false}) async {
-  if (!canSeeThrough || (on == _on && acrylic == _acrylic)) return;
+/// Windows 11 22H2 and later get the acrylic backdrop the Start menu uses (or Mica); older Windows 11 only has Mica;
+/// Windows 10 gets the plain blur. The blur Windows 10 sets on a window (SetWindowCompositionAttribute) isn't used on
+/// Windows 11: there it is drawn only while the window is dragged, and the window looks black the rest of the time.
+/// Mica is lighter on the PC than acrylic: Windows blurs the wallpaper once instead of whatever moves behind the app.
+/// The app's dark tint (see AppBackground) sets how dark the glass is.
+Future<void> setSeeThrough(bool on, {bool wallpaper = false}) async {
+  if (!canSeeThrough || (on == _on && wallpaper == _wallpaper)) return;
   _on = on;
-  _acrylic = acrylic;
+  _wallpaper = wallpaper;
   final build = _build;
   final (accent, backdrop) = !on
       ? (0, 1)
-      : acrylic && build >= 22523
-      ? (0, 3)
+      : build >= 22523
+      ? (0, wallpaper ? 2 : 3)
       : build >= 22000
-      ? (4, 1)
+      ? (0, 2)
       : (3, 1);
   try {
     await _glass.invokeMethod('set', {'accent': accent, 'tint': 0x10000000, 'backdrop': backdrop});

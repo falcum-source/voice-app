@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+import 'live.dart';
 import 'pictures.dart';
 
 class ChannelChat extends ChangeNotifier {
@@ -17,6 +18,7 @@ class ChannelChat extends ChangeNotifier {
     required this.myId,
     required this.myName,
     this.kind = 'server',
+    this.live,
   }) {
     // The messages kept from last time show at once; the server's newest replace them as soon as they arrive.
     final kept = ChatCache.read(channelId);
@@ -27,10 +29,17 @@ class ChannelChat extends ChangeNotifier {
         ChatCache.forget(channelId);
       }
     }
-    unawaited(_follow());
+    if (live != null) {
+      live!.follow('channel:$channelId', _refresh);
+    } else {
+      unawaited(_follow());
+    }
   }
 
   final Api api;
+
+  /// The app's one waiting request for everything open (see live.dart); without it, the channel waits on its own.
+  final LiveWatch? live;
   final String channelId;
   String channelName;
 
@@ -60,6 +69,31 @@ class ChannelChat extends ChangeNotifier {
   int _readSent = 0;
   DateTime _typingSent = DateTime.fromMillisecondsSinceEpoch(0);
   int _tempIds = 0;
+
+  /// Fetches the newest page, for [live]: gives its mark (null once the channel is gone or closed).
+  Future<String?> _refresh() async {
+    if (_closed) return null;
+    try {
+      final page = await api.messages(channelId);
+      if (_closed) return null;
+      _apply(page);
+      if (error != null) {
+        error = null;
+        notifyListeners();
+      }
+      return page.mark;
+    } on ApiException catch (e) {
+      if (_closed) return null;
+      if (e.status == 404) {
+        error = 'This channel was deleted.';
+        live?.unfollow('channel:$channelId');
+      } else if (loaded) {
+        error = 'Reconnecting…';
+      }
+      notifyListeners();
+      return null;
+    }
+  }
 
   /// Keeps asking for the next change for as long as the channel is open.
   Future<void> _follow() async {
@@ -298,6 +332,7 @@ class ChannelChat extends ChangeNotifier {
   @override
   void dispose() {
     _closed = true;
+    live?.unfollow('channel:$channelId');
     if (_typingSent.millisecondsSinceEpoch != 0) unawaited(api.setTyping(channelId, false).catchError((Object _) {}));
     super.dispose();
   }

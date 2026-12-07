@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../audio_mode.dart';
+import '../voice.dart' show VoiceController;
 import '../avatars.dart';
 import '../main.dart';
 import '../state.dart';
@@ -162,6 +163,32 @@ class VoiceSettings extends StatelessWidget {
         // Phones switch by themselves (headphones, Bluetooth, speaker), so only PCs and browsers choose.
         if (!isPhone)
           SettingsSection('Devices', [_DeviceTile(input: true, state: state), _DeviceTile(input: false, state: state)]),
+        // A browser can't play voices louder than they come, so only the apps have this.
+        if (!kIsWeb)
+          SettingsSection('Voices', [
+            ListTile(
+              leading: const Icon(Icons.volume_up_outlined),
+              title: Text('Voice volume: ${(state.voice.voiceVolume * 100).round()}%'),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    isPhone
+                        ? 'How loud everyone in voice plays. Voices share your phone’s media volume with your game, so '
+                              'turn them up if the game drowns them out.'
+                        : 'How loud everyone in voice plays. Right-click someone in voice to change just them.',
+                  ),
+                  Slider(
+                    value: state.voice.voiceVolume,
+                    max: VoiceController.maxVoiceVolume,
+                    divisions: 30,
+                    label: '${(state.voice.voiceVolume * 100).round()}%',
+                    onChanged: state.voice.setVoiceVolume,
+                  ),
+                ],
+              ),
+            ),
+          ]),
         SettingsSection('Microphone', [
           // The browser version has its own clean-up with strengths; the apps' built-in one is only on or off.
           if (kIsWeb)
@@ -306,8 +333,7 @@ class AppearanceSettings extends StatelessWidget {
               title: const Text('See-through window'),
               subtitle: Text(
                 'The app turns to dark glass: your desktop and the windows behind it show through, softly blurred. '
-                'Windows draws the blur itself, so the app doesn’t get any slower. On Windows 11 the glass turns '
-                'solid while another window is in front.',
+                'Windows draws the blur itself. On Windows 11 the glass turns solid while another window is in front.',
               ),
               isThreeLine: true,
             ),
@@ -317,15 +343,14 @@ class AppearanceSettings extends StatelessWidget {
                 leading: const Icon(Icons.info_outline, color: danger),
                 title: Text(problem, style: const TextStyle(fontSize: 13)),
               ),
-          if (canChooseAcrylic && look.seeThrough)
+          if (canChooseWallpaperGlass && look.seeThrough)
             SwitchListTile(
-              value: look.windowsAcrylic,
-              onChanged: look.setWindowsAcrylic,
-              secondary: const Icon(Icons.blur_on),
-              title: const Text('Windows’ own acrylic'),
+              value: look.wallpaperGlass,
+              onChanged: look.setWallpaperGlass,
+              secondary: const Icon(Icons.wallpaper),
+              title: const Text('Only the wallpaper'),
               subtitle: const Text(
-                'The glass Windows 11 uses itself. Smoother, but nearly solid grey, and solid while another window '
-                'is in front.',
+                'Lighter on your PC: only your desktop wallpaper shows through, not the windows behind the app.',
               ),
             ),
           if (look.glassy)
@@ -661,7 +686,7 @@ class SettingsPage extends StatelessWidget {
       appBar: AppBar(title: Text(title), backgroundColor: _pageColor, actions: actions),
       body: LayoutBuilder(
         builder: (context, box) => ListenableBuilder(
-          listenable: state,
+          listenable: Listenable.merge([state, state.voice]),
           builder: (context, _) => ListView(
             padding: EdgeInsets.symmetric(horizontal: max(16, (box.maxWidth - 720) / 2), vertical: 16),
             children: builder?.call() ?? children,

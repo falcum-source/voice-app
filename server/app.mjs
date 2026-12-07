@@ -1510,6 +1510,60 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { calls, mark: nextMark, dms: `${callsBoot}.${userLive.get(me)?.dms ?? 0}` };
   }));
 
+  // Everything an open app follows, in one waiting request: calls ringing for you, the open server and the open
+  // channel. The host only lets a few requests through to this server at once, and apps that kept one waiting for
+  // each filled them all up, so everything else queued for up to 25 seconds. (The single ones above stay for older
+  // apps.) `w` is JSON: {"calls": mark, "group:<id>": mark, "channel:<id>": mark}. Answers {marks} as soon as one
+  // of them is no longer the mark given, or after 25 seconds; a mark is null when that thing can't be followed.
+  const liveEntry = (map, id) => {
+    let entry = map.get(id);
+    if (!entry) map.set(id, entry = { version: 0, waiters: new Set() });
+    return entry;
+  };
+  app.get('/api/live', auth, route(async (req, res) => {
+    let want;
+    try { want = JSON.parse(String(req.query.w ?? '{}')); } catch { fail(400, 'Bad request.'); }
+    if (!want || typeof want !== 'object' || Array.isArray(want)) fail(400, 'Bad request.');
+    const keys = Object.keys(want).slice(0, 10);
+    const look = () => {
+      const marks = {};
+      const entries = [];
+      for (const key of keys) {
+        marks[key] = null;
+        try {
+          if (key === 'calls') {
+            marks[key] = callsMark(req.user.id);
+            entries.push(liveEntry(userLive, req.user.id));
+          } else if (key.startsWith('group:')) {
+            const group = memberGroup(req, key.slice(6));
+            marks[key] = groupMark(group.id);
+            entries.push(liveEntry(groupLive, group.id));
+          } else if (key.startsWith('channel:')) {
+            const { mark, entry } = chat.liveChannel(req, key.slice(8));
+            marks[key] = mark;
+            entries.push(entry);
+          }
+        } catch {}
+      }
+      return { marks, entries };
+    };
+    const { marks, entries } = look();
+    if (!keys.length || keys.some(key => marks[key] === null || marks[key] !== want[key])) return { marks };
+    await new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        for (const entry of entries) entry.waiters.delete(done);
+        req.off('close', done);
+        resolve();
+      };
+      const timer = setTimeout(done, GROUP_WAIT_MS);
+      for (const entry of entries) entry.waiters.add(done);
+      req.once('close', done);
+    });
+    if (res.destroyed) return;
+    return { marks: look().marks };
+  }));
+
   // ---------- Text channels ----------
   chat.routes(app, { auth, route, sendLimit: limiter(messagesPer10s, 10e3, req => req.user.id),
     pictureLimit: limiter(60, 600e3, req => req.user.id), raw: express.raw });
