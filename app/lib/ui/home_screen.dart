@@ -345,7 +345,7 @@ class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
           SizeTransition(
             key: ValueKey(s.dm.id),
             sizeFactor: s.curve,
-            axisAlignment: -1,
+            alignment: Alignment.topCenter,
             child: FadeTransition(
               opacity: s.curve,
               child: ScaleTransition(
