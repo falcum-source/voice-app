@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:image_picker/image_picker.dart';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../audio_mode.dart';
@@ -423,7 +424,7 @@ class _DeviceTile extends StatelessWidget {
   }
 }
 
-/// The people you've blocked, with a button to unblock each.
+/// The people you've blocked, with a button to unblock each; your data, encryption, and the privacy policy and terms.
 class SafetySettings extends StatelessWidget {
   const SafetySettings({super.key});
 
@@ -451,6 +452,38 @@ class SafetySettings extends StatelessWidget {
                 child: const Text('Unblock'),
               ),
             ),
+        ]),
+        SettingsSection('Your data', [
+          ListTile(
+            leading: const Icon(Icons.download_outlined),
+            title: const Text('Download your data'),
+            subtitle: const Text('Everything the server has about you, as a file.'),
+            onTap: () async {
+              try {
+                await launchUrl(await state.api.dataDownload(), mode: LaunchMode.externalApplication);
+              } catch (e) {
+                if (context.mounted) showError(context, e);
+              }
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.lock_outline),
+            title: const Text('End-to-end encryption'),
+            subtitle: const Text(
+              'Direct messages and group chats are encrypted on your device: only the people in them can read them. '
+              'Server channels aren’t. A chat shows a lock once it’s encrypted.',
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.privacy_tip_outlined),
+            title: const Text('Privacy policy'),
+            onTap: () => launchUrl(state.api.page('/privacy'), mode: LaunchMode.externalApplication),
+          ),
+          ListTile(
+            leading: const Icon(Icons.gavel_outlined),
+            title: const Text('Terms of use'),
+            onTap: () => launchUrl(state.api.page('/terms'), mode: LaunchMode.externalApplication),
+          ),
         ]),
       ],
     );

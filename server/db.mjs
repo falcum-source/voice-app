@@ -238,6 +238,12 @@ export function openDatabase(dataDir) {
       PRIMARY KEY (group_id, version, user_id)
     );
     CREATE INDEX IF NOT EXISTS chat_keys_by_user ON chat_keys(user_id)`);
+  // When someone accepted the terms of use and privacy policy (null: before they were asked, or an older app).
+  for (const table of ['users', 'pending_signups']) {
+    if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'terms_at')) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN terms_at INTEGER`);
+    }
+  }
   for (const table of ['messages', 'pictures']) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'enc')) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN enc INTEGER`);

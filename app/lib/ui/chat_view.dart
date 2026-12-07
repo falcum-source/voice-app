@@ -166,7 +166,8 @@ class _SecurityBar extends StatelessWidget {
             Expanded(
               child: Text(line, style: const TextStyle(fontSize: 13, color: mutedText)),
             ),
-            if (unlock) TextButton(onPressed: () => _unlock(context), child: const Text('Unlock')),
+            if (unlock)
+              TextButton(onPressed: () => _unlock(context), child: Text(e2ee.accountHasKey ? 'Unlock' : 'Turn on')),
           ],
         ),
       );

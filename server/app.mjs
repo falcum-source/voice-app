@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
 import { createChat, readsEncrypted } from './chat.mjs';
 import { createLinks } from './links.mjs';
+import { legalRoutes } from './legal.mjs';
 
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
@@ -64,7 +65,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], trustProxy = false, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, trustProxy = false, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3 }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -82,7 +83,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     userById: db.prepare('SELECT id, email, username, created_at, status FROM users WHERE id = ?'),
     setStatus: db.prepare('UPDATE users SET status = ? WHERE id = ?'),
     userByLogin: db.prepare('SELECT * FROM users WHERE email = ? OR username = ?'),
-    insertUser: db.prepare('INSERT INTO users (id, email, username, password, created_at) VALUES (?, ?, ?, ?, ?)'),
+    insertUser: db.prepare('INSERT INTO users (id, email, username, password, created_at, terms_at) VALUES (?, ?, ?, ?, ?, ?)'),
     deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
     passwordOf: db.prepare('SELECT password FROM users WHERE id = ?'),
     insertSession: db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, used_at) VALUES (?, ?, ?, ?)'),
@@ -142,9 +143,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
     userByName: db.prepare('SELECT 1 FROM users WHERE username = ?'),
     pendingByName: db.prepare('SELECT 1 FROM pending_signups WHERE username = ? COLLATE NOCASE AND email != ? AND expires_at > ?'),
-    putPending: db.prepare(`INSERT INTO pending_signups (email, username, password, code_hash, expires_at, attempts) VALUES (?, ?, ?, ?, ?, 0)
+    putPending: db.prepare(`INSERT INTO pending_signups (email, username, password, code_hash, expires_at, attempts, terms_at) VALUES (?, ?, ?, ?, ?, 0, ?)
       ON CONFLICT(email) DO UPDATE SET username = excluded.username, password = excluded.password, code_hash = excluded.code_hash,
-      expires_at = excluded.expires_at, attempts = 0`),
+      expires_at = excluded.expires_at, attempts = 0, terms_at = excluded.terms_at`),
     pending: db.prepare('SELECT * FROM pending_signups WHERE email = ?'),
     pendingTry: db.prepare('UPDATE pending_signups SET attempts = attempts + 1 WHERE email = ?'),
     dropPending: db.prepare('DELETE FROM pending_signups WHERE email = ? OR expires_at < ?'),
@@ -426,15 +427,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const username = text(req.body.username, { min: 2, max: 24, name: 'Username' });
     if (!/^[A-Za-z0-9_.]+$/.test(username)) fail(400, 'Usernames can use letters, numbers, dots and underscores.');
     const password = validPassword(req.body.password);
+    // Apps since the terms of use say so when they were accepted; older apps showed only the community rules.
+    const termsAt = req.body.acceptedTerms === true ? now() : null;
     if (q.userByEmail.get(email)) fail(409, 'There is already an account with that email. Sign in, or reset your password.');
     if (q.userByName.get(username) || q.pendingByName.get(username, email, now())) fail(409, 'That username is taken.');
     if (!mail.ready) {
       const id = randomUUID();
-      q.insertUser.run(id, email, username, await hashPassword(password), now());
+      q.insertUser.run(id, email, username, await hashPassword(password), now(), termsAt);
       return { token: startSession(id), user: publicUser(q.userById.get(id)) };
     }
     const code = newCode();
-    q.putPending.run(email, username, await hashPassword(password), hashToken(code), now() + CODE_MINUTES * 60e3);
+    q.putPending.run(email, username, await hashPassword(password), hashToken(code), now() + CODE_MINUTES * 60e3, termsAt);
     try {
       await mail.send(codeEmail({
         to: email, subject: `${code} is your Destinova code`, heading: `Welcome to Destinova, ${username}! Enter this code to finish making your account.`,
@@ -460,7 +463,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (q.userByEmail.get(email) || q.userByName.get(pending.username)) fail(409, 'That email or username was just taken.');
     const id = randomUUID();
     transaction(() => {
-      q.insertUser.run(id, email, pending.username, pending.password, now());
+      q.insertUser.run(id, email, pending.username, pending.password, now(), pending.terms_at);
       q.dropPending.run(email, now());
     });
     return { token: startSession(id), user: publicUser(q.userById.get(id)) };
@@ -1285,8 +1288,64 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.get('/api/admin/reports', auth, admin, route(() => ({ reports: q.openReports.all() })));
   app.post('/api/admin/reports/:reportId/resolve', auth, admin, route(req => { q.resolveReport.run(now(), req.params.reportId); }));
 
+  // ---------- Your data (GDPR right of access and portability) ----------
+  // Everything the server has about you, as one JSON file. The app asks for a one-time link (valid a few minutes) and
+  // opens it in the browser, which downloads the file; that works the same on the website, phones and PCs.
+  const exportTickets = new Map(); // ticket → { userId, until }
+  app.post('/api/me/export', auth, limiter(10, 3600e3, req => req.user.id), route(req => {
+    for (const [ticket, t] of exportTickets) if (t.until < now()) exportTickets.delete(ticket);
+    const ticket = randomBytes(24).toString('base64url');
+    exportTickets.set(ticket, { userId: req.user.id, until: now() + 5 * 60e3 });
+    return { url: `/api/export/${ticket}` };
+  }));
+  app.get('/api/export/:ticket', (req, res, next) => {
+    try {
+      const t = exportTickets.get(req.params.ticket);
+      exportTickets.delete(req.params.ticket);
+      if (!t || t.until < now()) fail(404, 'That download link has expired. Ask for a new one in the app.');
+      const data = exportOf(t.userId);
+      res.set({ 'content-type': 'application/json; charset=utf-8',
+        'content-disposition': `attachment; filename="destinova-data-${data.account.username}.json"` })
+        .send(JSON.stringify(data, null, 2));
+    } catch (error) {
+      next(error);
+    }
+  });
+  function exportOf(userId) {
+    const all = (sql, ...args) => db.prepare(sql).all(...args);
+    const user = db.prepare('SELECT id, email, username, status, created_at, terms_at FROM users WHERE id = ?').get(userId) ?? fail(404, 'Not found.');
+    const at = ms => (ms == null ? null : new Date(ms).toISOString());
+    const key = db.prepare('SELECT public_key, created_at FROM user_keys WHERE user_id = ?').get(userId);
+    return {
+      about: 'Everything Destinova’s server stores about you. End-to-end encrypted messages and pictures (enc is set) are '
+        + 'only stored scrambled: the server can’t read them, so they are included as they are stored.',
+      exportedAt: at(now()),
+      account: { id: user.id, email: user.email, username: user.username, status: user.status, createdAt: at(user.created_at),
+        termsAcceptedAt: at(user.terms_at), hasProfilePicture: Boolean(db.prepare('SELECT 1 FROM avatars WHERE user_id = ?').get(userId)),
+        encryptionPublicKey: key?.public_key ?? null },
+      memberships: all(`SELECT g.id, g.kind, g.name, g.owner_id = ? AS owner, m.joined_at FROM members m JOIN groups g ON g.id = m.group_id
+        WHERE m.user_id = ? ORDER BY m.joined_at`, userId, userId).map(g => ({ id: g.id, kind: g.kind, name: g.name || null,
+        owner: Boolean(g.owner), joinedAt: at(g.joined_at) })),
+      friends: all(`SELECT u.username, f.created_at FROM friends f JOIN users u ON u.id = f.friend_id WHERE f.user_id = ?`, userId)
+        .map(f => ({ username: f.username, since: at(f.created_at) })),
+      friendRequestsSent: all(`SELECT u.username FROM friend_requests r JOIN users u ON u.id = r.to_id WHERE r.from_id = ?`, userId).map(r => r.username),
+      blocked: all(`SELECT u.username FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ?`, userId).map(b => b.username),
+      messages: all(`SELECT m.id, m.channel_id, c.group_id, m.text, m.enc, m.picture_id, m.reply_to, m.created_at, m.edited_at, m.deleted
+        FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.user_id = ? AND m.kind IS NULL ORDER BY m.seq`, userId)
+        .map(m => ({ id: m.id, conversation: m.group_id, channel: m.channel_id, ...(m.enc ? { encrypted: m.text, enc: m.enc } : { text: m.text }),
+          picture: m.picture_id, replyTo: m.reply_to, sentAt: at(m.created_at), editedAt: at(m.edited_at), deleted: Boolean(m.deleted) })),
+      reactions: all('SELECT message_id, emoji, created_at FROM reactions WHERE user_id = ?', userId)
+        .map(r => ({ message: r.message_id, emoji: r.emoji, at: at(r.created_at) })),
+      reportsMade: all('SELECT target_name, reason, created_at, resolved_at FROM reports WHERE reporter_id = ?', userId)
+        .map(r => ({ about: r.target_name, reason: r.reason, at: at(r.created_at), resolvedAt: at(r.resolved_at) })),
+    };
+  }
+
   app.get('/api/health', async (_req, res) => res.json({ ok: true, voice: await liveKit.status(), email: mail.ready }));
   app.use('/api', (_req, _res, next) => next(new ApiError(404, 'Not found.')));
+
+  // ---------- Privacy policy and terms of use (see legal.mjs) ----------
+  legalRoutes(app, legal);
 
   // ---------- The browser version ----------
   if (webDir && existsSync(webDir)) {

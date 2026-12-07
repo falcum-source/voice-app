@@ -539,7 +539,12 @@ class Api {
   /// Starts a sign-up. Returns the account straight away when the server has no email set up; otherwise null,
   /// and the emailed code goes to [verifySignUp].
   Future<(String, User)?> signUp(String email, String username, String password) async {
-    final json = await _send('POST', '/api/signup', {'email': email, 'username': username, 'password': password});
+    final json = await _send('POST', '/api/signup', {
+      'email': email,
+      'username': username,
+      'password': password,
+      'acceptedTerms': true, // the sign-up screen only goes on once they're ticked
+    });
     if (json['verify'] == true) return null;
     return _session(json);
   }
@@ -561,6 +566,12 @@ class Api {
   }
 
   Future<void> signOut() => _send('POST', '/api/logout');
+
+  /// The privacy policy ('/privacy') or terms of use ('/terms') on the server's website.
+  Uri page(String path) => Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
+
+  /// A one-time link (valid a few minutes) that downloads everything the server has about you as a file.
+  Future<Uri> dataDownload() async => page((await _send('POST', '/api/me/export'))['url'] as String);
 
   /// Your most recently used emoji (newest first, up to 5), for the reactions bar.
   Future<List<String>> recentEmojis() async => [
