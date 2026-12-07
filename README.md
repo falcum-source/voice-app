@@ -53,18 +53,29 @@ The iPhone app is built on demand (see below).
 
 ### iPhone
 
-Apple only lets an iPhone run apps that are signed for it. Until there is an Apple Developer account (and TestFlight),
-you can put the app on your own phone for free:
+The iPhone app is built on demand: **Actions → Build → Run workflow**, tick **"Also build the iPhone app"**, run it on `main`.
+Once the Apple keys below are saved, that build is signed and sent to TestFlight. Testers install it from the TestFlight
+app and get each new build automatically. Without the keys it makes an unsigned `Destinova.ipa` instead (Artifacts →
+**destinova-iphone**), which [Sideloadly](https://sideloadly.io) can put on your own phone with a free Apple ID.
 
-1. On GitHub: **Actions → Build → Run workflow**, tick **"Also build the iPhone app"**, and run it on `main`.
-2. When it finishes, download **destinova-iphone** from the run's Artifacts and unzip it to get `Destinova.ipa`.
-3. Install [Sideloadly](https://sideloadly.io) on your Windows PC or Mac (on Windows it also needs iTunes and iCloud
-   from Apple's website, not the Microsoft Store versions).
-4. Plug in the iPhone, drop `Destinova.ipa` into Sideloadly, sign in with your Apple ID and press **Start**.
-5. On the iPhone: **Settings → General → VPN & Device Management**, tap your Apple ID and **Trust** it.
-   On iOS 16 or newer also turn on **Settings → Privacy & Security → Developer Mode** (the phone restarts).
+**One-time setup, after the Apple Developer account ($99/year) is approved:**
 
-With a free Apple ID the app stops opening after 7 days; install it again the same way to renew it.
+1. [App Store Connect](https://appstoreconnect.apple.com) → **Apps → +  → New App**: platform iOS, name Destinova,
+   bundle ID `com.falcum.destinova` (register it under Certificates, Identifiers & Profiles → Identifiers if it is not
+   in the list), any SKU.
+2. **Users and Access → Integrations → App Store Connect API → Team Keys → +**, access **Admin** (needed so the build
+   can create the signing certificate). Download the `.p8` file (it can only be downloaded once) and note the Key ID
+   and the Issuer ID shown above the list.
+3. Find your Team ID at [developer.apple.com/account](https://developer.apple.com/account) → Membership details.
+4. On GitHub: **Settings → Secrets and variables → Actions**:
+   - Secrets: `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, and `APP_STORE_CONNECT_KEY` (the whole text of the `.p8` file).
+   - Variables: `APPLE_TEAM_ID`.
+5. Run the workflow with the iPhone box ticked. After Apple processes the build (usually 5 to 30 minutes) it appears in
+   App Store Connect → TestFlight. Add yourself under **Internal Testing** and install it with the TestFlight app.
+
+The app tells Apple it uses only standard encryption (HTTPS and the voice connection), so TestFlight doesn't ask about
+export compliance for every build. Before the App Store release you still need the privacy policy, screenshots and
+the age rating questions in App Store Connect.
 
 ## Tests
 
@@ -76,7 +87,7 @@ With a free Apple ID the app stops opening after 7 days; install it again the sa
 ## Still to do before a public release
 
 - **Hosting:** the server keeps its database and daily backups in `DATA_DIR`, which defaults to `~/.destinova`. That folder is outside the deploy folder, the same setup the dashboard uses on Hostinger.
-- **Store accounts:** Google Play ($25 once) and Apple Developer ($99/year). Apple builds come from GitHub's Mac machines and install through TestFlight.
+- **Store accounts:** Google Play ($25 once) and Apple Developer ($99/year). Apple builds come from GitHub's Mac machines and install through TestFlight (setup under "iPhone" above).
 - **Android release key:** release builds are currently signed with a debug key, which is fine for testing but not for the Play Store.
 - **Legal pages:** a privacy policy and terms of use are needed for both stores.
 - **Password reset:** this needs an email-sending service.

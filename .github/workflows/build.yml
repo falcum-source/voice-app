@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       ios:
-        description: Also build the iPhone app (Destinova.ipa; uses macOS minutes, which count 10x)
+        description: Also build the iPhone app and send it to TestFlight (uses macOS minutes, which count 10x)
         type: boolean
         default: false
 
@@ -120,21 +120,56 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: destinova-windows-installer, path: app/build/installer/DestinovaSetup.exe }
 
-  # An unsigned iPhone app (Destinova.ipa). Apple only lets a phone run signed apps, so install it with Sideloadly
-  # (Windows or Mac, free Apple ID), which signs it for your own phone. See "iPhone" in README.md.
+  # The iPhone app. With the App Store Connect key saved on GitHub (see "iPhone" in README.md) it is signed and sent
+  # to TestFlight. Without it, an unsigned Destinova.ipa is made instead, which Sideloadly can put on your own phone.
   ios:
     if: github.event_name == 'workflow_dispatch' && inputs.ios
     runs-on: macos-latest
     defaults: { run: { working-directory: app } }
+    env:
+      ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      ASC_KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+      TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
-      - run: flutter build ios --release --no-codesign --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }}${{ vars.API_URL && format(' --dart-define=API_URL={0}', vars.API_URL) || '' }}
-      - name: Pack the app into an .ipa
+      - run: echo "FLUTTER_ARGS=--release --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }}${{ vars.API_URL && format(' --dart-define=API_URL={0}', vars.API_URL) || '' }}" >> "$GITHUB_ENV"
+
+      - name: Unsigned app (no App Store Connect key yet)
+        if: env.ASC_KEY_ID == ''
         run: |
+          flutter build ios --no-codesign $FLUTTER_ARGS
           rm -rf build/ipa && mkdir -p build/ipa/Payload
           cp -R build/ios/iphoneos/Runner.app build/ipa/Payload/
           cd build/ipa && zip -qry ../Destinova.ipa Payload
-      - uses: actions/upload-artifact@v4
+      - if: env.ASC_KEY_ID == ''
+        uses: actions/upload-artifact@v4
         with: { name: destinova-iphone, path: app/build/Destinova.ipa }
+
+      # Xcode signs with the key itself: it makes the certificate and profile in the Apple account when needed.
+      - name: Sign and send to TestFlight
+        if: env.ASC_KEY_ID != ''
+        run: |
+          if [ -z "$TEAM_ID" ]; then echo "::error::Set the repository variable APPLE_TEAM_ID"; exit 1; fi
+          KEY_PATH="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          printf '%s\n' "$ASC_KEY" > "$KEY_PATH"
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          cat > "$RUNNER_TEMP/export.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+          </dict></plist>
+          PLIST
+          flutter build ios --config-only $FLUTTER_ARGS
+          xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release \
+            -destination generic/platform=iOS -archivePath build/Runner.xcarchive archive \
+            "${AUTH[@]}" DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic
+          xcodebuild -exportArchive -archivePath build/Runner.xcarchive \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath build/export "${AUTH[@]}"
+          echo "Sent build ${{ github.run_number }} (version $APP_VERSION) to App Store Connect. It shows in TestFlight after Apple processes it (usually 5 to 30 minutes)."
