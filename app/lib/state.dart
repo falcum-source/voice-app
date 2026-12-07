@@ -1,6 +1,7 @@
 // What the app knows: who's signed in, their servers (the API's "groups"), the open server and text channel, their DMs
 // and group chats, friends, settings, and who they've blocked.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -52,6 +53,14 @@ class AppState extends ChangeNotifier {
     state.downloadBarClosed = prefs.getBool('downloadBarClosed') ?? false;
     state.showMembers = prefs.getBool('showMembers') ?? true;
     state.voice.inputId = prefs.getString('micDevice');
+    // How loud each person plays for you, by user id.
+    try {
+      state.voice.volumes = {
+        for (final e in (jsonDecode(prefs.getString('userVolumes') ?? '{}') as Map<String, dynamic>).entries)
+          e.key: (e.value as num).toDouble(),
+      };
+    } catch (_) {}
+    state.voice.onVolumesChanged = (volumes) => prefs.setString('userVolumes', jsonEncode(volumes));
     state.voice.outputId = prefs.getString('speakerDevice');
     final window = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
     if (window != null) state.wideLayout = window.physicalSize.width / window.devicePixelRatio >= 820;
@@ -283,13 +292,15 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> setMicProcessing(MicProcessing next) async {
-    await voice.setProcessing(next);
+    // The switch moves at once; reopening the microphone with the new settings (in a call) can take a while, or hang.
+    final applying = voice.setProcessing(next);
+    notifyListeners();
     await _prefs.setInt('noiseStrength', next.noiseStrength);
     await _prefs.setBool('noiseSuppression', next.noiseSuppression);
     await _prefs.setBool('echoCancellation', next.echoCancellation);
     await _prefs.setBool('autoGain.v2', next.autoGain);
     await _prefs.setDouble('micVolume', next.inputVolume);
-    notifyListeners();
+    await applying.timeout(const Duration(seconds: 10), onTimeout: () {});
   }
 
   /// The name of the picked microphone ([input]) or speakers/headphones, or null for the system's default.
