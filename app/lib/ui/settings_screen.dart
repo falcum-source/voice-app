@@ -10,10 +10,11 @@ import '../avatars.dart';
 import '../main.dart';
 import '../updater.dart';
 import 'dialogs.dart';
+import 'glass_window.dart';
 import 'theme.dart';
 
 Color get _pageColor => railColor;
-Color get _cardColor => Appearance.instance.frosted ? const Color(0x8C1B1C21) : const Color(0xFF1B1C21);
+Color get _cardColor => Appearance.instance.glassy ? const Color(0x8C1B1C21) : const Color(0xFF1B1C21);
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -224,14 +225,28 @@ class AppearanceSettings extends StatelessWidget {
           ),
         ]),
         _Section('Effects', [
+          if (canSeeThrough)
+            SwitchListTile(
+              value: look.seeThrough,
+              onChanged: look.setSeeThroughWindow,
+              secondary: const Icon(Icons.window_outlined),
+              title: const Text('See-through window'),
+              subtitle: const Text(
+                'The app turns to glass: your desktop and the windows behind it show through, softly blurred. '
+                'Windows draws the blur itself, so the app doesn’t get any slower.',
+              ),
+              isThreeLine: true,
+            ),
           SwitchListTile(
             value: look.frosted,
             onChanged: look.setFrosted,
             secondary: const Icon(Icons.blur_on),
             title: const Text('Frosted glass'),
-            subtitle: const Text(
-              'See-through panels with a soft glow of your accent colour behind them, and a blur behind popups. '
-              'Uses a bit more graphics power.',
+            subtitle: Text(
+              canSeeThrough && look.seeThrough
+                  ? 'Adds a soft glow of your accent colour behind the glass.'
+                  : 'See-through panels with a soft glow of your accent colour behind them. Light on your device: '
+                        'the glow is drawn once, not every frame.',
             ),
             isThreeLine: true,
           ),
