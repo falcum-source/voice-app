@@ -1,5 +1,5 @@
 // The app's own data: accounts, sign-in sessions, groups, voice rooms, blocks and reports.
-// Kept in one SQLite file (DATA_DIR/partyline.db) so the server needs no separate database.
+// Kept in one SQLite file (DATA_DIR/destinova.db) so the server needs no separate database.
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ export function openDatabase(dataDir) {
   let file = ':memory:';
   if (dataDir !== ':memory:') {
     mkdirSync(dataDir, { recursive: true });
-    file = join(dataDir, 'partyline.db');
+    file = join(dataDir, 'destinova.db');
   }
   const db = new DatabaseSync(file);
   db.exec(`
@@ -78,7 +78,7 @@ export function startBackups(db, dataDir) {
   mkdirSync(folder, { recursive: true });
   const backUp = () => {
     try {
-      const name = `partyline-${new Date().toISOString().slice(0, 10)}.sqlite`;
+      const name = `destinova-${new Date().toISOString().slice(0, 10)}.sqlite`;
       rmSync(join(folder, name), { force: true });
       db.exec(`VACUUM INTO '${join(folder, name).replaceAll("'", "''")}'`);
       for (const old of readdirSync(folder).filter(f => f.endsWith('.sqlite')).sort().slice(0, -14)) rmSync(join(folder, old));

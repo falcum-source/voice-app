@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
-/// Working name. Change it here, in the store listings and in the app id when the real name is picked.
-const appName = 'Partyline';
+/// The app's name as people see it.
+const appName = 'Destinova';
 
 const accent = Color(0xFF8B5CF6);
 const speakingGreen = Color(0xFF3BD67F);

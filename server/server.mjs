@@ -9,7 +9,7 @@ import { liveKit } from './livekit.mjs';
 
 const env = process.env;
 // Kept outside the deployment folder by default, so a redeploy never wipes accounts and groups.
-const dataDir = env.DATA_DIR || join(homedir(), '.partyline');
+const dataDir = env.DATA_DIR || join(homedir(), '.destinova');
 const db = openDatabase(dataDir);
 startBackups(db, dataDir);
 const app = createApp({
@@ -20,4 +20,4 @@ const app = createApp({
   trustProxy: env.TRUST_PROXY === '1',
 });
 const port = Number(env.PORT) || 8080;
-app.listen(port, () => console.log(`Partyline server on http://localhost:${port}`));
+app.listen(port, () => console.log(`Destinova server on http://localhost:${port}`));

@@ -1,4 +1,4 @@
-# Partyline (working name)
+# Destinova
 
 Voice chat for gamers that **doesn't silence your game**. Join a voice room with friends on your phone and your
 game's own sound keeps playing at full volume, which is what Parallel used to do. It runs on Android, iPhone,
@@ -47,7 +47,8 @@ flutter build apk --dart-define=API_URL=https://your-server    # Android
 flutter build windows --dart-define=API_URL=https://your-server
 ```
 
-Every push to `main` builds the Android, Windows and web versions on GitHub (Actions → Build → Artifacts).
+Every push to `main` builds the Android app (`Destinova.apk`), the Windows installer (`DestinovaSetup.exe`) and the web
+version on GitHub (Actions → Build → Artifacts).
 The iPhone build is checked on demand (Run workflow → "Also check the iPhone build").
 
 ## Tests
@@ -59,8 +60,7 @@ The iPhone build is checked on demand (Run workflow → "Also check the iPhone b
 
 ## Still to do before a public release
 
-- **Real name and icon:** "Partyline" is a placeholder, and the app id is `com.falcum.partyline`.
-- **Hosting:** the server keeps its database and daily backups in `DATA_DIR`, which defaults to `~/.partyline`. That folder is outside the deploy folder, the same setup the dashboard uses on Hostinger.
+- **Hosting:** the server keeps its database and daily backups in `DATA_DIR`, which defaults to `~/.destinova`. That folder is outside the deploy folder, the same setup the dashboard uses on Hostinger.
 - **Store accounts:** Google Play ($25 once) and Apple Developer ($99/year). Apple builds come from GitHub's Mac machines and install through TestFlight.
 - **Android release key:** release builds are currently signed with a debug key, which is fine for testing but not for the Play Store.
 - **Legal pages:** a privacy policy and terms of use are needed for both stores.

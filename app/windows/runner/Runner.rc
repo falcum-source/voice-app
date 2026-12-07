@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.falcum" "\0"
-            VALUE "FileDescription", "partyline" "\0"
+            VALUE "CompanyName", "Destinova" "\0"
+            VALUE "FileDescription", "Destinova" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "partyline" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.falcum. All rights reserved." "\0"
-            VALUE "OriginalFilename", "partyline.exe" "\0"
-            VALUE "ProductName", "partyline" "\0"
+            VALUE "InternalName", "destinova" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Destinova" "\0"
+            VALUE "OriginalFilename", "destinova.exe" "\0"
+            VALUE "ProductName", "Destinova" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

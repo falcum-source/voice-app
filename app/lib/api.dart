@@ -1,4 +1,4 @@
-// Talks to the Partyline server: accounts, groups, rooms and voice passes.
+// Talks to the Destinova server: accounts, groups, rooms and voice passes.
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';

@@ -10,11 +10,11 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final state = await AppState.load();
   await startAudioEngine(gameAudio: state.gameAudio);
-  runApp(PartylineApp(state));
+  runApp(DestinovaApp(state));
 }
 
-class PartylineApp extends StatelessWidget {
-  const PartylineApp(this.state, {super.key});
+class DestinovaApp extends StatelessWidget {
+  const DestinovaApp(this.state, {super.key});
   final AppState state;
 
   @override
