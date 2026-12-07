@@ -476,10 +476,22 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   }));
 
   // The pass for joining a room's voice: valid for a few hours, only for this room and this person.
+  // The app sends an id for the device it runs on, so a call left behind by a closed app can be cleared later.
+  const deviceId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : undefined;
   app.post('/api/rooms/:roomId/token', auth, route(req => {
     const { room } = roomFor(req);
     if (!liveKit.ready) fail(503, 'Voice is not set up on this server yet.');
-    return { url: liveKit.url, token: liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username), room: room.name };
+    const token = liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username, deviceId(req.body?.device));
+    return { url: liveKit.url, token, room: room.name };
+  }));
+
+  // The app on this device is not in voice (it just opened, or is closing): take you out of any room you are still
+  // shown in from this device. Your other devices stay in their calls.
+  app.post('/api/voice/leave', auth, route(async req => {
+    const device = deviceId(req.body?.device);
+    if (!device) fail(400, 'Missing device.');
+    const rooms = q.groupsOf.all(req.user.id).flatMap(g => q.rooms.all(g.id));
+    await Promise.all(rooms.map(room => liveKit.removeDevice(voiceRoom(room.id), req.user.id, device)));
   }));
 
   // ---------- Text channels ----------

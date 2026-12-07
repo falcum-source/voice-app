@@ -224,7 +224,10 @@ class VoicePass {
 }
 
 class Api {
-  Api(this.baseUrl, {this.token});
+  Api(this.baseUrl, {this.token, this.device = ''});
+
+  /// Identifies this install, so the server can clear a call a closed app left behind on this device only.
+  final String device;
 
   /// The server address. In the browser version it's the site the page came from.
   String baseUrl;
@@ -309,9 +312,12 @@ class Api {
   Future<void> renameRoom(String roomId, String name) => _send('PATCH', '/api/rooms/$roomId', {'name': name});
   Future<void> deleteRoom(String roomId) => _send('DELETE', '/api/rooms/$roomId');
   Future<VoicePass> voicePass(String roomId) async {
-    final json = await _send('POST', '/api/rooms/$roomId/token');
+    final json = await _send('POST', '/api/rooms/$roomId/token', {'device': device});
     return VoicePass(json['url'] as String, json['token'] as String, json['room'] as String);
   }
+
+  /// Takes you out of any voice room you're still shown in from this device.
+  Future<void> leaveVoice() => _send('POST', '/api/voice/leave', {'device': device});
 
   Future<void> addToGroup(String groupId, String userId) => _send('POST', '/api/groups/$groupId/members', {'userId': userId});
 

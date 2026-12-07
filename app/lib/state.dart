@@ -1,6 +1,7 @@
 // What the app knows: who's signed in, their groups, the open group and text channel, friends, settings, and who
 // they've blocked.
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -21,7 +22,7 @@ class AppState extends ChangeNotifier {
   static Future<AppState> load() async {
     final prefs = await SharedPreferences.getInstance();
     final server = kIsWeb ? Uri.base.origin : (prefs.getString('server') ?? builtInServer);
-    final state = AppState(prefs, Api(server, token: prefs.getString('token')));
+    final state = AppState(prefs, Api(server, token: prefs.getString('token'), device: _deviceId(prefs)));
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
     state.voice.processing = MicProcessing(
       noiseSuppression: prefs.getBool('noiseSuppression') ?? true,
@@ -32,6 +33,7 @@ class AppState extends ChangeNotifier {
     if (state.api.token != null) {
       try {
         state.user = await state.api.me();
+        await state.clearLeftoverVoice();
         unawaited(state.refreshGroups(openFirst: true));
         unawaited(state.loadBlocked());
         unawaited(state.loadFriends());
@@ -41,6 +43,39 @@ class AppState extends ChangeNotifier {
       }
     }
     return state;
+  }
+
+  /// A random id for this install, kept between launches. On the website each page load gets its own, so two tabs
+  /// don't clear each other's calls.
+  static String _deviceId(SharedPreferences prefs) {
+    final random = Random.secure();
+    String fresh() => List.generate(24, (_) => random.nextInt(36).toRadixString(36)).join();
+    if (kIsWeb) return fresh();
+    final saved = prefs.getString('device');
+    if (saved != null) return saved;
+    final made = fresh();
+    unawaited(prefs.setString('device', made));
+    return made;
+  }
+
+  /// The app has just opened, so it isn't in voice: if a closed or crashed app left you showing in a room from this
+  /// device, the server takes you out.
+  Future<void> clearLeftoverVoice() async {
+    if (voice.connected || voice.connecting) return;
+    try {
+      await api.leaveVoice().timeout(const Duration(seconds: 4));
+    } catch (_) {}
+  }
+
+  /// The app is closing: hang up properly so no one keeps seeing you in the room.
+  Future<void> leaveVoiceBeforeExit() async {
+    if (!voice.connected && !voice.connecting) return;
+    try {
+      await voice.leave().timeout(const Duration(seconds: 2));
+    } catch (_) {}
+    try {
+      await api.leaveVoice().timeout(const Duration(seconds: 2));
+    } catch (_) {}
   }
 
   final SharedPreferences _prefs;
@@ -95,6 +130,7 @@ class AppState extends ChangeNotifier {
     user = me;
     await _prefs.setString('token', token);
     notifyListeners();
+    await clearLeftoverVoice();
     await refreshGroups(openFirst: true);
     await loadBlocked();
     await loadFriends();

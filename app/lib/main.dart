@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:ui' show AppExitResponse;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -30,6 +33,7 @@ Future<void> main() async {
 Future<void> start() async {
   final state = await AppState.load();
   await startAudioEngine(gameAudio: state.gameAudio);
+  hangUpOnExit(state);
   runApp(DestinovaApp(state));
 }
 
@@ -146,4 +150,17 @@ class AppScope extends InheritedWidget {
   static AppState of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<AppScope>()!.state;
   @override
   bool updateShouldNotify(AppScope old) => old.state != state;
+}
+
+/// Hangs up voice when the app closes, so you don't stay in the room for everyone else:
+/// the Windows close button, quitting on Mac/Linux, and the phone app being closed.
+void hangUpOnExit(AppState state) {
+  unawaited(runBeforeWindowCloses(state.leaveVoiceBeforeExit));
+  AppLifecycleListener(
+    onExitRequested: () async {
+      await state.leaveVoiceBeforeExit();
+      return AppExitResponse.exit;
+    },
+    onDetached: () => unawaited(state.leaveVoiceBeforeExit()),
+  );
 }
