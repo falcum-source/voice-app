@@ -146,6 +146,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
       ...(row.reply_to && { replyTo: replyPreview(q.message.get(row.reply_to), viewerId) }),
       ...(row.picture_id && !row.deleted && { picture: pictureShape(row.picture_id) }),
       reactions: row.deleted ? [] : reactions.get(row.id) ?? [],
+      ...(row.kind && { kind: row.kind }),
     }));
   }
 
@@ -350,5 +351,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
     }));
   }
 
-  return { routes, channelsFor, hasUnread, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
+  // A server's notice that someone joined or left ('join' / 'leave'), in one of its text channels.
+  function postNotice(channelId, userId, kind, words) {
+    const channel = channelId && q.channel.get(channelId);
+    if (!channel || !words) return;
+    db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, kind) VALUES (?, ?, ?, ?, NULL, ?, NULL, ?)')
+      .run(randomUUID(), channel.id, userId, words.slice(0, MAX_TEXT), now(), kind);
+    bump(channel.id);
+  }
+
+  return { routes, postNotice, channelsFor, hasUnread, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
 }
