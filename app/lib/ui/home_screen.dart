@@ -1344,44 +1344,61 @@ class UserBar extends StatelessWidget {
         children: [
           // Press your picture or name to choose your status.
           Expanded(
-            child: PopupMenuButton<String>(
-              tooltip: 'Set your status',
-              position: PopupMenuPosition.over,
-              offset: const Offset(0, -8),
-              initialValue: status,
-              onSelected: (chosen) async {
-                try {
-                  await state.setStatus(chosen);
-                } catch (e) {
-                  if (context.mounted) showError(context, e);
-                }
-              },
-              itemBuilder: (context) => [
+            // Opens above the bar (not over it), so your picture and name stay in view.
+            child: MenuAnchor(
+              alignmentOffset: const Offset(0, 6),
+              style: MenuStyle(
+                backgroundColor: WidgetStatePropertyAll(Theme.of(context).popupMenuTheme.color ?? cardColor),
+                padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 6)),
+                shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+              ),
+              menuChildren: [
                 for (final (value, hint) in const [
                   ('online', null),
                   ('dnd', 'People see you’re busy'),
                   ('offline', 'You look offline to everyone else'),
                 ])
-                  PopupMenuItem(
-                    value: value,
-                    child: Row(
-                      children: [
-                        StatusDot(value, size: 12),
-                        const SizedBox(width: 12),
-                        Flexible(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(statusLook(value).$2, style: const TextStyle(fontWeight: FontWeight.w600)),
-                              if (hint != null) Text(hint, style: const TextStyle(fontSize: 12, color: mutedText)),
-                            ],
+                  MenuItemButton(
+                    style: ButtonStyle(
+                      padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 16, vertical: 10)),
+                      backgroundColor: WidgetStatePropertyAll(value == status ? Colors.white10 : null),
+                    ),
+                    onPressed: () async {
+                      try {
+                        await state.setStatus(value);
+                      } catch (e) {
+                        if (context.mounted) showError(context, e);
+                      }
+                    },
+                    child: SizedBox(
+                      width: 220,
+                      child: Row(
+                        children: [
+                          StatusDot(value, size: 12),
+                          const SizedBox(width: 12),
+                          Flexible(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(statusLook(value).$2, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                if (hint != null) Text(hint, style: const TextStyle(fontSize: 12, color: mutedText)),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
               ],
+              builder: (context, menu, child) => Tooltip(
+                message: 'Set your status',
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => menu.isOpen ? menu.close() : menu.open(),
+                  child: child,
+                ),
+              ),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),
                 child: Row(
