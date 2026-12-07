@@ -561,6 +561,7 @@ class VoiceController extends ChangeNotifier {
     this.roomName = roomName;
     this.groupId = groupId;
     notifyListeners();
+    Room? made;
     try {
       // These don't depend on each other, so they run at the same time.
       final results = await Future.wait<Object?>([
@@ -572,7 +573,7 @@ class VoiceController extends ChangeNotifier {
         throw ApiException(0, 'Allow microphone access in your phone’s settings to talk.');
       }
       final pass = results.last as VoicePass;
-      final room = _prepared != null && identical(_preparedWith, processing) ? _prepared! : _newRoom();
+      final room = made = _prepared != null && identical(_preparedWith, processing) ? _prepared! : _newRoom();
       if (!identical(room, _prepared)) _discardPrepared();
       _prepared = null;
       _preparedWith = null;
@@ -635,14 +636,26 @@ class VoiceController extends ChangeNotifier {
       await _applyMic();
       await _keepAliveInBackground(true);
     } catch (e) {
-      error = e is ApiException ? e.message : 'Couldn’t join voice: $e';
-      final room = _room;
-      _room = null;
-      await room?.disconnect();
-      _cleanUp();
+      if (this.roomId == roomId) {
+        error = e is ApiException ? e.message : 'Couldn’t join voice: $e';
+        final room = _room;
+        _room = null;
+        await room?.disconnect();
+        _cleanUp();
+      }
+      // A room that never got connected isn't anyone's: it's closed here.
+      if (made != null && !identical(made, _room)) {
+        try {
+          await made.disconnect();
+        } catch (_) {}
+        unawaited(made.dispose());
+      }
     } finally {
-      connecting = false;
-      notifyListeners();
+      // Left, or another room was picked, while this one was connecting: the newer join is in charge of these now.
+      if (this.roomId == roomId || this.roomId == null) {
+        connecting = false;
+        notifyListeners();
+      }
     }
   }
 

@@ -111,6 +111,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
       ORDER BY m.seq DESC LIMIT 1`),
     otherMembers: db.prepare('SELECT user_id FROM members WHERE group_id = ? AND user_id != ?'),
+    blocked: db.prepare('SELECT 1 FROM blocks WHERE user_id = ? AND blocked_id = ?'),
     blockedEither: db.prepare('SELECT 1 FROM blocks WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)'),
   };
 
@@ -270,7 +271,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       .map(m => m[1].replace(/\.+$/, '').toLowerCase()));
     if (named.size) for (const m of q.memberNames.all(group.id)) if (named.has(m.username.toLowerCase())) ids.add(m.id);
     ids.delete(senderId);
-    return [...ids].filter(id => access(channel, group, id).view);
+    // Someone who blocked the sender isn't pinged by them (their messages are hidden from them anyway).
+    return [...ids].filter(id => access(channel, group, id).view && !q.blocked.get(id, senderId));
   }
 
   // ---------- What the group page shows ----------
@@ -498,6 +500,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const { message } = messageFor(req);
       if (message.user_id !== req.user.id) fail(403, 'You can only edit your own messages.');
       if (message.deleted) fail(400, 'That message was deleted.');
+      // A line like "ana joined" or a call's is written by the server, not a message to edit.
+      if (message.kind) fail(400, 'That can’t be edited.');
       const { group } = channelFor(req, message.channel_id, { send: true });
       const { words, enc } = messageWords(req, group);
       if (!words && !message.picture_id) fail(400, 'Write something, or delete the message instead.');

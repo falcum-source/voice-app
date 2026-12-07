@@ -699,6 +699,7 @@ class _RolePageState extends State<_RolePage> {
       // GIFs stay as they are (animated); anything else is made a small square.
       final (Uint8List out, String type) = isGif(bytes) ? (bytes, 'image/gif') : (await squarePicture(bytes, size: 128), 'image/png');
       if (out.length > 1024 * 1024) throw 'That GIF is too big. Role icons can be up to 1 MB.';
+      if (!mounted) return; // the page was closed while the picture was being made ready
       setState(() => icon = (emoji: null, bytes: out, type: type));
     } catch (e) {
       if (mounted) showError(context, e is String ? e : 'That file isn’t a picture the app can read. Try a PNG, JPEG or GIF.');
