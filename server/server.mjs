@@ -15,6 +15,8 @@ const env = process.env;
 const dataDir = env.DATA_DIR || join(homedir(), '.destinova');
 const db = openDatabase(dataDir);
 startBackups(db, dataDir);
+// Loaded once the server is up, so /api/health says at once whether it works.
+const scanner = pictureScanner({ enabled: env.SCAN_PICTURES !== '0' });
 const app = createApp({
   db,
   // Trimmed: a stray space or line break pasted with a key makes LiveKit reject every pass.
@@ -28,7 +30,10 @@ const app = createApp({
   adminEmails: (env.ADMIN_EMAILS ?? '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean),
   trustProxy: env.TRUST_PROXY === '1',
   // Checks pictures for sexual content before they're shown (see scanner.mjs); SCAN_PICTURES=0 turns it off.
-  scanner: pictureScanner({ enabled: env.SCAN_PICTURES !== '0' }),
+  scanner,
 });
 const port = Number(env.PORT) || 8080;
-app.listen(port, () => console.log(`Destinova server on http://localhost:${port}`));
+app.listen(port, () => {
+  console.log(`Destinova server on http://localhost:${port}`);
+  scanner.warm().then(() => scanner.enabled && console.log('Picture checking is on.'));
+});

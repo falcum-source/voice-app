@@ -25,13 +25,16 @@ export function verdictOf(scores) {
  */
 export function pictureScanner({ enabled = true, log = console } = {}) {
   let loaded = null;
+  let ready = false; // the model has loaded
   let queue = Promise.resolve();
   const load = async () => {
     const tf = await import('@tensorflow/tfjs');
     const nsfw = await import('nsfwjs');
     const sharp = (await import('sharp')).default;
     await tf.setBackend('cpu');
-    return { tf, sharp, model: await nsfw.load('MobileNetV2') };
+    const model = await nsfw.load('MobileNetV2');
+    ready = true;
+    return { tf, sharp, model };
   };
   async function classify(bytes) {
     const { tf, sharp, model } = await (loaded ??= load());
@@ -54,6 +57,18 @@ export function pictureScanner({ enabled = true, log = console } = {}) {
   }
   return {
     get enabled() { return enabled; },
+    /** true: working; false: off or couldn't start; 'loading': still starting. */
+    get status() { return !enabled ? false : ready ? true : 'loading'; },
+    /** Loads the model now rather than at the first picture, so a missing package shows up in /api/health at once. */
+    async warm() {
+      if (!enabled) return;
+      try {
+        await (loaded ??= load());
+      } catch (error) {
+        enabled = false;
+        log.error?.('Picture checking is off, it couldn’t start:', error.message);
+      }
+    },
     async check(bytes) {
       if (!enabled) return null;
       const run = queue.then(() => classify(bytes));

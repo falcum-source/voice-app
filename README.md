@@ -97,7 +97,7 @@ you as a JSON file (GDPR right of access).
 - Picture check (`server/scanner.mjs`): profile pictures and pictures that aren't end-to-end encrypted are checked on
   the server with the open-source nsfwjs model (about a second each, nothing leaves the server). Clearly sexual ones
   are refused; borderline ones go through and are reported. It needs the optional packages `npm install` adds; if they
-  can't load, pictures go through unchecked. `/api/health` shows `pictureCheck: true` when it works; `SCAN_PICTURES=0`
+  can't load, pictures go through unchecked. `/api/health` shows `pictureCheck: true` once it has loaded (`"loading"` for the first seconds after a start, `false` if it couldn’t); `SCAN_PICTURES=0`
   turns it off. Encrypted pictures can't be checked: those rely on reports.
 
 ## Running it
