@@ -16,6 +16,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../chat.dart';
+import '../e2ee.dart';
 import '../pictures.dart';
 import '../state.dart';
 import 'dialogs.dart';
@@ -94,7 +95,84 @@ class _ChannelTitle extends StatelessWidget {
           style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
         ),
       ),
+      if (!chat.isServer)
+        ListenableBuilder(
+          listenable: chat.api.e2ee,
+          builder: (context, _) => chat.api.e2ee.security[chat.chatId] == ChatSecurity.encrypted
+              ? const Padding(
+                  padding: EdgeInsets.only(left: 6),
+                  child: Tooltip(
+                    message: 'End-to-end encrypted: only the people here can read these messages.',
+                    child: Icon(Icons.lock_rounded, size: 16, color: mutedText),
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
     ],
+  );
+}
+
+/// Under a DM's or group chat's header, when its messages aren't end-to-end encrypted: why, and on a device that
+/// hasn't unlocked your key, a button to do it with your password.
+class _SecurityBar extends StatelessWidget {
+  const _SecurityBar(this.state, this.chat);
+  final AppState state;
+  final ChannelChat chat;
+
+  Future<void> _unlock(BuildContext context) async {
+    final password = await askText(
+      context,
+      title: chat.api.e2ee.accountHasKey ? 'Unlock encrypted messages' : 'Turn on encryption',
+      label: 'Password',
+      action: 'Unlock',
+      obscure: true,
+    );
+    if (password == null || password.isEmpty) return;
+    try {
+      final ok = await state.unlockEncryption(password);
+      if (!ok && context.mounted) showMessage(context, 'That password isn’t right.');
+    } on ApiException catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: chat.api.e2ee,
+    builder: (context, _) {
+      final e2ee = chat.api.e2ee;
+      final status = e2ee.needsPassword ? ChatSecurity.locked : e2ee.security[chat.chatId] ?? ChatSecurity.unknown;
+      final (String? line, bool unlock) = switch (status) {
+        ChatSecurity.locked => (
+          e2ee.accountHasKey
+              ? 'Enter your password to read and send encrypted messages on this device.'
+              : 'Enter your password once to turn on end-to-end encryption for your messages.',
+          true,
+        ),
+        ChatSecurity.waitingForOthers => (
+          'Not end-to-end encrypted yet: encryption starts once everyone here has signed in on the newest version of the app.',
+          false,
+        ),
+        _ => (null, false),
+      };
+      if (line == null) return const SizedBox.shrink();
+      return Container(
+        width: double.infinity,
+        color: cardColor,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        child: Row(
+          children: [
+            Icon(unlock ? Icons.lock_rounded : Icons.lock_open_rounded, size: 16, color: mutedText),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(line, style: const TextStyle(fontSize: 13, color: mutedText)),
+            ),
+            if (unlock)
+              TextButton(onPressed: () => _unlock(context), child: Text(e2ee.accountHasKey ? 'Unlock' : 'Turn on')),
+          ],
+        ),
+      );
+    },
   );
 }
 
@@ -510,7 +588,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     OutgoingPicture? picture;
     final sent = message.picture;
     if (sent != null) {
-      final bytes = await Pictures.instance.load(api, sent.id);
+      final bytes = await Pictures.instance.load(api, sent);
       if (bytes == null) throw ApiException(404, 'That picture couldn’t be loaded.');
       picture = OutgoingPicture(bytes, pictureType(bytes) ?? 'image/png', sent.width, sent.height);
     }
@@ -597,6 +675,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               ),
             ),
           if (!chat.isServer) DmCallPanel(widget.state, chat.channelId),
+          if (!chat.isServer) _SecurityBar(widget.state, chat),
           if (chat.error != null)
             Container(
               width: double.infinity,
@@ -2128,7 +2207,7 @@ class _PictureViewState extends State<_PictureView> {
   Future<Uint8List?> get _bytes {
     final outgoing = widget.message.outgoing;
     if (outgoing != null) return Future.value(outgoing.bytes);
-    return loading ??= Pictures.instance.load(widget.api, widget.message.picture!.id);
+    return loading ??= Pictures.instance.load(widget.api, widget.message.picture!);
   }
 
   @override

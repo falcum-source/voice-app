@@ -21,6 +21,15 @@ const TYPING_MS = 6000;
 const WAIT_MS = 25000;
 export const MAX_PICTURE_BYTES = 6 * 1024 * 1024;
 // What kind of picture some bytes are (PNG, JPEG, WebP or GIF), from their first bytes; undefined for anything else.
+// End-to-end encrypted DMs and group chats: the app sends `cipher` (base64 of the scrambled words) and `enc` (the
+// version of the conversation's key) instead of `text`, and pictures scrambled the same way. The server keeps them as
+// they come and can't read them. Apps from before encryption say nothing about it (the x-e2ee header) and get
+// LOCKED_TEXT instead, as they couldn't show them anyway.
+export const LOCKED_TEXT = '🔒 Encrypted message. Update Destinova to read it.';
+const MAX_CIPHER = 12000; // 2000 characters of up to 4 bytes, scrambled, in base64
+export const isCipher = value => typeof value === 'string' && value.length >= 40 && value.length <= MAX_CIPHER && /^[A-Za-z0-9+/]+={0,2}$/.test(value);
+export const readsEncrypted = req => req.get('x-e2ee') === '1';
+
 export function pictureType(bytes) {
   if (/^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('latin1'))) return 'image/gif';
   if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
@@ -28,7 +37,8 @@ export function pictureType(bytes) {
   if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
 }
 
-export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {} }) {
+export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {},
+  keyVersion = () => false }) {
   const q = {
     channels: db.prepare('SELECT id, name FROM channels WHERE group_id = ? ORDER BY created_at, id'),
     channel: db.prepare('SELECT * FROM channels WHERE id = ?'),
@@ -48,16 +58,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     recentEmojis: db.prepare('SELECT emoji FROM recent_emojis WHERE user_id = ? ORDER BY used_at DESC LIMIT ?'),
     dropOldEmojis: db.prepare(`DELETE FROM recent_emojis WHERE user_id = ? AND emoji NOT IN
       (SELECT emoji FROM recent_emojis WHERE user_id = ? ORDER BY used_at DESC LIMIT 20)`),
-    insertMessage: db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id) VALUES (?, ?, ?, ?, ?, ?, ?)'),
-    insertPicture: db.prepare('INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
-    pictureInfo: db.prepare('SELECT id, channel_id, user_id, width, height, attached FROM pictures WHERE id = ?'),
+    insertMessage: db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
+    insertPicture: db.prepare('INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    pictureInfo: db.prepare('SELECT id, channel_id, user_id, width, height, attached, enc FROM pictures WHERE id = ?'),
     pictureFile: db.prepare('SELECT image, type, channel_id FROM pictures WHERE id = ?'),
     attachPicture: db.prepare('UPDATE pictures SET attached = 1 WHERE id = ?'),
     dropPicture: db.prepare('DELETE FROM pictures WHERE id = ?'),
     // Pictures uploaded but never sent (the app was closed in between) are cleared out after a day.
     dropUnsent: db.prepare('DELETE FROM pictures WHERE attached = 0 AND created_at < ?'),
-    editMessage: db.prepare('UPDATE messages SET text = ?, edited_at = ? WHERE id = ?'),
-    eraseMessage: db.prepare("UPDATE messages SET text = '', deleted = 1, edited_at = NULL WHERE id = ?"),
+    editMessage: db.prepare('UPDATE messages SET text = ?, enc = ?, edited_at = ? WHERE id = ?'),
+    eraseMessage: db.prepare("UPDATE messages SET text = '', enc = NULL, deleted = 1, edited_at = NULL WHERE id = ?"),
     hide: db.prepare('INSERT OR IGNORE INTO hidden_messages (user_id, message_id) VALUES (?, ?)'),
     reactionsOn: db.prepare(`SELECT r.message_id, r.user_id, r.emoji, u.username FROM reactions r JOIN users u ON u.id = r.user_id
       WHERE r.message_id IN (SELECT value FROM json_each(?)) ORDER BY r.created_at`),
@@ -87,7 +97,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     usernameOf: db.prepare('SELECT username FROM users WHERE id = ?'),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
     firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
-    last: db.prepare(`SELECT m.text, m.deleted, m.picture_id, m.created_at, m.user_id, u.username FROM messages m JOIN users u ON u.id = m.user_id
+    last: db.prepare(`SELECT m.text, m.enc, m.deleted, m.picture_id, m.created_at, m.user_id, u.username FROM messages m JOIN users u ON u.id = m.user_id
       WHERE m.channel_id = ? AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
       ORDER BY m.seq DESC LIMIT 1`),
@@ -147,16 +157,23 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // ---------- Shapes sent to the app ----------
   const pictureShape = id => {
     const p = q.pictureInfo.get(id);
-    return p ? { id: p.id, width: p.width, height: p.height } : undefined;
+    return p ? { id: p.id, width: p.width, height: p.height, ...(p.enc && { enc: p.enc }) } : undefined;
   };
   // A message that is only a picture reads "Photo" where there's no room to show it.
   const preview = row => row.text || (row.picture_id ? '📷 Photo' : '');
-  const replyPreview = (row, viewerId) => {
+  // An encrypted message's words: for apps that can open them, the scrambled words and the key version (the app
+  // makes its own preview); for older apps, a note to update.
+  const words = (row, encrypted, max) => {
+    if (!row.enc) return { text: preview(row).slice(0, max) };
+    if (!encrypted) return { text: LOCKED_TEXT };
+    return { text: '', cipher: row.text, enc: row.enc, ...(row.picture_id && { hasPicture: true }) };
+  };
+  const replyPreview = (row, viewerId, encrypted) => {
     if (!row) return { deleted: true };
     if (row.deleted) return { id: row.id, username: row.username, deleted: true };
-    return { id: row.id, userId: row.user_id, username: row.username, text: preview(row).slice(0, 200), mine: row.user_id === viewerId };
+    return { id: row.id, userId: row.user_id, username: row.username, ...words(row, encrypted, 200), mine: row.user_id === viewerId };
   };
-  function shape(rows, viewerId) {
+  function shape(rows, viewerId, encrypted = false) {
     const reactions = new Map();
     for (const r of q.reactionsOn.all(JSON.stringify(rows.map(row => row.id)))) {
       const list = reactions.get(r.message_id) ?? [];
@@ -169,13 +186,30 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return rows.map(row => ({
       id: row.id, seq: row.seq, userId: row.user_id, username: row.username, mine: row.user_id === viewerId,
       text: row.deleted ? '' : row.text, at: row.created_at,
+      ...(row.enc && !row.deleted && (encrypted ? { text: '', cipher: row.text, enc: row.enc } : { text: LOCKED_TEXT })),
       ...(row.edited_at && { editedAt: row.edited_at }),
       ...(row.deleted && { deleted: true }),
-      ...(row.reply_to && { replyTo: replyPreview(q.message.get(row.reply_to), viewerId) }),
-      ...(row.picture_id && !row.deleted && { picture: pictureShape(row.picture_id) }),
+      ...(row.reply_to && { replyTo: replyPreview(q.message.get(row.reply_to), viewerId, encrypted) }),
+      ...(row.picture_id && !row.deleted && (encrypted || !row.enc) && { picture: pictureShape(row.picture_id) }),
       reactions: row.deleted ? [] : reactions.get(row.id) ?? [],
       ...(row.kind && { kind: row.kind }),
     }));
+  }
+
+  // The words of a message being sent or edited: plain `text`, or (DMs and group chats) `cipher` with the key
+  // version `enc` it was scrambled with.
+  function messageWords(req, group) {
+    if (req.body.cipher == null) {
+      const words = String(req.body.text ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
+      if (words.length > MAX_TEXT) fail(400, `Messages can be up to ${MAX_TEXT} characters.`);
+      return { words, enc: null };
+    }
+    return { words: isCipher(req.body.cipher) ? req.body.cipher : fail(400, 'That encrypted message isn’t valid.'), enc: encVersion(req.body.enc, group) };
+  }
+  function encVersion(value, group) {
+    const enc = Number(value);
+    if (group.kind === 'server' || !Number.isInteger(enc) || enc < 1 || !keyVersion(group.id, enc)) fail(400, 'That conversation’s key has changed. Try again.');
+    return enc;
   }
 
   function channelFor(req, id = req.params.channelId) {
@@ -221,10 +255,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   const addFirstChannel = (groupId, name = 'general') => q.insertChannel.run(randomUUID(), groupId, name, now());
   const firstChannel = groupId => q.firstChannel.get(groupId)?.id ?? null;
   // The newest message in a channel, for the DM list.
-  function lastMessage(channelId, viewerId) {
+  function lastMessage(channelId, viewerId, encrypted = false) {
     const row = channelId && q.last.get(channelId, viewerId, viewerId);
     if (!row) return null;
-    return { text: row.deleted ? '' : preview(row).slice(0, 120), deleted: Boolean(row.deleted), at: row.created_at,
+    return { ...(row.deleted ? { text: '' } : words(row, encrypted, 120)), deleted: Boolean(row.deleted), at: row.created_at,
       username: row.username, mine: row.user_id === viewerId };
   }
 
@@ -268,7 +302,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         .filter(([id, t]) => id !== req.user.id && t.until > now()).map(([, t]) => t.name);
       return {
         channel: { id: channel.id, name: group.kind === 'server' || !titleOf ? channel.name : titleOf(group, req.user.id), groupId: group.id, kind: group.kind },
-        messages: shape(page, req.user.id), more, mark: markOf(channel.id), typing,
+        messages: shape(page, req.user.id, readsEncrypted(req)), more, mark: markOf(channel.id), typing,
         reads: q.reads.all(group.id, channel.id).filter(r => r.user_id !== req.user.id)
           .map(r => ({ userId: r.user_id, username: r.username, seq: r.seq, at: r.at })),
         members: q.memberCount.get(group.id).n,
@@ -281,7 +315,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (group.kind === 'dm' && q.otherMembers.all(group.id, req.user.id).some(o => q.blockedEither.get(req.user.id, o.user_id, o.user_id, req.user.id))) {
         fail(403, 'You can’t message this person.');
       }
-      const words = String(req.body.text ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
+      const { words, enc } = messageWords(req, group);
       let picture = null;
       if (req.body.pictureId) {
         picture = q.pictureInfo.get(String(req.body.pictureId));
@@ -290,7 +324,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         }
       }
       if (!words && !picture) fail(400, 'Write a message first.');
-      if (words.length > MAX_TEXT) fail(400, `Messages can be up to ${MAX_TEXT} characters.`);
+      if (picture?.enc && !enc) fail(400, 'Send the words of an encrypted picture encrypted too.');
       let replyTo = null;
       if (req.body.replyTo) {
         const original = q.message.get(String(req.body.replyTo));
@@ -299,31 +333,33 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       }
       const id = randomUUID();
       transaction(() => {
-        q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now(), picture?.id ?? null);
+        q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now(), picture?.id ?? null, enc);
         if (picture) q.attachPicture.run(picture.id);
         const { seq } = q.message.get(id);
         q.markRead.run(channel.id, req.user.id, seq, now());
       });
       // Emoji in it count as recently used (the last one in the message the most recent).
-      useEmojis(req.user.id, emojisIn(words));
+      if (!enc) useEmojis(req.user.id, emojisIn(words));
       setTyping(channel.id, req.user, false);
       bump(channel.id);
       // DMs and group chats: everyone in it sees the new message (and its unread number) at once.
       if (group.kind !== 'server') onDmActivity(group.id, null);
-      return { message: shape([q.message.get(id)], req.user.id)[0] };
+      return { message: shape([q.message.get(id)], req.user.id, readsEncrypted(req))[0] };
     }));
 
     // A picture to send: its raw bytes (PNG, JPEG, WebP or GIF), with its size as ?width=&height=. The app makes big
     // photos smaller first. Sending a message with the returned id then shows it in the chat.
     app.post('/api/channels/:channelId/pictures', auth, pictureLimit, raw({ type: () => true, limit: MAX_PICTURE_BYTES }), route(req => {
-      const { channel } = channelFor(req);
+      const { channel, group } = channelFor(req);
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-      const type = bytes.length ? pictureType(bytes) : undefined;
+      // An encrypted picture can't be checked: it's only scrambled bytes until the people in the chat open it.
+      const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
+      const type = enc ? (bytes.length > 28 ? 'application/octet-stream' : undefined) : bytes.length ? pictureType(bytes) : undefined;
       if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
       const size = value => Math.min(Math.max(Math.round(Number(value) || 0), 1), 20000);
       const id = randomUUID();
       q.dropUnsent.run(now() - 24 * 3600e3);
-      q.insertPicture.run(id, channel.id, req.user.id, bytes, type, size(req.query.width), size(req.query.height), now());
+      q.insertPicture.run(id, channel.id, req.user.id, bytes, type, size(req.query.width), size(req.query.height), now(), enc);
       return { picture: pictureShape(id) };
     }));
 
@@ -362,12 +398,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const { message } = messageFor(req);
       if (message.user_id !== req.user.id) fail(403, 'You can only edit your own messages.');
       if (message.deleted) fail(400, 'That message was deleted.');
-      const words = String(req.body.text ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
+      const { group } = channelFor(req, message.channel_id);
+      const { words, enc } = messageWords(req, group);
       if (!words && !message.picture_id) fail(400, 'Write something, or delete the message instead.');
-      if (words.length > MAX_TEXT) fail(400, `Messages can be up to ${MAX_TEXT} characters.`);
-      if (words !== message.text) q.editMessage.run(words, now(), message.id);
+      // An older app can't open an encrypted message, so it can't edit one either.
+      if (message.enc && !enc) fail(400, 'Update Destinova to edit encrypted messages.');
+      if (words !== message.text || enc !== message.enc) q.editMessage.run(words, enc, now(), message.id);
       bump(message.channel_id);
-      return { message: shape([q.message.get(message.id)], req.user.id)[0] };
+      return { message: shape([q.message.get(message.id)], req.user.id, readsEncrypted(req))[0] };
     }));
 
     // Delete for everyone (your own messages; in a server, someone with Manage messages can do it to anyone's) or only for you.
