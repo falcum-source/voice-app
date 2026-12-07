@@ -80,6 +80,8 @@ export function liveKit(config) {
       if (occupantCache.size > 5000) occupantCache.clear();
       return out;
     },
+    // Drops what's remembered about a room, so the next look asks LiveKit again.
+    forget(room) { occupantCache.delete(room); },
     // Who is in a room right now: identities (our user ids) only.
     async participants(room) {
       if (!ready) return [];
