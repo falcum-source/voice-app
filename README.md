@@ -9,7 +9,7 @@ Windows and in any browser, and they can all talk to each other.
 | Part | Folder | What it does |
 | --- | --- | --- |
 | App | `app/` | One Flutter codebase for Android, iPhone, Windows, Mac and the web. |
-| Server | `server/` | Accounts, groups, invite codes, voice rooms, text channels, blocking, reports. Also serves the web version. |
+| Server | `server/` | Accounts, servers, invite codes, voice rooms, text channels, DMs, blocking, reports. Also serves the web version. |
 | Voice | LiveKit | Carries the live audio. LiveKit Cloud for now, your own rented server later; only three settings change. |
 
 **Game audio mode** (`app/lib/audio_mode.dart`, on by default):
@@ -19,8 +19,21 @@ Windows and in any browser, and they can all talk to each other.
 - **Trade-off:** without the phone's call echo cancelling, headphones are recommended, or friends may hear your game.
 - **While gaming:** voice keeps running with the app in the background (Android shows a small "In voice" notification).
 
-**Text channels** (`server/chat.mjs`, `app/lib/ui/chat_view.dart`): each group has text channels next to its voice
-rooms (new groups start with `#general`; the owner adds, renames and deletes them). Texting works like the dashboard's
+**Servers, DMs and group chats:**
+
+- A **server** is what you create and invite people to with a code: voice rooms plus text channels. Whoever created it
+  is its **owner** (marked with a star) and is the only one who can manage it: rooms, channels, the invite code,
+  removing or banning members, deleting it.
+- **Direct messages** live on Home, next to Friends. Message a friend or anyone you share a server with.
+- **Group chats** are DMs with up to 10 friends, with an optional name. The person who made one can rename it and remove
+  people; anyone can add friends or leave (the longest member takes over if the creator leaves).
+- **Profile cards:** tap or click anyone (a member, a friend, a message's avatar or name) to see their card: when they
+  joined, mutual servers and friends, and buttons to message, add or remove them as a friend, block or report, and,
+  for the owner, remove or ban them from the server.
+
+**Text channels** (`server/chat.mjs`, `app/lib/ui/chat_view.dart`): each server has text channels next to its voice
+rooms (new servers start with `#general`; the owner adds, renames and deletes them). DMs and group chats use the same
+texting. Texting works like the dashboard's
 family chat:
 
 - **Hold a message** on a phone (or right-click it on a computer): the chat blurs, the message lifts out, the six
@@ -28,7 +41,7 @@ family chat:
   bar beside each message does the same.
 - **Reactions:** one per person, shown as a badge on the bubble's corner; tap it to see who reacted.
 - **Seen:** under your newest message it says Sent, then "Seen by …" (or "Seen by everyone").
-- **Typing:** "ana is typing" with bouncing dots. Unread channels are bold with a count, and groups get a dot.
+- **Typing:** "ana is typing" with bouncing dots. Unread channels are bold with a count, and servers get a dot.
 - **Replies, editing, deleting** for everyone (your own; owners can delete anyone's) or only for you. Blocked people's
   messages are hidden.
 - New messages show at once: the app asks for a channel's news and the server answers as soon as something changes.
@@ -37,7 +50,7 @@ family chat:
 
 - Sign-up asks people to accept the community rules and confirm they are 13 or older.
 - Anyone can block someone, which mutes them for that person, or report them.
-- Group owners can remove or ban members, and invite codes can be replaced.
+- Server owners can remove or ban members, and invite codes can be replaced.
 - People can delete their own account inside the app.
 - Reports go to the accounts listed in `ADMIN_EMAILS` (`GET /api/admin/reports`).
 
@@ -67,8 +80,8 @@ The iPhone build is checked on demand (Run workflow → "Also check the iPhone b
 
 ## Tests
 
-- `cd server && npm test`: the API (sign-up, groups, invites, bans, blocks, reports, account deletion, voice passes,
-  text channels and messages).
+- `cd server && npm test`: the API (sign-up, servers, invites, bans, blocks, reports, account deletion, voice passes,
+  text channels and messages, DMs, group chats and profiles).
   It also checks that LiveKit accepts the server's passes when a local LiveKit dev server is running.
 - `node tests/voice-e2e.cjs`: two real browsers sign up, meet in a voice room and must actually hear each other.
   It also checks deafen and leave. It needs the server (with the web build) on port 8090 and LiveKit reachable.
