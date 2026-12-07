@@ -32,6 +32,7 @@ import '../emoji_names.dart';
 import 'emoji_picker.dart';
 import 'levels_view.dart';
 import 'link_card.dart';
+import 'poll_view.dart';
 import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
 import 'home_screen.dart' show MembersButton;
@@ -539,7 +540,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   /// Whether a message is one of yours that can be changed.
-  static bool _editable(ChatMessage m) => m.mine && !m.deleted && m.kind == null && !m.pending && !m.failed;
+  // A poll isn't edited: changing its question or options after people voted would change what their votes meant.
+  static bool _editable(ChatMessage m) =>
+      m.mine && !m.deleted && m.kind == null && m.poll == null && !m.pending && !m.failed;
 
   void _cancelCompose() {
     setState(() {
@@ -608,6 +611,38 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   static Future<Uint8List> _read(XFile file) async {
     if (await file.length() > maxVideoBytes) throw ApiException(413, 'Videos can be up to 25 MB.');
     return file.readAsBytes();
+  }
+
+  /// The + by the message box: in a server's channel, pictures and videos or a poll; elsewhere straight to pictures
+  /// (DMs and group chats are end-to-end encrypted, and a poll wouldn't be).
+  Future<void> _attachMenu() async {
+    if (!chat.isServer) return _pickPictures();
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Pictures or videos'),
+              onTap: () => Navigator.pop(context, 'pictures'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.poll_outlined),
+              title: const Text('Poll'),
+              onTap: () => Navigator.pop(context, 'poll'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'pictures') {
+      await _pickPictures();
+    } else if (choice == 'poll') {
+      await showPollDialog(context, chat);
+    }
   }
 
   Future<void> _pickPictures() async {
@@ -1826,8 +1861,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 children: [
                   _RoundButton(
                     icon: Icons.add,
-                    tooltip: 'Send pictures or videos',
-                    onPressed: editing == null && !preparing ? _pickPictures : null,
+                    tooltip: chat.isServer ? 'Send pictures, videos or a poll' : 'Send pictures or videos',
+                    onPressed: editing == null && !preparing ? _attachMenu : null,
                   ),
                   const SizedBox(width: 8),
                   _EmojiButton(onPick: _insertEmoji, group: _group),
@@ -2711,6 +2746,18 @@ class _Bubble extends StatelessWidget {
           'Message deleted',
           style: TextStyle(color: mutedText, fontStyle: FontStyle.italic),
         ),
+      );
+    } else if (m.poll != null) {
+      // A poll shows as its card; its text is only a stand-in for apps from before polls.
+      body = Container(
+        padding: const EdgeInsets.fromLTRB(12, 9, 12, 6),
+        decoration: BoxDecoration(
+          color: mine ? _myBubble : _theirBubble,
+          borderRadius: const BorderRadius.all(r),
+          border: Border.all(color: mine ? _myBorder : _theirBorder),
+          boxShadow: lifted ? const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))] : null,
+        ),
+        child: PollCard(m, chat: chat),
       );
     } else if (big) {
       body = Padding(
