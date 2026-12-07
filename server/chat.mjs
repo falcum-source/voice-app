@@ -43,7 +43,8 @@ export function pictureType(bytes) {
 }
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {},
-  keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, updateNotes = null, appTitle = 'Destinova', isAdmin = () => false }) {
+  keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null,
+  rolePings = () => [], updateNotes = null, appTitle = 'Destinova', isAdmin = () => false }) {
   const q = {
     channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles FROM channels WHERE group_id = ?
       ORDER BY position IS NULL, position, created_at, id`),
@@ -103,14 +104,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id) LIMIT 100)) AS n
       FROM channels c WHERE c.group_id = ?`),
     // Unread messages that might be for you: naming @you, or replying to one of yours (checked exactly in `forMe`).
-    mentionsOf: db.prepare(`SELECT m.channel_id, m.text, r.user_id AS reply_user FROM messages m
+    mentionsOf: db.prepare(`SELECT m.channel_id, m.text, r.user_id AS reply_user,
+      EXISTS (SELECT 1 FROM message_pings p WHERE p.message_id = m.id AND p.user_id = ?) AS role_ping FROM messages m
       JOIN channels c ON c.id = m.channel_id LEFT JOIN messages r ON r.id = m.reply_to
       WHERE c.group_id = ? AND m.user_id != ? AND m.deleted = 0
         AND m.seq > COALESCE((SELECT seq FROM channel_reads cr WHERE cr.channel_id = m.channel_id AND cr.user_id = ?), 0)
-        AND (r.user_id = ? OR m.text LIKE '%@' || ? || '%')
+        AND (r.user_id = ? OR m.text LIKE '%@' || ? || '%' OR role_ping)
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
       ORDER BY m.seq DESC LIMIT 500`),
     usernameOf: db.prepare('SELECT username FROM users WHERE id = ?'),
+    notePing: db.prepare('INSERT OR IGNORE INTO message_pings (message_id, user_id) VALUES (?, ?)'),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
     firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
     last: db.prepare(`SELECT m.text, m.enc, m.deleted, m.picture_id, m.created_at, m.user_id, u.username FROM messages m JOIN users u ON u.id = m.user_id
@@ -329,8 +332,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   const channelName = value => text(value, { max: 32, name: 'Channel name' }).toLowerCase().replace(/[\s#]+/g, '-').replace(/^-+|-+$/g, '') || fail(400, 'Choose a channel name.');
 
   // Who a new server message pings: those it @names and whoever it replies to, if they can see the channel.
-  function pingedBy(channel, group, senderId, words, replyTo) {
-    const ids = new Set();
+  function pingedBy(channel, group, senderId, words, replyTo, extra = []) {
+    const ids = new Set(extra);
     if (replyTo) {
       const original = q.message.get(replyTo);
       if (original) ids.add(original.user_id);
@@ -352,9 +355,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const counts = new Map();
     if (!username) return counts;
     const named = new RegExp(`(?<![\\w@])@${username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_]|\\.[A-Za-z0-9_])`, 'i');
-    for (const row of q.mentionsOf.all(groupId, userId, userId, userId, username, userId)) {
+    for (const row of q.mentionsOf.all(userId, groupId, userId, userId, userId, username, userId)) {
       if (!visible.has(row.channel_id)) continue;
-      const tagged = named.test(row.text);
+      const tagged = named.test(row.text) || row.role_ping === 1;
       if (row.reply_user === userId || tagged) counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
       if (tagged && tags) tags.n++;
     }
@@ -507,8 +510,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         replyTo = original.id;
       }
       const id = randomUUID();
+      // Everyone in a role it @mentions (platform roles, by a site admin), who can see the channel.
+      const roleTagged = enc || group.kind !== 'server' ? []
+        : rolePings(group, req.user, words).filter(uid => uid !== req.user.id && access(channel, group, uid).view);
       transaction(() => {
         q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now(), picture?.id ?? null, enc, req.body.forwarded === true ? 1 : 0);
+        for (const uid of roleTagged) q.notePing.run(id, uid);
         if (picture) q.attachPicture.run(picture.id);
         const { seq } = q.message.get(id);
         q.markRead.run(channel.id, req.user.id, seq, now());
@@ -520,7 +527,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       // DMs and group chats: everyone in it sees the new message (and its unread number) at once.
       if (group.kind !== 'server') onDmActivity(group.id, null);
       // In a server, whoever it pings hears about it at once (their app shows the mention and plays its sound).
-      else onPing(pingedBy(channel, group, req.user.id, words, replyTo));
+      else onPing(pingedBy(channel, group, req.user.id, words, replyTo, roleTagged));
       return { message: shape([q.message.get(id)], req.user.id, readsEncrypted(req))[0] };
     }));
 

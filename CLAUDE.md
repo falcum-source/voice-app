@@ -15,6 +15,12 @@
 - Test apps (they talk to the test server and update from it) are built with `-f 'inputs[apps]=true'` and without
   `release`, when the user asks for them. Windows only (the user can't test Android right now): add
   `-f 'inputs[android]=false'`.
+- iPhone: a release also builds the iPhone app and, once the App Store Connect secrets are set (APPSTORE_KEY_ID,
+  APPSTORE_ISSUER_ID, APPSTORE_PRIVATE_KEY, APPLE_TEAM_ID), signs it and uploads it to App Store Connect (TestFlight).
+  Sending it to the App Store for review is done by the user in App Store Connect.
+- Versions: each release is the next 0.1.x (0.1.0 was the first; counted by the `v0.1.*` tags the release adds).
+  Test builds show the release they lead up to (`0.1.1-test.240`). Apps update by build number (the run number), not
+  by the version name; `latest.json` keeps `version: 0.1.<run>` for apps from before (up to 0.1.211). Keep that.
 - The test and live servers have separate data. A release puts the newest server live at once, and the installed
   apps use it: keep the server working with the apps already out there until the user releases a new app version.
 

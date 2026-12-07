@@ -266,7 +266,60 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     req.user = user;
     req.tokenHash = hashToken(token);
     seen(user.id);
+    notePlatform(user.id, platformOf(req));
     next();
+  }
+
+  // ---------- Which apps people use (platform roles) ----------
+  // Each app says which it is (x-platform). Older Windows and Android apps don't; a browser is known by its user agent.
+  // A site admin can turn on platform roles in a server: Windows, Android and Browser, each given automatically to
+  // everyone there who has used that app, and only a site admin's @Android (etc.) pings them.
+  const PLATFORMS = [['windows', 'Windows', 0x3b82f6], ['android', 'Android', 0x22c55e], ['browser', 'Browser', 0xf59e0b]];
+  const platformOf = req => {
+    const said = String(req.get('x-platform') ?? '').toLowerCase();
+    if (said === 'windows' || said === 'android') return said;
+    if (said === 'web' || said === 'browser' || /^Mozilla\//.test(req.get('user-agent') ?? '')) return 'browser';
+    return null;
+  };
+  const pq = {
+    has: db.prepare('SELECT 1 FROM user_platforms WHERE user_id = ? AND platform = ?'),
+    note: db.prepare(`INSERT INTO user_platforms (user_id, platform, last_at) VALUES (?, ?, ?)
+      ON CONFLICT(user_id, platform) DO UPDATE SET last_at = excluded.last_at`),
+    groupsWithRoles: db.prepare(`SELECT DISTINCT r.group_id FROM roles r JOIN members m ON m.group_id = r.group_id
+      WHERE m.user_id = ? AND r.platform IS NOT NULL`),
+    roles: db.prepare('SELECT * FROM roles WHERE group_id = ? AND platform IS NOT NULL'),
+    fill: db.prepare(`INSERT OR IGNORE INTO member_roles (role_id, group_id, user_id) SELECT ?, m.group_id, m.user_id
+      FROM members m JOIN user_platforms p ON p.user_id = m.user_id AND p.platform = ? WHERE m.group_id = ?`),
+    inRole: db.prepare('SELECT user_id FROM member_roles WHERE role_id = ?'),
+    setPlatform: db.prepare('UPDATE roles SET platform = ? WHERE id = ?'),
+    counts: db.prepare(`SELECT platform, COUNT(*) AS n FROM user_platforms WHERE user_id != 'deleted' GROUP BY platform`),
+    people: db.prepare(`SELECT u.username, p.platform, p.last_at FROM user_platforms p JOIN users u ON u.id = p.user_id
+      ORDER BY u.username COLLATE NOCASE, p.platform`),
+  };
+  const platformWritten = new Map(); // `user:platform` → when it was last written (at most once an hour each)
+  function notePlatform(userId, platform) {
+    if (!platform) return;
+    const key = `${userId}:${platform}`;
+    if (now() - (platformWritten.get(key) ?? 0) < 3600e3) return;
+    platformWritten.set(key, now());
+    const first = !pq.has.get(userId, platform);
+    pq.note.run(userId, platform, now());
+    if (!first) return;
+    for (const { group_id } of pq.groupsWithRoles.all(userId)) {
+      syncPlatformRoles(group_id);
+      groupChanged(group_id);
+    }
+  }
+  /// Gives each platform role of the server to everyone in it who uses that app (it's never taken away).
+  function syncPlatformRoles(groupId) {
+    for (const role of pq.roles.all(groupId)) pq.fill.run(role.id, role.platform, groupId);
+  }
+  /// Who a message pings through the platform roles it @mentions: only when a site admin sends it.
+  function rolePings(group, sender, words) {
+    if (group.kind !== 'server' || !moderation.isAdmin(sender)) return [];
+    const named = new Set([...String(words ?? '').matchAll(/(?<![\w@])@([A-Za-z]+)/g)].map(m => m[1].toLowerCase()));
+    if (!named.size) return [];
+    return pq.roles.all(group.id).filter(r => named.has(r.name.toLowerCase())).flatMap(r => pq.inRole.all(r.id).map(x => x.user_id));
   }
 
   // The text channels of servers, DMs and group chats: any of them you're in.
@@ -278,7 +331,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     mutedUntil: (...a) => mutedUntil(...a),
     updateNotes,
     isAdmin: user => moderation.isAdmin(user),
-    customEmoji: (group, value) => group?.kind === 'server' && Boolean(eq.byName.get(group.id, emojiNameIn(value))) });
+    customEmoji: (group, value) => group?.kind === 'server' && Boolean(eq.byName.get(group.id, emojiNameIn(value))),
+    rolePings: (...a) => rolePings(...a) });
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
   const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner });
 
@@ -441,6 +495,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     channelOf: db.prepare('SELECT id FROM channels WHERE id = ? AND group_id = ?'),
   };
   const roleJson = r => ({ id: r.id, name: r.name, color: r.color, auto: r.auto === 1, permissions: permsOf(r),
+    ...(r.platform && { platform: r.platform }),
     ...(r.color2 != null && { color2: r.color2, animated: r.animated === 1 }),
     ...(r.icon && { icon: r.icon }),
     // The picture's version: it changes when a new one is put up, so apps know to fetch it again.
@@ -460,6 +515,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   function memberJoined(group, user) {
     for (const r of rq.autoRoles.all(group.id)) rq.give.run(r.id, group.id, user.id);
+    syncPlatformRoles(group.id);
     const s = settingsJson(group.id);
     if (s.welcomeChannelId) chat.postNotice(s.welcomeChannelId, user.id, 'join', fill(s.welcomeText, user, group));
   }
@@ -1265,6 +1321,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.patch('/api/roles/:roleId', auth, route(async req => {
     const { role, group } = managedRole(req);
     let perms = permsOf(role);
+    // A platform role can be renamed and recoloured, but it gives nothing and nobody gets it by joining.
+    if (role.platform) {
+      req.body.permissions = null;
+      req.body.auto = null;
+    }
     if (req.body.permissions != null) {
       const known = req.body.knownPermissions == null ? OLD_APP_PERMISSIONS : cleanPerms(req.body.knownPermissions);
       // Ones the app doesn't know about stay as they were.
@@ -1438,6 +1499,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   app.delete('/api/roles/:roleId', auth, route(async req => {
     const { role, group } = managedRole(req);
+    if (role.platform) fail(403, 'This role is kept up to date automatically. A site admin can turn platform roles off.');
     rq.deleteRole.run(role.id);
     audit(group, req, `deleted the role ${role.name}`);
     groupChanged(group.id);
@@ -1468,7 +1530,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!q.member.get(group.id, target)) fail(404, 'That person isn’t in this server.');
     const me = powers(group, req.user.id);
     if (target !== req.user.id) mustOutrank(group, req, target, 'change the roles of');
-    const all = rq.roles.all(group.id);
+    const all = rq.roles.all(group.id).filter(r => !r.platform); // platform roles look after themselves
     const wanted = new Set((Array.isArray(req.body.roleIds) ? req.body.roleIds.map(String) : []));
     const has = new Set(rq.memberRoles.all(group.id).filter(r => r.user_id === target).map(r => r.role_id));
     const changes = all.filter(r => wanted.has(r.id) !== has.has(r.id));
@@ -1481,6 +1543,34 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       for (const r of changes) wanted.has(r.id) ? rq.give.run(r.id, group.id, target) : rq.take.run(r.id, target);
     });
     for (const r of changes) audit(group, req, `${wanted.has(r.id) ? 'gave' : 'took'} the role ${r.name} ${wanted.has(r.id) ? 'to' : 'from'} ${nameOf(target)}`);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // Everyone and the apps they've used, newest use per app (site admins only).
+  app.get('/api/admin/platforms', auth, route(req => {
+    if (!moderation.isAdmin(req.user)) fail(403, 'Admins only.');
+    return { people: pq.people.all().filter(r => r.username !== 'Deleted user')
+      .map(r => ({ username: r.username, platform: r.platform, lastAt: r.last_at })) };
+  }));
+
+  // Platform roles on or off in a server (site admins only, in a server they're in).
+  app.put('/api/groups/:groupId/platform-roles', auth, route(async req => {
+    if (!moderation.isAdmin(req.user)) fail(403, 'Only site admins can do that.');
+    const group = memberGroup(req, req.params.groupId);
+    const existing = pq.roles.all(group.id);
+    if (req.body.on && !existing.length) {
+      const { n, top } = rq.roleCount.get(group.id);
+      if (n + PLATFORMS.length > MAX_ROLES) fail(400, `A server can have up to ${MAX_ROLES} roles.`);
+      transaction(() => PLATFORMS.forEach(([platform, name, color], i) => {
+        const id = randomUUID();
+        rq.insertRole.run(id, group.id, name, color, top + 1 + i, 0, now(), '', null, 0);
+        pq.setPlatform.run(platform, id);
+      }));
+      syncPlatformRoles(group.id);
+    } else if (!req.body.on) {
+      transaction(() => existing.forEach(r => rq.deleteRole.run(r.id)));
+    }
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -1882,6 +1972,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         unverified: c('SELECT COUNT(*) AS n FROM pending_signups'),
         suspended: c('SELECT COUNT(*) AS n FROM users WHERE suspended_until > ?', now()),
       },
+      // How many people have used each app (since this was first counted).
+      platforms: Object.fromEntries(PLATFORMS.map(([p]) => [p, 0]).concat(pq.counts.all().map(r => [r.platform, r.n]))),
       online,
       active: { day: active(daysAgo(1)), week: active(daysAgo(7)), month: active(daysAgo(30)) },
       voice: await liveKit.inVoice?.() ?? null,

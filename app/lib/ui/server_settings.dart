@@ -320,6 +320,27 @@ class _RoleSettings extends StatelessWidget {
             onTap: () => _createRole(context, state, group),
           ),
         ]),
+        // Site admins only: Windows, Android and Browser roles, given to whoever uses that app, which only a site
+        // admin's @Android (etc.) pings.
+        if (state.admin)
+          SettingsSection('Site admin', [
+            SwitchListTile(
+              secondary: const Icon(Icons.devices_outlined),
+              title: const Text('Platform roles'),
+              subtitle: const Text(
+                'Windows, Android and Browser roles, given automatically to everyone here who uses that app. '
+                'Only site admins can @mention them.',
+              ),
+              value: group.roles.any((r) => r.platform != null),
+              onChanged: (on) async {
+                try {
+                  state.setGroup(await state.api.setPlatformRoles(group.id, on));
+                } catch (e) {
+                  if (context.mounted) showError(context, e);
+                }
+              },
+            ),
+          ]),
         if (!group.isOwner)
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: 4),
@@ -545,6 +566,12 @@ class _NoticeSettings extends StatelessWidget {
   );
 }
 
+String _platformLabel(String platform) => switch (platform) {
+  'windows' => 'the Windows app',
+  'android' => 'the Android app',
+  _ => 'the website',
+};
+
 /// A role in the list: its colour, name, whether it's automatic, and a menu to edit, move or delete it.
 class _RoleRow extends StatelessWidget {
   const _RoleRow(this.state, this.group, this.role, {required this.canEdit, required this.canMoveUp, required this.canMoveDown});
@@ -574,6 +601,7 @@ class _RoleRow extends StatelessWidget {
           else if (role.permissions.isNotEmpty)
             role.permissions.length == 1 ? '1 permission' : '${role.permissions.length} permissions',
           if (role.auto) 'given to everyone who joins',
+          if (role.platform != null) 'everyone using ${_platformLabel(role.platform!)} · kept up to date automatically',
         ].join(' · '),
         style: const TextStyle(color: mutedText),
       ),
@@ -606,13 +634,15 @@ class _RoleRow extends StatelessWidget {
                     value: 'down',
                     child: ListTile(leading: Icon(Icons.arrow_downward), title: Text('Move down')),
                   ),
-                const PopupMenuItem(
-                  value: 'delete',
-                  child: ListTile(
-                    leading: Icon(Icons.delete_outline, color: danger),
-                    title: Text('Delete', style: TextStyle(color: danger)),
+                // A platform role goes only when a site admin turns platform roles off.
+                if (role.platform == null)
+                  const PopupMenuItem(
+                    value: 'delete',
+                    child: ListTile(
+                      leading: Icon(Icons.delete_outline, color: danger),
+                      title: Text('Delete', style: TextStyle(color: danger)),
+                    ),
                   ),
-                ),
               ],
             ),
     );
