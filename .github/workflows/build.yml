@@ -36,6 +36,10 @@ on:
         description: Also build the iPhone app (uses macOS minutes, which count 10x), releases too (off by default while it doesn't work yet). Uploaded to App Store Connect once the Apple keys are set
         type: boolean
         default: false
+      apple_silicon:
+        description: Build the iPhone app on GitHub's Apple Silicon Macs (faster, but often too busy to start) instead of the Intel ones
+        type: boolean
+        default: false
 
 # Build minutes are limited: a push replaced by a newer one within minutes stops building (each build publishes the
 # whole of main, so only the newest matters). Runs started by hand (app builds, releases) are never stopped.
@@ -375,8 +379,9 @@ jobs:
     # Only when "ios" is ticked: with a release, the live iPhone app; without, a test one (test server, TEST BUILD).
     # With the Apple keys set, either is uploaded to App Store Connect (TestFlight); without them it's only checked.
     if: github.event_name == 'workflow_dispatch' && inputs.ios
-    # GitHub's Intel Macs: the Apple Silicon ones were often too busy to take the job at all.
-    runs-on: macos-15-intel
+    # GitHub's Intel Macs by default: the Apple Silicon ones were often too busy to take the job at all ("apple_silicon"
+    # tries them anyway).
+    runs-on: ${{ inputs.apple_silicon && 'macos-latest' || 'macos-15-intel' }}
     # A build that hangs stops here instead of using up Mac minutes (which count 10x) for hours.
     timeout-minutes: 120
     defaults: { run: { working-directory: app } }
@@ -422,10 +427,10 @@ jobs:
             ~/Library/Caches/CocoaPods
             app/ios/Pods
             ~/ios-build
-          key: ios-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-${{ github.run_id }}
+          key: ios-build-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-${{ github.run_id }}
           restore-keys: |
-            ios-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-
-            ios-build-${{ env.FLUTTER_VERSION }}-
+            ios-build-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-
+            ios-build-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}-
       - name: Prepare the iPhone project
         if: ${{ env.ASC_KEY_ID != '' }}
         run: |
