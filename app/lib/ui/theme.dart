@@ -119,15 +119,20 @@ class Avatar extends StatelessWidget {
                   : PlayGifsOnHover(
                       child: Builder(
                         builder: (context) {
-                          Widget show(ImageProvider image) =>
-                              CircleAvatar(
-                                // No colour behind a picture: it would show as a thin ring around its edge.
-                                backgroundColor: Colors.transparent,
-                                backgroundImage: image,
-                                onBackgroundImageError: (_, _) {},
-                              );
+                          // Not a CircleAvatar: it fades from one picture to the next, so a GIF starting to move
+                          // would blend in from its still frame. This swaps at once.
+                          Widget show(ImageProvider image) => ClipOval(
+                            child: Image(
+                              image: image,
+                              fit: BoxFit.cover,
+                              gaplessPlayback: true,
+                              errorBuilder: (_, _, _) => initials,
+                            ),
+                          );
                           // A moving picture (GIF) only moves while [GifsPlay] says so; otherwise its first frame shows.
                           if (!isGif(picture) || GifsPlay.of(context)) return show(MemoryImage(picture));
+                          // Forget the playing GIF, so next time it plays from the start rather than where it stopped.
+                          MemoryImage(picture).evict();
                           final still = stillReady(picture);
                           if (still != null) return show(MemoryImage(still));
                           return FutureBuilder(
