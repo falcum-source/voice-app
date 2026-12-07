@@ -1,7 +1,9 @@
-// Microphone clean-up for the browser version: RNNoise (a small neural network that takes out background noise such as
-// fans, hiss and typing while keeping the voice clear) and then a noise gate that sends real silence between words.
-// The app calls window.destinovaNoise.start(track) with the microphone and sends the track it gets back.
-// The worklets and RNNoise itself are from @sapphi-red/web-noise-suppressor 0.4.2 (MIT, see LICENSE-web-noise-suppressor).
+// Microphone clean-up for the browser version. The microphone goes through:
+//   your input volume → RNNoise (a small neural network that takes out hiss, fans and typing while keeping the voice)
+//   → a noise gate that sends real silence between words (gate-worklet.js).
+// How strong it is: 0 off, 1 light (RNNoise once), 2 normal (RNNoise twice), 3 strong (twice, and a stricter gate).
+// The app calls window.destinovaNoise.start(track, settings) with the microphone and sends the track it gets back.
+// RNNoise and its worklet are from @sapphi-red/web-noise-suppressor 0.4.2 (MIT, see LICENSE-web-noise-suppressor).
 (() => {
   const here = new URL('noise/', document.baseURI);
   const simd = () => WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0,
@@ -11,35 +13,52 @@
     .then(r => { if (!r.ok) throw new Error('RNNoise ' + r.status); return r.arrayBuffer(); })
     .catch(e => { wasm = undefined; throw e; });
 
-  // Gate levels, in dB of the cleaned-up sound: it opens when you speak and closes a moment after you stop.
-  const GATE = { openThreshold: -43, closeThreshold: -54, holdMs: 350 };
+  // The gate for each strength, in dB of the cleaned-up sound: it opens when you speak (for at least minBlocks × 2.7 ms,
+  // so key presses don't open it) and closes holdMs after you stop.
+  const GATES = {
+    1: { openDb: -48, closeDb: -58, holdMs: 400, minBlocks: 3 },
+    2: { openDb: -42, closeDb: -52, holdMs: 350, minBlocks: 4 },
+    3: { openDb: -37, closeDb: -48, holdMs: 300, minBlocks: 4 },
+  };
+  // For the first seconds RNNoise is still learning your noise, so only clearly louder sound (talking) gets through.
+  const WARM = { warmMs: 3000, warmDb: -32 };
   const running = new Map(); // the track sent → its audio graph
 
+  const rnnoiseNode = (context, binary) => new AudioWorkletNode(context, '@sapphi-red/web-noise-suppressor/rnnoise',
+    { processorOptions: { maxChannels: 1, wasmBinary: binary.slice(0) }, channelCount: 1, channelCountMode: 'explicit' });
+
   function wire(graph) {
-    const { source, rnnoise, gate, out } = graph;
-    for (const node of [source, rnnoise, gate]) node.disconnect();
-    if (graph.on) {
-      source.connect(rnnoise); rnnoise.connect(gate); gate.connect(out);
-    } else {
-      source.connect(out);
-    }
+    const { context, source, volume, gate, out, strength } = graph;
+    for (const node of [source, volume, gate, ...graph.rnnoise]) node.disconnect();
+    source.connect(volume);
+    if (!strength) { volume.connect(out); return; }
+    // Normal and strong run RNNoise twice: the second pass takes out most of the hiss and typing the first one leaves.
+    const passes = strength >= 2 ? 2 : 1;
+    while (graph.rnnoise.length < passes) graph.rnnoise.push(rnnoiseNode(context, graph.binary));
+    const chain = [volume, ...graph.rnnoise.slice(0, passes), gate, out];
+    for (let i = 0; i + 1 < chain.length; i++) chain[i].connect(chain[i + 1]);
+    gate.port.postMessage(GATES[strength]);
   }
+
+  const strengthOf = s => Math.max(0, Math.min(3, Math.round(Number(s?.strength ?? 2))));
+  const volumeOf = s => Math.max(0, Math.min(2, Number(s?.volume ?? 1)));
 
   window.destinovaNoise = {
     /** Cleans up [track] (a microphone MediaStreamTrack); resolves to the track to send instead. */
-    async start(track, on) {
+    async start(track, settings) {
       const binary = await loadWasm();
       const context = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' }); // RNNoise works at 48 kHz
       await context.audioWorklet.addModule(new URL('rnnoise-worklet.js', here));
-      await context.audioWorklet.addModule(new URL('noise-gate-worklet.js', here));
+      await context.audioWorklet.addModule(new URL('gate-worklet.js', here));
       const source = context.createMediaStreamSource(new MediaStream([track]));
-      const rnnoise = new AudioWorkletNode(context, '@sapphi-red/web-noise-suppressor/rnnoise',
-        { processorOptions: { maxChannels: 1, wasmBinary: binary.slice(0) }, channelCount: 1, channelCountMode: 'explicit' });
-      const gate = new AudioWorkletNode(context, '@sapphi-red/web-noise-suppressor/noise-gate',
-        { processorOptions: { ...GATE, maxChannels: 1 }, channelCount: 1, channelCountMode: 'explicit' });
+      const volume = context.createGain();
+      volume.gain.value = volumeOf(settings);
+      const strength = strengthOf(settings);
+      const gate = new AudioWorkletNode(context, 'destinova-gate',
+        { processorOptions: { ...GATES[strength || 2], ...WARM }, channelCount: 1, channelCountMode: 'explicit' });
       const out = context.createMediaStreamDestination();
       out.channelCount = 1;
-      const graph = { context, source, rnnoise, gate, out, on: on !== false };
+      const graph = { context, binary, source, volume, rnnoise: [], gate, out, strength };
       wire(graph);
       if (context.state !== 'running') await context.resume().catch(() => {});
       const sent = out.stream.getAudioTracks()[0];
@@ -47,11 +66,14 @@
       return sent;
     },
 
-    /** Turns the clean-up on or off for a track [start] gave, without reopening anything. */
-    setOn(sent, on) {
+    /** Changes the strength and input volume for a track [start] gave, without reopening anything. */
+    set(sent, settings) {
       const graph = running.get(sent);
-      if (!graph || graph.on === on) return;
-      graph.on = on;
+      if (!graph) return;
+      graph.volume.gain.setTargetAtTime(volumeOf(settings), graph.context.currentTime, 0.02);
+      const strength = strengthOf(settings);
+      if (strength === graph.strength) return;
+      graph.strength = strength;
       wire(graph);
     },
 
@@ -61,7 +83,7 @@
       if (!graph) return;
       running.delete(sent);
       sent.stop();
-      graph.rnnoise.port.postMessage('destroy');
+      for (const node of graph.rnnoise) node.port.postMessage('destroy');
       graph.context.close().catch(() => {});
     },
   };

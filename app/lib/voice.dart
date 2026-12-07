@@ -22,17 +22,27 @@ class VoiceMember {
   final bool isYou;
 }
 
-/// How the microphone is cleaned up before friends hear it. All on by default, like Discord.
+/// How the microphone is cleaned up before friends hear it.
 class MicProcessing {
-  const MicProcessing({this.noiseSuppression = true, this.echoCancellation = true, this.autoGain = true});
-  final bool noiseSuppression;
+  const MicProcessing({this.noiseStrength = 2, this.echoCancellation = true, this.autoGain = false, this.inputVolume = 1});
+
+  /// Noise suppression: 0 off, 1 light, 2 normal, 3 strong. The apps' own suppression is only on or off.
+  final int noiseStrength;
+  bool get noiseSuppression => noiseStrength > 0;
   final bool echoCancellation;
+
+  /// Off by default: it turns the microphone up (in a browser, even the system's own microphone level), which makes
+  /// hiss and the room louder; most microphones sound better as they are.
   final bool autoGain;
 
-  MicProcessing copyWith({bool? noiseSuppression, bool? echoCancellation, bool? autoGain}) => MicProcessing(
-    noiseSuppression: noiseSuppression ?? this.noiseSuppression,
+  /// How loud your microphone is sent in the browser version: 1 as it comes, up to 2 (twice as loud).
+  final double inputVolume;
+
+  MicProcessing copyWith({int? noiseStrength, bool? echoCancellation, bool? autoGain, double? inputVolume}) => MicProcessing(
+    noiseStrength: noiseStrength ?? this.noiseStrength,
     echoCancellation: echoCancellation ?? this.echoCancellation,
     autoGain: autoGain ?? this.autoGain,
+    inputVolume: inputVolume ?? this.inputVolume,
   );
 
   // The low-rumble filter (fans, desk bumps, hum) goes with noise suppression. In the browser, [filter] does the noise
@@ -253,7 +263,7 @@ class VoiceController extends ChangeNotifier {
   NoiseFilter? get _filter => _room == null ? null : _filters[_room!];
 
   Room _newRoom() {
-    final filter = newNoiseFilter(on: processing.noiseSuppression);
+    final filter = newNoiseFilter(strength: processing.noiseStrength, volume: processing.inputVolume);
     final room = Room(
       roomOptions: RoomOptions(
         defaultAudioCaptureOptions: processing.captureOptions(deviceId: inputId, filter: filter),
@@ -487,10 +497,10 @@ class VoiceController extends ChangeNotifier {
     notifyListeners();
     final track = _room?.localParticipant?.audioTrackPublications.firstOrNull?.track;
     if (track == null) return;
-    // The browser's clean-up switches on and off live; only the other settings need the microphone reopened.
+    // The browser's clean-up and input volume change live; only the other settings need the microphone reopened.
     final filter = _filter;
     if (filter != null) {
-      filter.setOn(next.noiseSuppression);
+      filter.set(strength: next.noiseStrength, volume: next.inputVolume);
       if (before.echoCancellation == next.echoCancellation && before.autoGain == next.autoGain) return;
     }
     try {

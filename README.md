@@ -49,8 +49,11 @@ family chat:
 - **@mentions** in servers and group chats: typing @ lists the people there, whoever is typing or messaged most recently
   first (↑ ↓ and Enter or Tab pick one on a computer). Mentions show in green, and messages that mention you stand out.
 - **Microphone clean-up in the browser:** RNNoise (a small neural network, in `app/web/noise/`) takes out hiss, fans and
-  typing, then a noise gate sends real silence between words. It replaces the browser's own noise suppression, which
-  leaves hiss and makes voices sound flat. The noise suppression switch in Settings turns both on or off live.
+  typing, then a noise gate sends real silence between words (it ignores short clicks, looks a few milliseconds ahead
+  so words aren't cut, and stays shut for the first seconds while RNNoise learns the noise). It replaces the browser's
+  own noise suppression, which leaves hiss and makes voices sound flat. Settings → Voice & audio has its strength (off,
+  light, normal: RNNoise twice, strong: also a stricter gate) and the input volume; both change live. Automatic mic
+  volume is off by default: it turns microphones (even the system's own level) up, which makes them hiss.
 - **Status:** a dot on people's pictures (members, DMs, friends, profile cards): green online, red do not disturb,
   grey offline. Press your name at the bottom left to choose; "Offline" makes you look offline while you keep using
   the app. Anyone whose app hasn't been in touch for a minute shows as offline.
