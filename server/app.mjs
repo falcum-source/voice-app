@@ -2280,6 +2280,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     transaction(() => {
       for (const r of reports) {
         if (!r || typeof r !== 'object') continue;
+        // Older Android apps also sent Android clearing the app from memory while it was off screen: not a crash.
+        if (/^(LOW_MEMORY|SIGNALED)$/.test(r.reason) && /in the background(?! with voice)/.test(r.description ?? '')) continue;
         insert.run(now(), Number.isFinite(r.at) ? r.at : null, userId, crashText(body.platform, 20) ?? 'unknown',
           crashText(body.appVersion, 40), crashText(body.device, 120), crashText(body.os, 80),
           crashText(r.reason, 40) ?? 'unknown', crashText(r.description, 2000), crashText(r.trace, 20000));

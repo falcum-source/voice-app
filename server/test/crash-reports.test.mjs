@@ -27,6 +27,10 @@ test('apps send crash reports, signed in or not, and only admins read them', asy
     reports: [{ at: 1765000000000, reason: 'CRASH_NATIVE', description: 'crash', trace: 'x'.repeat(30000) }] };
   assert.equal((await post('/api/crash-reports', report, tester)).status, 200);
   assert.equal((await post('/api/crash-reports', { ...report, reports: [{ reason: 'ANR' }] })).status, 200);
+  // Android clearing the app from memory while off screen isn't a crash (older apps still send it): not kept.
+  assert.equal((await post('/api/crash-reports', { ...report, reports: [
+    { reason: 'LOW_MEMORY', description: ', process com.falcum.destinova, in the background, memory 82 MB' },
+  ] })).status, 200);
   assert.equal((await fetch(base + '/api/admin/crash-reports', { headers: { authorization: `Bearer ${tester}` } })).status, 403);
   const { reports } = await (await fetch(base + '/api/admin/crash-reports', { headers: { authorization: `Bearer ${admin}` } })).json();
   assert.equal(reports.length, 2);
