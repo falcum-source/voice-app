@@ -134,11 +134,24 @@ class _AskDialog extends StatelessWidget {
   );
 }
 
-/// A link shown with a copy button, and optionally one to make a new link.
-class CopyLinkBox extends StatelessWidget {
-  const CopyLinkBox({super.key, required this.link, required this.copied});
+/// A link shown with a copy button, which says "Copied" for a moment once pressed.
+class CopyLinkBox extends StatefulWidget {
+  const CopyLinkBox({super.key, required this.link});
   final String link;
-  final String copied; // what to say once it's copied
+
+  @override
+  State<CopyLinkBox> createState() => _CopyLinkBoxState();
+}
+
+class _CopyLinkBoxState extends State<CopyLinkBox> {
+  bool copied = false;
+  Timer? _reset;
+
+  @override
+  void dispose() {
+    _reset?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => Container(
@@ -147,17 +160,21 @@ class CopyLinkBox extends StatelessWidget {
     child: Row(
       children: [
         Expanded(
-          child: SelectableText(link, maxLines: 1, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+          child: SelectableText(widget.link, maxLines: 1, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
         ),
         const SizedBox(width: 8),
         FilledButton.icon(
           style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
           onPressed: () {
-            unawaited(Clipboard.setData(ClipboardData(text: link)));
-            showMessage(context, copied);
+            unawaited(Clipboard.setData(ClipboardData(text: widget.link)));
+            setState(() => copied = true);
+            _reset?.cancel();
+            _reset = Timer(const Duration(seconds: 2), () {
+              if (mounted) setState(() => copied = false);
+            });
           },
-          icon: const Icon(Icons.copy, size: 18),
-          label: const Text('Copy'),
+          icon: Icon(copied ? Icons.check_rounded : Icons.copy, size: 18),
+          label: Text(copied ? 'Copied' : 'Copy'),
         ),
       ],
     ),

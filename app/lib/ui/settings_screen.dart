@@ -15,6 +15,7 @@ import '../main.dart';
 import '../state.dart';
 import '../updater.dart';
 import 'moderation_view.dart';
+import 'picture_framer.dart';
 import 'stats_view.dart';
 import 'dialogs.dart';
 import 'glass_window.dart';
@@ -332,8 +333,7 @@ class AppearanceSettings extends StatelessWidget {
               title: const Text('See-through window'),
               subtitle: Text(
                 'The app turns to dark glass: your desktop and the windows behind it show through, softly blurred. '
-                'Windows draws the blur itself, so the app doesn’t get any slower. On Windows 11 the glass turns '
-                'solid while another window is in front.',
+                'Windows draws the blur itself. On Windows 11 the glass turns solid while another window is in front.',
               ),
               isThreeLine: true,
             ),
@@ -343,15 +343,14 @@ class AppearanceSettings extends StatelessWidget {
                 leading: const Icon(Icons.info_outline, color: danger),
                 title: Text(problem, style: const TextStyle(fontSize: 13)),
               ),
-          if (canChooseAcrylic && look.seeThrough)
+          if (canChooseWallpaperGlass && look.seeThrough)
             SwitchListTile(
-              value: look.windowsAcrylic,
-              onChanged: look.setWindowsAcrylic,
-              secondary: const Icon(Icons.blur_on),
-              title: const Text('Windows’ own acrylic'),
+              value: look.wallpaperGlass,
+              onChanged: look.setWallpaperGlass,
+              secondary: const Icon(Icons.wallpaper),
+              title: const Text('Only the wallpaper'),
               subtitle: const Text(
-                'The glass Windows 11 uses itself. Smoother, but nearly solid grey, and solid while another window '
-                'is in front.',
+                'Lighter on your PC: only your desktop wallpaper shows through, not the windows behind the app.',
               ),
             ),
           if (look.glassy)
@@ -773,9 +772,22 @@ class _ProfileState extends State<_Profile> {
       return;
     }
     if (file == null) return;
+    final chosen = await file.readAsBytes();
+    // Framing it first (a GIF goes up as it is, so it keeps moving).
+    Rect? area;
+    if (!isGif(chosen) && mounted) {
+      try {
+        area = await framePicture(context, chosen);
+      } catch (_) {
+        if (mounted) showError(context, 'That file isn’t a picture the app can read. Try a JPEG, PNG or GIF.');
+        return;
+      }
+      if (area == null) return;
+    }
+    if (!mounted) return;
     setState(() => busy = true);
     try {
-      final (bytes, type) = await preparePicture(await file.readAsBytes());
+      final (bytes, type) = await preparePicture(chosen, area: area);
       await state.setPicture(bytes, type: type);
       if (mounted) showMessage(context, 'Profile picture updated.');
     } catch (e) {
