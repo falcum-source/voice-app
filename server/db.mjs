@@ -66,6 +66,21 @@ export function openDatabase(dataDir) {
       created_at INTEGER NOT NULL,
       resolved_at INTEGER
     );
+    -- Sign-ups waiting for the emailed code. The account is only created once the code is entered.
+    CREATE TABLE IF NOT EXISTS pending_signups (
+      email TEXT PRIMARY KEY COLLATE NOCASE,
+      username TEXT NOT NULL,
+      password TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS password_resets (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0
+    );
     CREATE INDEX IF NOT EXISTS members_by_user ON members(user_id);
     CREATE INDEX IF NOT EXISTS rooms_by_group ON rooms(group_id);
   `);

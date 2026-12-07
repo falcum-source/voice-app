@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createApp } from './app.mjs';
 import { openDatabase, startBackups } from './db.mjs';
 import { liveKit } from './livekit.mjs';
+import { mailer } from './mail.mjs';
 
 const env = process.env;
 // Kept outside the deployment folder by default, so a redeploy never wipes accounts and groups.
@@ -18,6 +19,7 @@ const app = createApp({
   // Trimmed: a stray space or line break pasted with a key makes LiveKit reject every pass.
   liveKit: liveKit({ url: env.LIVEKIT_URL?.trim(), apiKey: env.LIVEKIT_API_KEY?.trim(), apiSecret: env.LIVEKIT_API_SECRET?.trim() }),
   // In the ready-to-run copy on the deploy branch the browser version sits next to the server, in ./web.
+  mail: mailer(env),
   webDir: env.WEB_DIR || [new URL('./web', import.meta.url), new URL('../app/build/web', import.meta.url)]
     .map(url => fileURLToPath(url)).find(dir => existsSync(dir)),
   adminEmails: (env.ADMIN_EMAILS ?? '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean),

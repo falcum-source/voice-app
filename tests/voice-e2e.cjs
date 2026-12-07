@@ -5,6 +5,8 @@
 const { chromium } = require('playwright');
 const BASE = process.env.BASE || 'http://127.0.0.1:8090';
 const SHOTS = process.env.SHOTS || '';
+// When the server writes its emails to a file (MAIL_OUTBOX_FILE), the test reads the sign-up codes from it.
+const OUTBOX = process.env.MAIL_OUTBOX_FILE || '';
 const stamp = Date.now().toString(36);
 
 // Keep every WebRTC connection the page makes, so the test can read how much audio arrived.
@@ -49,6 +51,14 @@ async function signUp(page, name) {
   await type(page, 'Password', 'password123');
   await page.getByRole('checkbox').first().click();
   await button(page, 'Create account').click();
+  if (OUTBOX) {
+    await find(page, 'Check your email').waitFor({ timeout: 15000 });
+    const mails = require('fs').readFileSync(OUTBOX, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const code = mails.findLast(m => m.to === `${name}@example.com`).text.match(/Your code: (\d{6})/)[1];
+    await page.waitForTimeout(400);
+    await page.keyboard.type(code, { delay: 40 }); // the code box has focus already
+    await button(page, 'Finish').click();
+  }
   await find(page, 'No groups yet').waitFor({ timeout: 15000 }).catch(async e => { await page.screenshot({ path: (SHOTS || '/tmp') + '/signup-fail.png' }); console.log(await page.evaluate(() => document.querySelector('flt-semantics-host')?.innerText)); throw e; });
 }
 const token = page => page.evaluate(() => JSON.parse(localStorage.getItem('flutter.token')));

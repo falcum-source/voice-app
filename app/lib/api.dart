@@ -105,10 +105,23 @@ class Api {
     return json;
   }
 
-  Future<(String, User)> signUp(String email, String username, String password) async {
+  /// Starts a sign-up. Returns the account straight away when the server has no email set up; otherwise null,
+  /// and the emailed code goes to [verifySignUp].
+  Future<(String, User)?> signUp(String email, String username, String password) async {
     final json = await _send('POST', '/api/signup', {'email': email, 'username': username, 'password': password});
-    return (json['token'] as String, User.fromJson(json['user'] as Map<String, dynamic>));
+    if (json['verify'] == true) return null;
+    return _session(json);
   }
+
+  Future<(String, User)> verifySignUp(String email, String code) async =>
+      _session(await _send('POST', '/api/signup/verify', {'email': email, 'code': code}));
+
+  Future<void> forgotPassword(String email) => _send('POST', '/api/password/forgot', {'email': email});
+
+  Future<(String, User)> resetPassword(String email, String code, String password) async =>
+      _session(await _send('POST', '/api/password/reset', {'email': email, 'code': code, 'password': password}));
+
+  (String, User) _session(Map<String, dynamic> json) => (json['token'] as String, User.fromJson(json['user'] as Map<String, dynamic>));
 
   Future<(String, User)> signIn(String login, String password) async {
     final json = await _send('POST', '/api/login', {'login': login, 'password': password});

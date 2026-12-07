@@ -1,9 +1,10 @@
 // The app's API: accounts, groups with invite codes, voice rooms, voice access tokens, blocking and reporting.
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
 import express from 'express';
-import { createHash, randomBytes, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
+import { codeEmail } from './mail.mjs';
 
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
@@ -11,6 +12,10 @@ const hashToken = token => createHash('sha256').update(token).digest('hex');
 const SESSION_DAYS = 90;
 const MAX_GROUPS_OWNED = 25;
 const MAX_ROOMS = 20;
+const CODE_MINUTES = 15;
+const CODE_ATTEMPTS = 5;
+const newCode = () => String(randomInt(0, 1e6)).padStart(6, '0');
+const codeMatches = (code, hash) => timingSafeEqual(Buffer.from(hashToken(String(code ?? '').replace(/\D/g, ''))), Buffer.from(hash));
 
 class ApiError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -54,7 +59,7 @@ function limiter(limit, windowMs) {
   };
 }
 
-export function createApp({ db, liveKit, webDir, adminEmails = [], trustProxy = false, attemptsPerMinute = 10 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminEmails = [], trustProxy = false, attemptsPerMinute = 10 }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -111,6 +116,22 @@ export function createApp({ db, liveKit, webDir, adminEmails = [], trustProxy = 
     openReports: db.prepare(`SELECT r.id, r.reason, r.created_at, r.target_id, r.target_name, r.group_id, u.username AS reporter
       FROM reports r LEFT JOIN users u ON u.id = r.reporter_id WHERE r.resolved_at IS NULL ORDER BY r.created_at DESC LIMIT 200`),
     resolveReport: db.prepare('UPDATE reports SET resolved_at = ? WHERE id = ?'),
+    userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
+    userByName: db.prepare('SELECT 1 FROM users WHERE username = ?'),
+    pendingByName: db.prepare('SELECT 1 FROM pending_signups WHERE username = ? COLLATE NOCASE AND email != ? AND expires_at > ?'),
+    putPending: db.prepare(`INSERT INTO pending_signups (email, username, password, code_hash, expires_at, attempts) VALUES (?, ?, ?, ?, ?, 0)
+      ON CONFLICT(email) DO UPDATE SET username = excluded.username, password = excluded.password, code_hash = excluded.code_hash,
+      expires_at = excluded.expires_at, attempts = 0`),
+    pending: db.prepare('SELECT * FROM pending_signups WHERE email = ?'),
+    pendingTry: db.prepare('UPDATE pending_signups SET attempts = attempts + 1 WHERE email = ?'),
+    dropPending: db.prepare('DELETE FROM pending_signups WHERE email = ? OR expires_at < ?'),
+    putReset: db.prepare(`INSERT INTO password_resets (user_id, code_hash, expires_at, attempts) VALUES (?, ?, ?, 0)
+      ON CONFLICT(user_id) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0`),
+    reset: db.prepare('SELECT * FROM password_resets WHERE user_id = ?'),
+    resetTry: db.prepare('UPDATE password_resets SET attempts = attempts + 1 WHERE user_id = ?'),
+    dropReset: db.prepare('DELETE FROM password_resets WHERE user_id = ?'),
+    setPassword: db.prepare('UPDATE users SET password = ? WHERE id = ?'),
+    deleteSessionsOf: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
   };
   const transaction = work => { db.exec('BEGIN'); try { const out = work(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; } };
   const voiceRoom = roomId => 'room_' + roomId;
@@ -163,17 +184,99 @@ export function createApp({ db, liveKit, webDir, adminEmails = [], trustProxy = 
   // ---------- Accounts ----------
   const signLimit = limiter(attemptsPerMinute, 60e3);
 
-  app.post('/api/signup', signLimit, route(async req => {
-    const email = text(req.body.email, { min: 3, max: 254, name: 'Email' }).toLowerCase();
+  // Sign-up. With email set up, this only sends a 6-digit code; the account is made when the code comes back
+  // (/api/signup/verify). Sending sign-up again sends a new code.
+  const sendLimit = limiter(Math.max(5, Math.floor(attemptsPerMinute / 2)), 10 * 60e3);
+  const validEmail = value => {
+    const email = text(value, { min: 3, max: 254, name: 'Email' }).toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Enter a valid email address.');
+    return email;
+  };
+  const validPassword = value => {
+    const password = String(value ?? '');
+    if (password.length < 8 || password.length > 200) fail(400, 'Passwords must be at least 8 characters.');
+    return password;
+  };
+
+  app.post('/api/signup', signLimit, sendLimit, route(async req => {
+    const email = validEmail(req.body.email);
     const username = text(req.body.username, { min: 2, max: 24, name: 'Username' });
     if (!/^[A-Za-z0-9_.]+$/.test(username)) fail(400, 'Usernames can use letters, numbers, dots and underscores.');
-    const password = String(req.body.password ?? '');
-    if (password.length < 8 || password.length > 200) fail(400, 'Passwords must be at least 8 characters.');
-    if (q.userByLogin.get(email, username)) fail(409, 'That email or username is already taken.');
+    const password = validPassword(req.body.password);
+    if (q.userByEmail.get(email)) fail(409, 'There is already an account with that email. Sign in, or reset your password.');
+    if (q.userByName.get(username) || q.pendingByName.get(username, email, now())) fail(409, 'That username is taken.');
+    if (!mail.ready) {
+      const id = randomUUID();
+      q.insertUser.run(id, email, username, await hashPassword(password), now());
+      return { token: startSession(id), user: publicUser(q.userById.get(id)) };
+    }
+    const code = newCode();
+    q.putPending.run(email, username, await hashPassword(password), hashToken(code), now() + CODE_MINUTES * 60e3);
+    try {
+      await mail.send(codeEmail({
+        to: email, subject: `${code} is your Destinova code`, heading: `Welcome to Destinova, ${username}! Enter this code to finish making your account.`,
+        code, note: `The code works for ${CODE_MINUTES} minutes. If you didn’t try to sign up, you can ignore this email.`,
+      }));
+    } catch (error) {
+      console.error('Sign-up email failed:', error.message);
+      fail(502, 'We couldn’t send the email. Check the address and try again.');
+    }
+    return { verify: true, email };
+  }));
+
+  app.post('/api/signup/verify', signLimit, route(async req => {
+    const email = String(req.body.email ?? '').trim().toLowerCase();
+    const pending = q.pending.get(email);
+    if (!pending || pending.expires_at < now() || pending.attempts >= CODE_ATTEMPTS) {
+      fail(400, 'That code has expired. Go back and send a new one.');
+    }
+    if (!codeMatches(req.body.code, pending.code_hash)) {
+      q.pendingTry.run(email);
+      fail(400, 'That code isn’t right.');
+    }
+    if (q.userByEmail.get(email) || q.userByName.get(pending.username)) fail(409, 'That email or username was just taken.');
     const id = randomUUID();
-    q.insertUser.run(id, email, username, await hashPassword(password), now());
+    transaction(() => {
+      q.insertUser.run(id, email, pending.username, pending.password, now());
+      q.dropPending.run(email, now());
+    });
     return { token: startSession(id), user: publicUser(q.userById.get(id)) };
+  }));
+
+  // Forgotten password: a code by email, then a new password. Always answers the same, so it can't be used to
+  // find out who has an account.
+  app.post('/api/password/forgot', signLimit, sendLimit, route(async req => {
+    if (!mail.ready) fail(503, 'Password reset isn’t available yet.');
+    const email = validEmail(req.body.email);
+    const user = q.userByEmail.get(email);
+    if (user) {
+      const code = newCode();
+      q.putReset.run(user.id, hashToken(code), now() + CODE_MINUTES * 60e3);
+      await mail.send(codeEmail({
+        to: email, subject: `${code} is your Destinova reset code`, heading: `Hi ${user.username}, here’s the code to choose a new password.`,
+        code, note: `The code works for ${CODE_MINUTES} minutes. If you didn’t ask for this, you can ignore this email: your password stays the same.`,
+      })).catch(error => console.error('Reset email failed:', error.message));
+    }
+    return { sent: true };
+  }));
+
+  app.post('/api/password/reset', signLimit, route(async req => {
+    const email = String(req.body.email ?? '').trim().toLowerCase();
+    const user = email && q.userByEmail.get(email);
+    const reset = user && q.reset.get(user.id);
+    if (!reset || reset.expires_at < now() || reset.attempts >= CODE_ATTEMPTS) fail(400, 'That code has expired. Ask for a new one.');
+    if (!codeMatches(req.body.code, reset.code_hash)) {
+      q.resetTry.run(user.id);
+      fail(400, 'That code isn’t right.');
+    }
+    const password = validPassword(req.body.password);
+    const hashed = await hashPassword(password);
+    transaction(() => {
+      q.setPassword.run(hashed, user.id);
+      q.dropReset.run(user.id);
+      q.deleteSessionsOf.run(user.id); // signs out everywhere else
+    });
+    return { token: startSession(user.id), user: publicUser(user) };
   }));
 
   app.post('/api/login', signLimit, route(async req => {
@@ -324,7 +427,7 @@ export function createApp({ db, liveKit, webDir, adminEmails = [], trustProxy = 
   app.get('/api/admin/reports', auth, admin, route(() => ({ reports: q.openReports.all() })));
   app.post('/api/admin/reports/:reportId/resolve', auth, admin, route(req => { q.resolveReport.run(now(), req.params.reportId); }));
 
-  app.get('/api/health', async (_req, res) => res.json({ ok: true, voice: await liveKit.status() }));
+  app.get('/api/health', async (_req, res) => res.json({ ok: true, voice: await liveKit.status(), email: mail.ready }));
   app.use('/api', (_req, _res, next) => next(new ApiError(404, 'Not found.')));
 
   // ---------- The browser version ----------

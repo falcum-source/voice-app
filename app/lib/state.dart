@@ -57,7 +57,17 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> signIn(String login, String password) => _signedIn(api.signIn(login, password));
-  Future<void> signUp(String email, String username, String password) => _signedIn(api.signUp(email, username, password));
+
+  /// True when an emailed code is needed to finish ([verifySignUp]).
+  Future<bool> signUp(String email, String username, String password) async {
+    final session = await api.signUp(email, username, password);
+    if (session == null) return true;
+    await _signedIn(Future.value(session));
+    return false;
+  }
+
+  Future<void> verifySignUp(String email, String code) => _signedIn(api.verifySignUp(email, code));
+  Future<void> resetPassword(String email, String code, String password) => _signedIn(api.resetPassword(email, code, password));
 
   Future<void> _signedIn(Future<(String, User)> request) async {
     final (token, me) = await request;
