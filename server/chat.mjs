@@ -1024,6 +1024,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (given.length < 2 || given.length > MAX_POLL_OPTIONS) fail(400, `A poll needs 2–${MAX_POLL_OPTIONS} options.`);
       if (given.some(o => o.length > MAX_OPTION)) fail(400, `Options can be up to ${MAX_OPTION} characters.`);
       if (new Set(given.map(o => o.toLowerCase())).size !== given.length) fail(400, 'Each option must be different.');
+      notTooSoon(channel, group, req.user.id);
+      allowedWords(group, [question, ...given].join('\n'), null);
       const duration = req.body?.duration == null ? 0 : Number(req.body.duration);
       if (!Number.isInteger(duration) || duration < 0 || (duration > 0 && duration < 60) || duration > MAX_POLL_SECONDS) {
         fail(400, 'Choose how long the poll runs (up to 30 days).');
