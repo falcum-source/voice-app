@@ -661,6 +661,9 @@ class _RolePageState extends State<_RolePage> {
   late int? color2 = widget.role?.color2;
   late var animated = widget.role?.animated ?? false;
 
+  /// Picking the gradient's two colours yourself (shown when the role's gradient isn't one of the presets).
+  late var customGradient = color2 != null && !rolePresets.any((p) => p.$2 == color && p.$3 == color2);
+
   /// The icon as changed here; null while it's as it was.
   RoleIconChoice? icon;
 
@@ -813,30 +816,122 @@ class _RolePageState extends State<_RolePage> {
             ),
           ),
         ]),
+        // One colour, or a gradient: ready-made ones, or your own two colours.
         SettingsSection('Colour · names show in their highest role’s colour', [
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Wrap(
-              spacing: 12,
-              runSpacing: 12,
-              children: [
-                for (final c in roleColors) _swatch(c),
-                // Any colour: opens a picker. Shows the custom colour once one is chosen.
-                Tooltip(
-                  message: 'Custom colour',
-                  child: _swatch(
-                    custom ? color : 0x2B2D31,
-                    label: 'Custom colour',
-                    child: Icon(Icons.colorize, size: 18, color: custom ? _inkOn(color) : Colors.white70),
-                    onTap: () async {
-                      final picked = await pickColor(context, color);
-                      if (picked != null) setState(() => color = picked);
-                    },
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                child: SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: false, icon: Icon(Icons.circle), label: Text('Solid')),
+                    ButtonSegment(value: true, icon: Icon(Icons.gradient), label: Text('Gradient')),
+                  ],
+                  selected: {color2 != null},
+                  showSelectedIcon: false,
+                  onSelectionChanged: (picked) => setState(() {
+                    if (picked.first) {
+                      // Starts from the role's colour: its preset if it begins one, else your own gradient from it.
+                      color2 = _partnerFor(color);
+                      customGradient = !rolePresets.any((p) => p.$2 == color && p.$3 == color2);
+                    } else {
+                      color2 = null;
+                      customGradient = false;
+                    }
+                  }),
+                ),
+              ),
+              if (color2 == null)
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: [
+                      for (final c in roleColors) _swatch(c),
+                      // Any colour: opens a picker. Shows the custom colour once one is chosen.
+                      Tooltip(
+                        message: 'Custom colour',
+                        child: _swatch(
+                          custom ? color : 0x2B2D31,
+                          label: 'Custom colour',
+                          child: Icon(Icons.colorize, size: 18, color: custom ? _inkOn(color) : Colors.white70),
+                          onTap: () async {
+                            final picked = await pickColor(context, color);
+                            if (picked != null) setState(() => color = picked);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else ...[
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      for (final (label, a, b) in rolePresets)
+                        _GradientSwatch(
+                          label: label,
+                          color: a,
+                          color2: b,
+                          selected: !customGradient && color == a && color2 == b,
+                          onTap: () => setState(() {
+                            color = a;
+                            color2 = b;
+                            customGradient = false;
+                          }),
+                        ),
+                      // Your own gradient: shows the two colours to pick below.
+                      _GradientSwatch(
+                        label: 'Custom gradient',
+                        color: customGradient ? color : 0x2B2D31,
+                        color2: customGradient ? color2! : 0x2B2D31,
+                        selected: customGradient,
+                        icon: Icons.colorize,
+                        onTap: () => setState(() => customGradient = true),
+                      ),
+                    ],
                   ),
                 ),
+                if (customGradient)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: _GradientEnd(label: 'From', color: color, onPicked: (c) => setState(() => color = c)),
+                        ),
+                        IconButton(
+                          tooltip: 'Swap',
+                          onPressed: () => setState(() {
+                            final first = color;
+                            color = color2!;
+                            color2 = first;
+                          }),
+                          icon: const Icon(Icons.swap_horiz),
+                        ),
+                        Expanded(
+                          child: _GradientEnd(label: 'To', color: color2!, onPicked: (c) => setState(() => color2 = c)),
+                        ),
+                      ],
+                    ),
+                  ),
               ],
-            ),
+            ],
           ),
+          if (color2 != null)
+            SwitchListTile(
+              value: animated,
+              onChanged: (on) => setState(() => animated = on),
+              secondary: const Icon(Icons.auto_awesome_outlined),
+              title: const Text('Animated'),
+              subtitle: const Text('The gradient slowly slides along the name.'),
+            ),
         ]),
         SettingsSection('Icon · shows next to the names of people with this role', [
           Padding(
@@ -882,85 +977,6 @@ class _RolePageState extends State<_RolePage> {
             ),
           ),
         ]),
-        SettingsSection('Gradient · names fade from the colour above into a second one', [
-          SwitchListTile(
-            value: color2 != null,
-            onChanged: (on) => setState(() => color2 = on ? _partnerFor(color) : null),
-            secondary: const Icon(Icons.gradient),
-            title: const Text('Gradient name'),
-          ),
-          if (color2 != null) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text('Second colour', style: TextStyle(color: mutedText, fontSize: 13)),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 12,
-                    children: [
-                      for (final c in roleColors) _swatch(c, second: true),
-                      Tooltip(
-                        message: 'Custom colour',
-                        child: _swatch(
-                          roleColors.contains(color2) ? 0x2B2D31 : color2!,
-                          second: true,
-                          label: 'Custom second colour',
-                          child: Icon(
-                            Icons.colorize,
-                            size: 18,
-                            color: roleColors.contains(color2) ? Colors.white70 : _inkOn(color2!),
-                          ),
-                          onTap: () async {
-                            final picked = await pickColor(context, color2!);
-                            if (picked != null) setState(() => color2 = picked);
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            SwitchListTile(
-              value: animated,
-              onChanged: (on) => setState(() => animated = on),
-              secondary: const Icon(Icons.auto_awesome_outlined),
-              title: const Text('Animated'),
-              subtitle: const Text('The gradient slowly slides along the name.'),
-            ),
-          ],
-          // Ready-made gradients: one tap sets both colours.
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text('Presets', style: TextStyle(color: mutedText, fontSize: 13)),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final (label, a, b) in rolePresets)
-                      _Preset(
-                        label: label,
-                        color: a,
-                        color2: b,
-                        selected: color == a && color2 == b,
-                        onTap: () => setState(() {
-                          color = a;
-                          color2 = b;
-                        }),
-                      ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ]),
         SettingsSection('New members', [
           SwitchListTile(
             value: auto,
@@ -998,37 +1014,92 @@ class _RolePageState extends State<_RolePage> {
   }
 }
 
-/// A ready-made gradient: its name in its colours, on a chip.
-class _Preset extends StatelessWidget {
-  const _Preset({required this.label, required this.color, required this.color2, required this.selected, required this.onTap});
+/// A gradient to pick, as a round swatch like the plain colours; its name shows on hover.
+class _GradientSwatch extends StatelessWidget {
+  const _GradientSwatch({
+    required this.label,
+    required this.color,
+    required this.color2,
+    required this.selected,
+    required this.onTap,
+    this.icon,
+  });
   final String label;
   final int color;
   final int color2;
   final bool selected;
   final VoidCallback onTap;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: label,
+    child: Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        child: Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            gradient: roleGradient(color, color2),
+            shape: BoxShape.circle,
+            border: Border.all(color: selected ? Colors.white : Colors.transparent, width: 3),
+          ),
+          child: icon != null
+              ? Icon(icon, size: 18, color: color == color2 ? Colors.white70 : _inkOn(color))
+              : selected
+              ? Icon(Icons.check, size: 20, color: _inkOn(color))
+              : null,
+        ),
+      ),
+    ),
+  );
+}
+
+/// One end of your own gradient: its colour, tapped to pick another.
+class _GradientEnd extends StatelessWidget {
+  const _GradientEnd({required this.label, required this.color, required this.onPicked});
+  final String label;
+  final int color;
+  final ValueChanged<int> onPicked;
 
   @override
   Widget build(BuildContext context) => Material(
     color: Colors.white.withValues(alpha: .05),
-    shape: StadiumBorder(
-      side: BorderSide(color: selected ? Colors.white : Colors.white12, width: selected ? 2 : 1),
-    ),
+    borderRadius: BorderRadius.circular(10),
     child: InkWell(
-      customBorder: const StadiumBorder(),
-      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      onTap: () async {
+        final picked = await pickColor(context, color);
+        if (picked != null) onPicked(picked);
+      },
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 6, 12, 6),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         child: Row(
-          mainAxisSize: MainAxisSize.min,
           children: [
-            RoleDot(color: color, color2: color2, size: 18),
-            const SizedBox(width: 8),
-            RoleName(
-              label,
-              color: color,
-              color2: color2,
-              style: const TextStyle(fontWeight: FontWeight.w700),
+            Container(
+              width: 28,
+              height: 28,
+              decoration: BoxDecoration(color: roleColor(color), shape: BoxShape.circle),
             ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label, style: const TextStyle(color: mutedText, fontSize: 12)),
+                  Text(
+                    '#${color.toRadixString(16).padLeft(6, '0').toUpperCase()}',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.colorize, size: 18, color: mutedText),
           ],
         ),
       ),
