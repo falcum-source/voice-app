@@ -61,6 +61,8 @@ class AppState extends ChangeNotifier {
       };
     } catch (_) {}
     state.voice.onVolumesChanged = (volumes) => prefs.setString('userVolumes', jsonEncode(volumes));
+    state.voice.voiceVolume = prefs.getDouble('voiceVolume') ?? VoiceController.defaultVoiceVolume;
+    state.voice.onVoiceVolumeChanged = (volume) => prefs.setDouble('voiceVolume', volume);
     state.voice.outputId = prefs.getString('speakerDevice');
     final window = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
     if (window != null) state.wideLayout = window.physicalSize.width / window.devicePixelRatio >= 820;

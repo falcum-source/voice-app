@@ -554,12 +554,28 @@ class VoiceController extends ChangeNotifier {
     onVolumesChanged?.call(volumes);
   }
 
+  /// How loud everyone in voice plays, on top of each person's own volume (the apps only: a browser can't play
+  /// louder than as it comes). On phones the call shares the media volume with the game, whose mixed sound is much
+  /// louder than speech, so voices start turned up there.
+  double voiceVolume = defaultVoiceVolume;
+  static double get defaultVoiceVolume => isPhone ? 1.6 : 1;
+  static const maxVoiceVolume = 3.0;
+  void Function(double volume)? onVoiceVolumeChanged;
+
+  void setVoiceVolume(double volume) {
+    voiceVolume = volume.clamp(0.0, maxVoiceVolume);
+    _applyVolumes();
+    notifyListeners();
+    onVoiceVolumeChanged?.call(voiceVolume);
+  }
+
   void _applyVolumes() {
+    final all = kIsWeb ? 1.0 : voiceVolume;
     for (final person in _room?.remoteParticipants.values ?? const <RemoteParticipant>[]) {
       for (final publication in person.audioTrackPublications) {
         final track = publication.track;
         if (track == null) continue;
-        unawaited(setTrackVolume(track, volumeOf(person.identity)).catchError((Object e) => debugPrint('Volume: $e')));
+        unawaited(setTrackVolume(track, volumeOf(person.identity) * all).catchError((Object e) => debugPrint('Volume: $e')));
       }
     }
   }
