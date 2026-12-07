@@ -24,6 +24,7 @@ import 'app_links.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'custom_emoji.dart';
+import '../emoji_names.dart';
 import 'emoji_picker.dart';
 import 'link_card.dart';
 import 'report_dialog.dart';
@@ -499,14 +500,30 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (picked >= suggestions.length) picked = 0;
   }
 
-  static final _typedEmoji = RegExp(r'(?:^|\s):([A-Za-z0-9_]{2,32})$');
+  static final _typedEmoji = RegExp(r'(?:^|\s):([A-Za-z0-9_+\-]{2,32})$');
+  static final _finishedEmoji = RegExp(r'(?:^|\s)(:([A-Za-z0-9_+\-]{2,32}):)$');
+  static final _emojiByName = {for (final (name, emoji) in emojiNames) name: emoji};
 
-  /// Looks for :na being typed just before the cursor, and lists the server's emojis it could be.
+  /// Looks for :na being typed just before the cursor, and lists the emojis it could be: the server's own first, then
+  /// the standard ones (:joy:, :wilted_flower:). A whole standard :name: typed out turns into its emoji.
   void _findEmoji(TextSelection selection) {
-    final emojis = _group?.emojis ?? const [];
-    final match = emojis.isNotEmpty && selection.isValid && selection.isCollapsed
-        ? _typedEmoji.firstMatch(input.text.substring(0, selection.baseOffset))
-        : null;
+    final emojis = _group?.emojis ?? const <CustomEmoji>[];
+    final before = selection.isValid && selection.isCollapsed ? input.text.substring(0, selection.baseOffset) : null;
+    final finished = before == null ? null : _finishedEmoji.firstMatch(before);
+    final standard = finished == null ? null : _emojiByName[finished[2]!.toLowerCase()];
+    if (finished != null && standard != null && !emojis.any((e) => e.name.toLowerCase() == finished[2]!.toLowerCase())) {
+      final at = selection.baseOffset - finished[1]!.length;
+      final text = input.text.replaceRange(at, selection.baseOffset, standard);
+      suggestions = [];
+      _mentionAt = null;
+      // Changing the text from inside its own listener: after this round of listeners.
+      scheduleMicrotask(() {
+        if (input.text.substring(0, math.min(input.text.length, selection.baseOffset)) != before) return;
+        input.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: at + standard.length));
+      });
+      return;
+    }
+    final match = before == null ? null : _typedEmoji.firstMatch(before);
     if (match == null) {
       suggestions = [];
       _mentionAt = null;
@@ -520,9 +537,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       suggestions = [];
       return;
     }
-    final found = emojis.where((e) => e.name.toLowerCase().contains(typed)).toList()
+    final own = emojis.where((e) => e.name.toLowerCase().contains(typed)).toList()
       ..sort((a, b) => (b.name.toLowerCase().startsWith(typed) ? 1 : 0) - (a.name.toLowerCase().startsWith(typed) ? 1 : 0));
-    suggestions = found.take(6).toList();
+    // Standard ones: names starting with what's typed first, then names with a word starting with it, then the rest.
+    int rank(String name) => name.startsWith(typed) ? 0 : (name.contains('_$typed') ? 1 : 2);
+    final standardFound = [
+      for (final (name, emoji) in emojiNames)
+        if (name.contains(typed)) _NamedEmoji(name, emoji),
+    ]..sort((a, b) => rank(a.name).compareTo(rank(b.name)));
+    suggestions = [...own, ...standardFound].take(8).toList();
     if (picked >= suggestions.length) picked = 0;
   }
 
@@ -532,8 +555,21 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   void _accept(Object suggestion) => switch (suggestion) {
     User person => _mention(person),
     CustomEmoji emoji => _putEmoji(emoji),
+    _NamedEmoji emoji => _putText(emoji.emoji),
     _ => null,
   };
+
+  /// Puts [text] in place of the :name being typed.
+  void _putText(String text) {
+    final at = _mentionAt;
+    final end = input.selection.baseOffset;
+    if (at == null || end < at) return;
+    input.value = TextEditingValue(
+      text: input.text.replaceRange(at, end, text),
+      selection: TextSelection.collapsed(offset: at + text.length),
+    );
+    focus.requestFocus();
+  }
 
   /// Puts ":name: " in place of what was typed after the :.
   void _putEmoji(CustomEmoji emoji) {
@@ -922,6 +958,18 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 child: switch (item) {
+                  _NamedEmoji emoji => Row(
+                    children: [
+                      SizedBox.square(
+                        dimension: 28,
+                        child: Center(child: Text(emoji.emoji, style: const TextStyle(fontSize: 22))),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(':${emoji.name}:', overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      ),
+                    ],
+                  ),
                   CustomEmoji emoji => Row(
                     children: [
                       SizedBox.square(dimension: 28, child: Center(child: CustomEmojiImage(emoji, size: 24))),
@@ -2736,4 +2784,11 @@ class _ForwardHeading extends StatelessWidget {
       style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: .6, color: mutedText),
     ),
   );
+}
+
+/// A standard emoji suggested for what's typed after a colon.
+class _NamedEmoji {
+  const _NamedEmoji(this.name, this.emoji);
+  final String name;
+  final String emoji;
 }
