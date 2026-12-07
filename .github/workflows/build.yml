@@ -41,6 +41,32 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: destinova-web, path: app/build/web }
 
+  # A ready-to-run copy of the server with the browser version inside, on the "deploy" branch.
+  # Hostinger deploys from that branch, so it never has to build the Flutter app itself.
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [server, web]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: destinova-web, path: out/web }
+      - name: Put the server next to the browser version
+        run: |
+          cp server/package.json server/package-lock.json server/*.mjs server/.env.example out/
+          printf 'node_modules/\n.env\n' > out/.gitignore
+          printf '# Destinova server, ready to run\n\nMade automatically from main (%s). Do not edit here.\nStart: npm install && npm start\n' "${GITHUB_SHA::7}" > out/README.md
+      - name: Publish to the deploy branch
+        run: |
+          cd out
+          git init -q -b deploy
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Deploy ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" deploy
+
   android:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: app } }

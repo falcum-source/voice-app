@@ -1,5 +1,6 @@
 // Starts the API (and the browser version, once built) on PORT.
 // Settings come from environment variables; see .env.example.
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +16,9 @@ startBackups(db, dataDir);
 const app = createApp({
   db,
   liveKit: liveKit({ url: env.LIVEKIT_URL, apiKey: env.LIVEKIT_API_KEY, apiSecret: env.LIVEKIT_API_SECRET }),
-  webDir: env.WEB_DIR || fileURLToPath(new URL('../app/build/web', import.meta.url)),
+  // In the ready-to-run copy on the deploy branch the browser version sits next to the server, in ./web.
+  webDir: env.WEB_DIR || [new URL('./web', import.meta.url), new URL('../app/build/web', import.meta.url)]
+    .map(url => fileURLToPath(url)).find(dir => existsSync(dir)),
   adminEmails: (env.ADMIN_EMAILS ?? '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean),
   trustProxy: env.TRUST_PROXY === '1',
 });
