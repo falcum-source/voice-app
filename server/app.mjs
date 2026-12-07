@@ -447,9 +447,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
 
   // ---------- Profile pictures ----------
   // The app makes a still picture small and square before sending it, as the raw image bytes (PNG, JPEG or WebP).
-  // GIFs are sent as they are, so they stay animated, and may be bigger.
-  const MAX_AVATAR_BYTES = 512 * 1024;
-  const MAX_GIF_BYTES = 2 * 1024 * 1024;
+  // GIFs are sent as they are, so they stay animated. Up to 5 MB either way.
+  const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+  const avatarBody = express.raw({ type: () => true, limit: MAX_AVATAR_BYTES });
+  const readAvatar = (req, res, next) => avatarBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Profile pictures can be up to 5 MB.') : error));
   const imageType = bytes => {
     if (/^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('latin1'))) return 'image/gif';
     if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
@@ -457,11 +459,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
   };
   app.put('/api/me/avatar', auth, limiter(30, 3600e3, req => req.user.id),
-    express.raw({ type: () => true, limit: MAX_GIF_BYTES }), route(req => {
+    readAvatar, route(req => {
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const type = bytes.length && imageType(bytes);
       if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
-      if (type !== 'image/gif' && bytes.length > MAX_AVATAR_BYTES) fail(413, 'That picture is too big.');
       q.putAvatar.run(req.user.id, bytes, type, now());
     }));
   app.delete('/api/me/avatar', auth, route(req => { q.dropAvatar.run(req.user.id); }));
@@ -1031,7 +1032,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
 
   app.use((error, _req, res, _next) => {
     if (error instanceof ApiError) return res.status(error.status).json({ error: error.message });
-    if (error.type === 'entity.too.large') return res.status(413).json({ error: 'That is too big. GIFs can be up to 2 MB.' });
+    if (error.type === 'entity.too.large') return res.status(413).json({ error: 'That file is too big.' });
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request was not valid JSON.' });
     console.error(error);
     res.status(500).json({ error: 'Something went wrong on the server.' });
