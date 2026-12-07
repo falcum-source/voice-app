@@ -628,7 +628,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       return recent != 0 ? recent : a.username.toLowerCase().compareTo(b.username.toLowerCase());
     }
 
-    suggestions = (_people.where((p) => p.username.toLowerCase().contains(typed)).toList()..sort(order)).take(6).toList();
+    // A site admin can also @mention the platform roles (only theirs ping anyone).
+    final roles = widget.state.admin
+        ? (_group?.roles ?? const <Role>[]).where((r) => r.platform != null && r.name.toLowerCase().startsWith(typed))
+        : const <Role>[];
+    suggestions = [
+      ...roles,
+      ...(_people.where((p) => p.username.toLowerCase().contains(typed)).toList()..sort(order)),
+    ].take(6).toList();
     if (picked >= suggestions.length) picked = 0;
   }
 
@@ -882,7 +889,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   Group? get _group => chat.isServer ? widget.state.group : null;
 
   void _accept(Object suggestion) => switch (suggestion) {
-    User person => _mention(person),
+    User person => _mention(person.username),
+    Role role => _mention(role.name),
     CustomEmoji emoji => _putEmoji(emoji),
     _NamedEmoji emoji => _putStandard(emoji.emoji),
     _Command command => _putCommand(command),
@@ -917,14 +925,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   /// Puts "@name " in place of what was typed after the @.
-  void _mention(User person) {
+  void _mention(String name) {
     final at = _mentionAt;
     final end = input.selection.baseOffset;
     if (at == null || end < at) return;
-    final text = input.text.replaceRange(at, end, '@${person.username} ');
+    final text = input.text.replaceRange(at, end, '@$name ');
     input.value = TextEditingValue(
       text: text,
-      selection: TextSelection.collapsed(offset: at + person.username.length + 2),
+      selection: TextSelection.collapsed(offset: at + name.length + 2),
     );
     focus.requestFocus();
   }
@@ -1363,6 +1371,24 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                             ),
                           ],
                         ),
+                      ),
+                    ],
+                  ),
+                  final Role role => Row(
+                    children: [
+                      SizedBox.square(dimension: 28, child: Center(child: RoleDot.of(role, size: 18))),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: RoleName.of('@${role.name}', role, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        ),
+                      ),
+                      Builder(
+                        builder: (context) {
+                          final n = widget.state.group?.members.where((m) => m.roleIds.contains(role.id)).length ?? 0;
+                          return Text(n == 1 ? '1 person' : '$n people', style: const TextStyle(fontSize: 12, color: mutedText));
+                        },
                       ),
                     ],
                   ),
@@ -2199,7 +2225,12 @@ class _Bubble extends StatelessWidget {
     final emoji = m.deleted || (others == 0 && rest.trim().isNotEmpty) ? 0 : custom + others;
     final big = emoji > 0 && emoji <= 4 && m.replyTo == null && !m.hasPicture;
     // A message that @mentions you stands out.
-    final mentionsMe = !mine && !m.deleted && _mentions(m.text, chat.myName);
+    final me = AppScope.of(context).user?.id;
+    final myPlatformRoles = group == null || me == null
+        ? const <Role>[]
+        : group.roles.where((r) => r.platform != null && group.members.any((u) => u.id == me && u.roleIds.contains(r.id)));
+    final mentionsMe = !mine && !m.deleted &&
+        (_mentions(m.text, chat.myName) || myPlatformRoles.any((r) => _mentions(m.text, r.name)));
     const ink = Colors.white;
     const r = Radius.circular(14);
 

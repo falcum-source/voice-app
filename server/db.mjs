@@ -365,6 +365,23 @@ export function openDatabase(dataDir) {
     until INTEGER NOT NULL,
     PRIMARY KEY (group_id, user_id)
   )`);
+  // Which apps each person uses ('windows', 'android' or 'browser') and when they last did, for the platform roles a
+  // site admin can turn on in a server (see app.mjs).
+  db.exec(`CREATE TABLE IF NOT EXISTS user_platforms (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    platform TEXT NOT NULL,
+    last_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, platform)
+  );
+  -- People a message pinged without naming them: everyone in a role it @mentions (a platform role, by a site admin).
+  CREATE TABLE IF NOT EXISTS message_pings (
+    message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (message_id, user_id)
+  )`);
+  // A role kept up to date automatically: everyone in the server who uses that app ('windows', 'android', 'browser').
+  if (!db.prepare('PRAGMA table_info(roles)').all().some(c => c.name === 'platform')) db.exec('ALTER TABLE roles ADD COLUMN platform TEXT');
+
   // Stands in for people who deleted their account: their messages stay (as Discord's do), shown as from
   // "Deleted user". Nobody can sign in as it (no password), find it (the space isn't allowed in usernames) or add it.
   db.prepare(`INSERT OR IGNORE INTO users (id, email, username, password, created_at, status)
