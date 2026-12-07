@@ -408,6 +408,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     // Ctrl+V: words paste as always; a copied picture (and nothing to type) is added to the message.
     if (_isPaste(event)) unawaited(_pasteClipboard());
+    // Up in an empty message box: edit your last message, as in other chat apps.
+    if (event.logicalKey == LogicalKeyboardKey.arrowUp && input.text.isEmpty && editing == null && attached.isEmpty) {
+      final last = chat.messages.where(_editable).lastOrNull;
+      if (last != null) {
+        _startEdit(last);
+        return KeyEventResult.handled;
+      }
+    }
     if (event.logicalKey == LogicalKeyboardKey.escape && (editing != null || replyTo != null)) {
       _cancelCompose();
       return KeyEventResult.handled;
@@ -419,6 +427,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     return KeyEventResult.ignored;
   }
+
+  /// Puts one of your messages in the message box to change it (Enter saves, Escape stops).
+  void _startEdit(ChatMessage message) {
+    setState(() {
+      replyTo = null;
+      editing = message;
+      input.text = message.text;
+      input.selection = TextSelection.collapsed(offset: input.text.length);
+    });
+    focus.requestFocus();
+  }
+
+  /// Whether a message is one of yours that can be changed.
+  static bool _editable(ChatMessage m) => m.mine && !m.deleted && m.kind == null && !m.pending && !m.failed;
 
   void _cancelCompose() {
     setState(() {
@@ -891,7 +913,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         }
         return true;
       }
-      final who = (group.members.where((m) => m.username.toLowerCase() == name.toLowerCase()).firstOrNull ??
+      final who =
+          (group.members.where((m) => m.username.toLowerCase() == name.toLowerCase()).firstOrNull ??
           group.members.where((m) => m.name.toLowerCase() == name.toLowerCase()).firstOrNull);
       if (who == null) throw 'There’s nobody called $name in this server.';
       if (who.id == chat.myId) throw 'You can’t ${command.name} yourself.';
@@ -1053,13 +1076,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           await Clipboard.setData(ClipboardData(text: message.text));
           if (mounted) showMessage(context, 'Copied');
         case _HoldAction.edit:
-          setState(() {
-            replyTo = null;
-            editing = message;
-            input.text = message.text;
-            input.selection = TextSelection.collapsed(offset: input.text.length);
-          });
-          focus.requestFocus();
+          _startEdit(message);
         case _HoldAction.delete:
           await _delete(message, canDeleteForAll);
         case _HoldAction.report:
@@ -1326,6 +1343,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             focus.requestFocus();
           },
           onReactions: () => _showReactions(m),
+          onEdit: _editable(m) ? () => _startEdit(m) : null,
           onForward: () => _forward(m).catchError((Object e) {
             if (mounted) showError(context, e);
           }),
@@ -2156,6 +2174,7 @@ class _MessageRow extends StatefulWidget {
     required this.receipt,
     required this.onHold,
     required this.onReply,
+    this.onEdit,
     required this.onReactions,
     required this.onForward,
     required this.onDelete,
@@ -2170,6 +2189,9 @@ class _MessageRow extends StatefulWidget {
   final String? receipt;
   final Future<void> Function(ChatMessage, GlobalKey, {bool reactOnly}) onHold;
   final VoidCallback onReply;
+
+  /// Your own message: changes it (null for others' messages).
+  final VoidCallback? onEdit;
   final VoidCallback onReactions;
   final VoidCallback onForward;
   final VoidCallback onDelete;
@@ -2294,6 +2316,7 @@ class _MessageRowState extends State<_MessageRow> {
                   'React',
                   () => widget.onHold(m, bubbleKey, reactOnly: true),
                 ),
+              if (widget.onEdit != null) _ToolButton(Icons.edit_outlined, 'Edit', widget.onEdit!),
               if (!m.deleted) _ToolButton(Icons.undo_rounded, 'Reply', widget.onReply),
               if (!m.deleted) _ToolButton(Icons.redo_rounded, 'Forward', widget.onForward),
               _ToolButton(Icons.delete_outline_rounded, 'Delete', widget.onDelete),
