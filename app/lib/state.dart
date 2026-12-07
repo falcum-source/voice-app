@@ -7,9 +7,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api.dart';
 import 'voice.dart';
 
-/// The server address for the phone and PC apps, set when the app is built:
-/// flutter build apk --dart-define=API_URL=https://voice.example.com
-const builtInServer = String.fromEnvironment('API_URL');
+/// The server the phone and PC apps talk to. A different one can be set when building:
+/// flutter build apk --dart-define=API_URL=https://test.example.com
+const builtInServer = String.fromEnvironment('API_URL', defaultValue: 'https://destinovacall.com');
 
 class AppState extends ChangeNotifier {
   AppState(this._prefs, this.api) {
