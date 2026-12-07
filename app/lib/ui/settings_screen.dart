@@ -1,6 +1,7 @@
 // Settings, split up like the dashboard's: a short list of sections, each opening its own page.
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:image_picker/image_picker.dart';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:material_ui/material_ui.dart';
@@ -150,13 +151,65 @@ class VoiceSettings extends StatelessWidget {
         if (!isPhone)
           SettingsSection('Devices', [_DeviceTile(input: true, state: state), _DeviceTile(input: false, state: state)]),
         SettingsSection('Microphone', [
-          SwitchListTile(
-            value: processing.noiseSuppression,
-            onChanged: (on) => state.setMicProcessing(processing.copyWith(noiseSuppression: on)),
-            secondary: const Icon(Icons.graphic_eq),
-            title: const Text('Noise suppression'),
-            subtitle: const Text('Filters out background noise like fans, keyboards, hiss and hum.'),
-          ),
+          // The browser version has its own clean-up with strengths; the apps' built-in one is only on or off.
+          if (kIsWeb)
+            ListTile(
+              leading: const Icon(Icons.graphic_eq),
+              title: const Text('Noise suppression'),
+              subtitle: Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(switch (processing.noiseStrength) {
+                      0 => 'Off: friends hear everything your microphone picks up.',
+                      1 => 'Light: takes out steady noise like fans and hiss.',
+                      3 => 'Strong: also keeps out loud typing and clicks. Speak up a little if words get cut.',
+                      _ => 'Normal: takes out fans, hiss and typing, and stays silent between your words.',
+                    }),
+                    const SizedBox(height: 10),
+                    SegmentedButton<int>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(value: 0, label: Text('Off')),
+                        ButtonSegment(value: 1, label: Text('Light')),
+                        ButtonSegment(value: 2, label: Text('Normal')),
+                        ButtonSegment(value: 3, label: Text('Strong')),
+                      ],
+                      selected: {processing.noiseStrength},
+                      onSelectionChanged: (picked) =>
+                          state.setMicProcessing(processing.copyWith(noiseStrength: picked.first)),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else
+            SwitchListTile(
+              value: processing.noiseSuppression,
+              onChanged: (on) => state.setMicProcessing(processing.copyWith(noiseStrength: on ? 2 : 0)),
+              secondary: const Icon(Icons.graphic_eq),
+              title: const Text('Noise suppression'),
+              subtitle: const Text('Filters out background noise like fans, keyboards, hiss and hum.'),
+            ),
+          if (kIsWeb)
+            ListTile(
+              leading: const Icon(Icons.mic_none_rounded),
+              title: Text('Input volume: ${(processing.inputVolume * 100).round()}%'),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('How loud friends hear you. Lower it if you sound loud or distorted.'),
+                  Slider(
+                    value: processing.inputVolume,
+                    max: 2,
+                    divisions: 40,
+                    label: '${(processing.inputVolume * 100).round()}%',
+                    onChanged: (v) => state.setMicProcessing(processing.copyWith(inputVolume: v)),
+                  ),
+                ],
+              ),
+            ),
           SwitchListTile(
             value: processing.echoCancellation,
             onChanged: (on) => state.setMicProcessing(processing.copyWith(echoCancellation: on)),
@@ -169,7 +222,7 @@ class VoiceSettings extends StatelessWidget {
             onChanged: (on) => state.setMicProcessing(processing.copyWith(autoGain: on)),
             secondary: const Icon(Icons.tune),
             title: const Text('Automatic mic volume'),
-            subtitle: const Text('Evens out how loud you sound. Turn off if friends hear hiss when you’re quiet.'),
+            subtitle: const Text('Turns your microphone up when you’re quiet. Can make you hiss and sound flat, so it’s off by default.'),
           ),
         ]),
       ],

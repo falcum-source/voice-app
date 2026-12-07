@@ -42,9 +42,12 @@ class AppState extends ChangeNotifier {
     ChatCache.prefs = prefs;
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
     state.voice.processing = MicProcessing(
-      noiseSuppression: prefs.getBool('noiseSuppression') ?? true,
+      // Before there were strengths, noise suppression was only on or off.
+      noiseStrength: prefs.getInt('noiseStrength') ?? ((prefs.getBool('noiseSuppression') ?? true) ? 2 : 0),
       echoCancellation: prefs.getBool('echoCancellation') ?? true,
-      autoGain: prefs.getBool('autoGain') ?? true,
+      // Automatic mic volume used to be on for everyone; now it starts off (it made microphones hiss).
+      autoGain: prefs.getBool('autoGain.v2') ?? false,
+      inputVolume: prefs.getDouble('micVolume') ?? 1,
     );
     state.downloadBarClosed = prefs.getBool('downloadBarClosed') ?? false;
     state.showMembers = prefs.getBool('showMembers') ?? true;
@@ -280,9 +283,11 @@ class AppState extends ChangeNotifier {
 
   Future<void> setMicProcessing(MicProcessing next) async {
     await voice.setProcessing(next);
+    await _prefs.setInt('noiseStrength', next.noiseStrength);
     await _prefs.setBool('noiseSuppression', next.noiseSuppression);
     await _prefs.setBool('echoCancellation', next.echoCancellation);
-    await _prefs.setBool('autoGain', next.autoGain);
+    await _prefs.setBool('autoGain.v2', next.autoGain);
+    await _prefs.setDouble('micVolume', next.inputVolume);
     notifyListeners();
   }
 
