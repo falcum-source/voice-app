@@ -159,9 +159,8 @@ class GroupRail extends StatelessWidget {
             selected: state.showFriends,
             tooltip: 'Home: friends and direct messages',
             onTap: state.openFriends,
-            child: Badge(
-              isLabelVisible: state.friends.incoming.length + state.dmUnread > 0,
-              label: Text('${state.friends.incoming.length + state.dmUnread}'),
+            child: _WithCount(
+              state.friends.incoming.length + state.dmUnread,
               child: CircleAvatar(
                 radius: 24,
                 backgroundColor: state.showFriends ? accent : cardColor,
@@ -348,8 +347,8 @@ class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
                     selected: false,
                     tooltip: s.dm.title,
                     onTap: () => openDm(context, state, s.dm),
-                    child: Badge(
-                      label: Text('${s.dm.unread}'),
+                    child: _WithCount(
+                      s.dm.unread,
                       child: DmAvatar(s.dm, myId: state.user?.id ?? '', size: 48),
                     ),
                   ),
@@ -1249,6 +1248,23 @@ class UserBar extends StatelessWidget {
 }
 
 /// The red count on a server's picture: messages there that @mention you or reply to you.
+/// A picture in the left bar with its red number in the bottom-right corner, like the servers have. Kept low so it
+/// stays inside the bar and isn't cut off at the top (the unread DMs grow in, which cuts off what sticks out above).
+class _WithCount extends StatelessWidget {
+  const _WithCount(this.count, {required this.child});
+  final int count;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    clipBehavior: Clip.none,
+    children: [
+      child,
+      if (count > 0) Positioned(right: -4, bottom: -4, child: _MentionCount(count)),
+    ],
+  );
+}
+
 class _MentionCount extends StatelessWidget {
   const _MentionCount(this.count);
   final int count;
