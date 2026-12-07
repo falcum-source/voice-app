@@ -396,6 +396,27 @@ class CustomEmoji {
   factory CustomEmoji.fromJson(Map<String, dynamic> json) => CustomEmoji(json['id'] as String, json['name'] as String);
 }
 
+/// One of a server's soundboard sounds: anyone in its voice rooms can play it for the room.
+class SoundboardSound {
+  SoundboardSound(this.id, this.name, this.emoji, this.path, {this.length});
+  final String id;
+  final String name;
+  final String emoji;
+
+  /// Where its file is on the server (no sign-in needed: the address has a key); see [Api.soundUrl].
+  final String path;
+
+  /// How long it plays, when the server could tell.
+  final Duration? length;
+  factory SoundboardSound.fromJson(Map<String, dynamic> json) => SoundboardSound(
+    json['id'] as String,
+    json['name'] as String? ?? '',
+    json['emoji'] as String? ?? '🔊',
+    json['url'] as String? ?? '',
+    length: json['duration'] is num ? Duration(milliseconds: (json['duration'] as num).toInt()) : null,
+  );
+}
+
 /// A text channel in a group, with how many messages you haven't seen yet.
 /// A ticket in a tickets channel: a bug report, feature request, question or something else.
 class Ticket {
@@ -643,6 +664,7 @@ class Group {
     this.settings,
     this.permissions = const {},
     this.emojis = const [],
+    this.sounds = const [],
     this.icon,
     this.levels = false,
     this.categories = const [],
@@ -656,6 +678,9 @@ class Group {
 
   /// The server's own emojis.
   final List<CustomEmoji> emojis;
+
+  /// The server's soundboard sounds (see soundboard.dart).
+  final List<SoundboardSound> sounds;
 
   /// The one written [code] (:name:), if the server has it.
   CustomEmoji? emoji(String code) => emojis.where((e) => e.code == code).firstOrNull;
@@ -737,6 +762,7 @@ class Group {
     settings: json['settings'] == null ? null : ServerSettings.fromJson(json['settings'] as Map<String, dynamic>),
     permissions: {for (final p in json['permissions'] as List? ?? []) p as String},
     emojis: [for (final e in json['emojis'] as List? ?? []) CustomEmoji.fromJson(e as Map<String, dynamic>)],
+    sounds: [for (final s in json['sounds'] as List? ?? []) SoundboardSound.fromJson(s as Map<String, dynamic>)],
     icon: json['icon'] as String?,
     levels: json['levels'] == true,
     categories: [for (final c in json['categories'] as List? ?? []) ChannelCategory.fromJson(c as Map<String, dynamic>)],
@@ -1312,6 +1338,26 @@ class Api {
       _groupFrom(_send('PATCH', '/api/emojis/$emojiId', {'name': name}));
   Future<Group> deleteEmoji(String emojiId) => _groupFrom(_send('DELETE', '/api/emojis/$emojiId'));
   Future<Uint8List?> emojiImage(String emojiId) => _bytes('GET', '/api/emojis/$emojiId');
+
+  /// Puts up a soundboard sound (an MP3, OGG, WAV or M4A file's bytes, up to 5 seconds and 1 MB).
+  Future<Group> addSound(String groupId, String name, String emoji, Uint8List bytes) => _groupFromBytes(
+    _bytes(
+      'POST',
+      '/api/groups/$groupId/sounds?name=${Uri.encodeQueryComponent(name)}&emoji=${Uri.encodeQueryComponent(emoji)}',
+      body: bytes,
+      type: 'application/octet-stream',
+    ),
+  );
+  Future<Group> updateSound(String soundId, {String? name, String? emoji}) =>
+      _groupFrom(_send('PATCH', '/api/sounds/$soundId', {'name': ?name, 'emoji': ?emoji}));
+  Future<Group> deleteSound(String soundId) => _groupFrom(_send('DELETE', '/api/sounds/$soundId'));
+
+  /// The full address of a soundboard sound's file.
+  String soundUrl(SoundboardSound sound) => baseUrl.replaceAll(RegExp(r'/$'), '') + sound.path;
+
+  /// Plays a soundboard sound for everyone in the voice room; answers with the room's music, which carries the play.
+  Future<RoomMusic> playSound(String roomId, String soundId) async =>
+      RoomMusic.fromJson(await _send('POST', '/api/rooms/$roomId/soundboard', {'soundId': soundId}), baseUrl);
   Future<Group> setGroupIcon(String groupId, Uint8List bytes, String type) =>
       _groupFromBytes(_bytes('PUT', '/api/groups/$groupId/icon', body: bytes, type: type));
   Future<Group> removeGroupIcon(String groupId) => _groupFrom(_send('DELETE', '/api/groups/$groupId/icon'));
@@ -2129,11 +2175,35 @@ class Song {
 }
 
 /// A voice room's music: the queue (the first song is the one playing) and where that song is up to.
+/// A soundboard sound someone played in the room lately.
+class SoundPlay {
+  SoundPlay(this.id, this.name, this.emoji, this.url, this.by, this.age);
+
+  /// This play's own id (each play of a sound has a new one), so an app plays it once.
+  final String id;
+  final String name;
+  final String emoji;
+  final String url;
+  final User by;
+
+  /// How long ago it was played, by the server's clock, when the answer was made.
+  final Duration age;
+}
+
 class RoomMusic {
-  RoomMusic({required this.mark, required this.queue, required this.position, required this.paused, DateTime? at})
-    : at = at ?? DateTime.now();
+  RoomMusic({
+    required this.mark,
+    required this.queue,
+    required this.position,
+    required this.paused,
+    this.soundboard = const [],
+    DateTime? at,
+  }) : at = at ?? DateTime.now();
   final String mark;
   final List<Song> queue;
+
+  /// Soundboard sounds played in the room in the last few seconds.
+  final List<SoundPlay> soundboard;
 
   /// How far into the first song the room was when the answer arrived ([at]).
   final Duration position;
@@ -2161,6 +2231,17 @@ class RoomMusic {
       ],
       position: Duration(milliseconds: (json['position'] as num? ?? 0).toInt()),
       paused: json['paused'] == true,
+      soundboard: [
+        for (final p in (json['soundboard'] as List? ?? []).cast<Map<String, dynamic>>())
+          SoundPlay(
+            p['id'] as String,
+            p['name'] as String? ?? '',
+            p['emoji'] as String? ?? '🔊',
+            base + (p['url'] as String? ?? ''),
+            User.fromJson(p['by'] as Map<String, dynamic>),
+            Duration(milliseconds: ((json['now'] as num? ?? 0) - (p['at'] as num? ?? 0)).toInt()),
+          ),
+      ],
     );
   }
 }

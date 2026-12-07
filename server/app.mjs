@@ -17,6 +17,7 @@ import { createModeration } from './moderation.mjs';
 import { handleFor, shownName } from './db.mjs';
 import { liveEntries } from './live.mjs';
 import { createMusic, audioType, songTitle, MAX_SONG_BYTES } from './music.mjs';
+import { audioLength, soundName, soundType, MAX_SOUNDS, MAX_SOUND_BYTES, MAX_SOUND_MS, SOUND_COOLDOWN_MS } from './soundboard.mjs';
 import { voiceState } from './livekit.mjs';
 import { levelOf, XP_PER_MESSAGE } from './levels.mjs';
 
@@ -536,6 +537,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       categories: q.categories.all(group.id),
       ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id) }),
       emojis: eq.list.all(group.id).map(e => ({ id: e.id, name: e.name })),
+      ...soundboardOf(group.id),
       ...(eq.iconAt.get(group.id) && { icon: eq.iconAt.get(group.id).updated_at.toString(36) }) };
   }
 
@@ -2168,6 +2170,101 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (error && !res.headersSent) next(error);
     });
   });
+
+  // ---------- The soundboard (see soundboard.mjs) ----------
+  // People who may change the server's settings put up, rename and delete its sounds (like its emojis); anyone in
+  // the server who may talk plays them in a voice room, one every few seconds at most.
+  const sq = {
+    list: db.prepare('SELECT id, name, emoji, key, duration FROM group_sounds WHERE group_id = ? ORDER BY created_at, id'),
+    count: db.prepare('SELECT COUNT(*) AS n FROM group_sounds WHERE group_id = ?'),
+    one: db.prepare('SELECT * FROM group_sounds WHERE id = ?'),
+    insert: db.prepare(`INSERT INTO group_sounds (id, group_id, name, emoji, audio, type, key, duration, created_by, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    update: db.prepare('UPDATE group_sounds SET name = ?, emoji = ? WHERE id = ?'),
+    drop: db.prepare('DELETE FROM group_sounds WHERE id = ?'),
+  };
+  const soundUrl = sound => `/api/sounds/${sound.id}/${sound.key}`;
+  // In the server's details only when it has sounds, so most servers' answers stay as they were.
+  function soundboardOf(groupId) {
+    const sounds = sq.list.all(groupId);
+    return sounds.length ? { sounds: sounds.map(s => ({ id: s.id, name: s.name, emoji: s.emoji, url: soundUrl(s),
+      ...(s.duration && { duration: s.duration }) })) } : {};
+  }
+  const soundNameIn = value => {
+    const name = soundName(value);
+    if (!name) fail(400, 'Give the sound a name.');
+    return name;
+  };
+  const soundEmojiIn = value => {
+    const emoji = String(value ?? '').trim();
+    if (!emoji) return '🔊';
+    if (!isEmoji(emoji)) fail(400, 'Choose an emoji for the sound.');
+    return emoji;
+  };
+  const soundBody = express.raw({ type: () => true, limit: MAX_SOUND_BYTES });
+  const readSound = (req, res, next) => soundBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Sounds can be up to 1 MB.') : error));
+  function managedSound(req) {
+    const sound = sq.one.get(req.params.soundId);
+    if (!sound) fail(404, 'That sound was not found.');
+    return { sound, group: allowedGroup(req, 'manage_server', sound.group_id) };
+  }
+
+  // POST the file's bytes, with ?name= and ?emoji=.
+  app.post('/api/groups/:groupId/sounds', auth, limiter(60, 3600e3, req => req.user.id), readSound, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    const name = soundNameIn(req.query.name);
+    const emoji = soundEmojiIn(req.query.emoji);
+    const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const type = bytes.length ? soundType(bytes) : undefined;
+    if (!type) fail(400, 'Choose an MP3, OGG, WAV or M4A sound.');
+    const duration = audioLength(bytes, type);
+    // A little leeway, as lengths read from headers can be a few frames out.
+    if (duration > MAX_SOUND_MS + 250) fail(400, `Sounds can be up to ${MAX_SOUND_MS / 1000} seconds long.`);
+    if (sq.count.get(group.id).n >= MAX_SOUNDS) fail(400, `A server can have up to ${MAX_SOUNDS} sounds.`);
+    sq.insert.run(randomUUID(), group.id, name, emoji, bytes, type, randomBytes(16).toString('base64url'),
+      duration || null, req.user.id, now());
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  // { name, emoji }: either can be left out.
+  app.patch('/api/sounds/:soundId', auth, route(async req => {
+    const { sound, group } = managedSound(req);
+    const name = req.body?.name == null ? sound.name : soundNameIn(req.body.name);
+    const emoji = req.body?.emoji == null ? sound.emoji : soundEmojiIn(req.body.emoji);
+    sq.update.run(name, emoji, sound.id);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  app.delete('/api/sounds/:soundId', auth, route(async req => {
+    const { sound, group } = managedSound(req);
+    sq.drop.run(sound.id);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  // A sound's file. It never changes (a new file is a new sound), so players can keep it.
+  app.get('/api/sounds/:soundId/:key', (req, res, next) => {
+    const sound = sq.one.get(req.params.soundId);
+    if (!sound || sound.key !== req.params.key) return next(new ApiError(404, 'That sound was not found.'));
+    res.set({ 'content-type': sound.type, 'cache-control': 'private, max-age=86400' }).end(Buffer.from(sound.audio));
+  });
+  // Plays one of the server's sounds for everyone in the room: { soundId }. Answers with the room's music (which
+  // carries the play), so the app that played it hears it straight away too.
+  const lastSound = new Map(); // user id → when they last played a sound
+  app.post('/api/rooms/:roomId/soundboard', auth, route(req => {
+    const room = musicRoom(req, { control: true });
+    const sound = sq.one.get(String(req.body?.soundId ?? ''));
+    if (!sound || sound.group_id !== room.group_id) fail(404, 'That sound was not found.');
+    const last = lastSound.get(req.user.id);
+    if (last != null && now() - last < SOUND_COOLDOWN_MS) fail(429, 'Wait a moment before playing another sound.');
+    lastSound.set(req.user.id, now());
+    if (lastSound.size > 10000) lastSound.clear();
+    music.played(room.id, {
+      id: randomUUID(), soundId: sound.id, name: sound.name, emoji: sound.emoji, url: soundUrl(sound),
+      by: { id: req.user.id, username: req.user.username },
+    });
+    return musicState(room.id);
+  }));
 
   // ---------- Calls in DMs and group chats ----------
   // Each DM and group chat has its own voice room. Whoever starts a call rings the others: their apps wait on

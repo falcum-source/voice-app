@@ -16,6 +16,7 @@ import 'settings_sync.dart';
 import 'avatars.dart';
 import 'chat.dart';
 import 'music.dart';
+import 'soundboard.dart';
 import 'voice.dart';
 
 /// The server the phone and PC apps talk to. A different one can be set when building:
@@ -103,6 +104,8 @@ class AppState extends ChangeNotifier {
     state.voice.outputId = prefs.getString('speakerDevice');
     state.music.volume = prefs.getDouble('musicVolume') ?? MusicController.defaultVolume;
     state.music.onVolumeChanged = (volume) => prefs.setDouble('musicVolume', volume);
+    state.music.soundboard.volume = prefs.getDouble('soundboardVolume') ?? Soundboard.defaultVolume;
+    state.music.soundboard.onVolumeChanged = (volume) => prefs.setDouble('soundboardVolume', volume);
     final window = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
     if (window != null) state.wideLayout = window.physicalSize.width / window.devicePixelRatio >= 820;
     if (state.api.token != null) {

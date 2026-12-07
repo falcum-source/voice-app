@@ -262,6 +262,20 @@ export function openDatabase(dataDir) {
     type TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   )`);
+  // A server's soundboard: short sounds anyone in its voice rooms can play for the room (see soundboard.mjs). `key` is
+  // in the address the apps' players fetch the file from, as they can't sign in; `duration` is in ms when known.
+  db.exec(`CREATE TABLE IF NOT EXISTS group_sounds (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    emoji TEXT NOT NULL,
+    audio BLOB NOT NULL,
+    type TEXT NOT NULL,
+    key TEXT NOT NULL,
+    duration INTEGER,
+    created_by TEXT,
+    created_at INTEGER NOT NULL
+  )`);
   // Join and leave notices are messages too, shown differently: kind 'join' or 'leave' (normal messages: NULL).
   if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'kind')) {
     db.exec('ALTER TABLE messages ADD COLUMN kind TEXT');

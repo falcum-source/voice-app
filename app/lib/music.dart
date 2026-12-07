@@ -11,10 +11,14 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'api.dart';
+import 'soundboard.dart';
 
 class MusicController extends ChangeNotifier {
   MusicController(this.api);
   final Api api;
+
+  /// The room's soundboard: its plays come with the room's music (see soundboard.dart).
+  late final soundboard = Soundboard(api);
 
   /// The room being followed (the server voice room you're in), if any.
   String? get roomId => _roomId;
@@ -46,6 +50,7 @@ class MusicController extends ChangeNotifier {
   /// Gets the player ready. Called once at start, before any call: on Android, setting how it plays resets the
   /// phone's audio mode, which mid-call would break the call's sound (see Sounds.init).
   Future<void> init() async {
+    await soundboard.init();
     try {
       final player = AudioPlayer()..setReleaseMode(ReleaseMode.stop);
       if (defaultTargetPlatform == TargetPlatform.android && !kIsWeb) {
@@ -71,6 +76,7 @@ class MusicController extends ChangeNotifier {
   void follow(String? roomId) {
     if (roomId == _roomId) return;
     _roomId = roomId;
+    soundboard.follow(roomId);
     final mine = ++_following;
     _client?.close();
     _client = null;
@@ -122,6 +128,8 @@ class MusicController extends ChangeNotifier {
   }
 
   void _got(RoomMusic next) {
+    final room = _roomId;
+    if (room != null) soundboard.heard(room, next, deafened: _deafened);
     music = next;
     notifyListeners();
     _queueSync();
@@ -225,6 +233,15 @@ class MusicController extends ChangeNotifier {
     }
   }
 
+  /// Plays a soundboard sound for everyone in the room (you hear it too, from the answer).
+  Future<void> playSound(SoundboardSound sound) async {
+    final room = _roomId;
+    if (room == null) return;
+    await soundboard.play(room, sound, (next) {
+      if (_roomId == room) _got(next);
+    });
+  }
+
   Future<void> pause() => _control('pause');
   Future<void> resume() => _control('resume');
   Future<void> skip() => _control('skip', songId: music?.current?.id);
@@ -249,6 +266,7 @@ class MusicController extends ChangeNotifier {
   @override
   void dispose() {
     follow(null);
+    soundboard.dispose();
     unawaited(_completed?.cancel());
     unawaited(_player?.dispose());
     super.dispose();

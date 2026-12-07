@@ -1,6 +1,7 @@
 // A server's settings: its name, icon and emojis, roles (made, coloured, ordered, given permissions, given to people, or given to everyone
 // who joins), bans, the messages posted when someone joins or leaves, and levels. The owner sees all of it; others see the
 // parts their roles' permissions let them manage.
+import 'package:file_selector/file_selector.dart' as files;
 import 'package:flutter/foundation.dart' show Uint8List, TargetPlatform, defaultTargetPlatform;
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -43,6 +44,12 @@ class ServerSettingsScreen extends StatelessWidget {
             SettingsNavRow(icon: Icons.dns_outlined, title: 'Overview', onTap: () => open(const _OverviewSettings())),
           if (group.can(ServerPermission.manageServer))
             SettingsNavRow(icon: Icons.emoji_emotions_outlined, title: 'Emojis', onTap: () => open(const _EmojiSettings())),
+          if (group.can(ServerPermission.manageServer))
+            SettingsNavRow(
+              icon: Icons.campaign_outlined,
+              title: 'Soundboard',
+              onTap: () => open(const _SoundboardSettings()),
+            ),
           if (group.can(ServerPermission.manageRoles)) ...[
             SettingsNavRow(icon: Icons.sell_outlined, title: 'Roles', onTap: () => open(const _RoleSettings())),
             SettingsNavRow(icon: Icons.people_alt_outlined, title: 'Members', onTap: () => open(const _MemberSettings())),
@@ -283,6 +290,166 @@ class _EmojiSettings extends StatelessWidget {
     if (!sure) return;
     try {
       state.setGroup(await state.api.deleteEmoji(emoji.id));
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+}
+
+/// Opens the server's soundboard settings (from the soundboard in a voice room).
+void openSoundboardSettings(BuildContext context) =>
+    Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const _SoundboardSettings()));
+
+const _soundFiles = files.XTypeGroup(
+  label: 'Sounds',
+  extensions: ['mp3', 'ogg', 'oga', 'opus', 'wav', 'm4a'],
+  mimeTypes: ['audio/mpeg', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/mp4', 'audio/x-m4a'],
+  uniformTypeIdentifiers: ['public.audio'],
+);
+
+/// The server's soundboard: short sounds anyone in its voice rooms can play for the room (see soundboard.dart).
+/// Put up, renamed, given another emoji and deleted here, by the people who can change the server's settings.
+class _SoundboardSettings extends StatelessWidget {
+  const _SoundboardSettings();
+  static const _max = 24; // the server's limits (soundboard.mjs)
+  static const _maxBytes = 1024 * 1024;
+
+  @override
+  Widget build(BuildContext context) => _ManagePage(
+    title: 'Soundboard',
+    permission: ServerPermission.manageServer,
+    sections: (state, group) => [
+      SettingsSection('Sounds — ${group.sounds.length} of $_max · anyone in a voice room can play them there', [
+        ListTile(
+          leading: const Icon(Icons.upload_file_outlined),
+          title: const Text('Upload a sound'),
+          subtitle: const Text('MP3, OGG, WAV or M4A, up to 5 seconds and 1 MB', style: TextStyle(color: mutedText)),
+          enabled: group.sounds.length < _max,
+          onTap: () => _upload(context, state, group),
+        ),
+        for (final sound in group.sounds)
+          ListTile(
+            leading: SizedBox.square(
+              dimension: 36,
+              child: Center(child: Text(sound.emoji, style: const TextStyle(fontSize: 24))),
+            ),
+            title: Text(sound.name),
+            subtitle: sound.length == null
+                ? null
+                : Text(
+                    '${(sound.length!.inMilliseconds / 1000).toStringAsFixed(1)} s',
+                    style: const TextStyle(color: mutedText),
+                  ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: 'Hear it (just you)',
+                  icon: const Icon(Icons.play_arrow_rounded),
+                  onPressed: () => state.music.soundboard.preview(sound),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: 'More',
+                  icon: const Icon(Icons.more_vert),
+                  onSelected: (action) => switch (action) {
+                    'rename' => _rename(context, state, sound),
+                    'emoji' => _changeEmoji(context, state, sound),
+                    _ => _delete(context, state, sound),
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'rename',
+                      child: ListTile(leading: Icon(Icons.edit_outlined), title: Text('Rename')),
+                    ),
+                    PopupMenuItem(
+                      value: 'emoji',
+                      child: ListTile(leading: Icon(Icons.emoji_emotions_outlined), title: Text('Change emoji')),
+                    ),
+                    PopupMenuItem(
+                      value: 'delete',
+                      child: ListTile(
+                        leading: Icon(Icons.delete_outline, color: danger),
+                        title: Text('Delete', style: TextStyle(color: danger)),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            onTap: () => _rename(context, state, sound),
+          ),
+      ]),
+    ],
+  );
+
+  /// A name made from a file's: no extension, spaces for _ and -.
+  static String _nameFrom(String file) {
+    final name = file.replaceAll(RegExp(r'\.[^.]*$'), '').replaceAll(RegExp(r'[_\-\s]+'), ' ').trim();
+    return name.length > 32 ? name.substring(0, 32) : name;
+  }
+
+  Future<void> _upload(BuildContext context, AppState state, Group group) async {
+    files.XFile? file;
+    try {
+      file = await files.openFile(acceptedTypeGroups: const [_soundFiles]);
+    } catch (e) {
+      if (context.mounted) showError(context, 'Couldn’t open the file picker: $e');
+      return;
+    }
+    if (file == null || !context.mounted) return;
+    if (await file.length() > _maxBytes) {
+      if (context.mounted) showError(context, 'That file is too big. Sounds can be up to 1 MB.');
+      return;
+    }
+    final bytes = await file.readAsBytes();
+    if (!context.mounted) return;
+    final name = await askText(
+      context,
+      title: 'Name the sound',
+      label: 'Name',
+      initial: _nameFrom(file.name),
+      action: 'Next',
+    );
+    if (name == null || !context.mounted) return;
+    // Its emoji shows on its button in the soundboard; none picked gives it a speaker.
+    final emoji = await pickEmoji(context) ?? '🔊';
+    try {
+      state.setGroup(await state.api.addSound(group.id, name, emoji, bytes));
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _rename(BuildContext context, AppState state, SoundboardSound sound) async {
+    final name = await askText(context, title: 'Rename sound', label: 'Name', initial: sound.name, action: 'Save');
+    if (name == null || name == sound.name) return;
+    try {
+      state.setGroup(await state.api.updateSound(sound.id, name: name));
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _changeEmoji(BuildContext context, AppState state, SoundboardSound sound) async {
+    final emoji = await pickEmoji(context);
+    if (emoji == null || emoji == sound.emoji) return;
+    try {
+      state.setGroup(await state.api.updateSound(sound.id, emoji: emoji));
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _delete(BuildContext context, AppState state, SoundboardSound sound) async {
+    final sure = await confirm(
+      context,
+      title: 'Delete “${sound.name}”?',
+      message: 'It goes from the soundboard for everyone.',
+      action: 'Delete',
+    );
+    if (!sure) return;
+    try {
+      state.setGroup(await state.api.deleteSound(sound.id));
     } catch (e) {
       if (context.mounted) showError(context, e);
     }
