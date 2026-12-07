@@ -1518,6 +1518,46 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Reports, read and acted on by the app's admins (ADMIN_EMAILS).
   moderation.routes(app, { auth, route, limiter, raw: express.raw, removeMessage: message => chat.erase(message) });
 
+  // ---------- Numbers, for the admins ----------
+  // How many people signed up and use Destinova. "Online" is whose app is open now; "active" is who used it in that
+  // time (a sign-in is marked used at most once an hour, so it's close, not exact).
+  const statsQ = { count: (sql, ...args) => db.prepare(sql).get(...args).n };
+  const daysAgo = days => now() - days * 864e5;
+  const startOfDay = () => { const d = new Date(now()); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
+  app.get('/api/admin/stats', auth, route(async req => {
+    if (!moderation.isAdmin(req.user)) fail(403, 'Admins only.');
+    const c = statsQ.count;
+    const online = [...lastSeen.values()].filter(at => now() - at <= ONLINE_MS).length;
+    const active = since => c('SELECT COUNT(DISTINCT user_id) AS n FROM sessions WHERE used_at >= ?', since);
+    const today = startOfDay();
+    // Sign-ups per day (UTC) for the last 30 days, oldest first, days without any included.
+    const perDay = new Map(db.prepare(`SELECT CAST((created_at - ?) / 86400000 AS INTEGER) AS day, COUNT(*) AS n FROM users
+      WHERE created_at >= ? GROUP BY day`).all(today - 29 * 864e5, today - 29 * 864e5).map(r => [r.day, r.n]));
+    return {
+      users: {
+        total: c('SELECT COUNT(*) AS n FROM users'),
+        today: c('SELECT COUNT(*) AS n FROM users WHERE created_at >= ?', today),
+        week: c('SELECT COUNT(*) AS n FROM users WHERE created_at >= ?', daysAgo(7)),
+        month: c('SELECT COUNT(*) AS n FROM users WHERE created_at >= ?', daysAgo(30)),
+        unverified: c('SELECT COUNT(*) AS n FROM pending_signups'),
+        suspended: c('SELECT COUNT(*) AS n FROM users WHERE suspended_until > ?', now()),
+      },
+      online,
+      active: { day: active(daysAgo(1)), week: active(daysAgo(7)), month: active(daysAgo(30)) },
+      voice: await liveKit.inVoice?.() ?? null,
+      servers: c("SELECT COUNT(*) AS n FROM groups WHERE kind = 'server'"),
+      groupChats: c("SELECT COUNT(*) AS n FROM groups WHERE kind = 'group'"),
+      dms: c("SELECT COUNT(*) AS n FROM groups WHERE kind = 'dm'"),
+      messages: {
+        today: c('SELECT COUNT(*) AS n FROM messages WHERE created_at >= ? AND kind IS NULL', today),
+        total: c('SELECT COUNT(*) AS n FROM messages WHERE kind IS NULL'),
+      },
+      signupsPerDay: Array.from({ length: 30 }, (_, day) => ({ day: new Date(today - (29 - day) * 864e5).toISOString().slice(0, 10), count: perDay.get(day) ?? 0 })),
+      newest: db.prepare('SELECT username, created_at FROM users ORDER BY created_at DESC LIMIT 10').all()
+        .map(u => ({ username: u.username, joinedAt: u.created_at })),
+    };
+  }));
+
   // ---------- Your data (GDPR right of access and portability) ----------
   // Everything the server has about you, as one JSON file. The app asks for a one-time link (valid a few minutes) and
   // opens it in the browser, which downloads the file; that works the same on the website, phones and PCs.

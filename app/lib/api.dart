@@ -845,6 +845,8 @@ class Api {
     for (final r in (await _send('GET', '/api/admin/reports${all ? '?all=1' : ''}'))['reports'] as List)
       r as Map<String, dynamic>,
   ];
+  /// For admins: how many people signed up, are online, active and in voice (see the server's /api/admin/stats).
+  Future<Map<String, dynamic>> adminStats() => _send('GET', '/api/admin/stats');
   Future<Uint8List?> reportedPicture(String reportId) => _bytes('GET', '/api/admin/reports/$reportId/picture');
 
   /// An admin's decision. [suspendDays]: 0 no, -1 for good. [note]: why, told to the person suspended.

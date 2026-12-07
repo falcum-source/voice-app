@@ -80,6 +80,17 @@ export function liveKit(config) {
       if (occupantCache.size > 5000) occupantCache.clear();
       return out;
     },
+    // How many people are in voice right now, and in how many rooms and calls (null when LiveKit doesn't answer).
+    async inVoice() {
+      if (!ready) return { people: 0, rooms: 0 };
+      try {
+        const listed = await call('ListRooms', {}, { roomList: true });
+        const busy = (listed?.rooms ?? []).map(r => r.num_participants ?? r.numParticipants ?? 0).filter(n => n > 0);
+        return { people: busy.reduce((a, b) => a + b, 0), rooms: busy.length };
+      } catch {
+        return null;
+      }
+    },
     // Drops what's remembered about a room, so the next look asks LiveKit again.
     forget(room) { occupantCache.delete(room); },
     // Who is in a room right now: identities (our user ids) only.

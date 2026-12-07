@@ -133,3 +133,20 @@ test('pictures: clearly sexual ones refused, borderline ones reported; encrypted
   assert.equal(dmReport.hasPicture, true);
   assert.equal(dmReport.where.kind, 'dm');
 });
+
+test('admins see how many people signed up and are online', async () => {
+  const admin = (await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body.token;
+  const someone = await person('newcomer');
+  await api('GET', '/api/me', { token: someone.token });
+  const stats = await api('GET', '/api/admin/stats', { token: admin });
+  assert.equal(stats.status, 200);
+  const total = stats.body.users.total;
+  assert.ok(total >= 7 && stats.body.users.today === total);
+  assert.ok(stats.body.online >= 2);
+  assert.ok(stats.body.active.day >= 2);
+  assert.deepEqual(stats.body.voice, { people: 0, rooms: 0 });
+  assert.equal(stats.body.signupsPerDay.length, 30);
+  assert.equal(stats.body.signupsPerDay.at(-1).count, total);
+  assert.equal(stats.body.newest[0].username, 'newcomer');
+  assert.equal((await api('GET', '/api/admin/stats', { token: someone.token })).status, 403);
+});

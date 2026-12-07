@@ -14,6 +14,7 @@ import '../main.dart';
 import '../state.dart';
 import '../updater.dart';
 import 'moderation_view.dart';
+import 'stats_view.dart';
 import 'dialogs.dart';
 import 'glass_window.dart';
 import 'theme.dart';
@@ -38,6 +39,7 @@ class SettingsScreen extends StatelessWidget {
         ]),
         if (state.admin)
           SettingsSection('Admin', [
+            SettingsNavRow(icon: Icons.insights_rounded, title: 'Statistics', onTap: () => open(const StatsScreen())),
             SettingsNavRow(icon: Icons.gavel_rounded, title: 'Moderation', onTap: () => open(const ModerationScreen())),
           ]),
         SettingsSection('App settings', [
