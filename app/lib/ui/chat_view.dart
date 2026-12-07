@@ -1278,7 +1278,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (m.kind != null) {
         // Someone joined or left the server: a line of its own, not a message bubble.
         rows.add(
-          m.kind == 'call' ? _CallNotice(m, widget.state, chat, key: ValueKey(m.id)) : _Notice(m, key: ValueKey(m.id)),
+          m.kind == 'call' ? _CallNotice(m, widget.state, chat, key: ValueKey(m.id)) : _Notice(m, api: chat.api, key: ValueKey(m.id)),
         );
         if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
         continue;
@@ -1713,12 +1713,13 @@ class _TimeLine extends StatelessWidget {
 
 /// A server's notice that someone joined (green arrow in) or left (grey arrow out), or a line of the audit log.
 class _Notice extends StatelessWidget {
-  const _Notice(this.message, {super.key});
+  const _Notice(this.message, {required this.api, super.key});
   final ChatMessage message;
+  final Api api;
 
   @override
   Widget build(BuildContext context) {
-    if (message.kind == 'audit') return _AuditLine(message);
+    if (message.kind == 'audit') return _AuditLine(message, api: api);
     final joined = message.kind == 'join';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -1751,8 +1752,9 @@ class _Notice extends StatelessWidget {
 
 /// A line of a server's audit log: who did what, and when.
 class _AuditLine extends StatelessWidget {
-  const _AuditLine(this.message);
+  const _AuditLine(this.message, {required this.api});
   final ChatMessage message;
+  final Api api;
 
   @override
   Widget build(BuildContext context) {
@@ -1768,17 +1770,31 @@ class _AuditLine extends StatelessWidget {
           Icon(Icons.shield_outlined, size: 18, color: accent),
           const SizedBox(width: 10),
           Expanded(
-            child: Text.rich(
-              TextSpan(
-                children: [
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text.rich(
                   TextSpan(
-                    text: message.username,
-                    style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white),
+                    children: [
+                      TextSpan(
+                        text: message.username,
+                        style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white),
+                      ),
+                      TextSpan(text: ' ${message.text}'),
+                    ],
                   ),
-                  TextSpan(text: ' ${message.text}'),
-                ],
-              ),
-              style: const TextStyle(color: Colors.white70),
+                  style: const TextStyle(color: Colors.white70),
+                ),
+                // A deleted message's picture, kept here for moderators.
+                if (message.picture != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 240, maxHeight: 240),
+                      child: _PictureView(message, api: api),
+                    ),
+                  ),
+              ],
             ),
           ),
           const SizedBox(width: 10),

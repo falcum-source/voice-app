@@ -292,8 +292,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const cut = words.length > 150 ? `${words.slice(0, 150)}…` : words;
     return `${cut ? `: “${cut}”` : ''}${message.picture_id ? (cut ? ' (with a picture)' : ' (a picture)') : ''}`;
   }
-  function audit(groupId, actorId, words) {
-    for (const { id } of q.auditChannels.all(groupId)) postNotice(id, actorId, 'audit', words);
+  // A line in each of the server's audit logs. With `picture`: a copy of that picture goes with it (kept there after
+  // the original is deleted).
+  const copyPicture = db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, attached)
+    SELECT ?, ?, user_id, image, type, width, height, created_at, 1 FROM pictures WHERE id = ? AND enc IS NULL`);
+  function audit(groupId, actorId, words, { picture = null } = {}) {
+    for (const { id } of q.auditChannels.all(groupId)) {
+      const copy = picture ? randomUUID() : null;
+      const copied = copy && copyPicture.run(copy, id, picture).changes > 0;
+      postNotice(id, actorId, 'audit', words, { picture: copied ? copy : null });
+    }
   }
   // The channels of a server you can see (in their order).
   function visibleChannels(groupId, userId) {
@@ -593,12 +601,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         // In a server, the owner and anyone allowed to manage messages can delete anyone's; in DMs and group chats only your own.
         const moderator = group.kind === 'server' && can(group, req.user.id, 'manage_messages');
         if (message.user_id !== req.user.id && !moderator) fail(403, 'You can only delete your own messages for everyone.');
-        erase(message);
-        // Every message deleted in a server shows in its audit log, with what it said (cut short).
+        // Every message deleted in a server shows in its audit log, with what it said (cut short) and its picture,
+        // which only the audit log's readers (moderators) can still see.
         if (group.kind === 'server' && !message.kind) {
           const whose = message.user_id === req.user.id ? 'their own message' : `a message by ${q.usernameOf.get(message.user_id)?.username ?? 'someone'}`;
-          audit(group.id, req.user.id, `deleted ${whose} in #${channel.name}${quoteOf(message)}`);
+          audit(group.id, req.user.id, `deleted ${whose} in #${channel.name}${quoteOf(message)}`, { picture: message.picture_id });
         }
+        erase(message);
       } else {
         q.hide.run(req.user.id, message.id);
       }
@@ -833,12 +842,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
   // A line of its own in a chat rather than a message: someone joined or left a server ('join' / 'leave'), or a call
   // started in a DM or group chat ('call'). Gives the message's id.
-  function postNotice(channelId, userId, kind, words) {
+  function postNotice(channelId, userId, kind, words, { picture = null } = {}) {
     const channel = channelId && q.channel.get(channelId);
     if (!channel || !words) return null;
     const id = randomUUID();
-    db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, kind) VALUES (?, ?, ?, ?, NULL, ?, NULL, ?)')
-      .run(id, channel.id, userId, words.slice(0, MAX_TEXT), now(), kind);
+    db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, kind) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)')
+      .run(id, channel.id, userId, words.slice(0, MAX_TEXT), now(), picture, kind);
     bump(channel.id);
     return id;
   }
