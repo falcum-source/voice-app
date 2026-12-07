@@ -953,10 +953,32 @@ class _MessageRowState extends State<_MessageRow> {
   bool pressing = false;
   Timer? squeeze;
 
+  // With a mouse, the quick actions float just above the message's outer top corner (like the dashboard), over
+  // everything else, so they stay put while the pointer moves from the message onto them.
+  final toolsLink = LayerLink();
+  final toolsShown = OverlayPortalController();
+  Timer? leaving;
+
   @override
   void dispose() {
     squeeze?.cancel();
+    leaving?.cancel();
     super.dispose();
+  }
+
+  void _hover(bool on) {
+    leaving?.cancel();
+    if (on) {
+      if (!hovering) setState(() => hovering = true);
+      if (!toolsShown.isShowing) toolsShown.show();
+      return;
+    }
+    // A moment's grace, so moving from the message up onto its actions doesn't hide them.
+    leaving = Timer(const Duration(milliseconds: 120), () {
+      if (!mounted) return;
+      setState(() => hovering = false);
+      if (toolsShown.isShowing) toolsShown.hide();
+    });
   }
 
   void _press(bool down) {
@@ -1005,12 +1027,11 @@ class _MessageRowState extends State<_MessageRow> {
       ),
     );
 
-    // With a mouse, a small bar of quick actions appears beside the message.
-    final tools = AnimatedOpacity(
-      opacity: hovering && canHold && !widget.hidden ? 1 : 0,
-      duration: const Duration(milliseconds: 120),
-      child: IgnorePointer(
-        ignoring: !hovering,
+    final tools = MouseRegion(
+      onEnter: (_) => _hover(true),
+      onExit: (_) => _hover(false),
+      child: Material(
+        type: MaterialType.transparency,
         child: Container(
           decoration: BoxDecoration(
             color: panelColor,
@@ -1028,7 +1049,35 @@ class _MessageRowState extends State<_MessageRow> {
         ),
       ),
     );
+    // When it was sent, beside the message while the pointer is over it.
+    final time = Opacity(
+      opacity: hovering && !widget.hidden ? 1 : 0,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Text(_clock(m.at), style: const TextStyle(fontSize: 11.5, color: mutedText)),
+      ),
+    );
 
+    return OverlayPortal(
+      controller: toolsShown,
+      overlayChildBuilder: (context) => !hovering || !canHold || widget.hidden
+          ? const SizedBox.shrink()
+          : Align(
+              alignment: Alignment.topLeft,
+              child: CompositedTransformFollower(
+                link: toolsLink,
+                showWhenUnlinked: false,
+                targetAnchor: mine ? Alignment.topRight : Alignment.topLeft,
+                followerAnchor: mine ? Alignment.bottomRight : Alignment.bottomLeft,
+                offset: const Offset(0, 6),
+                child: tools,
+              ),
+            ),
+      child: _row(context, m, mine, bubble, time),
+    );
+  }
+
+  Widget _row(BuildContext context, ChatMessage m, bool mine, Widget bubble, Widget time) {
     final avatar = SizedBox(
       width: 34,
       child: !mine && widget.endsRun
@@ -1039,10 +1088,9 @@ class _MessageRowState extends State<_MessageRow> {
             )
           : null,
     );
-
     return MouseRegion(
-      onEnter: (_) => setState(() => hovering = true),
-      onExit: (_) => setState(() => hovering = false),
+      onEnter: (_) => _hover(true),
+      onExit: (_) => _hover(false),
       child: Padding(
         padding: EdgeInsets.fromLTRB(10, widget.startsRun ? 8 : 2, 10, widget.endsRun ? 2 : 0),
         child: Column(
@@ -1065,9 +1113,11 @@ class _MessageRowState extends State<_MessageRow> {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 if (!mine) ...[avatar, const SizedBox(width: 6)],
-                if (mine) ...[tools, const SizedBox(width: 6)],
-                Flexible(child: bubble),
-                if (!mine) ...[const SizedBox(width: 6), tools],
+                if (mine) ...[time, const SizedBox(width: 8)],
+                Flexible(
+                  child: CompositedTransformTarget(link: toolsLink, child: bubble),
+                ),
+                if (!mine) ...[const SizedBox(width: 8), time],
               ],
             ),
             if (widget.receipt != null || m.failed)
@@ -1144,6 +1194,7 @@ class _ToolButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Tooltip(
     message: tooltip,
+    preferBelow: false,
     child: InkWell(
       borderRadius: BorderRadius.circular(6),
       onTap: onTap,
