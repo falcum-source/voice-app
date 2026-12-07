@@ -9,6 +9,7 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -355,6 +356,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   String? heldId;
   bool showJump = false;
 
+  /// The "New messages" line (found by its key to scroll to it), and whether the bar at the top about it is done
+  /// with: jumped to, closed, or the line scrolled into view.
+  final _newLine = GlobalKey();
+  bool _newSeen = false;
+  bool _jumpingToNew = false;
+
   /// Pictures picked to send with the next message (up to 10), and whether more are being got ready.
   final attached = <OutgoingPicture>[];
   bool preparing = false;
@@ -400,6 +407,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       editing = null;
       attached.clear();
       input.clear();
+      _newSeen = false;
       _focusSoon();
     }
   }
@@ -481,6 +489,63 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (scroll.position.pixels > scroll.position.maxScrollExtent - 600) unawaited(chat.loadOlder());
     final jump = scroll.position.pixels > 400;
     if (jump != showJump) setState(() => showJump = jump);
+    _checkNewLine();
+  }
+
+  /// Once the "New messages" line has been on screen, the bar about it goes.
+  void _checkNewLine() {
+    if (_newSeen || !mounted || !scroll.hasClients) return;
+    final line = _newLine.currentContext?.findRenderObject();
+    if (line == null || !line.attached) return;
+    final viewport = RenderAbstractViewport.maybeOf(line);
+    if (viewport == null) return;
+    // The list runs from the bottom: at 0 the line would sit at the bottom edge of the chat, at 1 at the top.
+    final pixels = scroll.position.pixels;
+    if (pixels <= viewport.getOffsetToReveal(line, 0).offset && pixels >= viewport.getOffsetToReveal(line, 1).offset) {
+      setState(() => _newSeen = true);
+    }
+  }
+
+  /// Scrolls up to the first message you hadn't read, loading older pages first if it isn't loaded yet.
+  Future<void> _jumpToNew() async {
+    if (_jumpingToNew) return;
+    setState(() => _jumpingToNew = true);
+    try {
+      await chat.loadUnread();
+      // The list only builds what's near the screen, so the line may not exist yet: go up a screen at a time until it
+      // does, then bring it near the top, with the new messages under it.
+      for (var i = 0; i < 200 && mounted && _newLine.currentContext == null && scroll.hasClients; i++) {
+        final position = scroll.position;
+        if (position.pixels >= position.maxScrollExtent) break;
+        scroll.jumpTo(math.min(position.pixels + position.viewportDimension, position.maxScrollExtent));
+        await WidgetsBinding.instance.endOfFrame;
+      }
+      final line = _newLine.currentContext;
+      if (mounted && line != null && line.mounted) {
+        await Scrollable.ensureVisible(
+          line,
+          alignment: .9,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOut,
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _jumpingToNew = false;
+          _newSeen = true;
+        });
+      }
+    }
+  }
+
+  /// "12 new messages since 14:05"; "50+ new messages" while the first of them isn't loaded yet.
+  String _newText() {
+    final count = chat.unreadCount;
+    final first = chat.firstUnread;
+    if (first == null) return '$count+ new messages';
+    final since = _sameDay(first.at, DateTime.now()) ? _clock(first.at) : _when(first.at);
+    return '$count new message${count == 1 ? '' : 's'} since $since';
   }
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
@@ -1412,6 +1477,21 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               child: Stack(
                 children: [
                   if (!chat.loaded) const Center(child: CircularProgressIndicator()) else _messageList(),
+                  // Unread messages when the chat opened: how many, and a way up to the first of them.
+                  if (chat.loaded && !_newSeen && chat.unreadCount > 0)
+                    Positioned(
+                      top: 8,
+                      left: 12,
+                      right: 12,
+                      child: Center(
+                        child: _NewMessagesBar(
+                          text: _newText(),
+                          busy: _jumpingToNew,
+                          onJump: () => unawaited(_jumpToNew()),
+                          onClose: () => setState(() => _newSeen = true),
+                        ),
+                      ),
+                    ),
                   Positioned(
                     right: 16,
                     bottom: 12,
@@ -1458,12 +1538,17 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   Widget _messageList() {
     final messages = chat.messages;
     final myNewest = messages.where((m) => m.mine && !m.deleted).lastOrNull;
+    final firstUnread = chat.firstUnread;
+    // The bar at the top goes by itself when the line is already on screen (a few new messages).
+    if (firstUnread != null && !_newSeen) WidgetsBinding.instance.addPostFrameCallback((_) => _checkNewLine());
     // Built from the bottom (newest) up.
     final rows = <Widget>[];
     for (var i = messages.length - 1; i >= 0; i--) {
       final m = messages[i];
       final prev = i > 0 ? messages[i - 1] : null;
       final next = i < messages.length - 1 ? messages[i + 1] : null;
+      // Everything of the message below is in: the "New messages" line goes above it (and above its time).
+      if (next != null && identical(next, firstUnread)) rows.add(_NewMessagesLine(key: _newLine));
       bool joined(ChatMessage? a, ChatMessage? b) =>
           a != null && b != null && a.userId == b.userId && b.at.difference(a.at) <= _timeGap && _sameDay(a.at, b.at);
       final startsRun = !joined(prev, m);
@@ -1511,6 +1596,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       );
       if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
     }
+    if (messages.isNotEmpty && identical(messages.first, firstUnread)) rows.add(_NewMessagesLine(key: _newLine));
     if (chat.more || chat.loadingOlder) {
       rows.add(_OlderMessages(chat));
     } else {
@@ -1946,6 +2032,78 @@ class _TimeLine extends StatelessWidget {
       child: Text(
         _when(at),
         style: const TextStyle(fontSize: 12, color: mutedText, fontWeight: FontWeight.w600),
+      ),
+    ),
+  );
+}
+
+/// Above the first message you hadn't read when the chat opened; stays while it's open, even once marked read.
+class _NewMessagesLine extends StatelessWidget {
+  const _NewMessagesLine({super.key});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+    child: Row(
+      children: [
+        Expanded(child: Container(height: 1, color: danger.withValues(alpha: .7))),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 8),
+          child: Text('New messages', style: TextStyle(fontSize: 12, color: danger, fontWeight: FontWeight.w700)),
+        ),
+        Expanded(child: Container(height: 1, color: danger.withValues(alpha: .7))),
+      ],
+    ),
+  );
+}
+
+/// Floats at the top of a chat opened with unread messages: how many, since when, and Jump up to the first one.
+class _NewMessagesBar extends StatelessWidget {
+  const _NewMessagesBar({required this.text, required this.busy, required this.onJump, required this.onClose});
+  final String text;
+  final bool busy;
+  final VoidCallback onJump;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: cardColor,
+    elevation: 4,
+    shape: StadiumBorder(side: BorderSide(color: danger.withValues(alpha: .6))),
+    clipBehavior: Clip.antiAlias,
+    child: InkWell(
+      onTap: busy ? null : onJump,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(text, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13.5)),
+            ),
+            const SizedBox(width: 10),
+            if (busy)
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 12),
+                child: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+              )
+            else
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('Jump', style: TextStyle(color: accent, fontWeight: FontWeight.w600, fontSize: 13.5)),
+                  Icon(Icons.keyboard_arrow_up, size: 18, color: accent),
+                ],
+              ),
+            IconButton(
+              tooltip: 'Close',
+              visualDensity: VisualDensity.compact,
+              iconSize: 16,
+              onPressed: onClose,
+              icon: const Icon(Icons.close),
+            ),
+          ],
+        ),
       ),
     ),
   );

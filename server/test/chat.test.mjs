@@ -50,6 +50,9 @@ test('channels, messages, replies, reactions, seen, typing, edit and delete', as
   assert.equal(benGroup.channels.find(c => c.id === general).unread, 1);
   assert.equal((await api('GET', '/api/groups', { token: ben.token })).body.groups[0].unread, true);
 
+  // The page says how far you had read, so the app can show where the new messages start.
+  assert.equal((await api('GET', `/api/channels/${general}/messages`, { token: ben.token })).body.readSeq, 0);
+
   // A held request (with the mark) waits until Ben replies, then shows the reply at once.
   const opened = (await api('GET', `/api/channels/${general}/messages`, { token: ana.token })).body;
   assert.deepEqual(opened.reads, []);
@@ -65,6 +68,9 @@ test('channels, messages, replies, reactions, seen, typing, edit and delete', as
   assert.deepEqual(woke.reads.map(r => [shownName(r.username), r.seq]), [['ben', reply.seq]]);
   benGroup = (await api('GET', `/api/groups/${group.id}`, { token: ben.token })).body.group;
   assert.equal(benGroup.channels.find(c => c.id === general).unread, 0);
+  assert.equal((await api('GET', `/api/channels/${general}/messages`, { token: ben.token })).body.readSeq, reply.seq);
+  await api('POST', `/api/channels/${general}/read`, { token: ana.token, body: { seq: first.seq } });
+  assert.equal((await api('GET', `/api/channels/${general}/messages`, { token: ana.token })).body.readSeq, first.seq);
 
   // Typing shows for the others, not yourself, and stops when told.
   await api('POST', `/api/channels/${general}/typing`, { token: ben.token, body: { typing: true } });

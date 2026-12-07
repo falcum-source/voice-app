@@ -569,6 +569,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         reads: q.reads.all(group.id, channel.id).filter(r => r.user_id !== req.user.id)
           .map(r => ({ userId: r.user_id, username: r.username, seq: r.seq, at: r.at })),
         members: q.memberCount.get(group.id).n,
+        // How far you had read (0: nothing yet), so the app can put a "New messages" line above the first unread one.
+        readSeq: q.readSeq.get(channel.id, req.user.id)?.seq ?? 0,
       };
     }));
 
