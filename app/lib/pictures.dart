@@ -48,15 +48,17 @@ const _keepAsIs = 2 * 1024 * 1024;
 
 /// Gets a picture ready to send. Small enough ones (and GIFs, so they stay animated) are sent as they are; bigger
 /// ones are drawn again at most 1600 pixels across.
+///
+/// Other kinds the app can open (a BMP, which is how Windows' clipboard hands over a screenshot) are turned into a PNG.
 Future<OutgoingPicture> preparePicture(Uint8List bytes) async {
   final type = pictureType(bytes);
-  if (type == null) throw ApiException(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
-  final (width, height) = await _sizeOf(bytes);
-  if (type == 'image/gif' || (bytes.length <= _keepAsIs && max(width, height) <= 2560)) {
+  if (type == null) bytes = _opaqueBmp(bytes);
+  final (width, height) = await _sizeOf(bytes, unknown: type == null);
+  if (type != null && (type == 'image/gif' || (bytes.length <= _keepAsIs && max(width, height) <= 2560))) {
     if (bytes.length > _maxBytes) throw ApiException(413, 'That picture is too big (6 MB at most).');
     return OutgoingPicture(bytes, type, width, height);
   }
-  for (final side in const [1600, 1280, 1024]) {
+  for (final side in [if (type == null) 2560, 1600, 1280, 1024]) {
     final scale = min(1.0, side / max(width, height));
     final w = max(1, (width * scale).round());
     final h = max(1, (height * scale).round());
@@ -74,8 +76,24 @@ Future<OutgoingPicture> preparePicture(Uint8List bytes) async {
   throw ApiException(413, 'That picture is too big (6 MB at most).');
 }
 
-/// A picture's width and height (of its first frame, for a GIF).
-Future<(int, int)> _sizeOf(Uint8List bytes) async {
+/// A 32-bit BMP (a screenshot from Windows' clipboard) with its unused fourth byte made opaque: Windows leaves it 0,
+/// which would make the picture fully see-through. Anything else is given back as it is.
+Uint8List _opaqueBmp(Uint8List bytes) {
+  if (bytes.length < 54 || bytes[0] != 0x42 || bytes[1] != 0x4d) return bytes; // 'BM'
+  final header = ByteData.sublistView(bytes);
+  final pixels = header.getUint32(10, Endian.little);
+  final bits = header.getUint16(28, Endian.little);
+  final compression = header.getUint32(30, Endian.little); // 0: plain pixels, with no alpha of their own
+  if (bits != 32 || compression != 0 || pixels >= bytes.length) return bytes;
+  final copy = Uint8List.fromList(bytes);
+  for (var i = pixels + 3; i < copy.length; i += 4) {
+    copy[i] = 0xff;
+  }
+  return copy;
+}
+
+/// A picture's width and height (of its first frame, for a GIF). [unknown]: not a kind the app sends as it is.
+Future<(int, int)> _sizeOf(Uint8List bytes, {bool unknown = false}) async {
   try {
     final codec = await ui.instantiateImageCodec(bytes);
     final image = (await codec.getNextFrame()).image;
@@ -84,6 +102,7 @@ Future<(int, int)> _sizeOf(Uint8List bytes) async {
     codec.dispose();
     return size;
   } catch (_) {
+    if (unknown) throw ApiException(400, 'Choose a PNG, JPEG, WebP, GIF or BMP picture.');
     throw ApiException(400, 'That picture couldn’t be opened.');
   }
 }
