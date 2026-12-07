@@ -35,6 +35,16 @@ test('privacy policy and terms pages', async () => {
   }
 });
 
+test('only the email is needed: no name or address shows nothing personal', async () => {
+  const { legalPages } = await import('../legal.mjs');
+  const { privacy, terms } = legalPages({ email: 'privacy@example.com' });
+  for (const html of [privacy, terms]) {
+    assert.doesNotMatch(html, /not set yet/);
+    assert.match(html, /Destinova \("we"\)|controller of your personal data is Destinova\./);
+  }
+  assert.match(legalPages({}).privacy, /LEGAL_EMAIL not set yet/);
+});
+
 test('terms acceptance is recorded, and you can download your data', async () => {
   const accepted = (await api('POST', '/api/signup', { body: { email: 'ana@example.com', username: 'ana', password: 'password123', acceptedTerms: true } })).body;
   const older = (await api('POST', '/api/signup', { body: { email: 'ben@example.com', username: 'ben', password: 'password123' } })).body;

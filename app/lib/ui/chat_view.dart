@@ -17,14 +17,17 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api.dart';
 import '../chat.dart';
 import '../e2ee.dart';
+import '../main.dart';
 import '../pictures.dart';
 import '../state.dart';
+import 'app_links.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'emoji_picker.dart';
 import 'link_card.dart';
 import 'server_settings.dart' show showMemberMenu;
 import 'home_screen.dart' show MembersButton;
+import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'theme.dart';
 
@@ -1375,10 +1378,14 @@ class _MessageRowState extends State<_MessageRow> {
                   child: GestureDetector(
                     onTap: () => _profile(context, User(m.userId, m.username)),
                     onSecondaryTapDown: (d) => _menu(context, User(m.userId, m.username), d.globalPosition),
-                    child: Text(
-                      m.username,
-                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: nameColor(m.username)),
-                    ),
+                    // In a server: in their highest role's colours (or their own colour without a role).
+                    child: switch (widget.chat.isServer ? widget.state.group?.topRoleOf(m.userId) : null) {
+                      final role? => RoleName.of(m.username, role, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                      null => Text(
+                        m.username,
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: nameColor(m.username)),
+                      ),
+                    },
                   ),
                 ),
               Row(
@@ -1739,7 +1746,17 @@ class _LinkTextState extends State<_LinkText> {
         at = match.end;
         continue;
       }
-      final tap = TapGestureRecognizer()..onTap = () => launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      // Invite and friend links open here ("Join …?"); other addresses in the browser.
+      final tap = TapGestureRecognizer()
+        ..onTap = () {
+          final state = AppScope.of(context);
+          final link = appLinkOf(url, state.api);
+          if (link != null) {
+            unawaited(openAppLink(context, state, link));
+          } else {
+            unawaited(launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication));
+          }
+        };
       _taps.add(tap);
       spans.add(
         TextSpan(

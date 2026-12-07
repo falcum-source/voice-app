@@ -9,6 +9,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
+import '../main.dart';
+import 'app_links.dart';
 import 'theme.dart';
 
 /// Cards (and their pictures) already fetched, kept for the next time the message is drawn.
@@ -60,10 +62,18 @@ class LinkCardList extends StatelessWidget {
   Widget build(BuildContext context) {
     final links = LinkCards.linksIn(text);
     if (links.isEmpty) return const SizedBox.shrink();
+    final state = AppScope.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
-      children: [for (final url in links) _LinkCard(api: api, url: url, key: ValueKey(url))],
+      children: [
+        for (final url in links)
+          // Invite and friend links get a card with a button to join or add, instead of a web page's card.
+          switch (appLinkOf(url, api)) {
+            final link? => AppLinkCard(state: state, link: link, key: ValueKey(url)),
+            null => _LinkCard(api: api, url: url, key: ValueKey(url)),
+          },
+      ],
     );
   }
 }

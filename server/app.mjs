@@ -4,7 +4,7 @@
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
 import express from 'express';
 import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
 import { createChat, readsEncrypted } from './chat.mjs';
@@ -42,7 +42,14 @@ async function checkPassword(password, stored) {
 
 // Invite codes people can read out loud: no 0/O or 1/I/L.
 const codeLetters = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-const inviteCode = () => Array.from(randomBytes(8), byte => codeLetters[byte % codeLetters.length]).join('');
+const inviteCode = (length = 8) => Array.from(randomBytes(length), byte => codeLetters[byte % codeLetters.length]).join('');
+// The code in an invite or friend link, or a code typed on its own: "https://destinovacall.com/invite/ABCD2345",
+// "destinovacall.com/add/…" or "abcd-2345".
+const codeOf = (value, kind = 'invite') => {
+  const raw = String(value ?? '').trim();
+  const fromLink = new RegExp(`/${kind}/([A-Za-z0-9-]+)`).exec(raw)?.[1];
+  return (fromLink ?? raw).toUpperCase().replace(/[^A-Z0-9]/g, '');
+};
 
 const text = (value, { min = 1, max, name }) => {
   const clean = String(value ?? '').trim().replace(/\s+/g, ' ');
@@ -157,6 +164,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     setPassword: db.prepare('UPDATE users SET password = ? WHERE id = ?'),
     deleteSessionsOf: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
     userByUsername: db.prepare('SELECT id, username FROM users WHERE username = ?'),
+    userByFriendCode: db.prepare('SELECT id, username FROM users WHERE friend_code = ?'),
+    setFriendCode: db.prepare('UPDATE users SET friend_code = ? WHERE id = ?'),
+    friendCode: db.prepare('SELECT friend_code FROM users WHERE id = ?'),
     friendsOf: db.prepare(`SELECT u.id, u.username, u.status FROM friends f JOIN users u ON u.id = f.friend_id WHERE f.user_id = ?
       ORDER BY u.username COLLATE NOCASE`),
     incoming: db.prepare(`SELECT u.id, u.username FROM friend_requests r JOIN users u ON u.id = r.from_id WHERE r.to_id = ?
@@ -352,9 +362,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     roles: db.prepare('SELECT * FROM roles WHERE group_id = ? ORDER BY position, created_at'),
     role: db.prepare('SELECT * FROM roles WHERE id = ?'),
     roleCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS top FROM roles WHERE group_id = ?'),
-    insertRole: db.prepare(`INSERT INTO roles (id, group_id, name, color, position, auto, created_at, permissions)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
-    updateRole: db.prepare('UPDATE roles SET name = ?, color = ?, auto = ?, permissions = ? WHERE id = ?'),
+    insertRole: db.prepare(`INSERT INTO roles (id, group_id, name, color, position, auto, created_at, permissions, color2, animated)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    updateRole: db.prepare('UPDATE roles SET name = ?, color = ?, auto = ?, permissions = ?, color2 = ?, animated = ? WHERE id = ?'),
     take: db.prepare('DELETE FROM member_roles WHERE role_id = ? AND user_id = ?'),
     bans: db.prepare('SELECT u.id, u.username FROM bans b JOIN users u ON u.id = b.user_id WHERE b.group_id = ? ORDER BY u.username COLLATE NOCASE'),
     unban: db.prepare('DELETE FROM bans WHERE group_id = ? AND user_id = ?'),
@@ -370,7 +380,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       welcome_text = excluded.welcome_text, goodbye_channel_id = excluded.goodbye_channel_id, goodbye_text = excluded.goodbye_text`),
     channelOf: db.prepare('SELECT id FROM channels WHERE id = ? AND group_id = ?'),
   };
-  const roleJson = r => ({ id: r.id, name: r.name, color: r.color, auto: r.auto === 1, permissions: permsOf(r) });
+  const roleJson = r => ({ id: r.id, name: r.name, color: r.color, auto: r.auto === 1, permissions: permsOf(r),
+    ...(r.color2 != null && { color2: r.color2, animated: r.animated === 1 }) });
+  // A gradient's second colour: null (or leaving it out) for one colour.
+  const secondColor = value => value == null ? null : roleColor(value);
   const defaultWelcome = 'Welcome {user} to {server}!';
   const defaultGoodbye = '{user} left the server.';
   function settingsJson(groupId) {
@@ -407,6 +420,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // ---------- Accounts ----------
   const signLimit = limiter(attemptsPerMinute, 60e3);
+  // Looking up what an invite or friend link leads to (each card in a chat asks once).
+  const lookupLimit = limiter(120, 60e3, req => req.user.id);
 
   // Sign-up. With email set up, this only sends a 6-digit code; the account is made when the code comes back
   // (/api/signup/verify). Sending sign-up again sends a new code.
@@ -595,13 +610,21 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }));
 
   app.post('/api/groups/join', auth, signLimit, route(async req => {
-    const code = String(req.body.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const code = codeOf(req.body.code);
     const group = code && q.groupByCode.get(code);
     if (!group) fail(404, 'No server has that invite code.');
     if (q.banned.get(group.id, req.user.id)) fail(403, 'You were banned from that server.');
     if (q.insertMember.run(group.id, req.user.id, now()).changes) memberJoined(group, req.user);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // What an invite link leads to, to ask "Join … ?" before joining.
+  app.get('/api/invites/:code', auth, lookupLimit, route(req => {
+    const group = q.groupByCode.get(codeOf(req.params.code));
+    if (!group) fail(404, 'This invite link doesn’t work anymore. Ask for a new one.');
+    return { invite: { code: group.invite_code, groupId: group.id, name: group.name, members: q.memberCount.get(group.id).n,
+      joined: Boolean(q.member.get(group.id, req.user.id)) } };
   }));
 
   // With `mark`, waits until the group has changed since then (see Live group marks).
@@ -706,21 +729,57 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.get('/api/friends', auth, route(req => friendList(req.user.id)));
 
   // Send a friend request by username. If they already asked you, you become friends straight away.
-  app.post('/api/friends', auth, limiter(60, 3600e3), route(req => {
+  // A friend request to `other`, or friends at once when they already asked you.
+  function askFriend(me, other) {
+    if (other.id === me.id) fail(400, 'That’s you!');
+    if (q.isFriend.get(me.id, other.id)) fail(400, `You’re already friends with ${other.username}.`);
+    if (q.blocks.all(me.id).some(u => u.id === other.id)) fail(400, `Unblock ${other.username} first (Settings).`);
+    if (q.request.get(other.id, me.id)) {
+      befriend(me.id, other.id);
+      return { ...friendList(me.id), message: `You and ${other.username} are now friends.` };
+    }
+    if (q.outgoingCount.get(me.id).n >= MAX_PENDING) fail(400, 'You have too many requests waiting. Cancel some first.');
+    // Someone who blocked you never sees your request, but you aren't told that.
+    if (!q.blockedEither.get(other.id, me.id, other.id, me.id)) q.insertRequest.run(me.id, other.id, now());
+    return { ...friendList(me.id), message: `Friend request sent to ${other.username}.` };
+  }
+  const friendLimit = limiter(60, 3600e3, req => req.user.id);
+
+  app.post('/api/friends', auth, friendLimit, route(req => {
     const name = String(req.body.username ?? '').trim().replace(/^@/, '');
     const other = name && q.userByUsername.get(name);
     if (!other) fail(404, `No one is called “${name}”. Check the spelling.`);
-    if (other.id === req.user.id) fail(400, 'That’s you!');
-    if (q.isFriend.get(req.user.id, other.id)) fail(400, `You’re already friends with ${other.username}.`);
-    if (q.blocks.all(req.user.id).some(u => u.id === other.id)) fail(400, `Unblock ${other.username} first (Settings).`);
-    if (q.request.get(other.id, req.user.id)) {
-      befriend(req.user.id, other.id);
-      return { ...friendList(req.user.id), message: `You and ${other.username} are now friends.` };
-    }
-    if (q.outgoingCount.get(req.user.id).n >= MAX_PENDING) fail(400, 'You have too many requests waiting. Cancel some first.');
-    // Someone who blocked you never sees your request, but you aren't told that.
-    if (!q.blockedEither.get(other.id, req.user.id, other.id, req.user.id)) q.insertRequest.run(req.user.id, other.id, now());
-    return { ...friendList(req.user.id), message: `Friend request sent to ${other.username}.` };
+    return askFriend(req.user, other);
+  }));
+
+  // Your "add me as a friend" link: anyone who opens it can send you a friend request. POST makes a new one (the old
+  // link stops working).
+  const friendCodeOf = user => {
+    const had = q.friendCode.get(user.id)?.friend_code;
+    if (had) return had;
+    const code = inviteCode(10);
+    q.setFriendCode.run(code, user.id);
+    return code;
+  };
+  app.get('/api/me/friend-link', auth, route(req => ({ code: friendCodeOf(req.user) })));
+  app.post('/api/me/friend-link', auth, route(req => {
+    const code = inviteCode(10);
+    q.setFriendCode.run(code, req.user.id);
+    return { code };
+  }));
+  // Who a friend link belongs to, to ask "Add … as a friend?".
+  app.get('/api/friend-links/:code', auth, lookupLimit, route(req => {
+    const other = q.userByFriendCode.get(codeOf(req.params.code, 'add'));
+    if (!other) fail(404, 'This friend link doesn’t work anymore. Ask for a new one.');
+    const me = req.user.id;
+    const friend = other.id === me ? 'you' : q.isFriend.get(me, other.id) ? 'friends' : q.request.get(other.id, me) ? 'incoming'
+      : q.request.get(me, other.id) ? 'outgoing' : null;
+    return { user: { id: other.id, username: other.username }, friend };
+  }));
+  app.post('/api/friend-links/:code', auth, friendLimit, route(req => {
+    const other = q.userByFriendCode.get(codeOf(req.params.code, 'add'));
+    if (!other) fail(404, 'This friend link doesn’t work anymore. Ask for a new one.');
+    return askFriend(req.user, other);
   }));
 
   app.post('/api/friends/:userId/accept', auth, route(req => {
@@ -946,7 +1005,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const perms = cleanPerms(req.body.permissions);
     mustHavePerms(group, req, perms);
     rq.insertRole.run(randomUUID(), group.id, text(req.body.name, { max: 32, name: 'Role name' }), roleColor(req.body.color), top + 1,
-      req.body.auto ? 1 : 0, now(), perms.join(','));
+      req.body.auto ? 1 : 0, now(), perms.join(','), secondColor(req.body.color2), req.body.animated ? 1 : 0);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -965,6 +1024,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       req.body.color == null ? role.color : roleColor(req.body.color),
       req.body.auto == null ? role.auto : req.body.auto ? 1 : 0,
       perms.join(','),
+      // Left out (as older apps do): kept. null: back to one colour.
+      req.body.color2 === undefined ? role.color2 : secondColor(req.body.color2),
+      req.body.animated == null ? role.animated : req.body.animated ? 1 : 0,
       role.id,
     );
     groupChanged(group.id);
@@ -1358,6 +1420,28 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         if (/\.apk$/.test(path)) res.set('content-type', 'application/vnd.android.package-archive');
       },
     }));
+    // Invite and friend links open the site, which asks "Join …?" or "Add … as a friend?". Shared in a chat app, they
+    // show a card saying what they are.
+    const page = (title, description) => {
+      const html = readFileSync(`${webDir}/index.html`, 'utf8');
+      const safe = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+      return html
+        .replace(/(<meta property="og:title" content=")[^"]*/, `$1${safe(title)}`)
+        .replace(/(<meta property="og:description" content=")[^"]*/, `$1${safe(description)}`);
+    };
+    app.get('/invite/:code', (req, res) => {
+      const group = q.groupByCode.get(codeOf(req.params.code));
+      const members = group ? q.memberCount.get(group.id).n : 0;
+      res.set('cache-control', 'no-cache').type('html').send(group
+        ? page(`Join ${group.name} on Destinova`, `You’re invited to ${group.name} (${members} ${members === 1 ? 'member' : 'members'}).`)
+        : page('Destinova', 'This invite link doesn’t work anymore.'));
+    });
+    app.get('/add/:code', (req, res) => {
+      const other = q.userByFriendCode.get(codeOf(req.params.code, 'add'));
+      res.set('cache-control', 'no-cache').type('html').send(other
+        ? page(`Add ${other.username} on Destinova`, `${other.username} wants to be friends on Destinova.`)
+        : page('Destinova', 'This friend link doesn’t work anymore.'));
+    });
     app.get('/{*path}', (_req, res) => res.sendFile('index.html', { root: webDir }));
   }
 

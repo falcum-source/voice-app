@@ -1,16 +1,19 @@
 // The privacy policy (/privacy) and terms of use (/terms): plain pages anyone can open, without the app, as app stores
 // and the law (GDPR, and the EU Digital Services Act for platforms where people share content) ask for.
 //
-// Who runs the service goes in the .env file: LEGAL_NAME (a person's or company's name), LEGAL_ADDRESS and
-// LEGAL_EMAIL. Until they are set, the pages show what's missing in red.
+// Who runs the service goes in the .env file, and none of it has to be personal:
+// - LEGAL_EMAIL (needed): an address for privacy questions and reports, e.g. a mailbox on the site's own domain.
+//   Until it is set, the pages show it missing in red.
+// - LEGAL_NAME (optional): a business or project name; without it the pages say "Destinova".
+// - LEGAL_ADDRESS (optional): a postal address, e.g. a business address; left out when not set.
 export const LEGAL_UPDATED = '7 December 2026';
 
 const escape = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 export function legalPages({ name, address, email } = {}) {
   const missing = what => `<mark>[${what} not set yet]</mark>`;
-  const who = name ? escape(name) : missing('LEGAL_NAME');
-  const where = address ? escape(address) : missing('LEGAL_ADDRESS');
+  const who = name ? escape(name) : 'Destinova';
+  const where = address ? `, ${escape(address)}` : '';
   const mail = email ? `<a href="mailto:${escape(email)}">${escape(email)}</a>` : missing('LEGAL_EMAIL');
 
   const page = (title, body) => `<!DOCTYPE html>
@@ -48,7 +51,7 @@ personal data we use, why, for how long, who else handles it, and the rights you
 General Data Protection Regulation (GDPR) and similar laws.</p>
 
 <h2>1. Who is responsible</h2>
-<p>The controller of your personal data is ${who}, ${where}. Contact for anything about privacy, including using your
+<p>The controller of your personal data is ${who}${where}. Contact for anything about privacy, including using your
 rights: ${mail}.</p>
 
 <h2>2. What we use, and why</h2>
@@ -141,7 +144,7 @@ changes.</p>
   const terms = page('Terms of use', `
 <h1>Terms of use</h1>
 <p class="muted">Last updated: ${LEGAL_UPDATED}</p>
-<p>These terms are the agreement between you and ${who}, ${where} ("we"), the provider of Destinova. By creating an
+<p>These terms are the agreement between you and ${who}${where} ("we"), the provider of Destinova. By creating an
 account you accept them, together with the <a href="/privacy">privacy policy</a>. Contact: ${mail}.</p>
 
 <h2>1. Who can use Destinova</h2>

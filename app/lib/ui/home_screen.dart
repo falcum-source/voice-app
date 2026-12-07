@@ -1,24 +1,51 @@
 // The main screen. On a PC or tablet: groups on the left, the group's text channels and voice rooms next to them, and
 // the open channel, voice room (or the member list) filling the rest, like Discord. On a phone: the channels and rooms
 // list, with a voice bar along the bottom; a channel opens as its own page.
-import 'package:flutter/services.dart';
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../audio_mode.dart';
 import '../main.dart';
 import '../state.dart';
+import '../web_address.dart';
+import 'app_links.dart';
 import 'chat_view.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'friends_view.dart';
+import 'role_name.dart';
 import 'server_settings.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
 import 'voice_view.dart';
 
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  @override
+  void initState() {
+    super.initState();
+    // The website opened with an invite or friend link (…/invite/CODE, …/add/CODE): ask about it once signed in,
+    // and put the address back to the plain site so a reload doesn't ask again.
+    if (kIsWeb) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final state = AppScope.of(context);
+        final link = startLink();
+        if (link == null) return;
+        replaceWebAddress('/');
+        unawaited(openAppLink(context, state, link));
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1034,35 +1061,20 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
     builder: (context) => StatefulBuilder(
       builder: (context, setLocal) => AlertDialog(
         title: Text('Invite people to ${group.name}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Send them this code. They tap + and “Join a server”.', style: TextStyle(color: mutedText)),
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              decoration: BoxDecoration(color: railColor, borderRadius: BorderRadius.circular(10)),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: SelectableText(
-                      code,
-                      style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800, letterSpacing: 3),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Copy',
-                    icon: const Icon(Icons.copy),
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: code));
-                      showMessage(context, 'Invite code copied');
-                    },
-                  ),
-                ],
+        content: SizedBox(
+          width: 440,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Send friends this link. Opening it asks them to join (they sign up first if they’re new).',
+                style: TextStyle(color: mutedText),
               ),
-            ),
-          ],
+              const SizedBox(height: 16),
+              CopyLinkBox(link: inviteLinkOf(state.api, code), copied: 'Invite link copied'),
+            ],
+          ),
         ),
         actions: [
           if (group.can(ServerPermission.manageServer))
@@ -1076,7 +1088,7 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
                   if (context.mounted) showError(context, e);
                 }
               },
-              child: const Text('New code (old one stops working)'),
+              child: const Text('New link (old one stops working)'),
             ),
           FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Done')),
         ],
@@ -1090,8 +1102,16 @@ Future<void> showAddGroup(BuildContext context, AppState state) async {
   if (!context.mounted || choice == null) return;
   try {
     if (choice == 'join') {
-      final code = await askText(context, title: 'Join a server', label: 'Invite code', action: 'Join', capitalize: true);
-      if (code != null) await state.joinGroup(code);
+      final code = await askText(context, title: 'Join a server', label: 'Invite link or code', action: 'Join');
+      if (code != null) {
+        // A pasted link asks first ("Join …?"); a code on its own joins straight away.
+        final link = appLinkOf(code, state.api);
+        if (link != null && context.mounted) {
+          await openAppLink(context, state, link);
+        } else {
+          await state.joinGroup(code);
+        }
+      }
     } else {
       final name = await askText(context, title: 'Create a server', label: 'Server name', action: 'Create');
       if (name != null) await state.createGroup(name);
@@ -1148,7 +1168,7 @@ class _AddServerDialog extends StatelessWidget {
                   _AddServerChoice(
                     icon: Icons.link_rounded,
                     title: 'Join a server',
-                    text: 'Got an invite code from a friend? Enter it here.',
+                    text: 'Got an invite link from a friend? Paste it here.',
                     onTap: () => Navigator.pop(context, 'join'),
                   ),
                 ],
@@ -1263,11 +1283,11 @@ class MembersView extends StatelessWidget {
               title: Row(
                 children: [
                   Flexible(
-                    child: Text(
+                    // In their highest role's colours.
+                    child: RoleName.of(
                       m.username + (m.id == state.user?.id ? ' (you)' : ''),
+                      group.topRoleOf(m.id),
                       overflow: TextOverflow.ellipsis,
-                      // In their highest role's colour.
-                      style: TextStyle(color: switch (group.colorOf(m.id)) { final c? => roleColor(c), _ => null }),
                     ),
                   ),
                   if (m.id == group.ownerId)
@@ -1357,9 +1377,13 @@ class UserBar extends StatelessWidget {
             child: MenuAnchor(
               alignmentOffset: const Offset(0, 6),
               style: MenuStyle(
+                // The same look as the app's other menus, outline included.
                 backgroundColor: WidgetStatePropertyAll(Theme.of(context).popupMenuTheme.color ?? cardColor),
+                surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
                 padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 6)),
-                shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+                shape: WidgetStatePropertyAll(
+                  RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: const BorderSide(color: lineColor)),
+                ),
               ),
               menuChildren: [
                 for (final (value, hint) in const [
