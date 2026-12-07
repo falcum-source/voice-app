@@ -4,12 +4,16 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState;
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 import 'audio_mode.dart';
+import 'desktop.dart';
 import 'noise_filter.dart';
 import 'sounds.dart';
 import 'track_volume.dart';
@@ -67,8 +71,177 @@ class MicProcessing {
   );
 }
 
+/// The key that's held to talk in push to talk: a Windows key code in the Windows app (it's heard there even while a
+/// game is in front), else a Flutter logical key id (heard only while the app or site is in front).
+class TalkKey {
+  const TalkKey(this.code, this.name);
+  final int code;
+  final String name;
+}
+
 class VoiceController extends ChangeNotifier {
+  VoiceController() {
+    unawaited(_loadPushToTalk());
+  }
+
   MicProcessing processing = const MicProcessing();
+
+  // ---- Push to talk. Kept on this device only (another device has other keys), not synced with the account. ----
+
+  /// Push to talk: your microphone is only sent while [talkKey] is held. Off: it's sent whenever you're unmuted.
+  bool pushToTalk = false;
+  TalkKey? talkKey;
+
+  /// Keeps sending for a moment after the key is let go, so the end of a word isn't cut.
+  bool talkReleaseDelay = true;
+  static const releaseDelay = Duration(milliseconds: 200);
+
+  /// Whether push to talk hears the key while another window (a game) is in front: only the Windows app can.
+  static bool get talkKeyWorksInBackground => Desktop.available;
+
+  bool _talkHeld = false;
+  Timer? _releaseTimer;
+  bool _keyboardHooked = false;
+  AppLifecycleListener? _lifecycle;
+
+  /// Whether your microphone is going out right now: unmuted, not deafened, and (in push to talk) the key held.
+  bool get sending => micOn && !deafened && (!pushToTalk || _talkHeld);
+
+  Future<void> _loadPushToTalk() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      pushToTalk = prefs.getBool('pttOn') ?? false;
+      talkReleaseDelay = prefs.getBool('pttDelay') ?? true;
+      final code = prefs.getInt('pttKey');
+      talkKey = code == null || code == 0 ? null : TalkKey(code, prefs.getString('pttKeyName') ?? 'Key $code');
+      await _listenForTalkKey();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Push to talk settings: $e');
+    }
+  }
+
+  Future<void> _savePushToTalk() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('pttOn', pushToTalk);
+      await prefs.setBool('pttDelay', talkReleaseDelay);
+      if (talkKey == null) {
+        await prefs.remove('pttKey');
+        await prefs.remove('pttKeyName');
+      } else {
+        await prefs.setInt('pttKey', talkKey!.code);
+        await prefs.setString('pttKeyName', talkKey!.name);
+      }
+    } catch (e) {
+      debugPrint('Saving push to talk: $e');
+    }
+  }
+
+  Future<void> setPushToTalk({bool? on, TalkKey? key, bool? releaseDelay}) async {
+    if (on != null) pushToTalk = on;
+    if (key != null) talkKey = key;
+    if (releaseDelay != null) talkReleaseDelay = releaseDelay;
+    _releaseTimer?.cancel();
+    _releaseTimer = null;
+    _talkHeld = false;
+    notifyListeners();
+    await _listenForTalkKey();
+    unawaited(_applyMic());
+    await _savePushToTalk();
+  }
+
+  /// Starts (or stops) listening for the talk key: the Windows app's own keyboard hook, else Flutter's keyboard.
+  Future<void> _listenForTalkKey() async {
+    final key = pushToTalk ? talkKey : null;
+    if (Desktop.available) {
+      await Desktop.setPushToTalkKey(key?.code ?? 0, key == null ? null : _talkKeyChanged);
+      return;
+    }
+    if (key != null && !_keyboardHooked) {
+      HardwareKeyboard.instance.addHandler(_onKey);
+      // A key let go while the app isn't in front never reaches it, so leaving the app counts as letting go.
+      _lifecycle = AppLifecycleListener(
+        onStateChange: (state) {
+          if (state != AppLifecycleState.resumed) _talkKeyChanged(false);
+        },
+      );
+      _keyboardHooked = true;
+    } else if (key == null && _keyboardHooked) {
+      HardwareKeyboard.instance.removeHandler(_onKey);
+      _lifecycle?.dispose();
+      _lifecycle = null;
+      _keyboardHooked = false;
+    }
+  }
+
+  bool _onKey(KeyEvent event) {
+    final key = talkKey;
+    if (!pushToTalk || key == null || event.logicalKey.keyId != key.code) return false;
+    if (event is KeyDownEvent) _talkKeyChanged(true);
+    if (event is KeyUpEvent) _talkKeyChanged(false);
+    return false; // the key still types where you're typing
+  }
+
+  void _talkKeyChanged(bool down) {
+    if (down) {
+      _releaseTimer?.cancel();
+      _releaseTimer = null;
+      if (_talkHeld) return;
+      _talkHeld = true;
+    } else {
+      if (!_talkHeld || _releaseTimer != null) return;
+      if (talkReleaseDelay) {
+        _releaseTimer = Timer(releaseDelay, () {
+          _releaseTimer = null;
+          _talkHeld = false;
+          notifyListeners();
+          unawaited(_applyMic());
+        });
+        return;
+      }
+      _talkHeld = false;
+    }
+    notifyListeners();
+    unawaited(_applyMic());
+  }
+
+  // The microphone is switched one change at a time, to what it should be by then (a quickly tapped key mustn't leave
+  // it in the wrong state).
+  Future<void> _micChange = Future.value();
+  bool _micStopped = false; // muted by closing the microphone (which then has to be reopened)
+
+  Future<void> _applyMic() => _micChange = _micChange.then((_) async {
+    final room = _room;
+    final local = room?.localParticipant;
+    if (room == null || local == null) return;
+    final want = sending;
+    try {
+      final publication = local.getTrackPublicationBySource(TrackSource.microphone);
+      if (pushToTalk && micOn && !deafened) {
+        // In push to talk the microphone stays open between presses and is only silenced, so your first word isn't
+        // lost while it reopens. Joining publishes it silenced, ready for the key.
+        if (publication == null) {
+          final track = await LocalAudioTrack.create(room.roomOptions.defaultAudioCaptureOptions);
+          if (!want) await track.disable();
+          final published = await local.publishAudioTrack(track);
+          if (!want) await published.mute(stopOnMute: false);
+        } else if (want) {
+          await publication.unmute(stopOnMute: _micStopped);
+        } else {
+          await publication.mute(stopOnMute: false);
+        }
+        _micStopped = false;
+        return;
+      }
+      if (local.isMicrophoneEnabled() != want) {
+        await local.setMicrophoneEnabled(want);
+        _micStopped = !want;
+      }
+    } catch (e) {
+      debugPrint('Microphone: $e');
+    }
+  });
 
   /// The microphone and the speakers/headphones picked in Settings (their device ids); null for the system's default.
   String? inputId;
@@ -220,8 +393,8 @@ class VoiceController extends ChangeNotifier {
         VoiceMember(
           id: local.identity,
           name: local.name,
-          speaking: micOn && !deafened && (local.isSpeaking || _talking.contains(local.identity)),
-          muted: !micOn,
+          speaking: sending && (local.isSpeaking || _talking.contains(local.identity)),
+          muted: !sending,
           isYou: true,
         ),
       for (final p in room.remoteParticipants.values)
@@ -355,7 +528,7 @@ class VoiceController extends ChangeNotifier {
         ..on<TrackMutedEvent>((_) => notifyListeners())
         ..on<TrackUnmutedEvent>((_) => notifyListeners());
       // The microphone is switched on while connecting, rather than after.
-      final micWanted = micOn && !deafened;
+      final micWanted = sending;
       await room.connect(
         pass.url,
         pass.token,
@@ -378,7 +551,7 @@ class VoiceController extends ChangeNotifier {
       _applyListening();
       unawaited(_useChosenOutput());
       _levelTimer = Timer.periodic(const Duration(milliseconds: 150), (_) => unawaited(_measureLevels()));
-      if ((micOn && !deafened) != micWanted) await room.localParticipant?.setMicrophoneEnabled(micOn && !deafened);
+      await _applyMic();
       await _keepAliveInBackground(true);
     } catch (e) {
       error = e is ApiException ? e.message : 'Couldn’t join voice: $e';
@@ -417,6 +590,7 @@ class VoiceController extends ChangeNotifier {
     _levelTimer?.cancel();
     _levelTimer = null;
     _talking = {};
+    _micStopped = false;
     _lastLoud.clear();
     _energy.clear();
     _events?.dispose();
@@ -439,7 +613,7 @@ class VoiceController extends ChangeNotifier {
     }
     micOn = !micOn;
     notifyListeners();
-    await _room?.localParticipant?.setMicrophoneEnabled(micOn);
+    await _applyMic();
   }
 
   /// Deafened: you hear no one, and you're muted too (like Discord).
@@ -448,7 +622,7 @@ class VoiceController extends ChangeNotifier {
     if (!deafened && !micOn) micOn = true;
     notifyListeners();
     _applyListening();
-    await _room?.localParticipant?.setMicrophoneEnabled(micOn && !deafened);
+    await _applyMic();
   }
 
   /// Loudness since the last check, from WebRTC's running total of audio energy: sqrt(energy / seconds).
@@ -470,7 +644,7 @@ class VoiceController extends ChangeNotifier {
       final now = DateTime.now();
       final local = room.localParticipant;
       final mine = local?.audioTrackPublications.firstOrNull?.track;
-      if (local != null && mine != null && micOn && !deafened) {
+      if (local != null && mine != null && sending) {
         final source = (await mine.getSenderStats())?.audioSourceStats;
         final loud = source?.totalAudioEnergy != null
             ? _loud(local.identity, source!.totalAudioEnergy, source.totalSamplesDuration)
