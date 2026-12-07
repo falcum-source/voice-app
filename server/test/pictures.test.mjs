@@ -1,0 +1,70 @@
+// Pictures in chats: uploading, sending, who can see them, and deleting.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../app.mjs';
+import { openDatabase } from '../db.mjs';
+import { liveKit } from '../livekit.mjs';
+
+let server, base;
+before(async () => {
+  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000 }).listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => { server.closeAllConnections(); server.close(); });
+
+async function api(method, path, { token, body } = {}) {
+  const response = await fetch(base + path, {
+    method, headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) },
+    ...(body && { body: JSON.stringify(body) }),
+  });
+  return { status: response.status, body: await response.json() };
+}
+async function person(username) {
+  const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
+  return { token: body.token, id: body.user.id, username };
+}
+const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 7)]);
+const upload = (channelId, token, bytes = png) => fetch(`${base}/api/channels/${channelId}/pictures?width=640&height=480`, {
+  method: 'POST', headers: { 'content-type': 'image/png', authorization: 'Bearer ' + token }, body: bytes,
+});
+
+test('send a picture, see it, and delete it', async () => {
+  const [ana, ben, cy] = [await person('ana'), await person('ben'), await person('cy')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Squad' } })).body.group;
+  await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
+  const channelId = (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels[0].id;
+
+  // Only real pictures, and only by members.
+  assert.equal((await upload(channelId, ana.token, Buffer.from('not a picture'))).status, 400);
+  assert.equal((await upload(channelId, cy.token)).status, 404);
+  const uploaded = await upload(channelId, ana.token);
+  assert.equal(uploaded.status, 200);
+  const { picture } = await uploaded.json();
+  assert.deepEqual([picture.width, picture.height], [640, 480]);
+
+  // Someone else can't send your upload; you can, with or without words.
+  assert.equal((await api('POST', `/api/channels/${channelId}/messages`, { token: ben.token, body: { pictureId: picture.id } })).status, 404);
+  const sent = await api('POST', `/api/channels/${channelId}/messages`, { token: ana.token, body: { pictureId: picture.id } });
+  assert.equal(sent.status, 200);
+  assert.equal(sent.body.message.picture.id, picture.id);
+  assert.equal(sent.body.message.text, '');
+  // The same upload can't be sent twice.
+  assert.equal((await api('POST', `/api/channels/${channelId}/messages`, { token: ana.token, body: { pictureId: picture.id } })).status, 404);
+
+  const page = (await api('GET', `/api/channels/${channelId}/messages`, { token: ben.token })).body;
+  assert.equal(page.messages[0].picture.id, picture.id);
+  const reply = await api('POST', `/api/channels/${channelId}/messages`, { token: ben.token, body: { text: 'nice', replyTo: sent.body.message.id } });
+  assert.equal(reply.body.message.replyTo.text, '📷 Photo');
+
+  // Members can download it; others can't.
+  const seen = await fetch(`${base}/api/pictures/${picture.id}`, { headers: { authorization: 'Bearer ' + ben.token } });
+  assert.equal(seen.status, 200);
+  assert.equal(seen.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await seen.arrayBuffer()), png);
+  assert.equal((await fetch(`${base}/api/pictures/${picture.id}`, { headers: { authorization: 'Bearer ' + cy.token } })).status, 404);
+
+  // Deleting the message for everyone deletes the picture too.
+  await api('DELETE', `/api/messages/${sent.body.message.id}`, { token: ana.token });
+  assert.equal((await fetch(`${base}/api/pictures/${picture.id}`, { headers: { authorization: 'Bearer ' + ben.token } })).status, 404);
+});

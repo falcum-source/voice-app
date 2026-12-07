@@ -10,11 +10,13 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../chat.dart';
+import '../pictures.dart';
 import '../state.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
@@ -25,6 +27,8 @@ const _theirBubble = Color(0xFF1E2025);
 const _theirBorder = Color(0xFF30333A);
 const _myBubble = Color(0xFF242B1B);
 const _myBorder = Color(0xFF3D4A25);
+const _mentionBubble = Color(0xFF2C2A18);
+const _mentionBorder = Color(0xFF7A6E2A);
 const _spring = Cubic(.2, 1.25, .35, 1);
 const _runGap = Duration(minutes: 5);
 const _timeGap = Duration(minutes: 30);
@@ -134,6 +138,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   String? heldId;
   bool showJump = false;
 
+  /// Pictures picked to send with the next message (up to 10), and whether more are being got ready.
+  final attached = <OutgoingPicture>[];
+  bool preparing = false;
+
+  /// People to @mention for what's typed after the @ before the cursor, most likely first; [picked] is highlighted.
+  List<User> suggestions = [];
+  int picked = 0;
+  int? _mentionAt;
+  int? _dismissedAt;
+
   ChannelChat get chat => widget.chat;
 
   @override
@@ -141,7 +155,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     scroll.addListener(_scrolled);
-    input.addListener(() => setState(() {}));
+    input.addListener(() => setState(_findMention));
     focus.onKeyEvent = _key;
   }
 
@@ -151,6 +165,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (old.chat != widget.chat) {
       replyTo = null;
       editing = null;
+      attached.clear();
       input.clear();
     }
   }
@@ -178,6 +193,27 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    // While @ suggestions show: up and down pick one, Enter or Tab puts it in, Escape hides them.
+    if (suggestions.isNotEmpty) {
+      if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
+        final step = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
+        setState(() => picked = (picked + step) % suggestions.length);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter || key == LogicalKeyboardKey.tab) {
+        _mention(suggestions[picked]);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.escape) {
+        setState(() {
+          _dismissedAt = _mentionAt;
+          suggestions = [];
+        });
+        return KeyEventResult.handled;
+      }
+    }
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     if (event.logicalKey == LogicalKeyboardKey.escape && (editing != null || replyTo != null)) {
       _cancelCompose();
@@ -201,13 +237,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   Future<void> _submit() async {
     final words = input.text.trim();
-    if (words.isEmpty) return;
+    final pictures = editing == null ? [...attached] : <OutgoingPicture>[];
+    if (words.isEmpty && pictures.isEmpty) return;
     final editingNow = editing;
     final answering = replyTo;
     input.clear();
     setState(() {
       editing = null;
       replyTo = null;
+      attached.clear();
     });
     if (editingNow != null) {
       try {
@@ -221,7 +259,106 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (scroll.hasClients && scroll.offset > 0) {
       unawaited(scroll.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut));
     }
-    await chat.send(words, replyTo: answering);
+    if (pictures.isEmpty) return chat.send(words, replyTo: answering);
+    // Each picture is a message of its own; the words (and the reply) go with the first.
+    for (var i = 0; i < pictures.length; i++) {
+      await chat.send(i == 0 ? words : '', replyTo: i == 0 ? answering : null, picture: pictures[i]);
+    }
+  }
+
+  // ---------- Pictures ----------
+  Future<void> _pickPictures() async {
+    final room = 10 - attached.length;
+    if (room <= 0) return showMessage(context, 'You can send up to 10 pictures at a time.');
+    List<XFile> files;
+    try {
+      // Phones and browsers make big photos smaller here already; preparePicture does the rest.
+      final picker = ImagePicker();
+      files = room == 1
+          ? [?await picker.pickImage(source: ImageSource.gallery, maxWidth: 2048, maxHeight: 2048, imageQuality: 85)]
+          : await picker.pickMultiImage(limit: room, maxWidth: 2048, maxHeight: 2048, imageQuality: 85);
+    } catch (e) {
+      if (mounted) showError(context, 'Couldn’t open your pictures.');
+      return;
+    }
+    if (files.isEmpty || !mounted) return;
+    setState(() => preparing = true);
+    for (final file in files.take(room)) {
+      try {
+        final picture = await preparePicture(await file.readAsBytes());
+        if (!mounted) return;
+        setState(() => attached.add(picture));
+      } catch (e) {
+        if (mounted) showError(context, e);
+      }
+    }
+    if (mounted) setState(() => preparing = false);
+    focus.requestFocus();
+  }
+
+  // ---------- @mentions ----------
+  /// Who can be mentioned here: the server's members, or the group chat's (not in a one-to-one DM).
+  List<User> get _people {
+    final state = widget.state;
+    final everyone = chat.isServer
+        ? state.group?.members ?? const <User>[]
+        : chat.kind == 'group'
+        ? state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[]
+        : const <User>[];
+    return everyone.where((p) => p.id != chat.myId).toList();
+  }
+
+  static final _typedMention = RegExp(r'(?:^|\s)@([A-Za-z0-9_.]*)$');
+
+  /// Looks for an @ being typed just before the cursor, and lists who it could be. The most likely come first: whoever
+  /// is typing right now, then whoever sent a message here most recently, then everyone else by name.
+  void _findMention() {
+    final selection = input.selection;
+    final match = selection.isValid && selection.isCollapsed && editing == null
+        ? _typedMention.firstMatch(input.text.substring(0, selection.baseOffset))
+        : null;
+    if (match == null) {
+      suggestions = [];
+      _mentionAt = null;
+      return;
+    }
+    final typed = match[1]!.toLowerCase();
+    final at = selection.baseOffset - typed.length - 1;
+    if (at != _mentionAt) picked = 0;
+    _mentionAt = at;
+    if (at == _dismissedAt) {
+      suggestions = [];
+      return;
+    }
+    final rank = <String, int>{};
+    for (final name in chat.typing) {
+      rank.putIfAbsent(name.toLowerCase(), () => rank.length);
+    }
+    for (final m in chat.messages.reversed) {
+      rank.putIfAbsent(m.username.toLowerCase(), () => rank.length);
+    }
+    int order(User a, User b) {
+      final starts = (b.username.toLowerCase().startsWith(typed) ? 1 : 0) - (a.username.toLowerCase().startsWith(typed) ? 1 : 0);
+      if (starts != 0) return starts;
+      final recent = (rank[a.username.toLowerCase()] ?? 1 << 30).compareTo(rank[b.username.toLowerCase()] ?? 1 << 30);
+      return recent != 0 ? recent : a.username.toLowerCase().compareTo(b.username.toLowerCase());
+    }
+
+    suggestions = (_people.where((p) => p.username.toLowerCase().contains(typed)).toList()..sort(order)).take(6).toList();
+    if (picked >= suggestions.length) picked = 0;
+  }
+
+  /// Puts "@name " in place of what was typed after the @.
+  void _mention(User person) {
+    final at = _mentionAt;
+    final end = input.selection.baseOffset;
+    if (at == null || end < at) return;
+    final text = input.text.replaceRange(at, end, '@${person.username} ');
+    input.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: at + person.username.length + 2),
+    );
+    focus.requestFocus();
   }
 
   // ---------- Holding a message ----------
@@ -468,13 +605,102 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     focus.requestFocus();
   }
 
+  Widget _suggestionList() => Container(
+    margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+    constraints: const BoxConstraints(maxWidth: 380),
+    padding: const EdgeInsets.symmetric(vertical: 4),
+    decoration: BoxDecoration(
+      color: surfaceColor,
+      borderRadius: BorderRadius.circular(12),
+      border: Border.all(color: _theirBorder),
+    ),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final (i, person) in suggestions.indexed)
+          Material(
+            color: i == picked ? cardColor : Colors.transparent,
+            child: InkWell(
+              onTap: () => _mention(person),
+              onHover: (on) {
+                if (on && picked != i) setState(() => picked = i);
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Row(
+                  children: [
+                    Avatar(person.username, size: 28),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(person.username, style: const TextStyle(fontWeight: FontWeight.w600)),
+                    ),
+                    if (chat.typing.contains(person.username))
+                      const Text('typing…', style: TextStyle(fontSize: 12, color: mutedText)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+
+  Widget _attachedStrip() => SizedBox(
+    height: 84,
+    child: ListView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+      children: [
+        for (final (i, picture) in attached.indexed)
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Image.memory(picture.bytes, width: 74, height: 74, fit: BoxFit.cover),
+                ),
+                Positioned(
+                  top: -6,
+                  right: -6,
+                  child: GestureDetector(
+                    onTap: () => setState(() => attached.removeAt(i)),
+                    child: Tooltip(
+                      message: 'Remove',
+                      child: Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                          color: panelColor,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: _theirBorder),
+                        ),
+                        child: const Icon(Icons.close, size: 14),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (preparing)
+          Container(
+            width: 74,
+            height: 74,
+            decoration: BoxDecoration(color: surfaceColor, borderRadius: BorderRadius.circular(10)),
+            child: const Center(child: SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2))),
+          ),
+      ],
+    ),
+  );
+
   Widget _composer() {
     final banner = editing != null
         ? (icon: Icons.edit_outlined, title: 'Editing message', text: editing!.text)
         : replyTo != null
         ? (icon: Icons.reply, title: 'Replying to ${replyTo!.mine ? 'yourself' : replyTo!.username}', text: replyTo!.text)
         : null;
-    final canSend = input.text.trim().isNotEmpty;
+    final canSend = input.text.trim().isNotEmpty || (editing == null && attached.isNotEmpty);
     return Container(
       color: panelColor,
       child: SafeArea(
@@ -482,6 +708,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (suggestions.isNotEmpty) Align(alignment: Alignment.centerLeft, child: _suggestionList()),
+            if (attached.isNotEmpty || preparing) _attachedStrip(),
             AnimatedSize(
               duration: const Duration(milliseconds: 160),
               child: banner == null
@@ -524,6 +752,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
+                  _RoundButton(
+                    icon: Icons.add,
+                    tooltip: 'Send pictures',
+                    onPressed: editing == null && !preparing ? _pickPictures : null,
+                  ),
+                  const SizedBox(width: 8),
                   _EmojiButton(onPick: _insertEmoji),
                   const SizedBox(width: 8),
                   Expanded(
@@ -938,7 +1172,9 @@ class _Bubble extends StatelessWidget {
     final m = message;
     final mine = m.mine;
     final emoji = m.deleted ? 0 : _emojiCount(m.text);
-    final big = emoji > 0 && emoji <= 4 && m.replyTo == null;
+    final big = emoji > 0 && emoji <= 4 && m.replyTo == null && !m.hasPicture;
+    // A message that @mentions you stands out.
+    final mentionsMe = !mine && !m.deleted && _mentions(m.text, chat.myName);
     const ink = Colors.white;
     const r = Radius.circular(12);
 
@@ -961,13 +1197,17 @@ class _Bubble extends StatelessWidget {
         child: Text(m.text, style: TextStyle(fontSize: emoji == 1 ? 48 : 38, height: 1.15)),
       );
     } else {
+      // With a picture, the bubble hugs it (a few pixels around), and the words and the reply get their own padding.
+      final picture = m.hasPicture;
+      final words = m.text.isNotEmpty || m.editedAt != null;
+      const textPad = EdgeInsets.fromLTRB(12, 8, 12, 8);
       body = Container(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        padding: picture ? const EdgeInsets.all(3) : textPad,
         decoration: BoxDecoration(
-          color: mine ? _myBubble : _theirBubble,
+          color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
           borderRadius: const BorderRadius.all(r),
           border: Border.all(
-            color: highlight || lifted ? accent : (mine ? _myBorder : _theirBorder),
+            color: highlight || lifted ? accent : (mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
             width: highlight || lifted ? 1.5 : 1,
           ),
           boxShadow: lifted ? const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))] : null,
@@ -976,12 +1216,27 @@ class _Bubble extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (m.replyTo != null) _ReplyQuote(m.replyTo!, mine: mine),
-            _LinkText(m.text, color: ink),
-            if (m.editedAt != null)
+            if (m.replyTo != null)
               Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text('edited', style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
+                padding: picture ? const EdgeInsets.fromLTRB(5, 5, 5, 0) : EdgeInsets.zero,
+                child: _ReplyQuote(m.replyTo!, mine: mine),
+              ),
+            if (picture) _PictureView(m, api: chat.api),
+            if (words)
+              Padding(
+                padding: picture ? textPad.copyWith(top: 6) : EdgeInsets.zero,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (m.text.isNotEmpty) _LinkText(m.text, color: ink),
+                    if (m.editedAt != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text('edited', style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
+                      ),
+                  ],
+                ),
               ),
           ],
         ),
@@ -1094,7 +1349,11 @@ class _LinkText extends StatefulWidget {
 }
 
 class _LinkTextState extends State<_LinkText> {
-  static final _links = RegExp(r'https?://[^\s<>"]+[^\s<>".,;:!?)\]]', caseSensitive: false);
+  // Links, and @mentions (usernames are letters, numbers, dots and underscores).
+  static final _links = RegExp(
+    r'https?://[^\s<>"]+[^\s<>".,;:!?)\]]|(?<![\w@])@[A-Za-z0-9_.]*[A-Za-z0-9_]',
+    caseSensitive: false,
+  );
   final _taps = <TapGestureRecognizer>[];
 
   @override
@@ -1117,6 +1376,20 @@ class _LinkTextState extends State<_LinkText> {
     for (final match in _links.allMatches(widget.text)) {
       if (match.start > at) spans.add(TextSpan(text: widget.text.substring(at, match.start)));
       final url = match[0]!;
+      if (url.startsWith('@')) {
+        spans.add(
+          TextSpan(
+            text: url,
+            style: TextStyle(
+              color: accent,
+              fontWeight: FontWeight.w700,
+              background: Paint()..color = accent.withValues(alpha: .14),
+            ),
+          ),
+        );
+        at = match.end;
+        continue;
+      }
       final tap = TapGestureRecognizer()..onTap = () => launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
       _taps.add(tap);
       spans.add(
@@ -1523,6 +1796,138 @@ class _EmojiButton extends StatelessWidget {
           foregroundColor: accent,
         ),
         child: const Icon(Icons.sentiment_satisfied_alt_outlined, size: 22),
+      ),
+    ),
+  );
+}
+
+/// Whether [text] @mentions [username].
+bool _mentions(String text, String username) =>
+    RegExp('(?<![\\w@])@${RegExp.escape(username)}(?![A-Za-z0-9_]|\\.[A-Za-z0-9_])', caseSensitive: false).hasMatch(text);
+
+/// A picture in a message, sized from its width and height so the chat doesn't jump while it loads. Tap to see it big.
+class _PictureView extends StatefulWidget {
+  const _PictureView(this.message, {required this.api});
+  final ChatMessage message;
+  final Api api;
+
+  @override
+  State<_PictureView> createState() => _PictureViewState();
+}
+
+class _PictureViewState extends State<_PictureView> {
+  Future<Uint8List?>? loading;
+
+  Future<Uint8List?> get _bytes {
+    final outgoing = widget.message.outgoing;
+    if (outgoing != null) return Future.value(outgoing.bytes);
+    return loading ??= Pictures.instance.load(widget.api, widget.message.picture!.id);
+  }
+
+  @override
+  void didUpdateWidget(_PictureView old) {
+    super.didUpdateWidget(old);
+    if (old.message.picture?.id != widget.message.picture?.id) loading = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = widget.message;
+    final width = (m.outgoing?.width ?? m.picture!.width).toDouble();
+    final height = (m.outgoing?.height ?? m.picture!.height).toDouble();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final most = math.min(constraints.maxWidth, 320.0);
+        final scale = math.min(1.0, math.min(most / width, 340 / height));
+        final size = Size(math.max(width * scale, 90), math.max(height * scale, 60));
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(9),
+          child: SizedBox.fromSize(
+            size: size,
+            child: FutureBuilder<Uint8List?>(
+              future: _bytes,
+              builder: (context, snapshot) {
+                final bytes = snapshot.data;
+                if (bytes == null) {
+                  return ColoredBox(
+                    color: Colors.black26,
+                    child: Center(
+                      child: snapshot.connectionState == ConnectionState.done
+                          ? const Icon(Icons.broken_image_outlined, color: mutedText)
+                          : const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2)),
+                    ),
+                  );
+                }
+                return GestureDetector(
+                  onTap: () => _showPicture(context, bytes),
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.zoomIn,
+                    child: Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true),
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// The picture over everything, as big as fits; pinch or scroll to zoom. Tap outside it, or ✕, to close.
+void _showPicture(BuildContext context, Uint8List bytes) {
+  showDialog<void>(
+    context: context,
+    barrierColor: Colors.black.withValues(alpha: .92),
+    builder: (context) => Stack(
+      children: [
+        Positioned.fill(
+          child: GestureDetector(
+            onTap: () => Navigator.pop(context),
+            child: InteractiveViewer(
+              maxScale: 5,
+              child: Center(child: Image.memory(bytes, fit: BoxFit.contain)),
+            ),
+          ),
+        ),
+        Positioned(
+          top: 12,
+          right: 12,
+          child: SafeArea(
+            child: IconButton.filledTonal(
+              tooltip: 'Close',
+              onPressed: () => Navigator.pop(context),
+              icon: const Icon(Icons.close),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// A round outlined button beside the message box.
+class _RoundButton extends StatelessWidget {
+  const _RoundButton({required this.icon, required this.tooltip, required this.onPressed});
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 42,
+    height: 42,
+    child: Tooltip(
+      message: tooltip,
+      child: OutlinedButton(
+        onPressed: onPressed,
+        style: OutlinedButton.styleFrom(
+          padding: EdgeInsets.zero,
+          shape: const CircleBorder(),
+          side: const BorderSide(color: _theirBorder),
+          foregroundColor: accent,
+        ),
+        child: Icon(icon, size: 22),
       ),
     ),
   );

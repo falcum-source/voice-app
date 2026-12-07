@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import 'api.dart';
+import 'pictures.dart';
 
 class ChannelChat extends ChangeNotifier {
   ChannelChat(
@@ -128,9 +129,10 @@ class ChannelChat extends ChangeNotifier {
   }
 
   /// Shows the message at once as "sending", then swaps in the saved one.
-  Future<void> send(String text, {ChatMessage? replyTo}) async {
+  /// Sends a message: words, a picture, or both.
+  Future<void> send(String text, {ChatMessage? replyTo, OutgoingPicture? picture}) async {
     final words = text.trim();
-    if (words.isEmpty) return;
+    if (words.isEmpty && picture == null) return;
     final temp = ChatMessage(
       id: 'pending-${_tempIds++}',
       seq: 0,
@@ -141,8 +143,14 @@ class ChannelChat extends ChangeNotifier {
       at: DateTime.now(),
       replyTo: replyTo == null
           ? null
-          : ReplyPreview(id: replyTo.id, username: replyTo.username, text: replyTo.text, mine: replyTo.mine),
+          : ReplyPreview(
+              id: replyTo.id,
+              username: replyTo.username,
+              text: replyTo.text.isEmpty && replyTo.hasPicture ? '📷 Photo' : replyTo.text,
+              mine: replyTo.mine,
+            ),
       pending: true,
+      outgoing: picture,
     );
     messages = [...messages, temp];
     notifyListeners();
@@ -160,7 +168,11 @@ class ChannelChat extends ChangeNotifier {
   Future<void> _deliver(ChatMessage temp, String? replyId) async {
     _typingSent = DateTime.fromMillisecondsSinceEpoch(0);
     try {
-      final saved = await api.sendMessage(channelId, temp.text, replyTo: replyId);
+      // The picture goes up first (once: trying again reuses it), then the message that shows it.
+      final outgoing = temp.outgoing;
+      if (outgoing != null && temp.picture == null) temp.picture = await api.uploadPicture(channelId, outgoing);
+      final saved = await api.sendMessage(channelId, temp.text, replyTo: replyId, pictureId: temp.picture?.id);
+      if (outgoing != null && saved.picture != null) Pictures.instance.put(saved.picture!.id, outgoing.bytes);
       final arrived = messages.any((m) => m.id == saved.id);
       messages = [
         for (final m in messages)

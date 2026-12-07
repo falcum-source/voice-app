@@ -740,7 +740,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   }));
 
   // ---------- Text channels ----------
-  chat.routes(app, { auth, route, sendLimit: limiter(messagesPer10s, 10e3, req => req.user.id) });
+  chat.routes(app, { auth, route, sendLimit: limiter(messagesPer10s, 10e3, req => req.user.id),
+    pictureLimit: limiter(60, 600e3, req => req.user.id), raw: express.raw });
 
   // ---------- Safety: blocking and reporting ----------
   app.get('/api/blocks', auth, route(req => ({ blocked: q.blocks.all(req.user.id) })));
