@@ -93,6 +93,9 @@ class _AuthScreenState extends State<AuthScreen> {
       }
     } on ApiException catch (e) {
       if (mounted) setState(() => error = e.message);
+    } catch (_) {
+      // No answer from the server, or one that couldn't be read.
+      if (mounted) setState(() => error = 'Something went wrong. Check your connection and the server address, then try again.');
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -111,7 +114,7 @@ class _AuthScreenState extends State<AuthScreen> {
     final field = TextEditingController(text: state.server);
     final address = await showAppDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => DisposeWith([field], child: AlertDialog(
         title: const Text('Server'),
         content: TextField(
           controller: field,
@@ -122,7 +125,7 @@ class _AuthScreenState extends State<AuthScreen> {
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(context, field.text), child: const Text('Save')),
         ],
-      ),
+      )),
     );
     if (address != null) await state.setServer(address);
     if (mounted) setState(() {});

@@ -264,10 +264,11 @@ Future<void> addToGroup(BuildContext context, AppState state, User friend) async
     ),
   );
   if (groupId == null) return;
+  // The name now: the server may be gone from the list by the time the add is answered.
+  final name = state.groups.where((g) => g.id == groupId).firstOrNull?.name;
   try {
     await state.addFriendToGroup(groupId, friend.id);
-    final name = state.groups.firstWhere((g) => g.id == groupId).name;
-    if (context.mounted) showMessage(context, '${friend.username} was added to $name');
+    if (context.mounted) showMessage(context, '${friend.username} was added to ${name ?? 'the server'}');
   } catch (e) {
     if (context.mounted) showError(context, e);
   }

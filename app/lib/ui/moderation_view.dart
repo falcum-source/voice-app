@@ -92,7 +92,7 @@ class _ReportCard extends StatelessWidget {
     final note = TextEditingController();
     final go = await showDialog<bool>(
       context: context,
-      builder: (context) => StatefulBuilder(
+      builder: (context) => DisposeWith([note], child: StatefulBuilder(
         builder: (context, setState) => AlertDialog(
           title: Text('Act on the report about ${report['target']['username']}'),
           content: SizedBox(
@@ -134,11 +134,12 @@ class _ReportCard extends StatelessWidget {
             ),
           ],
         ),
-      ),
+      )),
     );
+    final reason = note.text.trim(); // read now: the controller goes with the dialog
     if (go != true) return;
     try {
-      await api.resolveReport(report['id'] as String, removeMessage: remove, suspendDays: days, note: note.text.trim());
+      await api.resolveReport(report['id'] as String, removeMessage: remove, suspendDays: days, note: reason);
       onDone();
     } catch (e) {
       if (context.mounted) showError(context, e);
