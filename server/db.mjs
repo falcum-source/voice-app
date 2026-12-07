@@ -446,6 +446,29 @@ export function openDatabase(dataDir) {
       at INTEGER NOT NULL,
       platform TEXT
     )`);
+  // Levels (a server can turn them on in its settings): what each member has earned there by writing (xp), their
+  // level from it, and when they last earned some (once a minute at most). Kept when levels are turned off.
+  db.exec(`CREATE TABLE IF NOT EXISTS member_levels (
+      group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      xp INTEGER NOT NULL DEFAULT 0,
+      level INTEGER NOT NULL DEFAULT 0,
+      earned_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (group_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS member_levels_by_xp ON member_levels (group_id, xp DESC);
+    -- A role given to whoever reaches a level (its reward).
+    CREATE TABLE IF NOT EXISTS level_roles (
+      group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+      level INTEGER NOT NULL,
+      role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+      PRIMARY KEY (group_id, role_id)
+    )`);
+  // Whether levels are on, where a level-up is announced (NULL: in the channel they wrote in) and what it says.
+  for (const [column, type] of [['levels_on', 'INTEGER NOT NULL DEFAULT 0'], ['level_channel_id', 'TEXT REFERENCES channels(id) ON DELETE SET NULL'],
+    ['level_text', "TEXT NOT NULL DEFAULT ''"], ['level_announce', 'INTEGER NOT NULL DEFAULT 1']]) {
+    if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === column)) db.exec(`ALTER TABLE server_settings ADD COLUMN ${column} ${type}`);
+  }
   return db;
 }
 

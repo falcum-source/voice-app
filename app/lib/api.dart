@@ -19,7 +19,7 @@ class ApiException implements Exception {
 }
 
 class User {
-  User(this.id, this.username, {this.email, this.roleIds = const [], this.status, this.mutedUntil});
+  User(this.id, this.username, {this.email, this.roleIds = const [], this.status, this.mutedUntil, this.level});
   final String id;
   final String username;
   final String? email;
@@ -27,7 +27,10 @@ class User {
   /// 'online', 'dnd' (do not disturb) or 'offline'; null where the server doesn't say. For you, the one you chose.
   final String? status;
   User withStatus(String status) =>
-      User(id, username, email: email, roleIds: roleIds, status: status, mutedUntil: mutedUntil);
+      User(id, username, email: email, roleIds: roleIds, status: status, mutedUntil: mutedUntil, level: level);
+
+  /// In a server's member list, when the server has levels on: their level there.
+  final int? level;
 
   /// In a server's member list: when their mute there ends (/mute), if they're muted.
   final DateTime? mutedUntil;
@@ -44,6 +47,7 @@ class User {
     mutedUntil: json['mutedUntil'] is num
         ? DateTime.fromMillisecondsSinceEpoch((json['mutedUntil'] as num).toInt())
         : null,
+    level: (json['level'] as num?)?.toInt(),
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -52,6 +56,7 @@ class User {
     'roleIds': roleIds,
     'status': status,
     if (mutedUntil != null) 'mutedUntil': mutedUntil!.millisecondsSinceEpoch,
+    if (level != null) 'level': level,
   };
 }
 
@@ -168,16 +173,94 @@ class VoiceMove {
 /// What a server says when someone joins or leaves, and where (a text channel's id; null when it's off).
 /// `{user}` and `{server}` in the text are filled in with the person's and the server's names.
 class ServerSettings {
-  ServerSettings({this.welcomeChannelId, this.welcomeText = '', this.goodbyeChannelId, this.goodbyeText = ''});
+  ServerSettings({
+    this.welcomeChannelId,
+    this.welcomeText = '',
+    this.goodbyeChannelId,
+    this.goodbyeText = '',
+    this.levelsOn = false,
+    this.levelAnnounce = true,
+    this.levelChannelId,
+    this.levelText = '',
+    this.levelRoles = const [],
+  });
   final String? welcomeChannelId;
   final String welcomeText;
   final String? goodbyeChannelId;
   final String goodbyeText;
+
+  /// Levels: whether they're on, whether a level-up is announced, where (null: in the channel they wrote in), what it
+  /// says (`{user}`, `{level}`, `{server}`), and the roles given at each level.
+  final bool levelsOn;
+  final bool levelAnnounce;
+  final String? levelChannelId;
+  final String levelText;
+  final List<LevelReward> levelRoles;
   factory ServerSettings.fromJson(Map<String, dynamic> json) => ServerSettings(
     welcomeChannelId: json['welcomeChannelId'] as String?,
     welcomeText: json['welcomeText'] as String? ?? '',
     goodbyeChannelId: json['goodbyeChannelId'] as String?,
     goodbyeText: json['goodbyeText'] as String? ?? '',
+    levelsOn: json['levelsOn'] == true,
+    levelAnnounce: json['levelAnnounce'] != false,
+    levelChannelId: json['levelChannelId'] as String?,
+    levelText: json['levelText'] as String? ?? '',
+    levelRoles: [for (final r in json['levelRoles'] as List? ?? []) LevelReward.fromJson(r as Map<String, dynamic>)],
+  );
+}
+
+/// A role given to whoever reaches [level] in a server.
+class LevelReward {
+  const LevelReward(this.level, this.roleId);
+  final int level;
+  final String roleId;
+  factory LevelReward.fromJson(Map<String, dynamic> json) =>
+      LevelReward((json['level'] as num).toInt(), json['roleId'] as String);
+  Map<String, dynamic> toJson() => {'level': level, 'roleId': roleId};
+}
+
+/// Someone on a server's leaderboard: their XP, level, how far into it they are ([into] of [next] XP to the next
+/// one), and their place (null when they have no XP yet).
+class LevelEntry {
+  LevelEntry({
+    required this.userId,
+    required this.username,
+    required this.xp,
+    required this.level,
+    required this.into,
+    required this.next,
+    this.rank,
+  });
+  final String userId;
+  final String username;
+  final int xp;
+  final int level;
+  final int into;
+  final int next;
+  final int? rank;
+  factory LevelEntry.fromJson(Map<String, dynamic> json) => LevelEntry(
+    userId: json['userId'] as String,
+    username: json['username'] as String? ?? '',
+    xp: (json['xp'] as num? ?? 0).toInt(),
+    level: (json['level'] as num? ?? 0).toInt(),
+    into: (json['into'] as num? ?? 0).toInt(),
+    next: (json['next'] as num? ?? 100).toInt(),
+    rank: (json['rank'] as num?)?.toInt(),
+  );
+}
+
+/// A server's leaderboard: the top people by XP, and you.
+class Leaderboard {
+  Leaderboard({required this.on, required this.people, required this.me, this.xpPerMessage = 20});
+  final bool on;
+  final List<LevelEntry> people;
+  final LevelEntry me;
+  final int xpPerMessage;
+  factory Leaderboard.fromJson(Map<String, dynamic> json) => Leaderboard(
+    on: json['on'] == true,
+    people: [for (final p in json['people'] as List? ?? []) LevelEntry.fromJson(p as Map<String, dynamic>)],
+    me: LevelEntry.fromJson(json['me'] as Map<String, dynamic>),
+    xpPerMessage: (json['xpPerMessage'] as num? ?? 20).toInt(),
   );
 }
 
@@ -456,7 +539,11 @@ class Group {
     this.permissions = const {},
     this.emojis = const [],
     this.icon,
+    this.levels = false,
   });
+
+  /// Whether the server has levels on (members earn XP by writing; see the leaderboard).
+  final bool levels;
 
   /// The server's own emojis.
   final List<CustomEmoji> emojis;
@@ -542,6 +629,7 @@ class Group {
     permissions: {for (final p in json['permissions'] as List? ?? []) p as String},
     emojis: [for (final e in json['emojis'] as List? ?? []) CustomEmoji.fromJson(e as Map<String, dynamic>)],
     icon: json['icon'] as String?,
+    levels: json['levels'] == true,
   );
 }
 
@@ -1066,6 +1154,13 @@ class Api {
   /// Changes the join and leave messages. Pass a channel id of '' to turn one off.
   Future<Group> saveServerSettings(String groupId, Map<String, Object?> changes) =>
       _groupFrom(_send('PATCH', '/api/groups/$groupId/settings', changes));
+
+  /// The server's leaderboard (levels), and where you are on it.
+  Future<Leaderboard> leaderboard(String groupId) async =>
+      Leaderboard.fromJson((await _send('GET', '/api/groups/$groupId/levels'))['levels'] as Map<String, dynamic>);
+
+  /// Starts everyone's levels in the server again from nothing.
+  Future<Group> resetLevels(String groupId) => _groupFrom(_send('DELETE', '/api/groups/$groupId/levels'));
   Future<void> deleteGroup(String id) => _send('DELETE', '/api/groups/$id');
   Future<void> leaveGroup(String id) => _send('POST', '/api/groups/$id/leave');
 
