@@ -363,6 +363,10 @@ export function openDatabase(dataDir) {
     until INTEGER NOT NULL,
     PRIMARY KEY (group_id, user_id)
   )`);
+  // Stands in for people who deleted their account: their messages stay (as Discord's do), shown as from
+  // "Deleted user". Nobody can sign in as it (no password), find it (the space isn't allowed in usernames) or add it.
+  db.prepare(`INSERT OR IGNORE INTO users (id, email, username, password, created_at, status)
+    VALUES ('deleted', 'deleted-user@invalid', 'Deleted user', '', 0, 'offline')`).run();
   return db;
 }
 
