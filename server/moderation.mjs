@@ -1,31 +1,66 @@
 // Keeping Destinova safe: reports, the admins' moderation queue, suspending accounts, and the automatic picture check.
 //
-// - Anyone can report a person (from their profile card) or a message (holding or right-clicking it). A message's
-//   report keeps a copy of what it said and showed, so deleting it doesn't hide it. In an end-to-end encrypted chat the
-//   server can't read messages, so the reporter's app sends what it showed them.
+// - Anyone can report a person (from their profile card) or a message (holding or right-clicking it), picking why from
+//   a list (REPORT_CATEGORIES, or "Something else" with their own words) and adding screenshots if they like. A
+//   message's report keeps a copy of what it said and showed, so deleting it doesn't hide it. In an end-to-end
+//   encrypted chat the server can't read messages, so the reporter's app sends what it showed them.
 // - The admins (ADMIN_EMAILS) get an email about each new report, and see them all in the app (Settings → Moderation):
 //   they can remove the message, suspend the account for some days or for good, or dismiss the report. The reporter
 //   sees what came of it (Settings → Privacy & safety); someone suspended is told why, until when, and how to appeal
-//   when they try to sign in.
+//   when they try to sign in. For each reported person the admins can open their log: every report about them and
+//   what came of it, and their recent messages in servers (DMs and group chats are encrypted, so not those).
 // - Pictures are checked when they're sent (see scanner.mjs): clearly sexual ones are refused, borderline ones go
 //   through and are reported for an admin to look at.
 import { randomUUID } from 'node:crypto';
 import { pictureType, MAX_PICTURE_BYTES } from './chat.mjs';
 
 const FOREVER = 8.64e15; // the largest date there is: suspended for good
+const MAX_SCREENSHOTS = 5; // per report
+
+/** Why someone can be reported, as the app lists them. "other" needs the reporter's own words. */
+export const REPORT_CATEGORIES = {
+  harassment: 'Harassment or bullying',
+  hate: 'Hate speech or discrimination',
+  threats: 'Threats or violence',
+  sexual: 'Sexual content',
+  child: 'A child may be at risk',
+  selfharm: 'Self-harm or suicide',
+  spam: 'Spam or scams',
+  impersonation: 'Pretending to be someone else',
+  other: 'Something else',
+};
+
+// What the admins see of a report (the queue, and a person's log).
+const REPORT_FIELDS = `SELECT r.id, r.source, r.category, r.reason, r.created_at, r.target_id, r.target_name, r.group_id, r.message_id,
+    r.content, r.evidence IS NOT NULL AS has_picture, r.resolved_at, r.action, r.note, u.username AS reporter, g.name AS group_name,
+    g.kind AS group_kind, t.suspended_until, (SELECT COUNT(*) FROM reports o WHERE o.target_id = r.target_id) AS target_reports,
+    (SELECT deleted = 0 FROM messages m WHERE m.id = r.message_id) AS message_there,
+    (SELECT COUNT(*) FROM report_pictures p WHERE p.report_id = r.id) AS screenshots
+  FROM reports r LEFT JOIN users u ON u.id = r.reporter_id LEFT JOIN groups g ON g.id = r.group_id LEFT JOIN users t ON t.id = r.target_id`;
 
 export function createModeration({ db, now, fail, text, mail = { ready: false }, adminEmails = [], contactEmail = '', scanner = null }) {
   const q = {
     insert: db.prepare(`INSERT INTO reports (id, reporter_id, target_id, target_name, group_id, reason, created_at, message_id,
-      channel_id, content, evidence, evidence_type, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      channel_id, content, evidence, evidence_type, source, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     report: db.prepare('SELECT * FROM reports WHERE id = ?'),
     setEvidence: db.prepare('UPDATE reports SET evidence = ?, evidence_type = ? WHERE id = ? AND evidence IS NULL'),
-    list: db.prepare(`SELECT r.id, r.source, r.reason, r.created_at, r.target_id, r.target_name, r.group_id, r.message_id, r.content,
-        r.evidence IS NOT NULL AS has_picture, r.resolved_at, r.action, r.note, u.username AS reporter, g.name AS group_name, g.kind AS group_kind,
-        t.suspended_until, (SELECT COUNT(*) FROM reports o WHERE o.target_id = r.target_id) AS target_reports,
-        (SELECT deleted = 0 FROM messages m WHERE m.id = r.message_id) AS message_there
-      FROM reports r LEFT JOIN users u ON u.id = r.reporter_id LEFT JOIN groups g ON g.id = r.group_id LEFT JOIN users t ON t.id = r.target_id
+    list: db.prepare(`${REPORT_FIELDS}
       WHERE (? OR r.resolved_at IS NULL) ORDER BY r.resolved_at IS NOT NULL, r.created_at DESC LIMIT 200`),
+    about: db.prepare(`${REPORT_FIELDS} WHERE r.target_id = ? ORDER BY r.created_at DESC LIMIT 200`),
+    screenshotCount: db.prepare('SELECT COUNT(*) AS n FROM report_pictures WHERE report_id = ?'),
+    addScreenshot: db.prepare('INSERT INTO report_pictures (report_id, n, image, type) VALUES (?, ?, ?, ?)'),
+    screenshot: db.prepare('SELECT image, type FROM report_pictures WHERE report_id = ? AND n = ?'),
+    profile: db.prepare(`SELECT id, username, status, created_at, suspended_until, suspended_reason,
+        (SELECT COUNT(*) FROM reports WHERE reporter_id = users.id) AS reports_made FROM users WHERE id = ?`),
+    servers: db.prepare(`SELECT g.id, g.name, g.owner_id = ? AS owner, m.joined_at FROM members m JOIN groups g ON g.id = m.group_id
+      WHERE m.user_id = ? AND g.kind = 'server' ORDER BY m.joined_at`),
+    // Their recent messages that the server can read: in servers' text channels (DMs and group chats are encrypted).
+    recentMessages: db.prepare(`SELECT m.id, m.text, m.enc, m.deleted, m.picture_id, m.created_at, m.edited_at, c.name AS channel,
+        g.id AS group_id, g.name AS group_name, g.kind AS group_kind
+      FROM messages m JOIN channels c ON c.id = m.channel_id JOIN groups g ON g.id = c.group_id
+      WHERE m.user_id = ? AND m.kind IS NULL AND m.enc IS NULL AND g.kind = 'server' ORDER BY m.seq DESC LIMIT ?`),
+    encryptedCount: db.prepare(`SELECT COUNT(*) AS n FROM messages m WHERE m.user_id = ? AND m.kind IS NULL AND m.enc IS NOT NULL
+      AND m.created_at >= ?`),
     resolve: db.prepare('UPDATE reports SET resolved_at = ?, action = ?, note = ?, resolved_by = ? WHERE id = ?'),
     mine: db.prepare(`SELECT target_name, reason, created_at, resolved_at, action FROM reports WHERE reporter_id = ?
       ORDER BY created_at DESC LIMIT 50`),
@@ -55,10 +90,12 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
   }
 
   function addReport({ reporterId = null, target, groupId = null, reason, messageId = null, channelId = null, content = null,
-    evidence = null, evidenceType = null, source = 'user' }) {
+    evidence = null, evidenceType = null, source = 'user', category = null }) {
     const id = randomUUID();
-    q.insert.run(id, reporterId, target.id, target.username, groupId, reason, now(), messageId, channelId, content, evidence, evidenceType, source);
-    notifyAdmins(`New ${source === 'auto' ? 'automatic ' : ''}report on Destinova: ${target.username}`, [
+    q.insert.run(id, reporterId, target.id, target.username, groupId, reason, now(), messageId, channelId, content, evidence, evidenceType,
+      source, category);
+    const urgent = category === 'child' || category === 'selfharm' || category === 'threats';
+    notifyAdmins(`${urgent ? 'Urgent: ' : ''}New ${source === 'auto' ? 'automatic ' : ''}report on Destinova: ${target.username}`, [
       `${source === 'auto' ? 'The picture check' : 'Someone'} reported ${target.username}.`, `Reason: ${reason}`,
       ...(content ? [`Message: ${content.slice(0, 500)}`] : []),
     ]);
@@ -93,9 +130,22 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     };
 
     // A report about a person ({ userId }) or one of their messages ({ messageId, and for an encrypted one, content:
-    // what the reporter's app showed }). A picture in an encrypted message goes up after, to /api/reports/:id/picture.
+    // what the reporter's app showed }), saying why: { category (one of REPORT_CATEGORIES), details (needed for
+    // "other") }, or from older apps just { reason }. A picture in an encrypted message goes up after, to
+    // /api/reports/:id/picture, and the reporter's screenshots to /api/reports/:id/screenshots.
     app.post('/api/reports', auth, limiter(20, 3600e3, req => req.user.id), route(req => {
-      const reason = text(req.body.reason, { min: 3, max: 1000, name: 'Reason' });
+      let category = null;
+      let reason;
+      if (req.body.category != null) {
+        category = String(req.body.category);
+        if (!Object.hasOwn(REPORT_CATEGORIES, category)) fail(400, 'Choose why you’re reporting them.');
+        const details = category === 'other'
+          ? text(req.body.details, { min: 3, max: 1000, name: 'What happened' })
+          : String(req.body.details ?? '').trim().slice(0, 1000);
+        reason = details ? `${REPORT_CATEGORIES[category]}: ${details}` : REPORT_CATEGORIES[category];
+      } else {
+        reason = text(req.body.reason, { min: 3, max: 1000, name: 'Reason' });
+      }
       let groupId = req.body.groupId ? String(req.body.groupId) : null;
       let message = null;
       let target;
@@ -122,9 +172,23 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
         }
       }
       const id = addReport({ reporterId: req.user.id, target, groupId, reason, messageId: message?.id ?? null,
-        channelId: message?.channel_id ?? null, content, evidence, evidenceType });
-      return { report: { id, picture: Boolean(message?.enc && message.picture_id) } };
+        channelId: message?.channel_id ?? null, content, evidence, evidenceType, category });
+      return { report: { id, picture: Boolean(message?.enc && message.picture_id), screenshots: MAX_SCREENSHOTS } };
     }));
+
+    // A screenshot the reporter adds to their report (up to MAX_SCREENSHOTS), one picture per request.
+    app.post('/api/reports/:reportId/screenshots', auth, limiter(60, 3600e3, req => req.user.id),
+      raw({ type: () => true, limit: MAX_PICTURE_BYTES }), route(req => {
+        const report = q.report.get(req.params.reportId);
+        if (!report || report.reporter_id !== req.user.id) fail(404, 'That report was not found.');
+        const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const type = bytes.length ? pictureType(bytes) : undefined;
+        if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+        const n = q.screenshotCount.get(report.id).n;
+        if (n >= MAX_SCREENSHOTS) fail(400, `A report can have up to ${MAX_SCREENSHOTS} pictures.`);
+        q.addScreenshot.run(report.id, n, bytes, type);
+        return { n };
+      }));
 
     // The picture of a reported encrypted message, as the reporter's app opened it.
     app.post('/api/reports/:reportId/picture', auth, raw({ type: () => true, limit: MAX_PICTURE_BYTES }), route(req => {
@@ -146,16 +210,47 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     })));
 
     // ---------- For the admins ----------
-    app.get('/api/admin/reports', auth, admin, route(req => ({
-      reports: q.list.all(req.query.all === '1' ? 1 : 0).map(r => ({
-        id: r.id, source: r.source, reason: r.reason, at: r.created_at, reporter: r.reporter ?? null,
-        target: { id: r.target_id, username: r.target_name, reports: r.target_reports,
-          suspendedUntil: r.suspended_until && r.suspended_until > now() ? r.suspended_until : null },
-        where: r.group_id ? { id: r.group_id, kind: r.group_kind ?? 'server', name: r.group_kind === 'server' ? r.group_name : null } : null,
-        messageId: r.message_id, messageThere: r.message_there === 1, content: r.content, hasPicture: Boolean(r.has_picture),
-        resolvedAt: r.resolved_at, action: r.action, note: r.note,
-      })),
-    })));
+    const reportJson = r => ({
+      id: r.id, source: r.source, category: r.category, reason: r.reason, at: r.created_at, reporter: r.reporter ?? null,
+      target: { id: r.target_id, username: r.target_name, reports: r.target_reports,
+        suspendedUntil: r.suspended_until && r.suspended_until > now() ? r.suspended_until : null },
+      where: r.group_id ? { id: r.group_id, kind: r.group_kind ?? 'server', name: r.group_kind === 'server' ? r.group_name : null } : null,
+      messageId: r.message_id, messageThere: r.message_there === 1, content: r.content, hasPicture: Boolean(r.has_picture),
+      screenshots: r.screenshots, resolvedAt: r.resolved_at, action: r.action, note: r.note,
+    });
+    app.get('/api/admin/reports', auth, admin, route(req => ({ reports: q.list.all(req.query.all === '1' ? 1 : 0).map(reportJson) })));
+
+    app.get('/api/admin/reports/:reportId/screenshots/:n', auth, admin, (req, res, next) => {
+      try {
+        const picture = q.screenshot.get(req.params.reportId, Number(req.params.n));
+        if (!picture) fail(404, 'No picture.');
+        res.set({ 'content-type': picture.type, 'cache-control': 'private, no-store' }).end(Buffer.from(picture.image));
+      } catch (error) {
+        next(error);
+      }
+    });
+
+    // A reported person's log: their account, every report about them and what came of it, the servers they're in and
+    // their recent messages there (?limit, up to 500). DMs and group chats are end-to-end encrypted: only how many
+    // messages they sent there in the last 30 days.
+    app.get('/api/admin/users/:userId/log', auth, admin, route(req => {
+      const user = q.profile.get(req.params.userId);
+      if (!user) fail(404, 'That account no longer exists.');
+      const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
+      return {
+        user: { id: user.id, username: user.username, status: user.status ?? null, joinedAt: user.created_at,
+          suspendedUntil: user.suspended_until && user.suspended_until > now() ? user.suspended_until : null,
+          suspendedReason: user.suspended_until && user.suspended_until > now() ? user.suspended_reason : null,
+          reportsMade: user.reports_made },
+        reports: q.about.all(user.id).map(reportJson),
+        servers: q.servers.all(user.id, user.id).map(g => ({ id: g.id, name: g.name, owner: Boolean(g.owner), joinedAt: g.joined_at })),
+        messages: q.recentMessages.all(user.id, limit).map(m => ({
+          id: m.id, at: m.created_at, editedAt: m.edited_at, text: m.text, deleted: Boolean(m.deleted), picture: Boolean(m.picture_id),
+          where: { id: m.group_id, name: m.group_name, channel: m.channel },
+        })),
+        encryptedMessages: q.encryptedCount.get(user.id, now() - 30 * 864e5).n,
+      };
+    }));
 
     app.get('/api/admin/reports/:reportId/picture', auth, admin, (req, res, next) => {
       try {

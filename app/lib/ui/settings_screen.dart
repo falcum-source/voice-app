@@ -17,6 +17,7 @@ import '../state.dart';
 import '../updater.dart';
 import 'moderation_view.dart';
 import 'picture_framer.dart';
+import 'notification_settings.dart';
 import 'stats_view.dart';
 import 'dialogs.dart';
 import 'glass_window.dart';
@@ -48,6 +49,11 @@ class SettingsScreen extends StatelessWidget {
           ]),
         SettingsSection('App settings', [
           SettingsNavRow(icon: Icons.palette_outlined, title: 'Appearance', onTap: () => open(const AppearanceSettings())),
+          SettingsNavRow(
+            icon: Icons.notifications_none_rounded,
+            title: 'Notifications',
+            onTap: () => open(const NotificationSettings()),
+          ),
         ]),
         const SizedBox(height: 8),
         Center(

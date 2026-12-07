@@ -874,13 +874,34 @@ class Api {
   Future<void> block(String userId) => _send('POST', '/api/blocks/$userId');
   Future<void> unblock(String userId) => _send('DELETE', '/api/blocks/$userId');
   /// Reports someone's message: (the report's id, whether its picture should follow with [reportPicture], as the server
-  /// can't see an encrypted one). [content]: what an encrypted message said, as this app shows it.
-  Future<(String, bool)> reportMessage(String messageId, String reason, {String? content}) async {
+  /// can't see an encrypted one). [category]: why, one of [reportReasons]; [details]: the reporter's own words.
+  /// [content]: what an encrypted message said, as this app shows it.
+  Future<(String, bool)> reportMessage(String messageId, {required String category, String details = '', String? content}) async {
     final report =
-        (await _send('POST', '/api/reports', {'messageId': messageId, 'reason': reason, 'content': ?content}))['report']
+        (await _send('POST', '/api/reports', {
+              'messageId': messageId,
+              'category': category,
+              'details': details,
+              'content': ?content,
+            }))['report']
             as Map<String, dynamic>;
     return (report['id'] as String, report['picture'] == true);
   }
+
+  /// Reports a person; returns the report's id (for [reportScreenshot]).
+  Future<String> report(String userId, {required String category, String details = '', String? groupId}) async =>
+      ((await _send('POST', '/api/reports', {
+                'userId': userId,
+                'category': category,
+                'details': details,
+                'groupId': ?groupId,
+              }))['report']
+              as Map<String, dynamic>)['id']
+          as String;
+
+  /// A screenshot the reporter adds to their report.
+  Future<void> reportScreenshot(String reportId, Uint8List bytes) =>
+      _bytes('POST', '/api/reports/$reportId/screenshots', body: bytes, type: 'application/octet-stream');
 
   Future<void> reportPicture(String reportId, Uint8List bytes) =>
       _bytes('POST', '/api/reports/$reportId/picture', body: bytes, type: 'application/octet-stream');
@@ -901,6 +922,10 @@ class Api {
   /// For admins: how many people signed up, are online, active and in voice (see the server's /api/admin/stats).
   Future<Map<String, dynamic>> adminStats() => _send('GET', '/api/admin/stats');
   Future<Uint8List?> reportedPicture(String reportId) => _bytes('GET', '/api/admin/reports/$reportId/picture');
+  /// For admins: the [n]th screenshot the reporter added (from 0).
+  Future<Uint8List?> reportScreenshotFor(String reportId, int n) => _bytes('GET', '/api/admin/reports/$reportId/screenshots/$n');
+  /// For admins: a reported person's log (account, reports about them, servers, recent messages there).
+  Future<Map<String, dynamic>> personLog(String userId) => _send('GET', '/api/admin/users/$userId/log');
 
   /// An admin's decision. [suspendDays]: 0 no, -1 for good. [note]: why, told to the person suspended.
   Future<void> resolveReport(String reportId, {bool removeMessage = false, int suspendDays = 0, String note = ''}) => _send(
@@ -909,9 +934,6 @@ class Api {
     {'removeMessage': removeMessage, 'suspendDays': suspendDays, 'note': note},
   );
   Future<void> unsuspend(String userId) => _send('POST', '/api/admin/users/$userId/unsuspend');
-
-  Future<void> report(String userId, String reason, {String? groupId}) =>
-      _send('POST', '/api/reports', {'userId': userId, 'reason': reason, 'groupId': ?groupId});
 
   // ---------- Text channels ----------
   Future<void> addChannel(String groupId, String name) => _send('POST', '/api/groups/$groupId/channels', {'name': name});
