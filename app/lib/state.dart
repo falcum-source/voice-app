@@ -512,6 +512,19 @@ class AppState extends ChangeNotifier {
     await api.declineCall(call.chatId).catchError((Object _) {});
   }
 
+  /// On a PC or tablet: goes to the call you're in, its DM or group chat, or its server's voice room.
+  Future<void> openCall() async {
+    final id = voice.groupId;
+    if (id == null) return;
+    if (voice.dmCall) {
+      final dm = dms.where((d) => d.id == id).firstOrNull;
+      if (dm != null) openDmChat(dm);
+      return;
+    }
+    if (group?.id != id || showFriends) await openGroup(id);
+    if (voice.groupId == id) closeChannel(); // the room's call view shows where a channel would
+  }
+
   /// Opens a DM or group chat (in Home, next to Friends).
   void openDmChat(DmChat dm) {
     showFriends = true;

@@ -45,6 +45,7 @@ dependencies:
   url_launcher: ^6.3.3
   window_manager: ^0.5.1
   image_picker: ^1.2.0
+  audioplayers: ^6.8.1
 
 dev_dependencies:
   flutter_test:
@@ -71,6 +72,7 @@ flutter:
   assets:
     - assets/icon/icon.png
     - assets/icon/icon_rounded.png
+    - assets/sounds/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

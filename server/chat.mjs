@@ -410,14 +410,24 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, owne
     })));
   }
 
-  // A server's notice that someone joined or left ('join' / 'leave'), in one of its text channels.
+  // A line of its own in a chat rather than a message: someone joined or left a server ('join' / 'leave'), or a call
+  // started in a DM or group chat ('call'). Gives the message's id.
   function postNotice(channelId, userId, kind, words) {
     const channel = channelId && q.channel.get(channelId);
-    if (!channel || !words) return;
+    if (!channel || !words) return null;
+    const id = randomUUID();
     db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, kind) VALUES (?, ?, ?, ?, NULL, ?, NULL, ?)')
-      .run(randomUUID(), channel.id, userId, words.slice(0, MAX_TEXT), now(), kind);
+      .run(id, channel.id, userId, words.slice(0, MAX_TEXT), now(), kind);
     bump(channel.id);
+    return id;
+  }
+  // Rewords a notice, e.g. a call's once it has ended.
+  function updateNotice(messageId, words) {
+    const row = db.prepare('SELECT channel_id FROM messages WHERE id = ? AND kind IS NOT NULL').get(messageId);
+    if (!row) return;
+    db.prepare('UPDATE messages SET text = ? WHERE id = ?').run(words.slice(0, MAX_TEXT), messageId);
+    bump(row.channel_id);
   }
 
-  return { routes, postNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
+  return { routes, postNotice, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
 }

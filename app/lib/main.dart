@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_mode.dart';
+import 'sounds.dart';
 import 'state.dart';
 import 'updater.dart';
 import 'ui/auth_screen.dart';
@@ -34,6 +35,7 @@ Future<void> main() async {
 
 Future<void> start() async {
   final state = await AppState.load();
+  await Sounds.instance.init(); // before the audio engine, whose settings must win
   await startAudioEngine(gameAudio: state.gameAudio);
   hangUpOnExit(state);
   runApp(DestinovaApp(state));

@@ -204,6 +204,13 @@ test('calling someone in a DM rings them until they answer, decline or the calle
   const c = await signup('outsiderc');
   assert.equal((await api('POST', `/api/dms/${dm.id}/call/token`, { token: c.token })).status, 404);
   assert.ok((await api('GET', '/api/dms', { token: b.token })).body.dms[0].inCall);
+
+  // Each call left a line in the chat; once everyone left, it says how it went.
+  const { messages } = (await api('GET', `/api/channels/${dm.channelId}/messages`, { token: b.token })).body;
+  const notes = messages.filter(m => m.kind === 'call');
+  assert.equal(notes.length, 2);
+  assert.equal(notes[0].username, 'callera');
+  assert.equal(notes.at(-1).text, 'started a call that nobody answered');
 });
 
 test('server roles, automatic roles, and join and leave messages', async () => {

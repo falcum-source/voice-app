@@ -905,6 +905,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     for (const g of groups) groupChanged(g.id);
     // A call you started and left before anyone answered stops ringing.
     for (const g of chats) if (ringing.get(g.id)?.from.id === req.user.id) stopRinging(g.id);
+    if (chats.some(g => calls.has(g.id))) await checkCalls();
   }));
 
   // The app has just connected to a room's voice: everyone with the group open sees you there at once.
@@ -918,6 +919,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   // Each DM and group chat has its own voice room. Whoever starts a call rings the others: their apps wait on
   // /api/calls and show "… is calling" until they join, decline, the caller hangs up, or RING_MS pass.
   const RING_MS = 45000;
+  const CALL_CHECK_MS = 15000;
   const ringing = new Map(); // chat id → { from: { id, username }, at, done: Set(user ids that answered or declined), timer }
   const userLive = new Map(); // user id → { version, waiters }
   const callsBoot = randomBytes(4).toString('hex');
@@ -971,6 +973,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
   app.post('/api/dms/:chatId/call/joined', auth, route(async req => {
     const group = callChat(req);
     liveKit.forget(callRoom(group.id));
+    calls.get(group.id)?.people.add(req.user.id);
     const ring = ringing.get(group.id);
     if (ring) {
       ring.done.add(req.user.id);
@@ -981,12 +984,54 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     }
     const others = (await liveKit.occupants([callRoom(group.id)])).get(callRoom(group.id)).filter(id => id !== req.user.id);
     if (others.length) { ringChanged(group.id); return; } // joined a call that was already going
+    callStarted(group, req.user);
     ringing.set(group.id, {
       from: { id: req.user.id, username: req.user.username }, at: now(), done: new Set(),
       timer: setTimeout(() => stopRinging(group.id), RING_MS),
     });
     ringChanged(group.id);
   }));
+
+  // Each call that's going: a line in its chat says who started it and, once everyone has left, how long it lasted.
+  // Text "started a call" reads right in apps that show it as an ordinary message from the caller, too.
+  const calls = new Map(); // chat id → { messageId, startedAt, people: Set(user ids that joined) }
+  let callCheck = null;
+  function callStarted(group, user) {
+    if (calls.has(group.id)) callEnded(group.id); // the last one emptied before we noticed
+    const messageId = chat.postNotice(chat.firstChannel(group.id), user.id, 'call', 'started a call');
+    if (!messageId) return;
+    calls.set(group.id, { messageId, startedAt: Date.now(), people: new Set([user.id]) });
+    dmsChanged(group.id, null);
+    callCheck ??= setInterval(checkCalls, CALL_CHECK_MS);
+    callCheck.unref?.();
+  }
+  function callEnded(chatId) {
+    const call = calls.get(chatId);
+    calls.delete(chatId);
+    if (!call) return;
+    const minutes = Math.round((Date.now() - call.startedAt) / 60e3);
+    chat.updateNotice(call.messageId, call.people.size < 2 ? 'started a call that nobody answered' : minutes < 1 ? 'started a call that lasted under a minute'
+      : `started a call that lasted ${minutes < 60 ? `${minutes} minute${minutes === 1 ? '' : 's'}`
+        : `${Math.floor(minutes / 60)} h ${minutes % 60} min`}`);
+    dmsChanged(chatId, null);
+    if (!calls.size) { clearInterval(callCheck); callCheck = null; }
+  }
+  // Calls still going when the server last stopped (a deploy restarts it) are picked up again, so they end properly.
+  for (const row of db.prepare(`SELECT m.id, m.created_at, c.group_id FROM messages m JOIN channels c ON c.id = m.channel_id
+      WHERE m.kind = 'call' AND m.text = 'started a call' ORDER BY m.created_at`).all()) {
+    if (calls.has(row.group_id)) callEnded(row.group_id);
+    calls.set(row.group_id, { messageId: row.id, startedAt: row.created_at, people: new Set(['?', '??']) }); // who answered is unknown
+  }
+  if (calls.size) { callCheck = setInterval(checkCalls, CALL_CHECK_MS); callCheck.unref?.(); }
+
+  // Ends the calls that nobody is in anymore (not while it's still ringing someone).
+  async function checkCalls() {
+    const ids = [...calls.keys()].filter(id => !ringing.has(id));
+    if (!ids.length) return;
+    for (const id of ids) liveKit.forget(callRoom(id));
+    const inCalls = await liveKit.occupants(ids.map(callRoom));
+    for (const id of ids) if (!inCalls.get(callRoom(id))?.length) callEnded(id);
+  }
 
   app.post('/api/dms/:chatId/call/decline', auth, route(req => {
     const group = memberChat(req);

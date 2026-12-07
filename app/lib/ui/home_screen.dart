@@ -130,10 +130,7 @@ class _PhoneLayout extends StatelessWidget {
                           : RoomsPanel(state, group, onMembers: () => openMembersPage(context, state)),
                     ),
                     if (state.voice.connected || state.voice.connecting)
-                      VoiceStatusCard(
-                        state,
-                        onOpen: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => VoiceScreen(state))),
-                      ),
+                      VoiceStatusCard(state),
                     SafeArea(top: false, child: UserBar(state)),
                   ],
                 ),
