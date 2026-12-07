@@ -21,16 +21,16 @@ class SettingsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     void open(Widget page) => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
-    return _Page(
+    return SettingsPage(
       title: 'Settings',
       children: [
-        _Section('Account settings', [
-          _NavRow(icon: Icons.person_outline, title: 'Your account', onTap: () => open(const AccountSettings())),
-          _NavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
-          _NavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
+        SettingsSection('Account settings', [
+          SettingsNavRow(icon: Icons.person_outline, title: 'Your account', onTap: () => open(const AccountSettings())),
+          SettingsNavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
+          SettingsNavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
         ]),
-        _Section('App settings', [
-          _NavRow(icon: Icons.palette_outlined, title: 'Appearance', onTap: () => open(const AppearanceSettings())),
+        SettingsSection('App settings', [
+          SettingsNavRow(icon: Icons.palette_outlined, title: 'Appearance', onTap: () => open(const AppearanceSettings())),
         ]),
         const SizedBox(height: 8),
         Center(
@@ -51,11 +51,11 @@ class AccountSettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-    return _Page(
+    return SettingsPage(
       title: 'Your account',
       children: [
-        const _Section('Profile', [_Profile()]),
-        _Section('Sign-in', [
+        const SettingsSection('Profile', [_Profile()]),
+        SettingsSection('Sign-in', [
           ListTile(leading: const Icon(Icons.mail_outline), title: const Text('Email'), subtitle: Text(state.user?.email ?? '')),
           if (state.canChangeServer)
             ListTile(leading: const Icon(Icons.dns_outlined), title: const Text('Server'), subtitle: Text(state.server)),
@@ -68,7 +68,7 @@ class AccountSettings extends StatelessWidget {
             },
           ),
         ]),
-        _Section('Danger zone', [
+        SettingsSection('Danger zone', [
           ListTile(
             leading: const Icon(Icons.delete_forever_outlined, color: danger),
             title: const Text('Delete account', style: TextStyle(color: danger)),
@@ -116,12 +116,12 @@ class VoiceSettings extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     final processing = state.voice.processing;
-    return _Page(
+    return SettingsPage(
       title: 'Voice & audio',
       children: [
         // Game audio mode only does anything in the phone apps, so the PC app and website don't show it.
         if (isPhone)
-          _Section('Your game', [
+          SettingsSection('Your game', [
             SwitchListTile(
               value: state.gameAudio,
               onChanged: (on) async {
@@ -139,7 +139,7 @@ class VoiceSettings extends StatelessWidget {
               isThreeLine: true,
             ),
           ]),
-        _Section('Microphone', [
+        SettingsSection('Microphone', [
           SwitchListTile(
             value: processing.noiseSuppression,
             onChanged: (on) => state.setMicProcessing(processing.copyWith(noiseSuppression: on)),
@@ -174,11 +174,11 @@ class AppearanceSettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final look = Appearance.instance;
-    return _Page(
+    return SettingsPage(
       title: 'Appearance',
       children: [
-        _Section('Preview', [const _Preview()]),
-        _Section('Accent colour', [
+        SettingsSection('Preview', [const _Preview()]),
+        SettingsSection('Accent colour', [
           Padding(
             padding: const EdgeInsets.all(16),
             child: Wrap(
@@ -191,7 +191,7 @@ class AppearanceSettings extends StatelessWidget {
             ),
           ),
         ]),
-        _Section('Text size', [
+        SettingsSection('Text size', [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
             child: Row(
@@ -223,7 +223,7 @@ class AppearanceSettings extends StatelessWidget {
             ),
           ),
         ]),
-        _Section('Effects', [
+        SettingsSection('Effects', [
           SwitchListTile(
             value: look.frosted,
             onChanged: look.setFrosted,
@@ -334,10 +334,10 @@ class SafetySettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-    return _Page(
+    return SettingsPage(
       title: 'Privacy & safety',
       children: [
-        _Section('Blocked people', [
+        SettingsSection('Blocked people', [
           if (state.blocked.isEmpty)
             const ListTile(
               leading: Icon(Icons.block),
@@ -362,10 +362,13 @@ class SafetySettings extends StatelessWidget {
 }
 
 /// A settings page: a title bar, then its sections in a centred column, kept up to date with the app's state.
-class _Page extends StatelessWidget {
-  const _Page({required this.title, required this.children});
+/// A settings page: its title in the bar, and its sections down the middle. [builder], when given, makes them afresh
+/// whenever the app's state changes.
+class SettingsPage extends StatelessWidget {
+  const SettingsPage({super.key, required this.title, this.children = const [], this.builder});
   final String title;
   final List<Widget> children;
+  final List<Widget> Function()? builder;
 
   @override
   Widget build(BuildContext context) {
@@ -378,7 +381,7 @@ class _Page extends StatelessWidget {
           listenable: state,
           builder: (context, _) => ListView(
             padding: EdgeInsets.symmetric(horizontal: max(16, (box.maxWidth - 720) / 2), vertical: 16),
-            children: children,
+            children: builder?.call() ?? children,
           ),
         ),
       ),
@@ -387,8 +390,8 @@ class _Page extends StatelessWidget {
 }
 
 /// A heading and a rounded card holding [children], with lines between them.
-class _Section extends StatelessWidget {
-  const _Section(this.title, this.children);
+class SettingsSection extends StatelessWidget {
+  const SettingsSection(this.title, this.children, {super.key});
   final String title;
   final List<Widget> children;
 
@@ -424,8 +427,8 @@ class _Section extends StatelessWidget {
 }
 
 /// A row that opens another settings page.
-class _NavRow extends StatelessWidget {
-  const _NavRow({required this.icon, required this.title, required this.onTap});
+class SettingsNavRow extends StatelessWidget {
+  const SettingsNavRow({super.key, required this.icon, required this.title, required this.onTap});
   final IconData icon;
   final String title;
   final VoidCallback onTap;
