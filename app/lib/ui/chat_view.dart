@@ -26,6 +26,7 @@ import 'dms_view.dart';
 import 'custom_emoji.dart';
 import 'emoji_picker.dart';
 import 'link_card.dart';
+import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
 import 'home_screen.dart' show MembersButton;
 import 'role_name.dart';
@@ -606,28 +607,29 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// Reports someone's message to Destinova's admins. In an encrypted chat the server can't read it, so what this app
   /// shows (the words, and the picture) goes with the report.
   Future<void> _report(ChatMessage message) async {
-    final reason = await askText(
-      context,
-      title: 'Report this message',
-      label: 'What’s wrong with it?',
-      action: 'Send report',
-    );
-    if (reason == null || reason.trim().isEmpty || !mounted) return;
+    final draft = await askReport(context, title: 'Report this message');
+    if (draft == null || !mounted) return;
     final api = chat.api;
     final encrypted = message.picture?.enc != null || chat.api.e2ee.security[chat.chatId] == ChatSecurity.encrypted;
-    final (reportId, wantsPicture) = await api.reportMessage(message.id, reason.trim(), content: encrypted ? message.text : null);
+    final (reportId, wantsPicture) = await api.reportMessage(
+      message.id,
+      category: draft.category,
+      details: draft.details,
+      content: encrypted ? message.text : null,
+    );
     final picture = message.picture;
     if (wantsPicture && picture != null) {
       final bytes = await Pictures.instance.load(api, picture);
       if (bytes != null) await api.reportPicture(reportId, bytes).catchError((Object _) {});
     }
+    final failed = await draft.sendScreenshots(api, reportId);
     if (!mounted) return;
     final person = message.username;
     if (await confirm(
           context,
           title: 'Report sent',
           message: 'Thanks. An admin will look at it; you can see what came of it in Settings → Privacy & safety. '
-              'Block $person too?',
+              '${failed > 0 ? '$failed of your pictures couldn’t be sent. ' : ''}Block $person too?',
           action: 'Block',
         ) &&
         mounted) {
