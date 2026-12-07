@@ -25,6 +25,7 @@ class FriendsView extends StatefulWidget {
 class _FriendsViewState extends State<FriendsView> {
   final username = TextEditingController();
   bool sending = false;
+  bool linkOpen = false; // the friend link part, opened by tapping its heading
 
   @override
   void dispose() {
@@ -83,7 +84,10 @@ class _FriendsViewState extends State<FriendsView> {
                         controller: username,
                         autocorrect: false,
                         textInputAction: TextInputAction.send,
-                        decoration: const InputDecoration(labelText: 'Their username', prefixIcon: Icon(Icons.alternate_email)),
+                        decoration: const InputDecoration(
+                          labelText: 'Their username',
+                          prefixIcon: Icon(Icons.alternate_email),
+                        ),
                         onSubmitted: (_) => send(),
                       ),
                     ),
@@ -96,35 +100,53 @@ class _FriendsViewState extends State<FriendsView> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 18),
-                const Text('OR SEND YOUR FRIEND LINK', style: _sectionStyle),
-                const SizedBox(height: 4),
-                const Text(
-                  'Anyone who opens it can send you a friend request in one tap.',
-                  style: TextStyle(color: mutedText, fontSize: 13),
+                const SizedBox(height: 12),
+                // Closed until wanted: most of the time people add friends by name.
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => setState(() => linkOpen = !linkOpen),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(
+                      children: [
+                        const Expanded(child: Text('OR SEND YOUR FRIEND LINK', style: _sectionStyle)),
+                        AnimatedRotation(
+                          turns: linkOpen ? .5 : 0,
+                          duration: const Duration(milliseconds: 150),
+                          child: const Icon(Icons.expand_more, color: mutedText, size: 20),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-                const SizedBox(height: 10),
-                _FriendLink(state),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        'Your username: $me — share it so friends can add you.',
-                        style: const TextStyle(color: mutedText, fontSize: 13),
+                if (linkOpen) ...[
+                  const Text(
+                    'Anyone who opens it can send you a friend request in one tap.',
+                    style: TextStyle(color: mutedText, fontSize: 13),
+                  ),
+                  const SizedBox(height: 10),
+                  _FriendLink(state),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          'Your username: $me — share it so friends can add you.',
+                          style: const TextStyle(color: mutedText, fontSize: 13),
+                        ),
                       ),
-                    ),
-                    IconButton(
-                      tooltip: 'Copy your username',
-                      visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.copy, size: 16, color: mutedText),
-                      onPressed: () {
-                        Clipboard.setData(ClipboardData(text: me));
-                        showMessage(context, 'Username copied');
-                      },
-                    ),
-                  ],
-                ),
+                      IconButton(
+                        tooltip: 'Copy your username',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.copy, size: 16, color: mutedText),
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: me));
+                          showMessage(context, 'Username copied');
+                        },
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
@@ -194,7 +216,10 @@ class _FriendsViewState extends State<FriendsView> {
                     onPressed: () => run(() async {
                       await state.messageUser(u.id);
                       if (context.mounted && MediaQuery.sizeOf(context).width < 820 && state.chat != null) {
-                        await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+                        await Navigator.push(
+                          context,
+                          MaterialPageRoute<void>(builder: (_) => ChatScreen(state, state.chat!)),
+                        );
                       }
                     }),
                   ),
@@ -203,7 +228,11 @@ class _FriendsViewState extends State<FriendsView> {
                     icon: const Icon(Icons.group_add_outlined),
                     onPressed: () => addToGroup(context, state, u),
                   ),
-                  IconButton(tooltip: 'More', icon: const Icon(Icons.more_vert), onPressed: () => friendMenu(context, state, u)),
+                  IconButton(
+                    tooltip: 'More',
+                    icon: const Icon(Icons.more_vert),
+                    onPressed: () => friendMenu(context, state, u),
+                  ),
                 ],
               ),
               onTap: () => personMenu(context, state, u),
