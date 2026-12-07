@@ -10,12 +10,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../avatars.dart';
 import 'glass_window.dart';
 
-/// The app's name as people see it. The test apps (built with TEST_APP=true) talk to the test site.
-const appName = bool.fromEnvironment('TEST_APP') ? 'Destinova Test' : 'Destinova';
+/// A test app (built with TEST_APP=true): it talks to the test site, is purple and says "Test build" in its title bar.
+const isTestApp = bool.fromEnvironment('TEST_APP');
+
+/// The app's name as people see it.
+const appName = isTestApp ? 'Destinova Test' : 'Destinova';
 
 // The app's colours: an accent (lime green unless you pick another in Settings → Appearance) on near-black greys.
 // They change when you change your appearance (see [Appearance]), so they're variables, not constants.
-const defaultAccent = Color(0xFFC9F569);
+const limeAccent = Color(0xFFC9F569);
+const purpleAccent = Color(0xFFA78BFA);
+const defaultAccent = isTestApp ? purpleAccent : limeAccent;
 Color accent = defaultAccent;
 Color accentInk = const Color(0xFF182509); // text and icons on the accent
 const speakingGreen = Color(0xFFC9F569);
@@ -30,12 +35,13 @@ const lineColor = Color(0x14FFFFFF); // thin borders around them
 
 /// The colours people can pick as the app's accent.
 const accentChoices = <(String, Color)>[
-  ('Lime', defaultAccent),
+  ('Lime', limeAccent),
   ('Mint', Color(0xFF6EE7B7)),
   ('Teal', Color(0xFF5EEAD4)),
   ('Sky', Color(0xFF7DD3FC)),
   ('Blue', Color(0xFF8AA8FF)),
   ('Violet', Color(0xFFC4B5FD)),
+  ('Purple', purpleAccent),
   ('Pink', Color(0xFFF9A8D4)),
   ('Red', Color(0xFFFF8A8A)),
   ('Orange', Color(0xFFFDBA74)),
