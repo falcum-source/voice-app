@@ -33,7 +33,7 @@ on:
         type: boolean
         default: true
       ios:
-        description: Also check the iPhone build (uses macOS minutes, which count 10x). A release always builds it, and uploads it to App Store Connect once the Apple keys are set
+        description: Also build the iPhone app (uses macOS minutes, which count 10x), releases too (off by default while it doesn't work yet). Uploaded to App Store Connect once the Apple keys are set
         type: boolean
         default: false
       apple_silicon:
@@ -376,9 +376,9 @@ jobs:
           git push origin "v$APP_VERSION"
 
   ios:
-    # A release builds the iPhone app too, and "ios" builds a test one (talks to the test server, says TEST BUILD).
+    # Only when "ios" is ticked: with a release, the live iPhone app; without, a test one (test server, TEST BUILD).
     # With the Apple keys set, either is uploaded to App Store Connect (TestFlight); without them it's only checked.
-    if: github.event_name == 'workflow_dispatch' && (inputs.ios || inputs.release)
+    if: github.event_name == 'workflow_dispatch' && inputs.ios
     # GitHub's Intel Macs by default: the Apple Silicon ones were often too busy to take the job at all ("apple_silicon"
     # tries them anyway).
     runs-on: ${{ inputs.apple_silicon && 'macos-latest' || 'macos-15-intel' }}
