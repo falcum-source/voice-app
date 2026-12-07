@@ -130,7 +130,8 @@ jobs:
         with: { distribution: temurin, java-version: 21 }
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
-      - run: flutter build apk --release --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }}${{ vars.API_URL && format(' --dart-define=API_URL={0}', vars.API_URL) || '' }}
+      # Phones only (ARM): leaving out x86_64, which only emulators use, keeps the APK well under GitHub's 100 MB file limit.
+      - run: flutter build apk --release --target-platform android-arm,android-arm64 --build-name=${{ env.APP_VERSION }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }}${{ vars.API_URL && format(' --dart-define=API_URL={0}', vars.API_URL) || '' }}
       - run: cp build/app/outputs/flutter-apk/app-release.apk build/Destinova.apk
       - uses: actions/upload-artifact@v4
         with: { name: destinova-android, path: app/build/Destinova.apk }
