@@ -236,6 +236,70 @@ class _ProfileCardState extends State<_ProfileCard> {
   void initState() {
     super.initState();
     _load();
+    state.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    state.removeListener(_changed);
+    super.dispose();
+  }
+
+  // Your own card shows the status you just picked.
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  /// Your own card: choose your status.
+  Widget _statusPicker() {
+    final status = state.user?.status ?? 'online';
+    return _box([
+      const Text('STATUS', style: _section),
+      const SizedBox(height: 4),
+      for (final (value, hint) in const [
+        ('online', null),
+        ('dnd', 'People see you’re busy'),
+        ('offline', 'You look offline to everyone else'),
+      ])
+        Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: value == status
+                ? null
+                : () async {
+                    try {
+                      await state.setStatus(value);
+                    } catch (e) {
+                      if (mounted) showError(context, e);
+                    }
+                  },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              decoration: BoxDecoration(
+                color: value == status ? Colors.white10 : null,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: [
+                  StatusDot(value, size: 12),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(statusLook(value).$2, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        if (hint != null) Text(hint, style: const TextStyle(fontSize: 12, color: mutedText)),
+                      ],
+                    ),
+                  ),
+                  if (value == status) Icon(Icons.check, size: 18, color: accent),
+                ],
+              ),
+            ),
+          ),
+        ),
+    ]);
   }
 
   Future<void> _load() async {
@@ -346,6 +410,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                     )
                   else ...[
                     if (!isMe) ...[_buttons(p), const SizedBox(height: 18)],
+                    if (isMe) ...[_statusPicker(), const SizedBox(height: 12)],
                     if (p.look.bio.isNotEmpty) ...[
                       _box([
                         const Text('ABOUT ME', style: _section),

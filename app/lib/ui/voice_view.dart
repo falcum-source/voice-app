@@ -71,9 +71,7 @@ class VoiceView extends StatelessWidget {
                               Padding(
                                 padding: const EdgeInsets.only(right: 14),
                                 child: GestureDetector(
-                                  onTap: m.isYou
-                                      ? null
-                                      : () => personMenu(
+                                  onTap: () => personMenu(
                                           context,
                                           state,
                                           User(m.id, m.name),
@@ -142,9 +140,7 @@ class VoiceView extends StatelessWidget {
                                 onMenu: m.isYou
                                     ? null
                                     : (at) => showVoicePersonMenu(context, state, at, id: m.id, name: m.name),
-                                onTap: m.isYou
-                                    ? null
-                                    : () => personMenu(
+                                onTap: () => personMenu(
                                         context,
                                         state,
                                         User(m.id, m.name),

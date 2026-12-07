@@ -1964,8 +1964,8 @@ class MembersView extends StatelessWidget {
                 // Their roles show on their profile card (tap them), not here.
                 subtitle: state.isBlocked(m.id) ? const Text('Blocked', style: TextStyle(color: danger)) : null,
                 trailing: m.id == state.user?.id ? null : const Icon(Icons.more_vert),
-                onTap: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
-                onLongPress: m.id == state.user?.id ? null : () => personMenu(context, state, m, server: group),
+                onTap: () => personMenu(context, state, m, server: group),
+                onLongPress: () => personMenu(context, state, m, server: group),
               ),
             ),
           );
@@ -2030,99 +2030,43 @@ class UserBar extends StatelessWidget {
         color: railColor,
         child: Row(
           children: [
-            // Press your picture or name to choose your status.
+            // Press your picture or name for your profile card, where you choose your status.
             Expanded(
-              // Opens above the bar (not over it), so your picture and name stay in view.
-              child: MenuAnchor(
-                alignmentOffset: const Offset(0, 6),
-                style: MenuStyle(
-                  // The same look as the app's other menus, outline included.
-                  backgroundColor: WidgetStatePropertyAll(Theme.of(context).popupMenuTheme.color ?? cardColor),
-                  surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
-                  padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 6)),
-                  shape: WidgetStatePropertyAll(
-                    RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      side: const BorderSide(color: lineColor),
-                    ),
-                  ),
-                ),
-                menuChildren: [
-                  for (final (value, hint) in const [
-                    ('online', null),
-                    ('dnd', 'People see you’re busy'),
-                    ('offline', 'You look offline to everyone else'),
-                  ])
-                    MenuItemButton(
-                      style: ButtonStyle(
-                        padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 16, vertical: 10)),
-                        backgroundColor: WidgetStatePropertyAll(value == status ? Colors.white10 : null),
-                      ),
-                      onPressed: () async {
-                        try {
-                          await state.setStatus(value);
-                        } catch (e) {
-                          if (context.mounted) showError(context, e);
-                        }
-                      },
-                      child: SizedBox(
-                        width: 220,
-                        child: Row(
-                          children: [
-                            StatusDot(value, size: 12),
-                            const SizedBox(width: 12),
-                            Flexible(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(statusLook(value).$2, style: const TextStyle(fontWeight: FontWeight.w600)),
-                                  if (hint != null) Text(hint, style: const TextStyle(fontSize: 12, color: mutedText)),
-                                ],
+              child: Tooltip(
+                message: 'Your profile and status',
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: state.user == null ? null : () => personMenu(context, state, state.user!, server: state.group),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(
+                      children: [
+                        Avatar(name, size: 36, status: status, statusRing: railColor),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                shownName(name),
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.w700),
                               ),
-                            ),
-                          ],
+                              Text(
+                                voice.connected
+                                    ? 'In voice'
+                                    : isPhone && state.gameAudio
+                                    ? 'Game audio on'
+                                    : statusLook(status).$2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11, color: mutedText),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
+                      ],
                     ),
-                ],
-                builder: (context, menu, child) => Tooltip(
-                  message: 'Set your status',
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: () => menu.isOpen ? menu.close() : menu.open(),
-                    child: child,
-                  ),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Row(
-                    children: [
-                      Avatar(name, size: 36, status: status, statusRing: railColor),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              shownName(name),
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontWeight: FontWeight.w700),
-                            ),
-                            Text(
-                              voice.connected
-                                  ? 'In voice'
-                                  : isPhone && state.gameAudio
-                                  ? 'Game audio on'
-                                  : statusLook(status).$2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 11, color: mutedText),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
                   ),
                 ),
               ),
