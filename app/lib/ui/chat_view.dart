@@ -23,14 +23,13 @@ import 'dms_view.dart';
 import 'theme.dart';
 
 // Bubbles are dark with a thin outline; yours have a green tint.
-const _theirBubble = Color(0xFF1E2025);
-const _theirBorder = Color(0xFF30333A);
+const _theirBubble = Color(0xFF232428);
+const _theirBorder = Color(0xFF2F3136);
 const _myBubble = Color(0xFF242B1B);
 const _myBorder = Color(0xFF3D4A25);
 const _mentionBubble = Color(0xFF2C2A18);
 const _mentionBorder = Color(0xFF7A6E2A);
 const _spring = Cubic(.2, 1.25, .35, 1);
-const _runGap = Duration(minutes: 5);
 const _timeGap = Duration(minutes: 30);
 
 /// A phone or tablet (also in a phone's browser): Enter makes a new line there instead of sending.
@@ -384,11 +383,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (box == null || !box.attached) return;
     final rect = box.localToGlobal(Offset.zero) & box.size;
     unawaited(HapticFeedback.mediumImpact());
-    final group = widget.state.group;
-    // A server's owner can delete anyone's messages there; in DMs and group chats you delete only your own.
-    final canDeleteForAll = message.mine || (chat.isServer && (group?.isOwner ?? false));
+    final canDeleteForAll = _canDeleteForAll(message);
     final actions = <_HoldAction>[
       if (!message.deleted) _HoldAction.reply,
+      if (!message.deleted) _HoldAction.forward,
       if (message.text.isNotEmpty) _HoldAction.copy,
       if (message.mine && !message.deleted) _HoldAction.edit,
       _HoldAction.delete,
@@ -422,6 +420,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             replyTo = message;
           });
           focus.requestFocus();
+        case _HoldAction.forward:
+          await _forward(message);
         case _HoldAction.copy:
           await Clipboard.setData(ClipboardData(text: message.text));
           if (mounted) showMessage(context, 'Copied');
@@ -439,6 +439,54 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     } catch (e) {
       if (mounted) showError(context, e);
     }
+  }
+
+  // A server's owner can delete anyone's messages there; in DMs and group chats you delete only your own.
+  bool _canDeleteForAll(ChatMessage message) => message.mine || (chat.isServer && (widget.state.group?.isOwner ?? false));
+
+  /// Sends a copy of the message (its words and picture) to another chat: a DM, a group chat or a channel of this
+  /// server.
+  Future<void> _forward(ChatMessage message) async {
+    final state = widget.state;
+    final places = <(String, String, Widget)>[
+      for (final dm in state.dms)
+        if (dm.channelId != chat.channelId) (dm.channelId, dm.title, DmAvatar(dm, myId: chat.myId, size: 34)),
+      if (state.group != null)
+        for (final c in state.group!.channels)
+          if (c.id != chat.channelId)
+            (c.id, '#${c.name}  ·  ${state.group!.name}', const CircleAvatar(radius: 17, child: Icon(Icons.tag, size: 18))),
+    ];
+    final to = await showDialog<(String, String)>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Forward to…'),
+        children: [
+          if (places.isEmpty)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(24, 8, 24, 16),
+              child: Text('There’s nowhere else to send it yet.', style: TextStyle(color: mutedText)),
+            ),
+          for (final (id, name, icon) in places)
+            ListTile(
+              leading: icon,
+              title: Text(name, overflow: TextOverflow.ellipsis),
+              onTap: () => Navigator.pop(context, (id, name)),
+            ),
+        ],
+      ),
+    );
+    if (to == null || !mounted) return;
+    final api = chat.api;
+    OutgoingPicture? picture;
+    final sent = message.picture;
+    if (sent != null) {
+      final bytes = await Pictures.instance.load(api, sent.id);
+      if (bytes == null) throw ApiException(404, 'That picture couldn’t be loaded.');
+      picture = OutgoingPicture(bytes, pictureType(bytes) ?? 'image/png', sent.width, sent.height);
+    }
+    final uploaded = picture == null ? null : await api.uploadPicture(to.$1, picture);
+    await api.sendMessage(to.$1, message.text, pictureId: uploaded?.id);
+    if (mounted) showMessage(context, 'Forwarded to ${to.$2}');
   }
 
   Future<void> _delete(ChatMessage message, bool canDeleteForAll) async {
@@ -564,7 +612,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       final prev = i > 0 ? messages[i - 1] : null;
       final next = i < messages.length - 1 ? messages[i + 1] : null;
       bool joined(ChatMessage? a, ChatMessage? b) =>
-          a != null && b != null && a.userId == b.userId && b.at.difference(a.at) < _runGap && _sameDay(a.at, b.at);
+          a != null && b != null && a.userId == b.userId && b.at.difference(a.at) <= _timeGap && _sameDay(a.at, b.at);
       final startsRun = !joined(prev, m);
       final endsRun = !joined(m, next);
       if (m.kind != null) {
@@ -592,6 +640,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             focus.requestFocus();
           },
           onReactions: () => _showReactions(m),
+          onForward: () => _forward(m).catchError((Object e) {
+            if (mounted) showError(context, e);
+          }),
+          onDelete: () => _delete(m, _canDeleteForAll(m)).catchError((Object e) {
+            if (mounted) showError(context, e);
+          }),
         ),
       );
       if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
@@ -900,10 +954,7 @@ class _Notice extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          Text(
-            TimeOfDay.fromDateTime(message.at).format(context),
-            style: const TextStyle(fontSize: 11, color: mutedText),
-          ),
+          Text(TimeOfDay.fromDateTime(message.at).format(context), style: const TextStyle(fontSize: 11, color: mutedText)),
         ],
       ),
     );
@@ -970,6 +1021,8 @@ class _MessageRow extends StatefulWidget {
     required this.onHold,
     required this.onReply,
     required this.onReactions,
+    required this.onForward,
+    required this.onDelete,
   });
   final ChatMessage message;
   final ChannelChat chat;
@@ -981,6 +1034,8 @@ class _MessageRow extends StatefulWidget {
   final Future<void> Function(ChatMessage, GlobalKey) onHold;
   final VoidCallback onReply;
   final VoidCallback onReactions;
+  final VoidCallback onForward;
+  final VoidCallback onDelete;
 
   @override
   State<_MessageRow> createState() => _MessageRowState();
@@ -1060,7 +1115,7 @@ class _MessageRowState extends State<_MessageRow> {
           opacity: widget.hidden ? 0 : 1,
           child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: maxBubble),
-            child: _Bubble(m, chat: widget.chat, key: bubbleKey, highlight: hovering && canHold, onReactions: widget.onReactions),
+            child: _Bubble(m, chat: widget.chat, key: bubbleKey, onReactions: widget.onReactions),
           ),
         ),
       ),
@@ -1072,17 +1127,20 @@ class _MessageRowState extends State<_MessageRow> {
       child: Material(
         type: MaterialType.transparency,
         child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
           decoration: BoxDecoration(
-            color: panelColor,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: Colors.white10),
+            color: const Color(0xFF1B1C20),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: _theirBorder),
+            boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 10, offset: Offset(0, 3))],
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (!m.deleted) _ToolButton(Icons.add_reaction_outlined, 'React', () => widget.onHold(m, bubbleKey)),
-              if (!m.deleted) _ToolButton(Icons.reply, 'Reply', widget.onReply),
-              _ToolButton(Icons.more_horiz, 'More', () => widget.onHold(m, bubbleKey)),
+              if (!m.deleted) _ToolButton(Icons.sentiment_satisfied_outlined, 'React', () => widget.onHold(m, bubbleKey)),
+              if (!m.deleted) _ToolButton(Icons.undo_rounded, 'Reply', widget.onReply),
+              if (!m.deleted) _ToolButton(Icons.redo_rounded, 'Forward', widget.onForward),
+              _ToolButton(Icons.delete_outline_rounded, 'Delete', widget.onDelete),
             ],
           ),
         ),
@@ -1106,9 +1164,9 @@ class _MessageRowState extends State<_MessageRow> {
               child: CompositedTransformFollower(
                 link: toolsLink,
                 showWhenUnlinked: false,
-                targetAnchor: mine ? Alignment.topRight : Alignment.topLeft,
-                followerAnchor: mine ? Alignment.bottomRight : Alignment.bottomLeft,
-                offset: const Offset(0, 6),
+                targetAnchor: Alignment.topRight,
+                followerAnchor: Alignment.bottomRight,
+                offset: Offset(mine ? 0 : 36, 8),
                 child: tools,
               ),
             ),
@@ -1235,11 +1293,11 @@ class _ToolButton extends StatelessWidget {
     message: tooltip,
     preferBelow: false,
     child: InkWell(
-      borderRadius: BorderRadius.circular(6),
+      borderRadius: BorderRadius.circular(7),
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.all(6),
-        child: Icon(icon, size: 18, color: mutedText),
+        padding: const EdgeInsets.all(7),
+        child: Icon(icon, size: 19, color: Colors.white70),
       ),
     ),
   );
@@ -1266,10 +1324,9 @@ int _emojiCount(String text) {
 
 /// The bubble: the reply it answers, the words (links can be opened), and the reactions badge on its top corner.
 class _Bubble extends StatelessWidget {
-  const _Bubble(this.message, {super.key, required this.chat, this.highlight = false, this.lifted = false, this.onReactions});
+  const _Bubble(this.message, {super.key, required this.chat, this.lifted = false, this.onReactions});
   final ChatMessage message;
   final ChannelChat chat;
-  final bool highlight;
   final bool lifted;
   final VoidCallback? onReactions;
 
@@ -1282,7 +1339,7 @@ class _Bubble extends StatelessWidget {
     // A message that @mentions you stands out.
     final mentionsMe = !mine && !m.deleted && _mentions(m.text, chat.myName);
     const ink = Colors.white;
-    const r = Radius.circular(12);
+    const r = Radius.circular(14);
 
     Widget body;
     if (m.deleted) {
@@ -1306,16 +1363,13 @@ class _Bubble extends StatelessWidget {
       // With a picture, the bubble hugs it (a few pixels around), and the words and the reply get their own padding.
       final picture = m.hasPicture;
       final words = m.text.isNotEmpty || m.editedAt != null;
-      const textPad = EdgeInsets.fromLTRB(12, 8, 12, 8);
+      const textPad = EdgeInsets.fromLTRB(12, 7, 12, 7);
       body = Container(
         padding: picture ? const EdgeInsets.all(3) : textPad,
         decoration: BoxDecoration(
           color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
           borderRadius: const BorderRadius.all(r),
-          border: Border.all(
-            color: highlight || lifted ? accent : (mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
-            width: highlight || lifted ? 1.5 : 1,
-          ),
+          border: Border.all(color: mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
           boxShadow: lifted ? const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))] : null,
         ),
         child: Column(
@@ -1476,7 +1530,7 @@ class _LinkTextState extends State<_LinkText> {
       t.dispose();
     }
     _taps.clear();
-    final style = TextStyle(color: widget.color, fontSize: 15.5, height: 1.3);
+    final style = TextStyle(color: widget.color, fontSize: 14.5, height: 1.3);
     final spans = <InlineSpan>[];
     var at = 0;
     for (final match in _links.allMatches(widget.text)) {
@@ -1587,7 +1641,8 @@ class _TypingRowState extends State<_TypingRow> with SingleTickerProviderStateMi
 
 // ---------- The held message ----------
 enum _HoldAction {
-  reply('Reply', Icons.reply),
+  reply('Reply', Icons.undo_rounded),
+  forward('Forward', Icons.redo_rounded),
   copy('Copy', Icons.copy_rounded),
   edit('Edit', Icons.edit_outlined),
   delete('Delete', Icons.delete_outline);
