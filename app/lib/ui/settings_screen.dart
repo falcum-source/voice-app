@@ -119,10 +119,16 @@ class VoiceSettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-    final processing = state.voice.processing;
+    // Built again on every change (a list made once would keep showing the settings as they were when it opened).
     return SettingsPage(
       title: 'Voice & audio',
-      children: [
+      builder: () => _items(context, state),
+    );
+  }
+
+  List<Widget> _items(BuildContext context, AppState state) {
+    final processing = state.voice.processing;
+    return [
         // Game audio mode only does anything in the phone apps, so the PC app and website don't show it.
         if (isPhone)
           SettingsSection('Your game', [
@@ -221,8 +227,7 @@ class VoiceSettings extends StatelessWidget {
             subtitle: const Text('Turns your microphone up when you’re quiet. Can make you hiss and sound flat, so it’s off by default.'),
           ),
         ]),
-      ],
-    );
+      ];
   }
 }
 

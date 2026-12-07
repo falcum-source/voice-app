@@ -879,7 +879,15 @@ class _RoomTile extends StatelessWidget {
           ),
         ),
         for (final p in people)
-          Padding(
+          GestureDetector(
+            // Someone in the room you're in: right-click (or hold) for how loud they are for you.
+            onSecondaryTapDown: !current || !voice.connected || p.id == state.user?.id
+                ? null
+                : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
+            onLongPressStart: !current || !voice.connected || p.id == state.user?.id
+                ? null
+                : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
+            child: Padding(
             padding: const EdgeInsets.fromLTRB(36, 2, 8, 2),
             child: Row(
               children: [
@@ -899,6 +907,7 @@ class _RoomTile extends StatelessWidget {
                 if (p.muted) const Icon(Icons.mic_off, size: 15, color: mutedText),
               ],
             ),
+          ),
           ),
         const SizedBox(height: 4),
       ],
