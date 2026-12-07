@@ -1,4 +1,4 @@
-// The app's own data: accounts, sign-in sessions, groups, voice rooms, text channels and messages, friends, blocks and reports.
+// The app's own data: accounts, profile pictures, sign-in sessions, groups, voice rooms, text channels and messages, friends, blocks and reports.
 // Kept in one SQLite file (DATA_DIR/destinova.db) so the server needs no separate database.
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
@@ -135,6 +135,13 @@ export function openDatabase(dataDir) {
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
       PRIMARY KEY (user_id, message_id)
+    );
+    -- Profile pictures: a small square image per person, kept apart from users so lists of people stay light.
+    CREATE TABLE IF NOT EXISTS avatars (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      image BLOB NOT NULL,
+      type TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS channels_by_group ON channels(group_id);
     CREATE INDEX IF NOT EXISTS messages_by_channel ON messages(channel_id, seq);

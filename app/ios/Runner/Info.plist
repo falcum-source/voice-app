@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Destinova lets you choose a picture from your photos for your profile.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Destinova uses the microphone so your friends can hear you in voice rooms.</string>
 	<key>UIBackgroundModes</key>

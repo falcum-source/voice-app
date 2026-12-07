@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+import 'avatars.dart';
 import 'chat.dart';
 import 'voice.dart';
 
@@ -17,6 +18,7 @@ const builtInServer = String.fromEnvironment('API_URL', defaultValue: 'https://d
 class AppState extends ChangeNotifier {
   AppState(this._prefs, this.api) {
     api.onSignedOut = () => unawaited(_forget());
+    Avatars.instance.api = api;
   }
 
   static Future<AppState> load() async {
@@ -107,6 +109,7 @@ class AppState extends ChangeNotifier {
     var clean = address.trim().replaceAll(RegExp(r'/+$'), '');
     if (clean.isNotEmpty && !clean.startsWith(RegExp('https?://'))) clean = 'https://$clean';
     api.baseUrl = clean;
+    Avatars.instance.clear();
     await _prefs.setString('server', clean);
     notifyListeners();
   }
@@ -148,6 +151,17 @@ class AppState extends ChangeNotifier {
     await _forget();
   }
 
+  /// Sets your profile picture to [png], or removes it when null.
+  Future<void> setPicture(Uint8List? png) async {
+    if (png == null) {
+      await api.removeAvatar();
+    } else {
+      await api.setAvatar(png);
+    }
+    Avatars.instance.put(user!.username, png);
+    notifyListeners();
+  }
+
   Future<void> _forget() async {
     await voice.leave();
     _poll?.cancel();
@@ -161,6 +175,7 @@ class AppState extends ChangeNotifier {
     blocked = [];
     friends = Friends.empty();
     showFriends = false;
+    Avatars.instance.clear();
     await _prefs.remove('token');
     notifyListeners();
   }

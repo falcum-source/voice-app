@@ -1,8 +1,10 @@
 import 'package:flutter/foundation.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../audio_mode.dart';
+import '../avatars.dart';
 import '../main.dart';
 import '../updater.dart';
 import 'dialogs.dart';
@@ -27,7 +29,8 @@ class SettingsScreen extends StatelessWidget {
               onChanged: (on) async {
                 await state.setGameAudio(on);
                 if (context.mounted && isAndroid) showMessage(context, 'Close and reopen the app for this to take effect.');
-                if (context.mounted && isIOS && state.voice.connected) showMessage(context, 'Takes effect the next time you join a room.');
+                if (context.mounted && isIOS && state.voice.connected)
+                  showMessage(context, 'Takes effect the next time you join a room.');
               },
               secondary: const Icon(Icons.sports_esports_outlined),
               title: const Text('Game audio mode'),
@@ -80,11 +83,7 @@ class SettingsScreen extends StatelessWidget {
                 ),
               ),
             const _Heading('Account'),
-            ListTile(
-              leading: const Icon(Icons.person_outline),
-              title: Text(state.user?.username ?? ''),
-              subtitle: Text(state.user?.email ?? ''),
-            ),
+            const _Profile(),
             if (state.canChangeServer)
               ListTile(leading: const Icon(Icons.dns_outlined), title: const Text('Server'), subtitle: Text(state.server)),
             ListTile(
@@ -103,7 +102,10 @@ class SettingsScreen extends StatelessWidget {
             ),
             const SizedBox(height: 24),
             Center(
-              child: Text('$appName ${appVersion.isEmpty ? 'dev' : appVersion}', style: const TextStyle(color: mutedText, fontSize: 12)),
+              child: Text(
+                '$appName ${appVersion.isEmpty ? 'dev' : appVersion}',
+                style: const TextStyle(color: mutedText, fontSize: 12),
+              ),
             ),
             const SizedBox(height: 24),
           ],
@@ -123,7 +125,13 @@ class SettingsScreen extends StatelessWidget {
       return;
     }
     if (!context.mounted) return;
-    final password = await askText(context, title: 'Enter your password', label: 'Password', action: 'Delete account', obscure: true);
+    final password = await askText(
+      context,
+      title: 'Enter your password',
+      label: 'Password',
+      action: 'Delete account',
+      obscure: true,
+    );
     if (password == null) return;
     try {
       await state.deleteAccount(password);
@@ -131,6 +139,104 @@ class SettingsScreen extends StatelessWidget {
     } on ApiException catch (e) {
       if (context.mounted) showError(context, e);
     }
+  }
+}
+
+/// Your name, email and profile picture, with buttons to choose a new picture or remove it.
+class _Profile extends StatefulWidget {
+  const _Profile();
+  @override
+  State<_Profile> createState() => _ProfileState();
+}
+
+class _ProfileState extends State<_Profile> {
+  bool busy = false;
+
+  Future<void> _choose() async {
+    final state = AppScope.of(context);
+    final XFile? file;
+    try {
+      file = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1024, maxHeight: 1024);
+    } catch (_) {
+      if (mounted) showError(context, 'Couldn’t open your pictures. Check that the app is allowed to see them.');
+      return;
+    }
+    if (file == null) return;
+    setState(() => busy = true);
+    try {
+      final Uint8List png;
+      try {
+        png = await squarePicture(await file.readAsBytes());
+      } catch (_) {
+        throw ApiException(0, 'That file isn’t a picture the app can read. Try a JPEG or PNG.');
+      }
+      await state.setPicture(png);
+      if (mounted) showMessage(context, 'Profile picture updated.');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _remove() async {
+    final state = AppScope.of(context);
+    setState(() => busy = true);
+    try {
+      await state.setPicture(null);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final user = AppScope.of(context).user;
+    final name = user?.username ?? '';
+    return ValueListenableBuilder(
+      valueListenable: Avatars.instance.of(name),
+      builder: (context, picture, _) => ListTile(
+        leading: Tooltip(
+          message: picture == null ? 'Add a profile picture' : 'Change your profile picture',
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              busy
+                  ? const SizedBox.square(
+                      dimension: 44,
+                      child: Padding(padding: EdgeInsets.all(10), child: CircularProgressIndicator(strokeWidth: 2.5)),
+                    )
+                  : Avatar(name, size: 44),
+              const Positioned(
+                right: -4,
+                bottom: -4,
+                child: CircleAvatar(
+                  radius: 10,
+                  backgroundColor: accent,
+                  child: Icon(Icons.photo_camera, size: 12, color: accentInk),
+                ),
+              ),
+            ],
+          ),
+        ),
+        title: Text(name),
+        subtitle: Text(user?.email ?? ''),
+        onTap: busy ? null : _choose,
+        trailing: Wrap(
+          spacing: 4,
+          children: [
+            if (picture != null)
+              TextButton(
+                onPressed: busy ? null : _remove,
+                child: const Text('Remove picture', style: TextStyle(color: danger)),
+              ),
+            TextButton(onPressed: busy ? null : _choose, child: Text(picture == null ? 'Add picture' : 'Change picture')),
+          ],
+        ),
+      ),
+    );
   }
 }
 

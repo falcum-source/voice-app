@@ -148,6 +148,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     dropRequests: db.prepare('DELETE FROM friend_requests WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)'),
     insertFriend: db.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)'),
     dropFriends: db.prepare('DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)'),
+    avatar: db.prepare('SELECT a.image, a.type, a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
+    putAvatar: db.prepare(`INSERT INTO avatars (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
+    dropAvatar: db.prepare('DELETE FROM avatars WHERE user_id = ?'),
     blockedEither: db.prepare('SELECT 1 FROM blocks WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)'),
   };
   const transaction = work => { db.exec('BEGIN'); try { const out = work(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; } };
@@ -321,6 +325,31 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
     await Promise.all([...ownedRooms.map(room => liveKit.removeAll(voiceRoom(room.id))),
       ...joinedRooms.map(room => liveKit.removeParticipant(voiceRoom(room.id), req.user.id))]);
   }));
+
+  // ---------- Profile pictures ----------
+  // The app makes the picture small and square before sending it, as the raw image bytes (PNG, JPEG or WebP).
+  const MAX_AVATAR_BYTES = 512 * 1024;
+  const imageType = bytes => {
+    if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+    if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+  };
+  app.put('/api/me/avatar', auth, limiter(30, 3600e3, req => req.user.id),
+    express.raw({ type: () => true, limit: MAX_AVATAR_BYTES }), route(req => {
+      const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const type = bytes.length && imageType(bytes);
+      if (!type) fail(400, 'Choose a PNG, JPEG or WebP picture.');
+      q.putAvatar.run(req.user.id, bytes, type, now());
+    }));
+  app.delete('/api/me/avatar', auth, route(req => { q.dropAvatar.run(req.user.id); }));
+
+  // Anyone signed in can see anyone's picture, by username (the app shows people by name everywhere).
+  app.get('/api/avatars/:username', auth, (req, res, next) => {
+    const avatar = q.avatar.get(req.params.username);
+    if (!avatar) return next(new ApiError(404, 'No picture.'));
+    res.set({ 'content-type': avatar.type, 'last-modified': new Date(avatar.updated_at).toUTCString() });
+    res.send(Buffer.from(avatar.image));
+  });
 
   // ---------- Groups ----------
   app.get('/api/groups', auth, route(req => ({
@@ -539,6 +568,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, webDir, adminE
 
   app.use((error, _req, res, _next) => {
     if (error instanceof ApiError) return res.status(error.status).json({ error: error.message });
+    if (error.type === 'entity.too.large') return res.status(413).json({ error: 'That is too big.' });
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request was not valid JSON.' });
     console.error(error);
     res.status(500).json({ error: 'Something went wrong on the server.' });

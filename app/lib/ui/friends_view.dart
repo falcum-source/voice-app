@@ -205,7 +205,7 @@ Future<void> addToGroup(BuildContext context, AppState state, User friend) async
         for (final g in state.groups)
           SimpleDialogOption(
             onPressed: () => Navigator.pop(context, g.id),
-            child: ListTile(leading: Avatar(g.name, size: 36), title: Text(g.name)),
+            child: ListTile(leading: Avatar(g.name, size: 36, group: true), title: Text(g.name)),
           ),
       ],
     ),

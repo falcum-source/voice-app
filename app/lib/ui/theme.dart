@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../avatars.dart';
+
 /// The app's name as people see it.
 const appName = 'Destinova';
 
@@ -44,12 +46,14 @@ ThemeData buildTheme() {
   );
 }
 
-/// A round picture with someone's initials, coloured by their name.
+/// A round picture: someone's profile picture, or their initials coloured by their name until they set one.
+/// Groups ([group] true) always show their initials.
 class Avatar extends StatelessWidget {
-  const Avatar(this.name, {super.key, this.size = 36, this.speaking = false});
+  const Avatar(this.name, {super.key, this.size = 36, this.speaking = false, this.group = false});
   final String name;
   final double size;
   final bool speaking;
+  final bool group;
 
   static const _colors = [
     Color(0xFF8B5CF6),
@@ -65,6 +69,13 @@ class Avatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final color = _colors[name.codeUnits.fold(0, (a, b) => a + b) % _colors.length];
     final letters = name.trim().isEmpty ? '?' : name.trim().characters.take(2).toString().toUpperCase();
+    final initials = CircleAvatar(
+      backgroundColor: color,
+      child: Text(
+        letters,
+        style: TextStyle(fontSize: size * 0.34, fontWeight: FontWeight.w700, color: Colors.white),
+      ),
+    );
     return AnimatedContainer(
       duration: const Duration(milliseconds: 120),
       width: size,
@@ -74,13 +85,18 @@ class Avatar extends StatelessWidget {
         shape: BoxShape.circle,
         border: Border.all(color: speaking ? speakingGreen : Colors.transparent, width: 2.5),
       ),
-      child: CircleAvatar(
-        backgroundColor: color,
-        child: Text(
-          letters,
-          style: TextStyle(fontSize: size * 0.34, fontWeight: FontWeight.w700, color: Colors.white),
-        ),
-      ),
+      child: group || name.trim().isEmpty
+          ? initials
+          : ValueListenableBuilder(
+              valueListenable: Avatars.instance.of(name),
+              builder: (context, picture, _) => picture == null
+                  ? initials
+                  : CircleAvatar(
+                      backgroundColor: color,
+                      backgroundImage: MemoryImage(picture),
+                      onBackgroundImageError: (_, _) {},
+                    ),
+            ),
     );
   }
 }
