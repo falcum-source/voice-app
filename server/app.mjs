@@ -5,6 +5,7 @@
 import express from 'express';
 import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
@@ -14,6 +15,7 @@ import { fetchTemplate, planImport, templateCode } from './discord-import.mjs';
 import { legalRoutes } from './legal.mjs';
 import { createModeration } from './moderation.mjs';
 import { liveEntries } from './live.mjs';
+import { createMusic, audioType, songTitle, MAX_SONG_BYTES } from './music.mjs';
 import { voiceState } from './livekit.mjs';
 import { levelOf, XP_PER_MESSAGE } from './levels.mjs';
 
@@ -79,7 +81,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, musicDir = null }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -985,6 +987,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const rooms = q.rooms.all(group.id);
     q.deleteGroup.run(group.id);
     groupChanged(group.id);
+    for (const room of rooms) music.clear(room.id);
     await Promise.all(rooms.map(room => liveKit.removeAll(voiceRoom(room.id))));
   }));
 
@@ -1835,6 +1838,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     allowedGroup(req, 'manage_channels', group.id);
     if (q.roomCount.get(group.id).n <= 1) fail(400, 'A server needs at least one voice room.');
     q.deleteRoom.run(room.id);
+    music.clear(room.id);
     await liveKit.removeAll(voiceRoom(room.id));
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
@@ -1886,6 +1890,64 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     liveKit.forget(voiceRoom(room.id));
     groupChanged(group.id);
   }));
+
+  // ---------- Music in voice rooms (see music.mjs) ----------
+  // Anyone in the server who may talk (not muted) adds songs and plays, pauses or skips them for the whole room.
+  const music = createMusic({
+    now, dir: musicDir ?? `${tmpdir()}/destinova-music-${randomBytes(6).toString('hex')}`,
+    occupied: async roomId => {
+      if (!liveKit.ready) return null;
+      return ((await liveKit.occupants([voiceRoom(roomId)])).get(voiceRoom(roomId)) ?? []).length > 0;
+    },
+  });
+  function musicRoom(req, { control = false } = {}) {
+    const { room, group } = roomFor(req);
+    if (control && mutedUntil(group.id, req.user.id) != null) fail(403, 'You’re muted in this server.');
+    return room;
+  }
+  const musicState = roomId => ({ ...music.state(roomId), now: now() });
+  // The room's queue and where the song is up to; with `mark`, waits until that changes.
+  app.get('/api/rooms/:roomId/music', auth, route(async req => {
+    const room = musicRoom(req);
+    await music.wait(room.id, typeof req.query.mark === 'string' ? req.query.mark : null, req);
+    return musicState(room.id);
+  }));
+  // A song for the queue: the file's bytes, with ?title= (its name).
+  const songBody = express.raw({ type: () => true, limit: MAX_SONG_BYTES });
+  app.post('/api/rooms/:roomId/music', auth, limiter(20, 60e3, req => req.user.id), songBody, route(req => {
+    const room = musicRoom(req, { control: true });
+    const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const type = bytes.length ? audioType(bytes) : undefined;
+    if (!type) fail(400, 'Choose an MP3, M4A, OGG, FLAC, WAV or WebM audio file.');
+    const song = music.add(room.id, { bytes, type, title: songTitle(req.query.title), by: { id: req.user.id, username: req.user.username } });
+    if (!song) fail(400, 'The queue is full. Wait for a few songs to finish.');
+    return musicState(room.id);
+  }));
+  app.post('/api/rooms/:roomId/music/control', auth, limiter(120, 60e3, req => req.user.id), route(req => {
+    const room = musicRoom(req, { control: true });
+    const { action, songId, position } = req.body;
+    if (!['pause', 'resume', 'skip', 'seek', 'remove'].includes(action)) fail(400, 'Unknown music action.');
+    music.control(room.id, { action, songId: typeof songId === 'string' ? songId : undefined, position });
+    return musicState(room.id);
+  }));
+  // The app has loaded the song (its length, in ms) or played it to the end.
+  app.post('/api/rooms/:roomId/music/loaded', auth, route(req => {
+    const room = musicRoom(req);
+    music.duration(room.id, String(req.body.songId ?? ''), req.body.duration);
+  }));
+  app.post('/api/rooms/:roomId/music/ended', auth, route(req => {
+    const room = musicRoom(req);
+    music.ended(room.id, String(req.body.songId ?? ''));
+  }));
+  // The song's file. Its address has a key only the room's apps are given, so players (which can't sign in) can fetch
+  // it; it supports ranges, so they can jump within it.
+  app.get('/api/music/:songId/:key', (req, res, next) => {
+    const file = music.file(req.params.songId, req.params.key);
+    if (!file) return next(new ApiError(404, 'That song isn’t playing any more.'));
+    res.sendFile(file.path, { headers: { 'content-type': file.type, 'cache-control': 'private, max-age=3600' } }, error => {
+      if (error && !res.headersSent) next(error);
+    });
+  });
 
   // ---------- Calls in DMs and group chats ----------
   // Each DM and group chat has its own voice room. Whoever starts a call rings the others: their apps wait on
