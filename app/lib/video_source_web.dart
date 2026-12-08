@@ -19,6 +19,9 @@ String _blobUrl(String id, Uint8List bytes) {
   return url;
 }
 
+/// Whether video [id] is already in the page (one you sent, or played before it could stream).
+Future<bool> hasKeptVideo(String id) async => _urls.containsKey(id);
+
 /// A player for video [id]: from a blob made before, else [load]ed (null when it couldn't be).
 Future<VideoPlayerController?> videoController(String id, Future<Uint8List?> Function() load) async {
   var url = _urls[id];

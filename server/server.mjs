@@ -75,6 +75,9 @@ const app = createApp({
   ticketsKey: env.TICKETS_KEY?.trim() || null,
   // Songs queued in voice rooms (see music.mjs); emptied at each start, since the queues are kept in memory.
   musicDir: join(dataDir, 'music'),
+  // Videos sent in chats (see media.mjs), made smaller with ffmpeg unless COMPRESS_VIDEOS=0.
+  mediaDir: join(dataDir, 'media'),
+  compressVideos: env.COMPRESS_VIDEOS !== '0',
   // How the machine is doing, for Statistics: traffic this month against the host's allowance (TRAFFIC_LIMIT_TB,
   // 20 TB on Hetzner's CCX13), speed, CPU, memory, disk (see machine.mjs).
   machine: machineStats({ dataDir, trafficLimitTB: Number(env.TRAFFIC_LIMIT_TB) || 20 }),

@@ -230,7 +230,7 @@ test('videos: sent like pictures, shown as a video (apps from before videos see 
   const got = await fetch(`${base}/api/pictures/${video.id}`, { headers: { authorization: 'Bearer ' + ana.token } });
   assert.equal(got.headers.get('content-type'), 'video/mp4');
   assert.equal(Buffer.from(await got.arrayBuffer()).length, mp4.length);
-  assert.equal((await upload(Buffer.concat([mp4, Buffer.alloc(26 * 1024 * 1024)]))).status, 413);
+  assert.equal((await upload(Buffer.concat([mp4, Buffer.alloc(251 * 1024 * 1024)]))).status, 413);
 });
 
 test('categories: new servers get two, channels and rooms move in and out of them, deleting one keeps what was in it', async () => {

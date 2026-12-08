@@ -358,7 +358,7 @@ class _MicButtonState extends State<MicButton> {
   }
 }
 
-/// Shown in place of the message box while you record: a red dot, the time so far (of 5 minutes), the last moments'
+/// Shown in place of the message box while you record: a red dot, the time so far (of 15 minutes), the last moments'
 /// loudness, and (on a computer) buttons to cancel or send.
 class VoiceRecordingBar extends StatelessWidget {
   const VoiceRecordingBar({super.key, required this.recorder, required this.onCancel, required this.onSend});

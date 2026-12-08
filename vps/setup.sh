@@ -24,7 +24,7 @@ echo "== Installing what's needed"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -y -q curl git openssl ufw gnupg ca-certificates debian-keyring debian-archive-keyring \
-  apt-transport-https dnsutils sqlite3
+  apt-transport-https dnsutils sqlite3 ffmpeg
 
 # Node.js 22 (the server needs 22.13 or newer).
 if ! node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a==22&&b>=13)?0:1)' 2>/dev/null; then

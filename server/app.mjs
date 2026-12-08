@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
+import { createMedia } from './media.mjs';
 import { createChat, isEmoji, readsEncrypted, viewer, viewerPlatform } from './chat.mjs';
 import { tidyBlockedWords } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
@@ -85,7 +86,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, musicDir = null, machine = null }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, musicDir = null, machine = null, mediaDir = null, compressVideos = false }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -439,6 +440,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }
 
   // The text channels of servers, DMs and group chats: any of them you're in.
+  // Videos sent in chats, kept as files (see media.mjs).
+  const media = createMedia({ db, fail, now, compress: compressVideos,
+    dir: mediaDir ?? `${tmpdir()}/destinova-media-${randomBytes(6).toString('hex')}` });
+  // Clearing out files no message uses, and moving videos from before out of the database (not in tests).
+  if (mediaDir) media.start();
   const chat = createChat({ db, fail, text, now, transaction, memberGroup: (...a) => memberOfAny(...a),
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
     titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a), onPing: ids => pinged(ids), groupChanged: id => groupChanged(id),
@@ -449,7 +455,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     isAdmin: user => moderation.isAdmin(user),
     customEmoji: (...a) => usableEmoji(...a),
     rolePings: (...a) => rolePings(...a),
-    onServerMessage: (...a) => earnXp(...a) });
+    onServerMessage: (...a) => earnXp(...a), media });
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
   const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner });
 

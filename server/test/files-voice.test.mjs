@@ -99,7 +99,7 @@ test('voice messages: a recording with its length and loudness, played in the ch
   const path = query => `/api/channels/${general}/voice?${query}`;
 
   assert.equal((await upload(ana, path('duration=3000'), Buffer.from('not a recording at all'))).status, 400);
-  assert.equal((await upload(ana, path('duration=400000'), m4a())).status, 400);
+  assert.equal((await upload(ana, path('duration=1000000'), m4a())).status, 400);
   assert.equal((await upload(ana, path('duration=3000&wave=abc'), m4a())).status, 400);
   const uploaded = await upload(ana, path('duration=65400&wave=0123456789'), m4a());
   assert.equal(uploaded.status, 200);
@@ -117,7 +117,7 @@ test('voice messages: a recording with its length and loudness, played in the ch
   // A reply quotes it as "Voice message".
   const reply = (await api('POST', `/api/channels/${general}/messages`, { token: ana.token, body: { text: 'nice', replyTo: sent.id } })).body.message;
   assert.equal(reply.replyTo.text, '🎤 Voice message');
-  assert.equal((await upload(ana, path('duration=1000'), Buffer.alloc(13 * 1024 * 1024))).status, 413);
+  assert.equal((await upload(ana, path('duration=1000'), Buffer.alloc(33 * 1024 * 1024))).status, 413);
 });
 
 test('encrypted DMs: files and voice messages go scrambled, names and loudness too', async () => {

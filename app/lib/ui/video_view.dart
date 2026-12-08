@@ -1,6 +1,7 @@
 // A video sent in a chat: its own player, not in a message bubble. A dark card with a play button until it's tapped,
 // then the video with a floating bar of controls (play and pause, a bar to skip along, sound on or off, full screen)
-// that fades while it plays. Downloaded only when played. It keeps playing while new messages come in.
+// that fades while it plays. Loaded only when played, and then as it plays (streamed from a link the server signs); an
+// encrypted one, or one from a server from before, is downloaded whole first. It keeps playing while new messages come in.
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -77,9 +78,24 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
       error = null;
     });
     try {
-      final made = await videoController(sent.id, () => widget.api.picture(sent));
-      if (made == null) throw 'That video is gone.';
-      await made.initialize();
+      VideoPlayerController? made;
+      if (sent.enc == null && !await hasKeptVideo(sent.id)) {
+        final link = await widget.api.videoLink(sent.id);
+        if (link != null) {
+          final streaming = VideoPlayerController.networkUrl(Uri.parse(link));
+          try {
+            await streaming.initialize();
+            made = streaming;
+          } catch (_) {
+            unawaited(streaming.dispose()); // this player can't stream it: downloaded whole instead
+          }
+        }
+      }
+      if (made == null) {
+        made = await videoController(sent.id, () => widget.api.picture(sent));
+        if (made == null) throw 'That video is gone.';
+        await made.initialize();
+      }
       if (!mounted) return unawaited(made.dispose());
       setState(() => player = made);
       updateKeepAlive();

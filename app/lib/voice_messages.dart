@@ -148,7 +148,7 @@ class VoiceRecorder extends ChangeNotifier {
       if (!await recorder.hasPermission()) return false;
       // AAC in an M4A file where it can be made (the apps; every player plays it). The website records WAV: browsers
       // make WebM or MP4 of their own choosing, which not every app's player can play. 16 kHz mono speech keeps
-      // 5 minutes of WAV under 10 MB.
+      // 15 minutes of WAV under 30 MB.
       final aacHere = !kIsWeb && await recorder.isEncoderSupported(AudioEncoder.aacLc);
       _encoder = aacHere ? AudioEncoder.aacLc : AudioEncoder.wav;
       final aac = _encoder == AudioEncoder.aacLc;

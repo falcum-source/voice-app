@@ -203,7 +203,9 @@ export function openDatabase(dataDir) {
   // Files and voice messages are kept with them too: `kind` says which ('file' or 'voice'; null for a picture or
   // video), `name` is a file's name, `wave` a voice message's loudness (a digit 0-9 per bar), `duration` its length in
   // milliseconds. In encrypted chats `name` and `wave` are scrambled like the words.
-  for (const [column, type] of [['kind', 'TEXT'], ['name', 'TEXT'], ['wave', 'TEXT'], ['duration', 'INTEGER']]) {
+  // Videos are kept as files beside the database (see media.mjs): `file` is its name there (image is then empty) and
+  // `size` its length in bytes.
+  for (const [column, type] of [['kind', 'TEXT'], ['name', 'TEXT'], ['wave', 'TEXT'], ['duration', 'INTEGER'], ['file', 'TEXT'], ['size', 'INTEGER']]) {
     if (!db.prepare('PRAGMA table_info(pictures)').all().some(c => c.name === column)) {
       db.exec(`ALTER TABLE pictures ADD COLUMN ${column} ${type}`);
     }

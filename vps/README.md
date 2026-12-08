@@ -64,6 +64,9 @@ The apps don't need an update: they use the same addresses.
 - Logs: `journalctl -u destinova@live -f` (or `destinova@test`, `livekit`, `caddy`)
 - After editing a site's settings: `systemctl restart destinova@live`
 - Updating the server's software: `apt upgrade`, and run `setup.sh` again (updates LiveKit too; keeps everything).
+- Videos sent in chats are files in `/var/lib/destinova/<site>/media` (not in the database or its daily copies;
+  Hetzner's backups copy them). ffmpeg makes them smaller after they're uploaded (`COMPRESS_VIDEOS=0` in a site's
+  settings turns that off).
 - The database makes its own daily copy in `/var/lib/destinova/<site>/backups` (14 kept). Hetzner's backups copy the
   whole server.
 

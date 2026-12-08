@@ -70,7 +70,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     message: db.prepare(`SELECT m.id, m.user_id, m.text, m.enc, m.deleted, m.picture_id, m.channel_id, c.group_id FROM messages m
       JOIN channels c ON c.id = m.channel_id WHERE m.id = ?`),
     // Pictures and videos only: a file or voice message isn't something the reports page can show.
-    picture: db.prepare('SELECT image, type FROM pictures WHERE id = ? AND kind IS NULL'),
+    // A video kept as a file isn't copied into the report (it's too big); the message is linked.
+    picture: db.prepare('SELECT image, type FROM pictures WHERE id = ? AND kind IS NULL AND file IS NULL'),
     member: db.prepare('SELECT 1 FROM members WHERE group_id = ? AND user_id = ?'),
   };
 

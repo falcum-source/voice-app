@@ -429,7 +429,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// Files picked (or dropped, or pasted) to send with the next message, each as a message of its own.
   final attachedFiles = <OutgoingFile>[];
 
-  /// Records a voice message from the mic button; at 5 minutes it stops and sends what it has.
+  /// Records a voice message from the mic button; at 15 minutes it stops and sends what it has.
   late final recorder = VoiceRecorder(onLimit: () => unawaited(_sendRecording()));
 
   /// Files are being dragged over the chat: it shows where to drop them.
@@ -903,7 +903,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// A picked, pasted or dropped file's bytes; refused straight away when it's bigger than anything that can be sent
   /// (so a long video isn't read into memory first).
   static Future<Uint8List> _read(XFile file) async {
-    if (await file.length() > maxVideoBytes) throw ApiException(413, 'Videos can be up to 25 MB.');
+    if (await file.length() > maxVideoBytes) throw ApiException(413, 'Videos can be up to 250 MB.');
     return file.readAsBytes();
   }
 
@@ -956,9 +956,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       }
       try {
         final read = await bytes;
-        // A video goes as it is (up to 25 MB), with its size from its own header (else wide, as most are).
+        // A video goes as it is (up to 250 MB; the server makes it smaller), with its size from its own header (else
+        // wide, as most are).
         final videoType = videoTypeOf(read);
-        if (videoType != null && read.length > maxVideoBytes) throw ApiException(413, 'Videos can be up to 25 MB.');
+        if (videoType != null && read.length > maxVideoBytes) throw ApiException(413, 'Videos can be up to 250 MB.');
         final (videoWidth, videoHeight) = videoType == null ? (0, 0) : videoSizeOf(read) ?? (1280, 720);
         final picture = videoType != null
             ? OutgoingPicture(read, videoType, videoWidth, videoHeight)

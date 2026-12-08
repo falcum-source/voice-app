@@ -43,7 +43,7 @@ String? pictureType(Uint8List bytes) {
   return null;
 }
 
-const _maxBytes = 6 * 1024 * 1024; // what the server takes
+const _maxBytes = 20 * 1024 * 1024; // what the server takes
 const _keepAsIs = 2 * 1024 * 1024;
 
 /// Gets a picture ready to send. Small enough ones (and GIFs, so they stay animated) are sent as they are; bigger
@@ -55,7 +55,7 @@ Future<OutgoingPicture> preparePicture(Uint8List bytes) async {
   if (type == null) bytes = _opaqueBmp(bytes);
   final (width, height) = await _sizeOf(bytes, unknown: type == null);
   if (type != null && (type == 'image/gif' || (bytes.length <= _keepAsIs && max(width, height) <= 2560))) {
-    if (bytes.length > _maxBytes) throw ApiException(413, 'That picture is too big (6 MB at most).');
+    if (bytes.length > _maxBytes) throw ApiException(413, 'That picture is too big (20 MB at most).');
     return OutgoingPicture(bytes, type, width, height);
   }
   for (final side in [if (type == null) 2560, 1600, 1280, 1024]) {
@@ -73,7 +73,7 @@ Future<OutgoingPicture> preparePicture(Uint8List bytes) async {
     codec.dispose();
     if (png.length <= _maxBytes) return OutgoingPicture(png, 'image/png', w, h);
   }
-  throw ApiException(413, 'That picture is too big (6 MB at most).');
+  throw ApiException(413, 'That picture is too big (20 MB at most).');
 }
 
 /// A 32-bit BMP (a screenshot from Windows' clipboard) with its unused fourth byte made opaque: Windows leaves it 0,

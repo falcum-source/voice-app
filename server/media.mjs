@@ -1,0 +1,275 @@
+// Videos sent in chats are kept as files beside the database (DATA_DIR/media), not in it: uploads stream straight to
+// disk (no 250 MB in memory), the daily database backups stay small, and players can fetch any part of a video
+// (HTTP ranges), so it starts playing at once and loads as it's watched.
+//
+// Unencrypted videos are made smaller with ffmpeg once they're uploaded (H.264 at most 1080p (1920 on the long side)
+// and 60 fps, AAC sound, with the index at the start so it streams); the smaller copy takes the original's place
+// when it's done, and the original is kept a while for players that are part way through it. Encrypted ones can't be
+// opened by the server, so they stay as they were sent. Without ffmpeg on the machine they're all kept as sent.
+//
+// Players can't always send the sign-in header (a browser's <video>, Windows' player), so the app asks for a link
+// (signed, for one person, for a few hours) and plays that.
+import { spawn } from 'node:child_process';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createWriteStream, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+const LINK_MS = 6 * 3600e3;
+const FILE_NAME = /^[0-9a-f-]{36}-[0-9a-f]{8}$/;
+
+export function createMedia({ db, dir, fail, now = Date.now, compress = false, ffmpeg = 'ffmpeg', log = console }) {
+  dir = resolve(dir);
+  mkdirSync(dir, { recursive: true });
+  db.exec('CREATE TABLE IF NOT EXISTS server_keys (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  let key = db.prepare("SELECT value FROM server_keys WHERE name = 'media'").get()?.value;
+  if (!key) {
+    key = randomBytes(32).toString('base64url');
+    db.prepare("INSERT OR REPLACE INTO server_keys (name, value) VALUES ('media', ?)").run(key);
+  }
+  const q = {
+    row: db.prepare('SELECT id, file, type, enc, video, length(image) AS stored FROM pictures WHERE id = ?'),
+    swap: db.prepare('UPDATE pictures SET file = ?, size = ?, type = ? WHERE id = ? AND file = ?'),
+    files: db.prepare('SELECT file FROM pictures WHERE file IS NOT NULL'),
+    oldVideos: db.prepare("SELECT id FROM pictures WHERE video = 1 AND file IS NULL AND length(image) > 0 LIMIT 20"),
+    oldVideo: db.prepare('SELECT image, enc FROM pictures WHERE id = ? AND file IS NULL'),
+    moveOut: db.prepare("UPDATE pictures SET file = ?, size = ?, image = X'' WHERE id = ? AND file IS NULL"),
+  };
+  const newName = id => `${id}-${randomBytes(4).toString('hex')}`;
+  const pathOf = name => join(dir, name);
+  const remove = name => {
+    if (name) rmSync(pathOf(name), { force: true });
+  };
+  // Files replaced by a smaller copy: kept until the links to them run out (name → when they can go).
+  const retired = new Map();
+
+  // Writes a request's body to a new file, up to `limit` bytes; { name, size, head } (head: its first bytes, to tell
+  // what it is). Too big: the error from `tooBig` (straight away when the request says its length).
+  function receive(req, id, limit, tooBig) {
+    return new Promise((resolve, reject) => {
+      if (Number(req.get('content-length')) > limit) {
+        req.resume();
+        return reject(tooBig());
+      }
+      const name = newName(id);
+      const part = pathOf(name + '.part');
+      const out = createWriteStream(part);
+      let size = 0, done = false;
+      const heads = [];
+      let headSize = 0;
+      const fail = error => {
+        if (done) return;
+        done = true;
+        req.unpipe(out);
+        out.destroy();
+        rmSync(part, { force: true });
+        req.resume();
+        reject(error);
+      };
+      req.on('data', chunk => {
+        size += chunk.length;
+        if (headSize < 64) {
+          heads.push(chunk);
+          headSize += chunk.length;
+        }
+        if (size > limit) fail(tooBig());
+      });
+      req.on('aborted', () => fail(new Error('The upload stopped.')));
+      req.on('error', fail);
+      out.on('error', fail);
+      out.on('finish', () => {
+        if (done) return;
+        done = true;
+        try {
+          renameSync(part, pathOf(name));
+        } catch (error) {
+          rmSync(part, { force: true });
+          return reject(error);
+        }
+        resolve({ name, size, head: Buffer.concat(heads).subarray(0, 64) });
+      });
+      req.pipe(out);
+    });
+  }
+
+  // ---------- Signed links ----------
+  const sign = (id, userId, file, expires) =>
+    createHmac('sha256', key).update(`${id}\n${userId}\n${file}\n${expires}`).digest('base64url');
+  // A link that plays picture/video `id` for `userId` (who may see it: checked by the caller) without signing in.
+  function link(id, userId) {
+    const file = q.row.get(id)?.file ?? '';
+    const expires = now() + LINK_MS;
+    const sig = sign(id, userId, file, expires);
+    return `/api/media/${encodeURIComponent(id)}?u=${encodeURIComponent(userId)}&f=${file}&e=${expires}&k=${sig}`;
+  }
+  // The file a link names ('' for one kept in the database), or undefined when it isn't valid (or has run out).
+  function opened(id, query) {
+    const userId = String(query.u ?? ''), file = String(query.f ?? ''), expires = Number(query.e);
+    if (!Number.isFinite(expires) || expires < now() || (file && !FILE_NAME.test(file))) return undefined;
+    const given = Buffer.from(String(query.k ?? ''));
+    const right = Buffer.from(sign(id, userId, file, expires));
+    return given.length === right.length && timingSafeEqual(given, right) ? file : undefined;
+  }
+
+  // Sends a picture or video: from its file, or its bytes from the database, in parts when a player asks for a range.
+  function send(req, res, next, { file, image, type }) {
+    res.set({ 'content-type': type, 'accept-ranges': 'bytes' });
+    if (file) {
+      return res.sendFile(pathOf(file), { cacheControl: false, lastModified: false }, error => {
+        if (!error || res.headersSent) return;
+        if (error.code !== 'ENOENT' && error.status !== 404) return next(error);
+        try {
+          fail(404, 'That video is gone.');
+        } catch (gone) {
+          next(gone);
+        }
+      });
+    }
+    const bytes = Buffer.from(image.buffer, image.byteOffset, image.byteLength);
+    const ranges = req.headers.range ? req.range(bytes.length, { combine: true }) : undefined;
+    if (ranges === -1) return res.status(416).set('content-range', `bytes */${bytes.length}`).end();
+    if (Array.isArray(ranges) && ranges.type === 'bytes' && ranges.length === 1) {
+      const { start, end } = ranges[0];
+      return res.status(206).set('content-range', `bytes ${start}-${end}/${bytes.length}`).end(bytes.subarray(start, end + 1));
+    }
+    res.end(bytes);
+  }
+
+  // ---------- Making videos smaller ----------
+  let ffmpegHere = null;
+  const run = (args, timeoutMs) => new Promise(resolve => {
+    const command = process.platform === 'linux' ? 'nice' : ffmpeg;
+    const all = process.platform === 'linux' ? ['-n', '15', ffmpeg, ...args] : args;
+    let child;
+    try {
+      child = spawn(command, all, { stdio: ['ignore', 'ignore', 'pipe'] });
+    } catch {
+      return resolve({ ok: false, error: 'ffmpeg could not start' });
+    }
+    let error = '';
+    child.stderr.on('data', chunk => { error = (error + chunk).slice(-2000); });
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    child.on('error', e => { clearTimeout(timer); resolve({ ok: false, error: e.message, missing: e.code === 'ENOENT' }); });
+    child.on('close', code => { clearTimeout(timer); resolve({ ok: code === 0, error }); });
+  });
+  const hasFfmpeg = async () => {
+    ffmpegHere ??= run(['-hide_banner', '-version'], 20e3).then(r => {
+      if (!r.ok) log.error('ffmpeg not found: videos are kept as they were sent (apt install ffmpeg).');
+      return r.ok;
+    });
+    return ffmpegHere;
+  };
+  const LONG_SIDE = "trunc(min(1920,max(iw,ih))/2)*2";
+  const smaller = (input, output) => [
+    '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', input,
+    '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn', '-map_metadata', '-1',
+    '-vf', `scale=w='if(gte(iw,ih),${LONG_SIDE},-2)':h='if(gte(iw,ih),-2,${LONG_SIDE})'`,
+    '-fpsmax', '60', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-maxrate', '8M', '-bufsize', '16M',
+    '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', '-threads', '2',
+    '-f', 'mp4', output,
+  ];
+  // The same video with its index moved to the start (so it streams), for one that didn't get smaller.
+  const indexFirst = (input, output) => [
+    '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', input, '-map', '0', '-c', 'copy',
+    '-movflags', '+faststart', '-f', 'mp4', output,
+  ];
+
+  const queue = [];
+  let busy = false;
+  function compressLater(id) {
+    if (!compress || queue.includes(id)) return;
+    queue.push(id);
+    void next();
+  }
+  async function next() {
+    if (busy || !queue.length) return;
+    busy = true;
+    const id = queue.shift();
+    try {
+      if (await hasFfmpeg()) await compressOne(id);
+    } catch (error) {
+      log.error('Making a video smaller failed:', error.message);
+    } finally {
+      busy = false;
+      void next();
+    }
+  }
+  async function compressOne(id) {
+    const row = q.row.get(id);
+    if (!row?.file || row.enc || !row.video) return;
+    const input = pathOf(row.file);
+    let before;
+    try {
+      before = statSync(input).size;
+    } catch {
+      return;
+    }
+    const name = newName(id);
+    const out = pathOf(name + '.part');
+    const minutes = Math.max(10, Math.ceil(before / (10 * 1024 * 1024)) * 2);
+    let made = await run(smaller(input, out), minutes * 60e3);
+    let type = 'video/mp4';
+    let size = made.ok ? statSync(out).size : 0;
+    if (!made.ok || size > before * 0.9) {
+      // Not worth it: the original, its index first when it's an MP4 or MOV (a WebM streams as it is).
+      rmSync(out, { force: true });
+      if (!made.ok) log.error(`Video ${id} couldn't be made smaller: ${made.error.trim().split('\n').pop()}`);
+      if (row.type === 'video/webm' || row.type === 'application/octet-stream') return;
+      made = await run(indexFirst(input, out), minutes * 60e3);
+      if (!made.ok) return rmSync(out, { force: true });
+      size = statSync(out).size;
+      type = row.type;
+    }
+    renameSync(out, pathOf(name));
+    if (q.swap.run(name, size, type, id, row.file).changes === 0) return remove(name); // deleted (or changed) meanwhile
+    retired.set(row.file, now() + LINK_MS);
+    setTimeout(() => {
+      if (retired.delete(row.file)) remove(row.file);
+    }, LINK_MS).unref?.();
+  }
+
+  // ---------- Housekeeping ----------
+  // Files no picture names any more (their message or channel was deleted, or they were never sent): removed once
+  // they're an hour old (so one just uploaded isn't), and unfinished uploads after a day.
+  function sweep() {
+    try {
+      const used = new Set(q.files.all().map(r => r.file));
+      for (const name of readdirSync(dir)) {
+        if (used.has(name) || (retired.get(name) ?? 0) > now()) continue;
+        const path = pathOf(name);
+        let age;
+        try {
+          age = now() - statSync(path).mtimeMs;
+        } catch {
+          continue;
+        }
+        if (age > (name.endsWith('.part') ? 24 * 3600e3 : 3600e3)) rmSync(path, { force: true });
+      }
+    } catch (error) {
+      log.error('Media sweep failed:', error.message);
+    }
+  }
+  // Videos sent before they were kept as files: moved out of the database a few at a time (and made smaller).
+  async function moveOldVideos() {
+    for (;;) {
+      const ids = q.oldVideos.all().map(r => r.id);
+      if (!ids.length) return;
+      for (const id of ids) {
+        const old = q.oldVideo.get(id);
+        if (!old) continue;
+        const name = newName(id);
+        writeFileSync(pathOf(name), old.image);
+        if (q.moveOut.run(name, old.image.byteLength, id).changes === 0) remove(name);
+        else if (!old.enc) compressLater(id);
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+    }
+  }
+  // Started by the server (not in tests).
+  function start() {
+    setTimeout(sweep, 5 * 60e3).unref();
+    setInterval(sweep, 3600e3).unref();
+    setTimeout(() => moveOldVideos().catch(error => log.error('Moving old videos failed:', error.message)), 2 * 60e3).unref();
+  }
+
+  return { receive, link, opened, send, compressLater, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
+}

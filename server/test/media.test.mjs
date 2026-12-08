@@ -1,0 +1,74 @@
+// Videos kept as files: played in parts (ranges), through signed links, and made smaller with ffmpeg.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApp } from '../app.mjs';
+import { openDatabase } from '../db.mjs';
+import { liveKit } from '../livekit.mjs';
+
+let server, base, dir;
+before(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'destinova-media-test-'));
+  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000,
+    mediaDir: dir, compressVideos: true }).listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => { server.closeAllConnections(); server.close(); rmSync(dir, { recursive: true, force: true }); });
+
+async function api(method, path, { token, body } = {}) {
+  const response = await fetch(base + path, {
+    method, headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) },
+    ...(body && { body: JSON.stringify(body) }),
+  });
+  return { status: response.status, body: await response.json() };
+}
+async function person(username) {
+  const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
+  return { token: body.token, id: body.user.id };
+}
+const hasFfmpeg = (() => { try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+
+test('videos are kept as files, play in parts, through links, and get smaller', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
+  const [ana, ben] = [await person('medana'), await person('medben')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Clips' } })).body.group;
+  const general = group.channels[0].id;
+  // A big, wasteful video: 1440p, nearly lossless, its index at the end.
+  const source = join(dir, 'source.mp4');
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=2560x1440:rate=30',
+    '-f', 'lavfi', '-i', 'sine', '-t', '2', '-c:v', 'libx264', '-crf', '8', '-c:a', 'aac', source]);
+  const original = readFileSync(source);
+  rmSync(source);
+  const uploaded = await fetch(`${base}/api/channels/${general}/videos?width=2560&height=1440`, {
+    method: 'POST', headers: { authorization: 'Bearer ' + ana.token, 'content-type': 'video/mp4' }, body: original,
+  });
+  assert.equal(uploaded.status, 200);
+  const { video } = await uploaded.json();
+  await api('POST', `/api/channels/${general}/messages`, { token: ana.token, body: { text: '', pictureId: video.id } });
+  assert.ok(readdirSync(dir).some(name => name.startsWith(video.id)));
+
+  // A link only for someone who can see it.
+  assert.equal((await api('GET', `/api/pictures/${video.id}/stream`, { token: ben.token })).status, 404);
+  const { url } = (await api('GET', `/api/pictures/${video.id}/stream`, { token: ana.token })).body;
+  const part = await fetch(base + url, { headers: { range: 'bytes=0-99' } });
+  assert.equal(part.status, 206);
+  assert.equal((await part.arrayBuffer()).byteLength, 100);
+  assert.match(part.headers.get('content-range'), /^bytes 0-99\/\d+$/);
+  assert.equal((await fetch(base + url.replace(/k=[^&]+/, 'k=wrong'))).status, 403);
+  assert.equal((await fetch(base + url.replace(/e=\d+/, 'e=1'))).status, 403);
+
+  // Made smaller in a moment: the same address then gives the smaller copy, with its index first.
+  let got;
+  for (let i = 0; i < 100; i++) {
+    got = Buffer.from(await (await fetch(`${base}/api/pictures/${video.id}`, { headers: { authorization: 'Bearer ' + ana.token } })).arrayBuffer());
+    if (got.length < original.length) break;
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  assert.ok(got.length < original.length / 2, `${got.length} < ${original.length}`);
+  assert.ok(got.indexOf('moov') < got.indexOf('mdat'));
+  // The old link still plays the copy it was made for.
+  assert.equal((await fetch(base + url, { headers: { range: 'bytes=0-9' } })).status, 206);
+});

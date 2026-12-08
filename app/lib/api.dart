@@ -1254,7 +1254,7 @@ class OutgoingPicture {
 }
 
 /// The most a video sent in a chat can be.
-const maxVideoBytes = 25 * 1024 * 1024;
+const maxVideoBytes = 250 * 1024 * 1024;
 
 /// What kind of video some bytes are (MP4, MOV or WebM), from their first bytes; null for anything else.
 String? videoTypeOf(Uint8List bytes) {
@@ -1347,7 +1347,7 @@ class OutgoingFile {
 const maxFileBytes = 25 * 1024 * 1024;
 
 /// The longest a voice message can be.
-const maxVoiceLength = Duration(minutes: 5);
+const maxVoiceLength = Duration(minutes: 15);
 
 /// A size in bytes as people read it: "12 KB", "3.4 MB".
 String sizeText(int bytes) => bytes < 1024 * 1024
@@ -2390,7 +2390,7 @@ class Api {
       '/api/channels/$channelId/${what}s?width=${picture.width}&height=${picture.height}${lock == null ? '' : '&enc=${lock.$2.$2}'}',
       body: lock == null ? picture.bytes : await e2ee.encryptBytes(lock.$1, lock.$2, picture.bytes),
       type: lock == null ? picture.type : 'application/octet-stream',
-      timeout: Duration(minutes: picture.video ? 10 : 2),
+      timeout: Duration(minutes: picture.video ? 30 : 2),
     );
     final json = (jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)[what] as Map<String, dynamic>;
     if (lock != null) json['chat'] = lock.$1;
@@ -2434,6 +2434,18 @@ class Api {
       }
     }
     return file.voice ? (null, ChatVoice.fromJson(json)) : (ChatFile.fromJson(json), null);
+  }
+
+  /// A link that plays video [id] as it loads (the server sends the part the player asks for), so it needn't be
+  /// downloaded first; null where it can't be (an encrypted video, or a server from before).
+  Future<String?> videoLink(String id) async {
+    try {
+      final json = await _send('GET', '/api/pictures/$id/stream', null, const Duration(seconds: 20));
+      final url = json['url'];
+      return url is String ? baseUrl.replaceAll(RegExp(r'/$'), '') + url : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// A file's or voice message's bytes, opened when they're encrypted (null when it's gone or can't be opened).

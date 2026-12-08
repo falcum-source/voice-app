@@ -26,13 +26,13 @@ const MAX_PINS = 50;
 export const SLOW_MODES = [0, 5, 10, 30, 60, 300, 900, 3600];
 const TYPING_MS = 6000;
 const WAIT_MS = 25000;
-export const MAX_PICTURE_BYTES = 6 * 1024 * 1024;
+export const MAX_PICTURE_BYTES = 20 * 1024 * 1024;
 export const MAX_ALBUM = 10; // the most pictures and videos sent together in one message
-export const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
+export const MAX_VIDEO_BYTES = 250 * 1024 * 1024;
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
-// A voice message is up to 5 minutes; even uncompressed (the website's WAV) that fits in 12 MB.
-export const MAX_VOICE_BYTES = 12 * 1024 * 1024;
-export const MAX_VOICE_MS = 5 * 60e3;
+// A voice message is up to 15 minutes; even uncompressed (the website's WAV, 16 kHz mono) that fits in 32 MB.
+export const MAX_VOICE_BYTES = 32 * 1024 * 1024;
+export const MAX_VOICE_MS = 15 * 60e3;
 // What a reply quotes in place of a message the viewer can't see.
 export const HIDDEN_TEXT = 'Message hidden';
 // What kind of picture some bytes are (PNG, JPEG, WebP or GIF), from their first bytes; undefined for anything else.
@@ -102,7 +102,7 @@ export function viewerPlatform(req) {
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {},
   keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null,
-  rolePings = () => [], updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {} }) {
+  rolePings = () => [], updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, media }) {
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   const q = {
     channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles, category_id, position, slow_mode FROM channels
@@ -145,7 +145,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     attachmentInfo: db.prepare('SELECT id, type, enc, kind, name, wave, duration, length(image) AS size FROM pictures WHERE id = ?'),
     isVideo: db.prepare('SELECT video FROM pictures WHERE id = ?'),
     attachmentKind: db.prepare('SELECT kind FROM pictures WHERE id = ?'),
-    pictureFile: db.prepare('SELECT image, type, channel_id, kind, name, enc FROM pictures WHERE id = ?'),
+    pictureFile: db.prepare('SELECT image, file, type, channel_id, kind, name, enc, video FROM pictures WHERE id = ?'),
+    insertVideoFile: db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, video, file, size)
+      VALUES (?, ?, ?, X'', ?, ?, ?, ?, ?, 1, ?, ?)`),
     attachPicture: db.prepare('UPDATE pictures SET attached = 1 WHERE id = ?'),
     dropPicture: db.prepare('DELETE FROM pictures WHERE id = ?'),
     setMorePictures: db.prepare('UPDATE messages SET more_pictures = ? WHERE id = ?'),
@@ -908,23 +910,28 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       return { picture: pictureShape(id) };
     }));
 
-    // A video to send (MP4, MOV or WebM, up to 25 MB), like a picture: its raw bytes, with its size as ?width=&height=
-    // (the app's guess when it can't tell). Sending a message with the returned id then shows it in the chat. Videos
-    // aren't checked for sexual content (the checker reads pictures only); people can report them.
-    app.post('/api/channels/:channelId/videos', auth, pictureLimit, (req, res, next) =>
-      raw({ type: () => true, limit: MAX_VIDEO_BYTES })(req, res, error =>
-        next(error?.type === 'entity.too.large' ? tooBig('Videos can be up to 25 MB.') : error)),
-    route(req => {
+    // A video to send (MP4, MOV or WebM, up to 250 MB), like a picture: its raw bytes, with its size as ?width=&height=
+    // (the app's guess when it can't tell). Sending a message with the returned id then shows it in the chat. It's
+    // written straight to a file (see media.mjs), and an unencrypted one is then made smaller there. Videos aren't
+    // checked for sexual content (the checker reads pictures only); people can report them.
+    app.post('/api/channels/:channelId/videos', auth, pictureLimit, route(async req => {
       const { channel, group } = channelFor(req, req.params.channelId, { send: true });
       notMuted(group, req.user.id);
-      const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
-      const type = enc ? (bytes.length > 28 ? 'application/octet-stream' : undefined) : bytes.length ? videoType(bytes) : undefined;
-      if (!type) fail(400, 'Choose an MP4, MOV or WebM video.');
-      const size = value => Math.min(Math.max(Math.round(Number(value) || 0), 1), 20000);
       const id = randomUUID();
-      q.dropUnsent.run(now() - 24 * 3600e3);
-      q.insertPicture.run(id, channel.id, req.user.id, bytes, type, size(req.query.width), size(req.query.height), now(), enc, 1);
+      // An encrypted one may be a little over: the scrambling adds a few bytes.
+      const got = await media.receive(req, id, MAX_VIDEO_BYTES + (enc ? 1024 : 0), () => tooBig('Videos can be up to 250 MB.'));
+      try {
+        const type = enc ? (got.size > 28 ? 'application/octet-stream' : undefined) : got.size ? videoType(got.head) : undefined;
+        if (!type) fail(400, 'Choose an MP4, MOV or WebM video.');
+        const size = value => Math.min(Math.max(Math.round(Number(value) || 0), 1), 20000);
+        q.dropUnsent.run(now() - 24 * 3600e3);
+        q.insertVideoFile.run(id, channel.id, req.user.id, type, size(req.query.width), size(req.query.height), now(), enc, got.name, got.size);
+      } catch (error) {
+        media.remove(got.name);
+        throw error;
+      }
+      if (!enc) media.compressLater(id);
       return { video: pictureShape(id) };
     }));
 
@@ -952,12 +959,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       return { file: fileShape(q.attachmentInfo.get(id)) };
     }));
 
-    // A voice message to send (up to 5 minutes): the recording's raw bytes (M4A, Ogg, WebM, WAV or MP3), with its
+    // A voice message to send (up to 15 minutes): the recording's raw bytes (M4A, Ogg, WebM, WAV or MP3), with its
     // length in milliseconds as ?duration= and its loudness bars as ?wave= (digits 0-9; scrambled in an encrypted
     // chat).
     app.post('/api/channels/:channelId/voice', auth, pictureLimit, (req, res, next) =>
       raw({ type: () => true, limit: MAX_VOICE_BYTES })(req, res, error =>
-        next(error?.type === 'entity.too.large' ? tooBig('Voice messages can be up to 5 minutes.') : error)),
+        next(error?.type === 'entity.too.large' ? tooBig('Voice messages can be up to 15 minutes.') : error)),
     route(req => {
       const { channel, group } = channelFor(req, req.params.channelId, { send: true });
       notMuted(group, req.user.id);
@@ -965,9 +972,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
       const type = enc ? (bytes.length > 28 ? 'application/octet-stream' : undefined) : audioType(bytes);
       if (!type) fail(400, 'That recording couldn’t be read. Try recording it again.');
-      // A little over 5 minutes is let through: the app stops at 5, and its count may run a moment ahead.
+      // A little over 15 minutes is let through: the app stops at 15, and its count may run a moment ahead.
       const duration = Math.round(Number(req.query.duration) || 0);
-      if (duration > MAX_VOICE_MS + 5e3) fail(400, 'Voice messages can be up to 5 minutes.');
+      if (duration > MAX_VOICE_MS + 5e3) fail(400, 'Voice messages can be up to 15 minutes.');
       const wave = req.query.wave == null || req.query.wave === '' ? null : String(req.query.wave);
       if (wave && !(enc ? isCipher(wave) && wave.length <= 1000 : /^[0-9]{1,100}$/.test(wave))) fail(400, 'That voice message isn’t valid.');
       const id = randomUUID();
@@ -977,7 +984,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       return { voice: voiceShape(q.attachmentInfo.get(id)) };
     }));
 
-    // A picture sent in a chat you're in. It never changes, so the app (and browser) may keep it.
+    // A picture sent in a chat you're in. It never changes, so the app (and browser) may keep it. A video comes in
+    // parts when the player asks for a range (it plays as it loads).
     app.get('/api/pictures/:pictureId', auth, (req, res, next) => {
       try {
         const picture = q.pictureFile.get(req.params.pictureId);
@@ -995,8 +1003,34 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
             'content-type': 'application/octet-stream', 'x-content-type-options': 'nosniff',
             'content-disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${full}`,
           });
+          return res.end(Buffer.from(picture.image));
         }
-        res.end(Buffer.from(picture.image));
+        media.send(req, res, next, picture);
+      } catch (error) {
+        next(error);
+      }
+    });
+
+    // A link to play a video you can see, for players that can't send the sign-in header (see media.mjs). Encrypted
+    // ones aren't streamed: the app has to open the whole video first.
+    app.get('/api/pictures/:pictureId/stream', auth, route(req => {
+      const picture = q.pictureInfo.get(req.params.pictureId);
+      if (!picture || !picture.video) fail(404, 'That video is gone.');
+      channelFor(req, picture.channel_id);
+      if (picture.enc) fail(400, 'Encrypted videos can’t be streamed.');
+      return { url: media.link(picture.id, req.user.id) };
+    }));
+    // What such a link plays, in parts as the player asks for them.
+    app.get('/api/media/:pictureId', (req, res, next) => {
+      try {
+        const file = media.opened(req.params.pictureId, req.query);
+        if (file === undefined) fail(403, 'That link has run out. Open the video again.');
+        const picture = q.pictureFile.get(req.params.pictureId);
+        if (!picture || !picture.video) fail(404, 'That video is gone.');
+        res.set('cache-control', 'private, max-age=21600');
+        // The file the link was made for (a smaller copy may have replaced it since; it's kept while links to it last).
+        media.send(req, res, next, file ? { file, type: picture.type === 'application/octet-stream' ? 'video/mp4' : picture.type }
+          : picture);
       } catch (error) {
         next(error);
       }
