@@ -29,11 +29,34 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/voice").setMethodCallHandler { call, result ->
-            if (call.method != "inVoice") return@setMethodCallHandler result.notImplemented()
-            inVoice = call.arguments == true
-            result.success(null)
+        val voice = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/voice")
+        voice.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "inVoice" -> {
+                    inVoice = call.arguments == true
+                    result.success(null)
+                }
+                // A voice room as a call Android knows about (VoiceCall.kt), with game audio mode off.
+                "startCall" -> result.success(VoiceCall.start(applicationContext, call.argument<String>("name")))
+                "endCall" -> {
+                    VoiceCall.end()
+                    result.success(null)
+                }
+                // Whether Android limits the app in the background, so voice stops when you leave it.
+                "restricted" -> result.success(VoiceCall.restricted(applicationContext))
+                // The app's page in Android's settings (its battery use is set there).
+                "openAppSettings" -> {
+                    try {
+                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                    } catch (e: Exception) {
+                    }
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
         }
+        // The call ended from outside the app (a headset's button, a car): you leave voice.
+        VoiceCall.onEndedElsewhere = { voice.invokeMethod("callEnded", null) }
         CrashRecorder.install(applicationContext)
         // The microphone's sound chain: boost, equaliser, automatic volume, compressor, limiter (MicChainPlugin.java).
         MicChainPlugin.start(this, flutterEngine.dartExecutor.binaryMessenger)

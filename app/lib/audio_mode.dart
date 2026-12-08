@@ -41,10 +41,14 @@ const _gameApple = AppleAudioSessionConfiguration(
   mode: AppleAudioMode.default_,
 );
 
+/// Game audio mode as the app started with it: on Android, the mode voice is in until the app is opened again.
+bool gameAudioAtStart = true;
+
 /// Called once when the app starts. On Android the choice is fixed until the app is opened again,
 /// because WebRTC reads it when its audio engine is created.
 Future<void> startAudioEngine({required bool gameAudio}) async {
   if (kIsWeb) return;
+  gameAudioAtStart = gameAudio;
   try {
     await LiveKitClient.initialize(
       initialAudioSessionOptions: isAndroid && gameAudio ? const AudioSessionOptions.communication(android: _gameAndroid) : null,

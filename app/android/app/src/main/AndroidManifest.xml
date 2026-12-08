@@ -17,6 +17,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- With game audio mode off, a voice room is a call Android knows about (VoiceCall.kt), so it keeps going in the
+         background even when the app's background use is restricted. -->
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
     <!-- Sharing your screen in a call (ScreenShareService.kt). Android asks the person each time. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- Installing the app's own updates (lib/android_update.dart). Android still asks the person each time. -->
@@ -30,6 +33,14 @@
             android:foregroundServiceType="microphone|mediaPlayback"
             android:stopWithTask="true"
             android:exported="false" />
+        <service
+            android:name=".VoiceConnectionService"
+            android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.telecom.ConnectionService" />
+            </intent-filter>
+        </service>
         <service
             android:name=".ScreenShareService"
             android:foregroundServiceType="mediaProjection"

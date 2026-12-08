@@ -99,11 +99,12 @@ class _NotificationSettingsState extends State<NotificationSettings> {
                         spacing: 8,
                         runSpacing: 4,
                         children: [
-                          FilterChip(
-                            avatar: const Icon(Icons.volume_up_outlined, size: 18),
-                            label: const Text('Sound'),
-                            selected: alerts.choice(kind).sound,
-                            onSelected: (on) {
+                          _AlertToggle(
+                            label: 'Sound',
+                            onIcon: Icons.volume_up,
+                            offIcon: Icons.volume_off_outlined,
+                            on: alerts.choice(kind).sound,
+                            onChanged: (on) {
                               alerts.setChoice(kind, sound: on);
                               if (!on) return;
                               if (kind == AlertKind.dm || kind == AlertKind.groupChat) {
@@ -113,11 +114,12 @@ class _NotificationSettingsState extends State<NotificationSettings> {
                               }
                             },
                           ),
-                          FilterChip(
-                            avatar: const Icon(Icons.notifications_outlined, size: 18),
-                            label: const Text('Notification'),
-                            selected: alerts.choice(kind).notify,
-                            onSelected: (on) => alerts.setChoice(kind, notify: on),
+                          _AlertToggle(
+                            label: 'Notification',
+                            onIcon: Icons.notifications_active,
+                            offIcon: Icons.notifications_off_outlined,
+                            on: alerts.choice(kind).notify,
+                            onChanged: (on) => alerts.setChoice(kind, notify: on),
                           ),
                         ],
                       ),
@@ -192,6 +194,58 @@ class _NotificationSettingsState extends State<NotificationSettings> {
           ),
           ];
         },
+      ),
+    );
+  }
+}
+
+/// One on/off button under an alert kind. On is filled with the accent colour and ticked; off is an outline with
+/// greyed text and a crossed-out icon, so the two can't be mixed up at a glance.
+class _AlertToggle extends StatelessWidget {
+  const _AlertToggle({
+    required this.label,
+    required this.onIcon,
+    required this.offIcon,
+    required this.on,
+    required this.onChanged,
+  });
+
+  final String label;
+  final IconData onIcon;
+  final IconData offIcon;
+  final bool on;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final fg = on ? scheme.onPrimary : mutedText.withValues(alpha: .75);
+    return Semantics(
+      button: true,
+      toggled: on,
+      label: label,
+      excludeSemantics: true,
+      child: Material(
+        color: on ? scheme.primary : Colors.transparent,
+        shape: StadiumBorder(side: BorderSide(color: on ? scheme.primary : mutedText.withValues(alpha: .35))),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => onChanged(!on),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 7, 12, 7),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(on ? onIcon : offIcon, size: 18, color: fg),
+                const SizedBox(width: 6),
+                Text(
+                  '$label ${on ? 'on' : 'off'}',
+                  style: TextStyle(color: fg, fontWeight: on ? FontWeight.w600 : FontWeight.w500),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
