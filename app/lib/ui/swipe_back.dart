@@ -1,0 +1,152 @@
+// Swiping in and out of chats on a phone from anywhere on the screen, not just from its very edge.
+
+import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
+
+bool get _touch => defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android;
+
+/// A page (a chat, the members) that slides in from the right on a phone and goes back with a swipe to the right
+/// that starts anywhere on it. Elsewhere it's an ordinary page.
+class SwipeBackRoute<T> extends MaterialPageRoute<T> {
+  SwipeBackRoute({required super.builder});
+
+  @override
+  Duration get transitionDuration => _touch ? const Duration(milliseconds: 300) : super.transitionDuration;
+
+  @override
+  Duration get reverseTransitionDuration => _touch ? const Duration(milliseconds: 300) : super.reverseTransitionDuration;
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (!_touch) return super.buildTransitions(context, animation, secondaryAnimation, child);
+    // Follows the finger as it is while swiping; eased when it opens or closes by itself.
+    final moving = navigator?.userGestureInProgress ?? false
+        ? animation
+        : CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+    return SlideTransition(
+      position: Tween(begin: const Offset(1, 0), end: Offset.zero).animate(moving),
+      child: DecoratedBox(
+        decoration: const BoxDecoration(boxShadow: [BoxShadow(color: Colors.black38, blurRadius: 16)]),
+        child: _SwipeBackDetector(route: this, child: child),
+      ),
+    );
+  }
+
+  bool get _canSwipe => isCurrent && !(navigator?.userGestureInProgress ?? true) && !(controller?.isAnimating ?? true);
+
+  void _dragStart() => navigator!.didStartUserGesture();
+
+  /// [delta]: how far the finger moved, as a share of the screen's width (right is positive).
+  void _dragUpdate(double delta) => controller!.value -= delta;
+
+  /// [velocity]: screen widths a second (right is positive). Goes back on a flick to the right, or once dragged
+  /// over 40% of the way.
+  void _dragEnd(double velocity) {
+    final nav = navigator!;
+    final anim = controller!;
+    const curve = Curves.fastLinearToSlowEaseIn;
+    final back = velocity.abs() >= 1 ? velocity > 0 : anim.value < .6;
+    if (back) {
+      nav.pop();
+      if (anim.isAnimating) {
+        anim.animateBack(0, duration: Duration(milliseconds: (300 * anim.value).round().clamp(60, 300)), curve: curve);
+      }
+    } else {
+      anim.animateTo(1, duration: Duration(milliseconds: (300 * (1 - anim.value)).round().clamp(60, 300)), curve: curve);
+    }
+    if (anim.isAnimating) {
+      late AnimationStatusListener done;
+      done = (_) {
+        nav.didStopUserGesture();
+        anim.removeStatusListener(done);
+      };
+      anim.addStatusListener(done);
+    } else {
+      nav.didStopUserGesture();
+    }
+  }
+}
+
+class _SwipeBackDetector extends StatefulWidget {
+  const _SwipeBackDetector({required this.route, required this.child});
+  final SwipeBackRoute<dynamic> route;
+  final Widget child;
+
+  @override
+  State<_SwipeBackDetector> createState() => _SwipeBackDetectorState();
+}
+
+class _SwipeBackDetectorState extends State<_SwipeBackDetector> {
+  bool dragging = false;
+
+  void _end(double velocity) {
+    if (!dragging) return;
+    dragging = false;
+    widget.route._dragEnd(velocity);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    // Anything inside that scrolls or drags sideways itself (a seek bar, a row of pictures) still gets its own drags.
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragStart: (_) {
+        if (!widget.route._canSwipe) return;
+        dragging = true;
+        widget.route._dragStart();
+      },
+      onHorizontalDragUpdate: (d) {
+        if (dragging) widget.route._dragUpdate((d.primaryDelta ?? 0) / width);
+      },
+      onHorizontalDragEnd: (d) => _end(d.velocity.pixelsPerSecond.dx / width),
+      onHorizontalDragCancel: () => _end(0),
+      child: widget.child,
+    );
+  }
+}
+
+/// The chat last closed on a phone, so a swipe to the left on the list opens it again (as swiping right closed it).
+void Function(BuildContext context)? _reopen;
+bool Function()? _reopenable;
+
+/// Remembers the chat just opened on a phone: [open] opens it again, while [stillThere] says it's still in the list
+/// on screen (the same server, or Home for a DM).
+void rememberChat(void Function(BuildContext context) open, bool Function() stillThere) {
+  _reopen = open;
+  _reopenable = stillThere;
+}
+
+/// Around the phone's list of channels or DMs: a swipe to the left opens the chat you last left.
+class SwipeIntoChat extends StatefulWidget {
+  const SwipeIntoChat({super.key, required this.child});
+  final Widget child;
+
+  @override
+  State<SwipeIntoChat> createState() => _SwipeIntoChatState();
+}
+
+class _SwipeIntoChatState extends State<SwipeIntoChat> {
+  double moved = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_touch) return widget.child;
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragStart: (_) => moved = 0,
+      onHorizontalDragUpdate: (d) => moved += d.primaryDelta ?? 0,
+      onHorizontalDragEnd: (d) {
+        final width = MediaQuery.sizeOf(context).width;
+        final flick = d.velocity.pixelsPerSecond.dx < -400;
+        if ((flick || moved < -width * .25) && _reopen != null && (_reopenable?.call() ?? false)) _reopen!(context);
+      },
+      child: widget.child,
+    );
+  }
+}

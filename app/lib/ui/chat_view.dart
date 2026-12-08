@@ -726,6 +726,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// The + button: pictures and videos, any file, or (in a server's channel) a poll. DMs and group chats are
   /// end-to-end encrypted, and a poll wouldn't be.
   Future<void> _attachMenu(BuildContext button) async {
+    final compact = _compact(context);
     final box = button.findRenderObject() as RenderBox?;
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (box == null || overlay == null) return _pickPictures();
@@ -738,22 +739,41 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       context: context,
       position: RelativeRect.fromRect(at, Offset.zero & overlay.size),
       items: [
-        const PopupMenuItem(
-          value: 'pictures',
-          child: ListTile(leading: Icon(Icons.photo_library_outlined), title: Text('Pictures and videos')),
-        ),
-        const PopupMenuItem(
-          value: 'file',
-          child: ListTile(leading: Icon(Icons.attach_file), title: Text('File')),
-        ),
-        if (chat.isServer)
+        if (editing == null) ...[
           const PopupMenuItem(
-            value: 'poll',
-            child: ListTile(leading: Icon(Icons.poll_outlined), title: Text('Poll')),
+            value: 'pictures',
+            child: ListTile(leading: Icon(Icons.photo_library_outlined), title: Text('Pictures and videos')),
           ),
+          const PopupMenuItem(
+            value: 'file',
+            child: ListTile(leading: Icon(Icons.attach_file), title: Text('File')),
+          ),
+          if (chat.isServer)
+            const PopupMenuItem(
+              value: 'poll',
+              child: ListTile(leading: Icon(Icons.poll_outlined), title: Text('Poll')),
+            ),
+        ],
+        if (compact) ...[
+          const PopupMenuItem(
+            value: 'emoji',
+            child: ListTile(leading: Icon(Icons.sentiment_satisfied_alt_outlined), title: Text('Emoji')),
+          ),
+          if (editing == null)
+            const PopupMenuItem(
+              value: 'gif',
+              child: ListTile(leading: Icon(Icons.gif_box_outlined), title: Text('GIF')),
+            ),
+        ],
       ],
     );
     if (!mounted) return;
+    if (choice == 'emoji') {
+      final picked = await pickEmoji(context, group: _group);
+      if (picked != null && mounted) _insertEmoji(picked);
+      return;
+    }
+    if (choice == 'gif') return _sendGif();
     if (choice == 'pictures') await _pickPictures();
     if (choice == 'file') await _pickFiles();
     if (choice == 'poll' && mounted) await showPollDialog(context, chat);
@@ -2116,7 +2136,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     ),
   );
 
+  /// A phone (or as narrow a window): the composer's emoji and GIF buttons go into its + menu.
+  bool _compact(BuildContext context) => MediaQuery.sizeOf(context).width < 600;
+
   Widget _composer() {
+    final compact = _compact(context);
     // A channel only some roles can write in: no message box, just why.
     final here = _group?.channels.where((c) => c.id == chat.channelId).firstOrNull;
     if (here != null && !here.canSend) {
@@ -2224,15 +2248,22 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     Builder(
                       builder: (button) => _RoundButton(
                         icon: Icons.add,
-                        tooltip: chat.isServer ? 'Send pictures, videos, files or a poll' : 'Send pictures, videos or files',
-                        onPressed: editing == null && !preparing ? () => unawaited(_attachMenu(button)) : null,
+                        tooltip: compact
+                            ? 'Pictures, files, emojis and GIFs'
+                            : chat.isServer
+                            ? 'Send pictures, videos, files or a poll'
+                            : 'Send pictures, videos or files',
+                        onPressed: (editing == null || compact) && !preparing ? () => unawaited(_attachMenu(button)) : null,
                       ),
                     ),
                     const SizedBox(width: 8),
-                    _EmojiButton(onPick: _insertEmoji, group: _group),
-                    const SizedBox(width: 8),
-                    _RoundButton(icon: Icons.gif_box_outlined, tooltip: 'GIFs', onPressed: editing == null ? _sendGif : null),
-                    const SizedBox(width: 8),
+                    // On a phone, the emojis and GIFs are in the + menu, to leave room for typing.
+                    if (!compact) ...[
+                      _EmojiButton(onPick: _insertEmoji, group: _group),
+                      const SizedBox(width: 8),
+                      _RoundButton(icon: Icons.gif_box_outlined, tooltip: 'GIFs', onPressed: editing == null ? _sendGif : null),
+                      const SizedBox(width: 8),
+                    ],
                     Expanded(
                       child: TextField(
                         controller: input,

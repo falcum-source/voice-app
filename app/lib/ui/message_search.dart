@@ -13,6 +13,7 @@ import '../e2ee.dart';
 import '../state.dart';
 import 'chat_view.dart' show ChatScreen;
 import 'theme.dart';
+import 'swipe_back.dart';
 
 /// Opens the search for [chat] (in a server, it can search the whole server too).
 Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat chat) => showAppDialog<void>(
@@ -185,7 +186,7 @@ class _SearchDialogState extends State<_SearchDialog> {
       target = state.chat;
       if (!wide && target != null) {
         final opened = target;
-        unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => ChatScreen(state, opened))));
+        unawaited(navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, opened))));
       }
     }
     if (target == null) return;

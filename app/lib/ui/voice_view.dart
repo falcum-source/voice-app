@@ -15,6 +15,7 @@ import 'home_screen.dart' show MembersButton;
 import 'role_name.dart';
 import 'screen_share.dart';
 import 'theme.dart';
+import 'swipe_back.dart';
 
 /// The room you're talking in: everyone as a tile that lights up when they speak, and the call controls.
 class VoiceView extends StatelessWidget {
@@ -435,7 +436,7 @@ void openCurrentCall(BuildContext context, AppState state) {
     final dm = state.dms.where((d) => d.id == voice.groupId).firstOrNull;
     if (dm == null) return;
     state.openDmChat(dm);
-    navigator.push(MaterialPageRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+    navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
   } else {
     navigator.push(MaterialPageRoute<void>(builder: (_) => VoiceScreen(state)));
   }

@@ -16,6 +16,7 @@ import 'profile_banner.dart';
 import 'report_dialog.dart';
 import 'server_settings.dart' show RoleChip;
 import 'theme.dart';
+import 'swipe_back.dart';
 
 const _section = TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8);
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -51,7 +52,7 @@ Future<void> showProfile(BuildContext context, AppState state, User person, {Gro
           // On a phone the DM opens as its own page, from the main screen.
           final navigator = Navigator.of(context);
           navigator.popUntil((route) => route.isFirst);
-          await navigator.push(MaterialPageRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+          await navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
         }
       case _OpenProfile(:final user):
         await showProfile(context, state, user, server: server, groupChat: groupChat);

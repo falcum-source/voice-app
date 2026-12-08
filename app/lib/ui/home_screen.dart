@@ -26,6 +26,7 @@ import 'server_settings.dart';
 import 'settings_screen.dart';
 import 'screen_share.dart' show LiveBadge;
 import 'theme.dart';
+import 'swipe_back.dart';
 import 'voice_view.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -167,33 +168,44 @@ class _PhoneLayout extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final group = state.group;
+    // The colours reach under the status bar and the home indicator (no empty band above or below), and your bar at
+    // the bottom runs the whole width, under the servers too.
     return Scaffold(
       backgroundColor: railColor,
-      body: SafeArea(
-        bottom: false,
-        child: Row(
-          children: [
-            GroupRail(state),
-            Expanded(
-              child: ColoredBox(
-                color: panelColor,
-                child: Column(
-                  children: [
-                    Expanded(
-                      child: state.showFriends
-                          ? HomeSidebar(state)
-                          : group == null
-                          ? (state.starting ? const LoadingChannels() : const NoGroupView())
-                          : RoomsPanel(state, group, onMembers: () => openMembersPage(context, state)),
+      body: Column(
+        children: [
+          Expanded(
+            child: Row(
+              children: [
+                SafeArea(bottom: false, right: false, child: GroupRail(state)),
+                Expanded(
+                  child: ColoredBox(
+                    color: panelColor,
+                    child: SafeArea(
+                      bottom: false,
+                      left: false,
+                      child: SwipeIntoChat(
+                        child: Column(
+                          children: [
+                            Expanded(
+                              child: state.showFriends
+                                  ? HomeSidebar(state)
+                                  : group == null
+                                  ? (state.starting ? const LoadingChannels() : const NoGroupView())
+                                  : RoomsPanel(state, group, onMembers: () => openMembersPage(context, state)),
+                            ),
+                            if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
+                          ],
+                        ),
+                      ),
                     ),
-                    if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
-                    SafeArea(top: false, child: UserBar(state)),
-                  ],
+                  ),
                 ),
-              ),
+              ],
             ),
-          ],
-        ),
+          ),
+          SafeArea(top: false, child: UserBar(state)),
+        ],
       ),
     );
   }
@@ -225,7 +237,7 @@ class MembersButton extends StatelessWidget {
 /// On a phone: the open server's members as their own page.
 void openMembersPage(BuildContext context, AppState state) => Navigator.push(
   context,
-  MaterialPageRoute<void>(
+  SwipeBackRoute<void>(
     builder: (_) => Scaffold(
       appBar: AppBar(title: const Text('Members')),
       body: ListenableBuilder(
@@ -1138,7 +1150,12 @@ bool get _touchFirst => defaultTargetPlatform == TargetPlatform.android || defau
 void openChannel(BuildContext context, AppState state, TextChannel channel) {
   state.openChannel(channel);
   if (MediaQuery.sizeOf(context).width < 820) {
-    Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+    final groupId = state.group?.id;
+    rememberChat(
+      (c) => openChannel(c, state, channel),
+      () => !state.showFriends && state.group?.id == groupId && state.group!.channels.any((x) => x.id == channel.id),
+    );
+    Navigator.push(context, SwipeBackRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
   }
 }
 
