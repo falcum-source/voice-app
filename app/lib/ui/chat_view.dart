@@ -3345,16 +3345,26 @@ class _MessageRowState extends State<_MessageRow> {
                     ),
                   ),
                 ),
-              Row(
-                mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
-                crossAxisAlignment: CrossAxisAlignment.end,
+              Stack(
                 children: [
-                  if (!mine) ...[avatar, const SizedBox(width: 6)],
-                  if (mine) ...[time, const SizedBox(width: 8)],
-                  Flexible(
-                    child: named ? bubble : CompositedTransformTarget(link: toolsLink, child: bubble),
+                  // On PC, double-clicking anywhere along the message's line (the empty space beside it too)
+                  // replies to it. Behind the row, so clicks on the bubble and picture stay theirs, undelayed.
+                  if (!m.pending && !m.failed && !m.deleted && _onPc)
+                    Positioned.fill(
+                      child: GestureDetector(behavior: HitTestBehavior.opaque, onDoubleTap: widget.onReply),
+                    ),
+                  Row(
+                    mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      if (!mine) ...[avatar, const SizedBox(width: 6)],
+                      if (mine) ...[IgnorePointer(child: time), const SizedBox(width: 8)],
+                      Flexible(
+                        child: named ? bubble : CompositedTransformTarget(link: toolsLink, child: bubble),
+                      ),
+                      if (!mine) ...[const SizedBox(width: 8), IgnorePointer(child: time)],
+                    ],
                   ),
-                  if (!mine) ...[const SizedBox(width: 8), time],
                 ],
               ),
               if (widget.receipt != null || m.failed)
