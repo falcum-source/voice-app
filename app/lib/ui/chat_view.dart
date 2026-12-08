@@ -63,13 +63,61 @@ const _timeGap = Duration(minutes: 30);
 bool get _touchDevice => defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
 
 /// On a phone: the channel as its own page. Leaving it closes the channel.
-class ChatScreen extends StatelessWidget {
+class ChatScreen extends StatefulWidget {
   const ChatScreen(this.state, this.chat, {super.key});
   final AppState state;
   final ChannelChat chat;
 
   @override
+  State<ChatScreen> createState() => _ChatScreenState();
+}
+
+/// A chat page closes itself once its chat is no longer the open one (a server or a voice room opened, the chat was
+/// deleted or you were removed): a closed chat gets no new messages, so it mustn't be left on screen. A page that's
+/// under another one closes as soon as you come back to it.
+class _ChatScreenState extends State<ChatScreen> {
+  bool closing = false;
+  late ChannelChat chat = widget.chat; // the same chat opened again (encrypted messages unlocked) takes its place
+
+  @override
+  void initState() {
+    super.initState();
+    widget.state.addListener(_check);
+  }
+
+  @override
+  void dispose() {
+    widget.state.removeListener(_check);
+    super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _check(); // also when this page comes back on top
+  }
+
+  void _check() {
+    final route = ModalRoute.of(context); // and hears when this page comes back on top
+    final open = widget.state.chat;
+    if (closing || open == chat) return;
+    // After the frame: a change can come in the middle of building, or of another page closing.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final open = widget.state.chat;
+      if (!mounted || closing || open == chat) return;
+      if (open != null && open.channelId == chat.channelId) {
+        setState(() => chat = open);
+        return;
+      }
+      if (route == null || !route.isCurrent) return;
+      closing = true;
+      Navigator.of(context).pop();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final (state, chat) = (widget.state, this.chat);
     return PopScope(
       onPopInvokedWithResult: (popped, _) {
         if (popped && state.chat == chat) state.closeChannel();
@@ -83,7 +131,7 @@ class ChatScreen extends StatelessWidget {
         body: Column(
           children: [
             ReturnToCallBar(state, channelId: chat.channelId),
-            Expanded(child: ChatView(state, chat, showHeader: false)),
+            Expanded(child: ChatView(state, chat, showHeader: false, key: ObjectKey(chat))),
           ],
         ),
       ),
