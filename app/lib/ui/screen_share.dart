@@ -4,32 +4,327 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_webrtc/flutter_webrtc.dart' show DesktopCapturerSource;
+import 'package:flutter_webrtc/flutter_webrtc.dart' show DesktopCapturerSource, SourceType, desktopCapturer;
 import 'package:livekit_client/livekit_client.dart'
-    show ScreenSelectDialog, VideoTrack, VideoTrackRenderer, VideoViewFit, VideoViewMirrorMode;
+    show MediaDevice, VideoTrack, VideoTrackRenderer, VideoViewFit, VideoViewMirrorMode;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart' show shownName;
 import '../voice.dart';
 import 'theme.dart';
 
-/// Starts sharing (on Windows, after choosing a screen or window; on the website the browser asks), or stops.
+/// Starts sharing, after choosing what and how in [GoLiveDialog], or stops.
 Future<void> toggleScreenShare(BuildContext context, VoiceController voice) async {
   if (voice.sharingScreen) return voice.setScreenShare(false);
-  String? sourceId;
-  if (!kIsWeb) {
-    final source = await showDialog<DesktopCapturerSource>(
-      context: context,
-      builder: (context) => Theme(
-        // The picker's own colours are for a light background.
-        data: ThemeData.light(useMaterial3: true),
-        child: ScreenSelectDialog(titleText: 'Choose what to share', screenTabText: 'Screen', windowTabText: 'Window'),
+  await chooseAndShare(context, voice);
+}
+
+/// Opens [GoLiveDialog] and goes live with what's chosen (switching over if you're already live).
+Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
+  final choice = await showDialog<ShareChoice>(context: context, builder: (_) => GoLiveDialog(voice));
+  if (choice == null) return;
+  await voice.setScreenShare(
+    true,
+    sourceId: choice.sourceId,
+    cameraId: choice.cameraId,
+    label: choice.label,
+    quality: choice.quality,
+  );
+}
+
+/// What to share and how, from [GoLiveDialog].
+class ShareChoice {
+  const ShareChoice({this.sourceId, this.cameraId, required this.label, required this.quality});
+  final String? sourceId;
+  final String? cameraId;
+  final String label;
+  final ScreenQuality quality;
+}
+
+/// Choosing what to share, right in the call: a screen or a window (with live previews; on the website the browser
+/// shows its own list), or a camera or capture card, and the quality (saved as your default).
+class GoLiveDialog extends StatefulWidget {
+  const GoLiveDialog(this.voice, {super.key});
+  final VoiceController voice;
+
+  @override
+  State<GoLiveDialog> createState() => _GoLiveDialogState();
+}
+
+enum _ShareKind { screen, window, camera }
+
+class _GoLiveDialogState extends State<GoLiveDialog> {
+  late ScreenQuality _quality = widget.voice.screenQuality;
+  _ShareKind _kind = _ShareKind.screen;
+  final _sources = <String, DesktopCapturerSource>{};
+  List<MediaDevice>? _cameras;
+  String? _selected; // a source id or a camera id, depending on [_kind]
+  final _subscriptions = <StreamSubscription<DesktopCapturerSource>>[];
+  Timer? _refresh;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!kIsWeb) {
+      void changed(DesktopCapturerSource source) {
+        if (mounted) setState(() {});
+      }
+
+      _subscriptions
+        ..add(desktopCapturer.onAdded.stream.listen((s) => changed(_sources[s.id] = s)))
+        ..add(desktopCapturer.onRemoved.stream.listen((s) => changed(_sources.remove(s.id) ?? s)))
+        ..add(desktopCapturer.onThumbnailChanged.stream.listen(changed))
+        ..add(desktopCapturer.onNameChanged.stream.listen(changed));
+      unawaited(_loadSources());
+    }
+  }
+
+  @override
+  void dispose() {
+    _refresh?.cancel();
+    for (final s in _subscriptions) {
+      unawaited(s.cancel());
+    }
+    super.dispose();
+  }
+
+  SourceType get _sourceType => _kind == _ShareKind.window ? SourceType.Window : SourceType.Screen;
+
+  // The previews update every few seconds while the list is open.
+  Future<void> _loadSources() async {
+    _refresh?.cancel();
+    try {
+      final list = await desktopCapturer.getSources(types: [_sourceType]);
+      if (!mounted) return;
+      setState(() {
+        _sources
+          ..clear()
+          ..addEntries(list.map((s) => MapEntry(s.id, s)));
+        // One screen: picked already.
+        if (_kind == _ShareKind.screen && list.length == 1) _selected = list.first.id;
+      });
+      _refresh = Timer.periodic(
+        const Duration(seconds: 3),
+        (_) => unawaited(desktopCapturer.updateSources(types: [_sourceType]).catchError((_) => false)),
+      );
+    } catch (e) {
+      debugPrint('Screens and windows: $e');
+    }
+  }
+
+  Future<void> _loadCameras() async {
+    final list = await widget.voice.cameras();
+    if (!mounted) return;
+    setState(() {
+      _cameras = list;
+      if (list.length == 1) _selected = list.first.deviceId;
+    });
+  }
+
+  void _setKind(_ShareKind kind) {
+    if (kind == _kind) return;
+    setState(() {
+      _kind = kind;
+      _selected = null;
+    });
+    if (kind == _ShareKind.camera) {
+      _refresh?.cancel();
+      unawaited(_loadCameras());
+    } else if (!kIsWeb) {
+      unawaited(_loadSources());
+    }
+  }
+
+  ShareChoice? get _choice {
+    switch (_kind) {
+      case _ShareKind.camera:
+        final camera = _cameras?.where((c) => c.deviceId == _selected).firstOrNull;
+        if (camera == null) return null;
+        return ShareChoice(cameraId: camera.deviceId, label: camera.label.isEmpty ? 'Camera' : camera.label, quality: _quality);
+      case _ShareKind.screen:
+      case _ShareKind.window:
+        if (kIsWeb) return ShareChoice(label: 'your screen', quality: _quality);
+        final source = _sources[_selected];
+        if (source == null) return null;
+        return ShareChoice(sourceId: source.id, label: source.name, quality: _quality);
+    }
+  }
+
+  void _goLive() {
+    final choice = _choice;
+    if (choice != null) Navigator.pop(context, choice);
+  }
+
+  @override
+  Widget build(BuildContext context) => Dialog(
+    backgroundColor: dialogColor,
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 760, maxHeight: 620),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Expanded(
+                  child: Text('Go live', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                ),
+                IconButton(
+                  tooltip: 'Close',
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            SegmentedButton<_ShareKind>(
+              showSelectedIcon: false,
+              segments: [
+                if (kIsWeb)
+                  const ButtonSegment(value: _ShareKind.screen, icon: Icon(Icons.monitor_rounded), label: Text('Screen or window'))
+                else ...[
+                  const ButtonSegment(value: _ShareKind.screen, icon: Icon(Icons.monitor_rounded), label: Text('Screens')),
+                  const ButtonSegment(value: _ShareKind.window, icon: Icon(Icons.web_asset_rounded), label: Text('Windows')),
+                ],
+                const ButtonSegment(value: _ShareKind.camera, icon: Icon(Icons.videocam_rounded), label: Text('Camera')),
+              ],
+              selected: {_kind},
+              onSelectionChanged: (picked) => _setKind(picked.first),
+            ),
+            const SizedBox(height: 14),
+            SizedBox(height: 300, child: _what()),
+            const SizedBox(height: 16),
+            const Text('Quality', style: TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            SegmentedButton<ScreenQuality>(
+              showSelectedIcon: false,
+              segments: [for (final q in ScreenQuality.values) ButtonSegment(value: q, label: Text(q.label))],
+              selected: {_quality},
+              onSelectionChanged: (picked) => setState(() => _quality = picked.first),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${_quality.hint} Viewers with slower internet get a smaller copy.',
+              style: const TextStyle(color: mutedText, fontSize: 12),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  icon: const Icon(Icons.sensors_rounded),
+                  label: const Text('Go live'),
+                  onPressed: _choice == null ? null : _goLive,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  // The list to pick from.
+  Widget _what() {
+    if (_kind == _ShareKind.camera) {
+      final cameras = _cameras;
+      if (cameras == null) return const Center(child: CircularProgressIndicator());
+      if (cameras.isEmpty) {
+        return const Center(child: Text('No cameras or capture cards found.', style: TextStyle(color: mutedText)));
+      }
+      return ListView(
+        children: [
+          for (final c in cameras)
+            ListTile(
+              leading: const Icon(Icons.videocam_rounded),
+              title: Text(c.label.isEmpty ? 'Camera' : c.label),
+              selected: c.deviceId == _selected,
+              selectedTileColor: cardColor,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              onTap: () => setState(() => _selected = c.deviceId),
+            ),
+        ],
+      );
+    }
+    if (kIsWeb) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: 24),
+          child: Text(
+            'After Go live, your browser asks which screen, window or tab to share.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: mutedText),
+          ),
+        ),
+      );
+    }
+    final sources = _sources.values.where((s) => s.type == _sourceType).toList();
+    if (sources.isEmpty) return const Center(child: CircularProgressIndicator());
+    return GridView.extent(
+      maxCrossAxisExtent: _kind == _ShareKind.screen ? 340 : 230,
+      mainAxisSpacing: 10,
+      crossAxisSpacing: 10,
+      childAspectRatio: 16 / 11,
+      children: [
+        for (final s in sources)
+          _SourceTile(
+            source: s,
+            selected: s.id == _selected,
+            onTap: () => setState(() => _selected = s.id),
+            onDoubleTap: () {
+              setState(() => _selected = s.id);
+              _goLive();
+            },
+          ),
+      ],
+    );
+  }
+}
+
+/// A screen or window to pick, with its preview and name.
+class _SourceTile extends StatelessWidget {
+  const _SourceTile({required this.source, required this.selected, required this.onTap, required this.onDoubleTap});
+  final DesktopCapturerSource source;
+  final bool selected;
+  final VoidCallback onTap;
+  final VoidCallback onDoubleTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final thumbnail = source.thumbnail;
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      onDoubleTap: onDoubleTap,
+      child: Container(
+        padding: const EdgeInsets.all(6),
+        decoration: BoxDecoration(
+          color: selected ? cardColor : surfaceColor,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: selected ? accent : lineColor, width: 2),
+        ),
+        child: Column(
+          children: [
+            Expanded(
+              child: thumbnail != null && thumbnail.isNotEmpty
+                  ? Image.memory(thumbnail, gaplessPlayback: true, fit: BoxFit.contain)
+                  : const Center(child: Icon(Icons.desktop_windows_rounded, color: mutedText)),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              source.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, fontWeight: selected ? FontWeight.w700 : FontWeight.w500),
+            ),
+          ],
+        ),
       ),
     );
-    if (source == null) return;
-    sourceId = source.id;
   }
-  await voice.setScreenShare(true, sourceId: sourceId);
 }
 
 /// Whether the call shows screens in place of its people: you're sharing, or watching someone's.
@@ -91,8 +386,8 @@ class LiveBadge extends StatelessWidget {
   );
 }
 
-/// The screens you watch, side by side (one fills the space), under who else is sharing (to watch too). Yours shows
-/// as a note with a Stop button rather than a picture of your own screen.
+/// The screens you watch, side by side (one fills the space), under who else is sharing (to watch too). While you're
+/// live, a bar says what you share, with Watch (your own stream as a tile), Change (what and how) and Stop.
 class SharedScreens extends StatelessWidget {
   const SharedScreens(this.voice, {super.key});
   final VoiceController voice;
@@ -100,32 +395,49 @@ class SharedScreens extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final screens = voice.screens;
-    final others = screens.where((s) => !s.isYou && voice.isWatching(s.id)).toList();
-    final mine = screens.any((s) => s.isYou);
+    final mine = screens.where((s) => s.isYou).firstOrNull;
+    final shown = [
+      if (mine != null && voice.watchingOwnScreen) mine,
+      ...screens.where((s) => !s.isYou && voice.isWatching(s.id)),
+    ];
     return Column(
       children: [
         ScreenOffers(voice),
-        if (mine)
+        if (mine != null)
           Container(
             margin: const EdgeInsets.only(bottom: 10),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
             decoration: BoxDecoration(color: cardColor, borderRadius: BorderRadius.circular(10)),
             child: Row(
               children: [
-                Icon(Icons.screen_share_rounded, color: accent, size: 20),
+                const LiveBadge(),
                 const SizedBox(width: 10),
-                const Expanded(
-                  child: Text('You’re sharing your screen', style: TextStyle(fontWeight: FontWeight.w600)),
+                Expanded(
+                  child: Text(
+                    'You’re live: ${voice.sharingFrom ?? 'your screen'} · ${voice.screenQuality.label}',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
                 ),
-                TextButton(onPressed: () => voice.setScreenShare(false), child: const Text('Stop sharing')),
+                TextButton.icon(
+                  icon: Icon(voice.watchingOwnScreen ? Icons.visibility_off_rounded : Icons.visibility_rounded, size: 18),
+                  label: Text(voice.watchingOwnScreen ? 'Hide' : 'Watch'),
+                  onPressed: () => voice.setWatchingOwnScreen(!voice.watchingOwnScreen),
+                ),
+                TextButton.icon(
+                  icon: const Icon(Icons.tune_rounded, size: 18),
+                  label: const Text('Change'),
+                  onPressed: () => chooseAndShare(context, voice),
+                ),
+                TextButton(onPressed: () => voice.setScreenShare(false), child: const Text('Stop')),
               ],
             ),
           ),
-        if (others.isNotEmpty)
+        if (shown.isNotEmpty)
           Expanded(
             child: Row(
               children: [
-                for (final (i, s) in others.indexed) ...[
+                for (final (i, s) in shown.indexed) ...[
                   if (i > 0) const SizedBox(width: 10),
                   Expanded(child: _ScreenTile(voice, s)),
                 ],
@@ -136,6 +448,9 @@ class SharedScreens extends StatelessWidget {
     );
   }
 }
+
+/// How a shared screen is named on screen.
+String _screenTitle(SharedScreen screen) => screen.isYou ? 'Your stream' : '${shownName(screen.name)}’s screen';
 
 class _ScreenTile extends StatelessWidget {
   const _ScreenTile(this.voice, this.screen);
@@ -161,7 +476,7 @@ class _ScreenTile extends StatelessWidget {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(6)),
-              child: Text('${shownName(screen.name)}’s screen', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              child: Text(_screenTitle(screen), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
             ),
           ),
           // Stop watching: the screen goes back to a Watch bar.
@@ -169,10 +484,10 @@ class _ScreenTile extends StatelessWidget {
             right: 6,
             top: 6,
             child: IconButton(
-              tooltip: 'Stop watching',
+              tooltip: screen.isYou ? 'Hide your stream' : 'Stop watching',
               style: IconButton.styleFrom(backgroundColor: Colors.black54),
               icon: const Icon(Icons.close_rounded, color: Colors.white),
-              onPressed: () => voice.stopWatching(screen.id),
+              onPressed: () => screen.isYou ? voice.setWatchingOwnScreen(false) : voice.stopWatching(screen.id),
             ),
           ),
           Positioned(
@@ -196,7 +511,7 @@ void openScreen(BuildContext context, VoiceController voice, SharedScreen screen
   context,
   voice,
   screen.track,
-  '${shownName(screen.name)}’s screen',
+  _screenTitle(screen),
   stillShown: () => voice.screens.any((s) => identical(s.track, screen.track)),
 );
 

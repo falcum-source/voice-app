@@ -741,30 +741,56 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  /// Starts sharing your screen (on Windows, the screen or window [sourceId] chosen in the app; on the website, the
-  /// browser asks), or stops. Sent at [screenQuality], with smaller copies (720p and 360p) for viewers who show it
-  /// small or have slow internet; when the sender's upload can't keep up, it keeps the frame rate and lowers the
-  /// sharpness.
-  Future<void> setScreenShare(bool on, {String? sourceId}) async {
+  /// Whether you see your own shared screen in the call (off by default: a picture of your own screen is rarely
+  /// needed, and it costs a little).
+  bool watchingOwnScreen = false;
+
+  void setWatchingOwnScreen(bool on) {
+    if (watchingOwnScreen == on) return;
+    watchingOwnScreen = on;
+    notifyListeners();
+  }
+
+  /// What you share when you go live, chosen in the call (see GoLiveDialog): a screen or window ([sourceId] on
+  /// Windows; on the website the browser asks), or a camera or capture card ([cameraId]) sent like a shared screen,
+  /// so people watch it the same way.
+  String? sharingFrom;
+
+  /// Starts sharing (see [sharingFrom]), or stops. [quality] also becomes your default. Sent at that quality, with
+  /// smaller copies (720p and 360p) for viewers who show it small or have slow internet; when the sender's upload
+  /// can't keep up, it keeps the frame rate and lowers the sharpness. Sharing again while live switches over.
+  Future<void> setScreenShare(bool on, {String? sourceId, String? cameraId, String? label, ScreenQuality? quality}) async {
     final local = _room?.localParticipant;
     if (local == null) return;
     try {
+      if (local.isScreenShareEnabled()) await local.setScreenShareEnabled(false);
       if (!on) {
-        await local.setScreenShareEnabled(false);
+        sharingFrom = null;
+        watchingOwnScreen = false;
         return;
       }
-      if (local.isScreenShareEnabled()) return;
-      final quality = screenQuality;
-      final track = await LocalVideoTrack.createScreenShareTrack(
-        ScreenShareCaptureOptions(sourceId: sourceId, maxFrameRate: quality.fps.toDouble(), params: quality.params),
-      );
+      if (quality != null && quality != screenQuality) await setScreenQuality(quality);
+      final q = screenQuality;
+      final LocalVideoTrack track;
+      if (cameraId != null) {
+        final camera = await LocalVideoTrack.createCameraTrack(
+          CameraCaptureOptions(deviceId: cameraId, params: q.params, maxFrameRate: q.fps.toDouble()),
+        );
+        // The same picture, published as a shared screen (LiveKit has no public way to do this).
+        // ignore: invalid_use_of_internal_member
+        track = LocalVideoTrack(TrackSource.screenShareVideo, camera.mediaStream, camera.mediaStreamTrack, camera.currentOptions);
+      } else {
+        track = await LocalVideoTrack.createScreenShareTrack(
+          ScreenShareCaptureOptions(sourceId: sourceId, maxFrameRate: q.fps.toDouble(), params: q.params),
+        );
+      }
       try {
         await local.publishVideoTrack(
           track,
           publishOptions: VideoPublishOptions(
-            screenShareEncoding: quality.params.encoding,
+            screenShareEncoding: q.params.encoding,
             screenShareSimulcastLayers: [
-              if (quality != ScreenQuality.p720fps30)
+              if (q != ScreenQuality.p720fps30)
                 const VideoParameters(
                   dimensions: VideoDimensionsPresets.h720_169,
                   encoding: VideoEncoding(maxBitrate: 2500 * 1000, maxFramerate: 30),
@@ -777,6 +803,7 @@ class VoiceController extends ChangeNotifier {
             degradationPreference: DegradationPreference.maintainFramerate,
           ),
         );
+        sharingFrom = label;
       } catch (_) {
         await track.stop();
         rethrow;
@@ -1045,6 +1072,8 @@ class VoiceController extends ChangeNotifier {
     _micStopped = false;
     serverMuted = false;
     _watching.clear();
+    watchingOwnScreen = false;
+    sharingFrom = null;
     _peerStates.clear();
     _lastLoud.clear();
     _energy.clear();
