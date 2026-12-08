@@ -157,6 +157,15 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
     if (choice != null) Navigator.pop(context, choice);
   }
 
+  /// Says when the call's limit (see ScreenLimit) sends your screen lower than the quality picked.
+  String? _limitNote() {
+    final limit = widget.voice.screenLimitIfLive;
+    if (!limit.lowers(_quality.height, _quality.fps)) return null;
+    final others = widget.voice.screenCount - (widget.voice.sharingScreen ? 1 : 0);
+    return '$others ${others == 1 ? 'other person is' : 'others are'} live in this call, so yours goes out at up to '
+        '${limit.label} (it goes back up when fewer are live).';
+  }
+
   @override
   Widget build(BuildContext context) => Dialog(
     backgroundColor: dialogColor,
@@ -210,6 +219,10 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
               '${_quality.hint} Viewers with slower internet get a smaller copy.',
               style: const TextStyle(color: mutedText, fontSize: 12),
             ),
+            if (_limitNote() case final note?) ...[
+              const SizedBox(height: 6),
+              Text(note, style: const TextStyle(color: mutedText, fontSize: 12)),
+            ],
             const SizedBox(height: 16),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
@@ -417,7 +430,8 @@ class SharedScreens extends StatelessWidget {
                 Expanded(
                   child: Text(
                     VoiceController.choosesWhatToShare
-                        ? 'You’re live: ${voice.sharingFrom ?? 'your screen'} · ${voice.screenQuality.label}'
+                        ? 'You’re live: ${voice.sharingFrom ?? 'your screen'} · '
+                              '${voice.screenLoweredTo ?? voice.screenQuality.label}'
                         : 'You’re live: your screen',
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.w600),
