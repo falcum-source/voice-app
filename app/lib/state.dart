@@ -121,6 +121,9 @@ class AppState extends ChangeNotifier {
       };
     } catch (_) {}
     state.voice.onVolumesChanged = (volumes) => prefs.setString('userVolumes', jsonEncode(volumes));
+    // People you muted for yourself in voice.
+    state.voice.mutedForMe = (prefs.getStringList('mutedForMe') ?? const []).toSet();
+    state.voice.onMutedForMeChanged = (ids) => prefs.setStringList('mutedForMe', ids.toList());
     state.voice.voiceVolume = prefs.getDouble('voiceVolume') ?? VoiceController.defaultVoiceVolume;
     state.voice.onVoiceVolumeChanged = (volume) => prefs.setDouble('voiceVolume', volume);
     state.voice.outputId = prefs.getString('speakerDevice');
