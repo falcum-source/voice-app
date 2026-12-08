@@ -86,6 +86,8 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
 }
 
 export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, musicDir = null }) {
+  // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
+  const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -910,7 +912,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const suspended = moderation.suspension(user);
     if (suspended) fail(403, suspended);
     q.deleteOldSessions.run(now() - SESSION_DAYS * 864e5);
-    if (reviewAccount && user.username.toLowerCase() === reviewAccount.username.toLowerCase()) noteReviewLogin(req);
+    if (reviewAccounts.some(a => user.username.toLowerCase() === a.username.toLowerCase())) noteReviewLogin(req);
     return { token: startSession(user.id), user: publicUser(user) };
   }));
 
@@ -2860,7 +2862,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.get('/api/admin/review-logins', auth, route(req => {
     if (!moderation.isAdmin(req.user)) fail(403, 'Admins only.');
     return {
-      username: reviewAccount?.username ?? null,
+      username: reviewAccounts.map(a => a.username).join(', ') || null,
       logins: db.prepare('SELECT at, platform FROM review_logins ORDER BY id DESC LIMIT 20').all()
         .map(l => ({ at: new Date(l.at).toISOString(), platform: l.platform })),
     };
@@ -3087,11 +3089,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     db.prepare('INSERT INTO review_logins (at, platform) VALUES (?, ?)').run(now(), platform);
     db.prepare('DELETE FROM review_logins WHERE id <= (SELECT id FROM review_logins ORDER BY id DESC LIMIT 1 OFFSET 100)').run();
   }
-  // Made once, without an email code, if neither its name nor its email is taken.
-  if (reviewAccount && !q.userByName.get(reviewAccount.username) && !q.userByEmail.get(reviewAccount.email)) {
-    // It keeps its plain name (no #tag), so the name in App Store Connect always signs in.
+  // Each made once, without an email code, if neither its name nor its email is taken.
+  for (const account of reviewAccounts) {
+    if (q.userByName.get(account.username) || q.userByEmail.get(account.email)) continue;
+    // It keeps its plain name (no #tag), so the name given to the store's reviewers always signs in.
     const id = randomUUID();
-    q.insertUser.run(id, reviewAccount.email, reviewAccount.username, reviewAccount.password, now(), now());
+    q.insertUser.run(id, account.email, account.username, account.password, now(), now());
     joinEveryoneServer(id);
   }
 

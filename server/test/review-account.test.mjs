@@ -67,3 +67,27 @@ test('admins see when the review account signed in, and from which app', async (
   assert.equal((await call('GET', '/api/admin/review-logins', { token: other.token })).status, 403);
   } finally { server.closeAllConnections(); server.close(); }
 });
+
+test('several review accounts (one per store) are each made and can sign in', async () => {
+  const { scryptSync, randomBytes } = await import('node:crypto');
+  const hash = password => {
+    const salt = randomBytes(16);
+    return `scrypt$${salt.toString('base64url')}$${scryptSync(password, salt, 64).toString('base64url')}`;
+  };
+  const accounts = [
+    { username: 'storeone', email: 'storeone@review.invalid', password: hash('first-store-pass') },
+    { username: 'storetwo', email: 'storetwo@review.invalid', password: hash('second-store-pass') },
+  ];
+  const s = await start(openDatabase(':memory:'), accounts);
+  assert.equal((await s.api('/api/login', { login: 'storeone', password: 'first-store-pass' })).status, 200);
+  assert.equal((await s.api('/api/login', { login: 'storetwo', password: 'second-store-pass' })).status, 200);
+  assert.equal((await s.api('/api/login', { login: 'storetwo', password: 'first-store-pass' })).status, 401);
+  s.stop();
+});
+
+test('the Microsoft review account is its own account, separate from Apple\'s', async () => {
+  const { MICROSOFT_REVIEW_ACCOUNT } = await import('../review-account.mjs');
+  assert.notEqual(MICROSOFT_REVIEW_ACCOUNT.username, REVIEW_ACCOUNT.username);
+  assert.notEqual(MICROSOFT_REVIEW_ACCOUNT.password, REVIEW_ACCOUNT.password);
+  assert.match(MICROSOFT_REVIEW_ACCOUNT.email, /\.invalid$/);
+});
