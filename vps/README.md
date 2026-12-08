@@ -1,0 +1,77 @@
+# Destinova on its own server
+
+One server runs everything: the live site and API (`destinovacall.com`), the test site (`test.destinovacall.com`)
+and voice, camera and screen sharing (LiveKit, `voice.destinovacall.com`). Nothing is hosted on Hostinger or
+LiveKit Cloud any more, so there are no limits on requests at once and no per-GB billing for voice.
+
+Pushes to `main` and releases work as before: GitHub Actions publishes the `deploy-test` and `deploy` branches, and
+the server picks them up within a minute (it restarts a site only when its server code changed).
+
+## Which server
+
+Aimed at about 10,000 members (500–1,000 online at the busiest, a few hundred in voice):
+
+- **Hetzner Cloud CCX33**: 8 dedicated CPUs, 32 GB, 240 GB disk, 30 TB traffic a month (about €1 per TB after).
+  Turn on Hetzner's backups (+20%) for a daily copy of the whole server.
+- Cheaper for the same power, without one-click backups: a dedicated server from Hetzner's Server Auction (unlimited
+  traffic).
+
+Dedicated CPUs matter for voice: shared ones make it crackle when the neighbours are busy.
+
+## Setting it up
+
+1. Rent the server with **Ubuntu 24.04**, and note its IP.
+2. At your domain's DNS (Hostinger → Domains → DNS), add an A record **`voice`** → the server's IP. Leave the others
+   where they are for now.
+3. Log in (`ssh root@<IP>`) and run:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/falcum-source/voice-app/main/vps/setup.sh -o setup.sh
+   ```
+
+   ```bash
+   sudo bash setup.sh destinovacall.com
+   ```
+
+4. Fill in the empty settings in `/etc/destinova/live.env` and `/etc/destinova/test.env` (copy them from each site's
+   environment settings in Hostinger; the LiveKit ones are already filled in), with `nano /etc/destinova/live.env`.
+
+## Moving a site over (test first, then live)
+
+Each takes a few minutes, during which that site is down. Do the test site first, try it, then the live one.
+
+1. Lower the DNS record's TTL to 5 minutes in Hostinger a day before, so the switch is quick.
+2. Point the address at the new server: for the test site the A record **`test`**, for the live one the record for
+   **`@`** (and `www`).
+3. In Hostinger, **stop** that site's Node.js app, then download its database from the file manager: in the data
+   folder (`.destinova` for live, `.destinova-test` for test), `destinova.db` and, if it's there,
+   `destinova.db-wal`.
+4. Copy them to the new server, e.g. from your PC: `scp destinova.db* root@<IP>:/root/`
+5. On the server:
+
+   ```bash
+   destinova-import test /root/destinova.db
+   ```
+
+   (`live` for the live site). It shows the number of accounts when done.
+6. Run `sudo bash setup.sh destinovacall.com` again, so the address gets its HTTPS certificate.
+
+The apps don't need an update: they use the same addresses.
+
+## Looking after it
+
+- Status: `systemctl status destinova@live destinova@test livekit caddy`
+- Logs: `journalctl -u destinova@live -f` (or `destinova@test`, `livekit`, `caddy`)
+- After editing a site's settings: `systemctl restart destinova@live`
+- Updating the server's software: `apt upgrade`, and run `setup.sh` again (updates LiveKit too; keeps everything).
+- The database makes its own daily copy in `/var/lib/destinova/<site>/backups` (14 kept). Hetzner's backups copy the
+  whole server.
+
+## Good to know
+
+- Ports used: TCP 80, 443, 7881; UDP 443, 3478, 50000–60000. If the server company has a firewall in its panel,
+  open them there too.
+- Networks that block UDP fall back to TCP 7881. A few very strict networks only allow port 443; LiveKit Cloud
+  handled those and this setup doesn't yet.
+- Screen sharing is what uses the traffic: about 3.6 GB an hour per viewer at 1080p 60 fps (viewers watching small
+  get a smaller copy). Voice is about 70 MB an hour per listener.
