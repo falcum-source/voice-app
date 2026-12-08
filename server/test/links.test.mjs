@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
-import { createLinks, youTubeId } from '../links.mjs';
+import { createLinks, gifPage, youTubeId } from '../links.mjs';
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000' + '1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082', 'hex');
 let site, siteUrl, open, strict, token, strictToken;
@@ -38,6 +38,10 @@ before(async () => {
       return res.end(`<html><head><meta property="og:title" content="An app">
         <meta property="og:image" content="/pic.png"><meta property="og:image:width" content="512">
         <meta property="og:image:height" content="512"><meta name="twitter:card" content="summary"></head></html>`);
+    }
+    if (req.url === '/view/cat-gif-123') {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      return res.end(`<html><head><meta property="og:title" content="Cat GIF"><meta property="og:image" content="/cat.gif"></head></html>`);
     }
     if (req.url === '/moved') { res.statusCode = 302; res.setHeader('location', '/page'); return res.end(); }
     if (req.url === '/pic.png') { res.setHeader('content-type', 'image/png'); return res.end(PNG); }
@@ -97,4 +101,21 @@ test('a page asking for a small card, with a square logo, gets its picture small
   assert.equal(preview.title, 'An app');
   assert.ok(preview.image);
   assert.equal(preview.large, false);
+});
+
+test('GIF links show as the GIF: GIPHY and Tenor pages too', async () => {
+  assert.deepEqual(gifPage('https://giphy.com/gifs/cat-funny-JIX9t2j0ZTN9S'), { giphy: 'JIX9t2j0ZTN9S' });
+  assert.deepEqual(gifPage('https://giphy.com/gifs/JIX9t2j0ZTN9S'), { giphy: 'JIX9t2j0ZTN9S' });
+  assert.equal(gifPage('https://tenor.com/view/cat-gif-25674345'), 'page');
+  assert.equal(gifPage('https://tenor.com/en-GB/view/cat-gif-25674345'), 'page');
+  assert.equal(gifPage('https://tenor.com/search/cat'), null);
+  assert.equal(gifPage('https://example.com/view/cat'), null);
+  const links = createLinks({ allowPrivate: true });
+  const giphy = await links.preview('https://giphy.com/gifs/cat-JIX9t2j0ZTN9S');
+  assert.equal(giphy.imageOnly, true);
+  assert.equal(giphy.image, 'https://i.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif');
+  // A page that isn't Tenor's keeps its card, even with a GIF for its picture.
+  const page = await links.preview(siteUrl + '/view/cat-gif-123');
+  assert.equal(page.imageOnly, false);
+  assert.equal(page.title, 'Cat GIF');
 });

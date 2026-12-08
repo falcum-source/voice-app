@@ -51,6 +51,20 @@ const OEMBED = {
 };
 
 /** The YouTube video a link points at (watch, youtu.be, shorts, live, embed), or null. */
+/// A GIF site's page for one GIF: { giphy: id } for GIPHY's (giphy.com/gifs/name-id), 'page' for Tenor's
+/// (tenor.com/view/...), whose og:image is the GIF. null for anything else.
+export function gifPage(raw) {
+  let u;
+  try { u = new URL(raw); } catch { return null; }
+  const host = u.hostname.toLowerCase().replace(/^www\./, '');
+  if (host === 'giphy.com') {
+    const id = /^\/(?:gifs|stickers)\/(?:[^/]*-)?([A-Za-z0-9]{6,})\/?$/.exec(u.pathname)?.[1];
+    return id ? { giphy: id } : null;
+  }
+  if (host === 'tenor.com' && /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?view\/[^/]+$/i.test(u.pathname)) return 'page';
+  return null;
+}
+
 export function youTubeId(url) {
   const u = new URL(url);
   const host = u.hostname.replace(/^(www|m|music)\./, '');
@@ -235,6 +249,12 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
     const host = new URL(url).hostname.replace(/^www\./, '');
     const brand = brandOf(host);
     const ytId = brand?.id === 'youtube' ? youTubeId(url) : null;
+    // A GIPHY page: its GIF, without reading the page.
+    const gif = gifPage(url);
+    if (gif?.giphy) {
+      return { url, site: 'GIPHY', brand: null, color: null, title: null, author: null, description: null,
+        image: `https://i.giphy.com/media/${gif.giphy}/giphy.gif`, large: true, video: false, imageOnly: true, icon: null };
+    }
     const [page, embed] = await Promise.all([
       (async () => {
         try {
@@ -244,7 +264,12 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
           // A link straight to a picture: the card is the picture.
           if (/^image\/(png|jpe?g|gif|webp)/i.test(type)) { await res.body?.cancel(); return { image: final, large: true, title: null, imageOnly: true }; }
           if (!/html|xml/i.test(type)) { await res.body?.cancel(); return null; }
-          return readPage((await readUpTo(res, PAGE_BYTES)).toString('utf8'), final);
+          const read = readPage((await readUpTo(res, PAGE_BYTES)).toString('utf8'), final);
+          // A GIF site's page (Tenor): the card is the GIF itself, like a link straight to it.
+          if (gif === 'page' && read.image && /\.(gif|webp)$/i.test(new URL(read.image).pathname)) {
+            return { image: read.image, large: true, title: null, imageOnly: true };
+          }
+          return read;
         } catch {
           return null;
         }

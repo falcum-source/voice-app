@@ -55,9 +55,12 @@ class LinkCards {
 
 /// The cards for the addresses in a message's [text].
 class LinkCardList extends StatelessWidget {
-  const LinkCardList({super.key, required this.api, required this.text});
+  const LinkCardList({super.key, required this.api, required this.text, this.orElse});
   final Api api;
   final String text;
+
+  /// Shown instead when the (only) link has no card, e.g. a GIF link whose words are hidden.
+  final Widget? orElse;
 
   @override
   Widget build(BuildContext context) {
@@ -72,7 +75,7 @@ class LinkCardList extends StatelessWidget {
           // Invite and friend links get a card with a button to join or add, instead of a web page's card.
           switch (appLinkOf(url, api)) {
             final link? => AppLinkCard(state: state, link: link, key: ValueKey(url)),
-            null => _LinkCard(api: api, url: url, key: ValueKey(url)),
+            null => _LinkCard(api: api, url: url, orElse: orElse, key: ValueKey(url)),
           },
       ],
     );
@@ -80,9 +83,10 @@ class LinkCardList extends StatelessWidget {
 }
 
 class _LinkCard extends StatefulWidget {
-  const _LinkCard({super.key, required this.api, required this.url});
+  const _LinkCard({super.key, required this.api, required this.url, this.orElse});
   final Api api;
   final String url;
+  final Widget? orElse;
 
   @override
   State<_LinkCard> createState() => _LinkCardState();
@@ -98,7 +102,10 @@ class _LinkCardState extends State<_LinkCard> {
     future: card,
     builder: (context, snapshot) {
       final c = snapshot.data;
-      if (c == null) return const SizedBox.shrink();
+      if (c == null) {
+        final orElse = widget.orElse;
+        return orElse != null && snapshot.connectionState == ConnectionState.done ? orElse : const SizedBox.shrink();
+      }
       if (c.imageOnly && c.image != null) {
         return Padding(
           padding: const EdgeInsets.only(top: 6),
