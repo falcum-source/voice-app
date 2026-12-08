@@ -570,14 +570,17 @@ class _ConnectionSignalState extends State<ConnectionSignal> {
   }
 }
 
-/// The "you're in voice" strip above your name: where, how long, how good your connection is (and its ping), and a
-/// tap takes you there.
+/// The "you're in voice" strip above your name: where, how long, how good your connection is (and its ping), LIVE
+/// while you share your screen, and a tap takes you there.
 class VoiceStatusCard extends StatelessWidget {
   const VoiceStatusCard(this.state, {super.key});
   final AppState state;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      ListenableBuilder(listenable: state.voice, builder: (context, _) => _build(context));
+
+  Widget _build(BuildContext context) {
     final voice = state.voice;
     final waiting = voice.connecting || voice.reconnecting;
     final status = voice.connecting
@@ -618,6 +621,8 @@ class VoiceStatusCard extends StatelessWidget {
                             ),
                           ),
                         ),
+                        // You're sharing your screen.
+                        if (voice.sharingScreen) ...[const SizedBox(width: 6), const LiveBadge(small: true)],
                         const SizedBox(width: 8),
                         ConnectionSignal(voice, size: 16),
                       ],
@@ -731,6 +736,7 @@ class ReturnToCallBar extends StatelessWidget {
                             style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
                           ),
                         ),
+                        if (voice.sharingScreen) ...[const LiveBadge(small: true), const SizedBox(width: 8)],
                         if (voice.since != null)
                           Elapsed(voice.since!, style: const TextStyle(fontSize: 12, color: mutedText)),
                         const SizedBox(width: 4),
