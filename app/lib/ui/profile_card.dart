@@ -2,6 +2,8 @@
 // their picture on their banner (a picture or colour they chose), their name and bio, when they joined, the servers
 // and friends you share, and what you can do: message them, add them as a friend, block or report them. A server's
 // owner can also remove or ban them from that server, and a group chat's owner can remove them from it.
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -96,9 +98,15 @@ class _PullToCloseState extends State<_PullToClose> with SingleTickerProviderSta
     if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0) {
       back.stop();
       setState(() => pulled -= n.overscroll);
+    } else if (n is OverscrollNotification && n.dragDetails != null && n.overscroll > 0 && pulled > 0) {
+      // Pushing back up while pulled, when the contents can't scroll (they fit): the card goes up.
+      setState(() => pulled = math.max(0.0, pulled - n.overscroll));
     } else if (n is ScrollUpdateNotification && n.dragDetails != null && pulled > 0 && (n.scrollDelta ?? 0) > 0) {
-      // Pushing back up while pulled: the card goes up first.
-      setState(() => pulled = (pulled - n.scrollDelta!).clamp(0, double.infinity));
+      // Pushing back up while pulled: the card goes up first, and the contents stay at the top until it's back.
+      final used = math.min(pulled, n.scrollDelta!);
+      final position = n.context == null ? null : Scrollable.maybeOf(n.context!)?.position;
+      position?.correctPixels(position.pixels - used);
+      setState(() => pulled -= used);
     } else if (n is ScrollEndNotification && pulled > 0) {
       final speed = n.dragDetails?.velocity.pixelsPerSecond.dy ?? 0;
       if (pulled > 110 || speed > 700) {
