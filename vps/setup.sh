@@ -152,6 +152,11 @@ ExecStart=/usr/local/bin/livekit-server --config $LK_CONF
 Restart=always
 RestartSec=3
 LimitNOFILE=500000
+# Voice goes first: the sites, updates and video compression on this machine wait for it, so they can't cause
+# lag spikes in calls.
+Nice=-10
+CPUWeight=1000
+IOWeight=1000
 
 [Install]
 WantedBy=multi-user.target
@@ -215,7 +220,7 @@ if [ ! -d node_modules ] || echo "$changed" | grep -qE '^(all|package(-lock)?\.j
   npm install --omit=dev --no-audit --no-fund --loglevel=error
 fi
 # Old copies of the site add up: keep only this one.
-git reflog expire --expire=now --all && git gc -q --prune=now || true
+git reflog expire --expire=now --all && git -c pack.threads=1 gc -q --prune=now || true
 if echo "$changed" | grep -qE '^(all|.*\.mjs|package(-lock)?\.json)$' || ! systemctl is-active --quiet "destinova@$site"; then
   systemctl restart "destinova@$site"
   echo "destinova $site: updated to $(git rev-parse --short HEAD) and restarted"
@@ -257,6 +262,11 @@ Description=Update the Destinova sites from GitHub
 
 [Service]
 Type=oneshot
+# In the background (each update unpacks and repacks the app downloads): voice keeps the CPU and disk it needs.
+Nice=19
+CPUWeight=10
+IOSchedulingClass=idle
+IOWeight=10
 ExecStart=/usr/local/bin/destinova-update test
 ExecStart=/usr/local/bin/destinova-update live
 EOF
