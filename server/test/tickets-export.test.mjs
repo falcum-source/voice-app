@@ -48,3 +48,25 @@ test('the tickets can be read with the key, and only with it', async () => {
   assert.deepEqual(t.replies.map(r => [shownName(r.author), r.text]), [['txana', 'Still happens.']]);
   assert.equal((await api('GET', '/api/admin/tickets?status=done', { token: KEY })).body.tickets.length, 0);
 });
+
+test('a ticket’s pictures can be fetched with the key', async () => {
+  const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000' + '1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082', 'hex');
+  const ana = (await api('POST', '/api/signup', { body: { email: 'txpic@example.com', username: 'txpic', password: 'password123' } })).body;
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Pics' } })).body.group;
+  const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: ana.token, body: { name: 'tickets', kind: 'tickets' } })).body.channel;
+  const upload = async () => (await (await fetch(`${base}/api/channels/${channel.id}/pictures?width=1&height=1`, {
+    method: 'POST', headers: { 'content-type': 'image/png', authorization: 'Bearer ' + ana.token }, body: PNG })).json()).picture.id;
+  const [one, two, loose] = [await upload(), await upload(), await upload()];
+  const opened = (await api('POST', `/api/channels/${channel.id}/tickets`, { token: ana.token,
+    body: { kind: 'bug', title: 'Looks wrong', body: 'Picture.', pictureIds: [one] } })).body.ticket;
+  await api('POST', `/api/tickets/${opened.id}/replies`, { token: ana.token, body: { pictureIds: [two] } });
+  const t = (await api('GET', '/api/admin/tickets', { token: KEY })).body.tickets.find(x => x.title === 'Looks wrong');
+  assert.deepEqual(t.pictures, [`/api/admin/tickets/pictures/${one}`]);
+  assert.deepEqual(t.replies[0].pictures, [`/api/admin/tickets/pictures/${two}`]);
+  const get = (id, token) => fetch(`${base}/api/admin/tickets/pictures/${id}`, { headers: token ? { authorization: 'Bearer ' + token } : {} });
+  assert.equal((await get(one, KEY)).status, 200);
+  assert.equal((await get(two, KEY)).headers.get('content-type'), 'image/png');
+  assert.equal((await get(one)).status, 401);
+  assert.equal((await get(one, ana.token)).status, 401);
+  assert.equal((await get(loose, KEY)).status, 404); // not in a ticket: not readable with the key
+});

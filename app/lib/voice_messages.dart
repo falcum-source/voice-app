@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:record/record.dart';
 
 import 'api.dart';
+import 'sounds.dart';
 import 'voice_files.dart';
 
 /// Plays voice messages, one at a time (starting another stops the one playing), as messaging apps do.
@@ -70,6 +71,7 @@ class VoicePlayer extends ChangeNotifier {
         await player.pause();
         playing = false;
       } else {
+        await Sounds.instance.iphoneAudio(duck: true); // your music goes quieter, not off
         await player.resume();
         playing = true;
       }
@@ -88,6 +90,7 @@ class VoicePlayer extends ChangeNotifier {
       if (current != voice.id) return; // another was started meanwhile
       if (bytes == null) throw ApiException(404, 'That voice message is gone.');
       keep(voice.id, bytes);
+      await Sounds.instance.iphoneAudio(duck: true); // your music goes quieter, not off
       await player.play(await voiceSource(voice.id, bytes));
       playing = true;
     } catch (e) {

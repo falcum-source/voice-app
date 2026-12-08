@@ -17,6 +17,7 @@ import 'avatars.dart';
 import 'chat.dart';
 import 'music.dart';
 import 'soundboard.dart';
+import 'sounds.dart';
 import 'voice.dart';
 
 /// The server the phone and PC apps talk to. A different one can be set when building:
@@ -43,6 +44,7 @@ class AppState extends ChangeNotifier {
       }),
     );
     // The music of the server voice room you're in plays while you're connected (not in DM calls), quiet when deafened.
+    Sounds.instance.inCall = () => voice.connected || voice.connecting;
     voice.addListener(() {
       music.follow(voice.connected && !voice.dmCall ? voice.roomId : null);
       music.deafened = voice.deafened;
@@ -668,15 +670,26 @@ class AppState extends ChangeNotifier {
 
   int _groupsAsked = 0;
   int _groupsShown = 0;
+  // The last answers to the regular checks, with the sign-in they were for (see refreshGroups).
+  String? _groupsAnswer, _dmsAnswer, _friendsAnswer;
 
-  Future<void> refreshGroups({bool openFirst = false}) async {
+  Future<void> refreshGroups({bool openFirst = false, bool poll = false}) async {
     // Two checks can overlap (the regular one and one woken by a ping): an older answer that comes back last is
     // dropped, so it can't undo a newer one's mentions and throw the ping sounds off.
     final ticket = ++_groupsAsked;
     final session = api.token;
-    final loaded = await api.groups();
+    final (loaded, raw) = await api.groups();
     if (ticket < _groupsShown || api.token != session) return; // or it's for an account since signed out
     _groupsShown = ticket;
+    final answer = '$session\n$raw';
+    final same = answer == _groupsAnswer;
+    _groupsAnswer = answer;
+    // The regular check, finding nothing new, leaves the app as it is: redrawing all of it every few seconds for
+    // nothing made phones stutter.
+    if (poll && same) {
+      alerts.groupsLoaded(loaded);
+      return;
+    }
     groups = loaded;
     _save();
     alerts.groupsLoaded(groups);
@@ -753,7 +766,10 @@ class AppState extends ChangeNotifier {
     await _prefs.setString('lastView', 'server');
     _poll?.cancel();
     // The other groups' unread dots.
-    _poll = Timer.periodic(const Duration(seconds: 15), (_) => unawaited(refreshGroups().catchError((Object _) {})));
+    _poll = Timer.periodic(
+      const Duration(seconds: 15),
+      (_) => unawaited(refreshGroups(poll: true).catchError((Object _) {})),
+    );
     _watchGroup(g.id);
   }
 
@@ -853,19 +869,28 @@ class AppState extends ChangeNotifier {
   int _dmsShown = 0;
 
   /// Loads your DMs and group chats, and keeps them (and their unread counts) fresh every 8 seconds.
-  Future<void> loadDms() async {
+  Future<void> loadDms({bool poll = false}) async {
     // Not once signed out: a load that comes late (hanging up while signing out) mustn't start the poll again.
     if (!signedIn) return;
     _dmPoll ??= Timer.periodic(const Duration(seconds: 8), (_) {
-      if (signedIn) unawaited(loadDms().catchError((Object _) {}));
+      if (signedIn) unawaited(loadDms(poll: true).catchError((Object _) {}));
     });
     // Loads overlap (the poll, a call or message waking the app, opening Home): an older answer that comes back last
     // is dropped, so it can't put back older unread counts (and play a new message's sound a second time).
     final ticket = ++_dmsAsked;
     final session = api.token;
-    final loaded = await api.dms();
+    final (loaded, raw) = await api.dms();
     if (ticket < _dmsShown || api.token != session) return;
     _dmsShown = ticket;
+    final answer = '$session\n$raw';
+    final same = answer == _dmsAnswer;
+    _dmsAnswer = answer;
+    if (poll && same) {
+      // Nothing new (as in refreshGroups): only the friends list is checked too.
+      alerts.dmsLoaded(loaded);
+      await loadFriends(poll: true);
+      return;
+    }
     dms = loaded;
     alerts.dmsLoaded(dms);
     _noteStatuses([for (final d in dms) ...d.members]);
@@ -1161,14 +1186,18 @@ class AppState extends ChangeNotifier {
   }
 
   /// Loads friends and requests, and checks again every 15 seconds so new requests show up.
-  Future<void> loadFriends() async {
+  Future<void> loadFriends({bool poll = false}) async {
     if (!signedIn) return; // as in loadDms
     _friendsPoll ??= Timer.periodic(const Duration(seconds: 15), (_) {
-      if (signedIn) unawaited(loadFriends().catchError((Object _) {}));
+      if (signedIn) unawaited(loadFriends(poll: true).catchError((Object _) {}));
     });
     final session = api.token;
-    final loaded = await api.friends();
+    final (loaded, raw) = await api.friends();
     if (api.token != session) return;
+    final answer = '$session\n$raw';
+    final same = answer == _friendsAnswer;
+    _friendsAnswer = answer;
+    if (poll && same) return; // nothing new (as in refreshGroups)
     friends = loaded;
     _noteStatuses(friends.friends);
     notifyListeners();

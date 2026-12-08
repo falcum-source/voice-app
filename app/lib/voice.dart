@@ -111,6 +111,11 @@ class TalkKey {
   final String name;
 }
 
+/// See [VoiceController.speakers].
+class SpeakersChanged extends ChangeNotifier {
+  void ping() => notifyListeners();
+}
+
 class VoiceController extends ChangeNotifier {
   VoiceController() {
     unawaited(_loadPushToTalk());
@@ -396,6 +401,11 @@ class VoiceController extends ChangeNotifier {
   // "active speaker" updates come less often and miss quieter voices, so the green ring used to flicker.
   Timer? _levelTimer;
   Set<String> _talking = {};
+
+  /// Changes when someone starts or stops talking, and only then: just what shows who's talking (the people in a
+  /// call) listens to it. On the controller itself it rebuilt the whole app and chat several times a second in a
+  /// call, which made phones stutter.
+  final speakers = SpeakersChanged();
   final _lastLoud = <String, DateTime>{};
   final _energy = <String, (num, num)>{};
   bool _measuring = false;
@@ -869,7 +879,7 @@ class VoiceController extends ChangeNotifier {
         ..on<ParticipantConnectionQualityUpdatedEvent>((e) {
           if (e.participant is LocalParticipant) notifyListeners();
         })
-        ..on<ActiveSpeakersChangedEvent>((_) => notifyListeners())
+        ..on<ActiveSpeakersChangedEvent>((_) => speakers.ping())
         ..on<TrackMutedEvent>((_) => notifyListeners())
         // Screens shared, or no longer.
         ..on<TrackUnsubscribedEvent>((_) {
@@ -1048,7 +1058,7 @@ class VoiceController extends ChangeNotifier {
       };
       if (_room == room && !setEquals(talking, _talking)) {
         _talking = talking;
-        notifyListeners();
+        speakers.ping();
       }
     } catch (e) {
       debugPrint('Voice levels: $e');

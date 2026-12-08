@@ -1,6 +1,7 @@
 // Styles people pick for their profile card (Settings > Profile): a background behind the card and, for some, a frame
 // around it that glows or slowly turns. Saved by name on the server; a style this app doesn't know shows as Plain.
 import 'dart:math';
+import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -193,7 +194,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   Widget build(BuildContext context) {
     final style = widget.style;
     final colors = style.background(widget.banner);
-    final body = DecoratedBox(
+    final box = DecoratedBox(
       decoration: BoxDecoration(
         color: colors == null ? panelColor : null,
         gradient: colors == null
@@ -201,6 +202,11 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
             : LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: colors),
       ),
       child: widget.child,
+    );
+    // With a see-through theme the card's colours let what's behind show through: blur it, so text under the card
+    // can't be read through it.
+    final body = ClipRect(
+      child: BackdropFilter(filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30), child: box),
     );
     final frame = style.frame;
     if (frame == null && style.decor == CardDecor.none) return body;

@@ -1,24 +1,23 @@
-<!-- id: 2026-12-08-albums -->
+<!-- id: 2026-12-08-emojis -->
 ## Added
-- Send several pictures in one message, shown together as an album.
-- On phones: swipe a message to the right to reply to it.
-- New message: a search bar to find any friend. The list leaves out friends you already have a DM with.
-- Group chats can have up to 30 people.
-- The emoji button is back next to Send, and steps aside once you start typing.
-- Snow also settles on the member list and on the buttons by the message box, and sits right on top of round pictures.
+- Your own custom emojis (Settings > Your account > Your emojis), up to 50.
+- Save someone else's custom emoji: hold or right-click it in a message or reaction.
+- Your emojis and your servers' emojis work anywhere, in DMs, group chats and other servers.
+- Tap a reaction to see each emoji, its count and who reacted.
+- Tap a reply's quote to jump to the message it answers.
+- Tickets: add up to 6 pictures to a ticket or reply.
+- Tickets: new tickets light up the channel and are tagged New; sort by votes, newest or oldest.
 
 ## Fixed
-- A message right after a welcome or call line shows who sent it.
-- A server's unread dot clears as soon as you switch away after reading it.
-- No message sound for messages that came in while the app was away.
-- Notification sounds are lower and softer, the Christmas ones too.
-- No level-up messages in announcement channels.
-- Each app only shows the update post for its own version.
-- On phones: the bottom bar's buttons sit lower, with a bigger profile picture.
-- On phones: a profile card keeps its rounded corners while you pull it down.
+- Phones no longer stutter, in calls or from the snow (it holds still while you scroll).
+- On phones: swiping back from a chat keeps the channel list blurred until the end.
+- On phones: pushing a pulled-down profile card back up works again.
+- Add friend on a profile card works with the full name#tag; the background behind the card is blurred.
+- The notifications question in Updates fits on narrow phones.
 
 ## To test
-- Send a few pictures at once and check they show as one album.
-- Swipe a message to the right on a phone to reply.
-- Start a group chat from New message using the search bar.
-- With a snow theme on, check the snow on server pictures, the member list and the message box buttons.
+- Make and use your own custom emojis in a DM and another server.
+- Tap a reaction to see who reacted.
+- Add pictures to a ticket and a reply.
+- Calls and scrolling on a phone should feel smooth.
+- Swipe back from a chat on a phone.

@@ -1718,30 +1718,22 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (editing?.id == message.id) _cancelCompose();
   }
 
+  /// Every reaction on a message: how many of each and who picked them, with a tab per emoji.
   void _showReactions(ChatMessage message) {
     showModalBottomSheet<void>(
       context: context,
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          children: [
-            for (final r in message.reactions)
-              ListTile(
-                leading: EmojiGlyph(r.emoji, size: 26, group: _group, savable: true),
-                title: Text(r.users.map(_nameOf).join(', ')),
-                subtitle: r.mine ? const Text('Tap to take yours off', style: TextStyle(color: mutedText)) : null,
-                onTap: r.mine
-                    ? () {
-                        Navigator.pop(context);
-                        chat.react(message, r.emoji).catchError((Object e) {
-                          if (mounted) showError(this.context, e);
-                        });
-                      }
-                    : null,
-              ),
-          ],
-        ),
+      isScrollControlled: true,
+      builder: (context) => _ReactionsSheet(
+        message: message,
+        chat: chat,
+        group: _group,
+        nameOf: _nameOf,
+        onTakeOff: (emoji) {
+          Navigator.pop(context);
+          chat.react(message, emoji).catchError((Object e) {
+            if (mounted) showError(this.context, e);
+          });
+        },
       ),
     );
   }
@@ -1934,9 +1926,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     } else {
       rows.add(_ChannelStart(chat));
     }
-    if (chat.focusId == null) _scrolledTo = null;
-    if (chat.focusId != null && chat.focusId != _scrolledTo) {
-      _scrolledTo = chat.focusId;
+    if (chat.focusId != null && chat.focusTurn != _scrolledTo) {
+      _scrolledTo = chat.focusTurn;
       WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToFocus());
     }
     // Each message's row is found by its key, not its place: a new message moves every row along one, and without
@@ -1957,26 +1948,39 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   /// The message picked in a search ([ChannelChat.focusId]): scrolled to once, and lit up while it's focused.
-  String? _scrolledTo;
+  int? _scrolledTo;
   BuildContext? _focusedRow;
+  String? _focusedRowId;
 
   Widget _focusable(ChatMessage m, Widget row) => _Focused(
     key: ValueKey('row:${m.id}'),
     focused: m.id == chat.focusId,
-    onShown: (context) => _focusedRow = context,
+    onShown: (context) {
+      _focusedRow = context;
+      _focusedRowId = m.id;
+    },
     child: row,
   );
 
   /// Scrolls up a screen at a time until the focused message has been built (the list only builds what's near the
   /// view; a step of 1.2 screens stays within what it builds around the view), then brings it to the middle.
+  /// A row already built (a reply to a message close by) was found in the frame that lit it up: it's scrolled to
+  /// straight away, as it isn't built again while scrolling and the search below would run on to the top.
   Future<void> _scrollToFocus() async {
     final id = chat.focusId;
+    final turn = chat.focusTurn;
+    final built = _focusedRow;
+    if (id != null && _focusedRowId == id && built != null && built.mounted && scroll.hasClients) {
+      await Scrollable.ensureVisible(built, alignment: .5, duration: const Duration(milliseconds: 300));
+      return;
+    }
     _focusedRow = null;
+    _focusedRowId = null;
     if (scroll.hasClients) scroll.jumpTo(0);
-    for (var i = 0; i < 200 && mounted && chat.focusId == id && scroll.hasClients; i++) {
+    for (var i = 0; i < 200 && mounted && chat.focusId == id && chat.focusTurn == turn && scroll.hasClients; i++) {
       await WidgetsBinding.instance.endOfFrame;
       final row = _focusedRow;
-      if (row != null && row.mounted) {
+      if (row != null && row.mounted && _focusedRowId == id) {
         await Scrollable.ensureVisible(row, alignment: .5, duration: const Duration(milliseconds: 300));
         return;
       }
@@ -2632,7 +2636,10 @@ class _FollowUpdatesBar extends StatelessWidget {
           children: [
             Icon(Icons.notifications_active_outlined, size: 18, color: accent),
             const SizedBox(width: 8),
-            const Text('Want a notification each time there\'s a new update?', style: TextStyle(fontSize: 13.5)),
+            // Flexible: on a narrow phone the question wraps instead of running off the screen.
+            const Flexible(
+              child: Text('Want a notification each time there\'s a new update?', style: TextStyle(fontSize: 13.5)),
+            ),
           ],
         ),
         TextButton(onPressed: () => _choose(context, false), child: const Text('No thanks')),
@@ -3458,7 +3465,7 @@ class _Bubble extends StatelessWidget {
         crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (m.replyTo != null) _ReplyQuote(m.replyTo!, mine: mine, group: group),
+          if (m.replyTo != null) _ReplyQuote(m.replyTo!, mine: mine, group: group, chat: lifted ? null : chat),
           ChatVideo(m, api: chat.api, key: ValueKey('video:${m.picture?.id ?? m.id}')),
           if (words)
             Container(
@@ -3528,6 +3535,7 @@ class _Bubble extends StatelessWidget {
                       child: _ReplyQuote(
                         m.replyTo!,
                         mine: mine,
+                        chat: lifted ? null : chat,
                         group: chat.isServer ? AppScope.of(context).group : null,
                       ),
                     ),
@@ -3635,17 +3643,16 @@ class _Bubble extends StatelessWidget {
         ),
       ),
     );
-    return Padding(
-      padding: const EdgeInsets.only(top: 16),
-      child: Stack(
+    // The room for the badge is inside the Stack (not padding around it): a tap only reaches what's in its bounds.
+    return Stack(
         clipBehavior: Clip.none,
         children: [
           Padding(
-            padding: EdgeInsets.only(left: mine ? 8 : 0, right: mine ? 0 : 8),
+            padding: EdgeInsets.only(left: mine ? 8 : 0, right: mine ? 0 : 8, top: 16),
             child: body,
           ),
           Positioned(
-            top: -18,
+            top: -2,
             left: mine ? -4 : null,
             right: mine ? null : -4,
             child: TweenAnimationBuilder<double>(
@@ -3658,23 +3665,46 @@ class _Bubble extends StatelessWidget {
             ),
           ),
         ],
-      ),
     );
   }
 }
 
-/// The message a reply answers: who wrote it and its first line, inside the reply's bubble.
+/// The message a reply answers: who wrote it and its first line, inside the reply's bubble. Tapping it scrolls up to
+/// that message and lights it up.
 class _ReplyQuote extends StatelessWidget {
-  const _ReplyQuote(this.reply, {required this.mine, this.group});
+  const _ReplyQuote(this.reply, {required this.mine, this.group, this.chat});
   final ReplyPreview reply;
   final bool mine;
+
+  /// The chat to scroll in; null where it can't be tapped (a bubble lifted out by holding it).
+  final ChannelChat? chat;
 
   /// In a server: the replied-to name shows in its role's colours.
   final Group? group;
 
+  Future<void> _open(BuildContext context, ChannelChat chat, String id) async {
+    final reached = await chat.focusOn(id, reply.seq);
+    if (!reached && context.mounted) showMessage(context, 'That message is too far back to scroll to.');
+  }
+
   @override
   Widget build(BuildContext context) {
     const ink = Colors.white;
+    final chat = this.chat;
+    final id = reply.id;
+    final quote = _quote(ink);
+    if (chat == null || id == null || reply.deleted) return quote;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => unawaited(_open(context, chat, id)),
+        child: quote,
+      ),
+    );
+  }
+
+  Widget _quote(Color ink) {
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
@@ -4584,7 +4614,7 @@ class _PictureViewState extends State<_PictureView> {
                   );
                 }
                 return GestureDetector(
-                  onTap: () => _showPicture(context, bytes),
+                  onTap: () => showPictureFull(context, bytes),
                   child: MouseRegion(
                     cursor: SystemMouseCursors.zoomIn,
                     child: WhileActive(child: Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)),
@@ -4635,7 +4665,7 @@ class _Album extends StatelessWidget {
 }
 
 /// The picture over everything, as big as fits; pinch or scroll to zoom. Tap outside it, or ✕, to close.
-void _showPicture(BuildContext context, Uint8List bytes) {
+void showPictureFull(BuildContext context, Uint8List bytes) {
   showAppDialog<void>(
     context: context,
     barrierColor: Colors.black.withValues(alpha: .92),
@@ -4931,8 +4961,9 @@ class _DropHere extends StatelessWidget {
   );
 }
 
-/// Swiping a message to the right (with a finger) replies to it, like in WhatsApp: the message follows the finger a
-/// little, a reply arrow shows behind it, and letting go once the arrow is full starts the reply.
+/// Swiping a message to the left (with a finger) replies to it, like in iMessage: the message follows the finger a
+/// little, a reply arrow shows behind it on the right, and letting go once the arrow is full starts the reply. A swipe
+/// to the right isn't taken, so it still goes back to the channels.
 class _SwipeToReply extends StatefulWidget {
   const _SwipeToReply({required this.enabled, required this.onReply, required this.child});
   final bool enabled;
@@ -4965,8 +4996,8 @@ class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderS
 
   void _update(DragUpdateDetails d) {
     _back.stop();
-    // Past the reach it moves slower, so it feels like pulling against something.
-    final raw = math.max(0.0, _offset + d.delta.dx * (_offset > _reach ? .3 : 1));
+    // Past the reach it moves slower, so it feels like pulling against something. (_offset is how far left it is.)
+    final raw = math.max(0.0, _offset - d.delta.dx * (_offset > _reach ? .3 : 1));
     final ready = raw >= _reach;
     if (ready && !_ready) HapticFeedback.selectionClick();
     setState(() {
@@ -4986,18 +5017,23 @@ class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderS
   Widget build(BuildContext context) {
     if (!widget.enabled) return widget.child;
     final shown = (_offset / _reach).clamp(0.0, 1.0);
-    return GestureDetector(
-      // Fingers only: with a mouse, dragging across a message selects its words.
-      supportedDevices: const {PointerDeviceKind.touch, PointerDeviceKind.stylus},
-      onHorizontalDragUpdate: _update,
-      onHorizontalDragEnd: _end,
-      onHorizontalDragCancel: _end,
+    return RawGestureDetector(
+      gestures: {
+        _LeftwardDrag: GestureRecognizerFactoryWithHandlers<_LeftwardDrag>(
+          // Fingers only: with a mouse, dragging across a message selects its words.
+          () => _LeftwardDrag(supportedDevices: const {PointerDeviceKind.touch, PointerDeviceKind.stylus}),
+          (r) => r
+            ..onUpdate = _update
+            ..onEnd = _end
+            ..onCancel = _end,
+        ),
+      },
       child: Stack(
-        alignment: Alignment.centerLeft,
+        alignment: Alignment.centerRight,
         children: [
           if (_offset > 0)
             Positioned(
-              left: 12,
+              right: 12,
               child: Opacity(
                 opacity: shown,
                 child: Transform.scale(
@@ -5013,9 +5049,171 @@ class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderS
                 ),
               ),
             ),
-          Transform.translate(offset: Offset(_offset, 0), child: widget.child),
+          Transform.translate(offset: Offset(-_offset, 0), child: widget.child),
         ],
       ),
+    );
+  }
+}
+
+/// A sideways drag that only starts to the left: one that starts to the right is let go at once, so the swipe back
+/// to the channels (around the whole chat) gets it.
+class _LeftwardDrag extends HorizontalDragGestureRecognizer {
+  _LeftwardDrag({super.supportedDevices});
+
+  final _moved = <int, double>{};
+  bool _accepted = false;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    _moved[event.pointer] = 0;
+    super.addAllowedPointer(event);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (!_accepted && event is PointerMoveEvent) {
+      final moved = (_moved[event.pointer] ?? 0) + event.delta.dx;
+      _moved[event.pointer] = moved;
+      if (moved > 4) {
+        _moved.remove(event.pointer);
+        resolve(GestureDisposition.rejected);
+        stopTrackingPointer(event.pointer);
+        return;
+      }
+    }
+    super.handleEvent(event);
+  }
+
+  @override
+  void acceptGesture(int pointer) {
+    _accepted = true;
+    super.acceptGesture(pointer);
+  }
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {
+    _accepted = false;
+    _moved.clear();
+    super.didStopTrackingLastPointer(pointer);
+  }
+
+  @override
+  String get debugDescription => 'leftward drag';
+}
+
+/// The sheet a message's reactions badge opens: "All" and a tab per emoji with its count, and below, everyone who
+/// reacted with their picture and emoji. Your own can be tapped to take it off.
+class _ReactionsSheet extends StatefulWidget {
+  const _ReactionsSheet({required this.message, required this.chat, required this.group, required this.nameOf, required this.onTakeOff});
+  final ChatMessage message;
+  final ChannelChat chat;
+  final Group? group;
+  final String Function(String) nameOf;
+  final void Function(String emoji) onTakeOff;
+
+  @override
+  State<_ReactionsSheet> createState() => _ReactionsSheetState();
+}
+
+class _ReactionsSheetState extends State<_ReactionsSheet> {
+  /// The emoji shown; null for all of them.
+  String? only;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.chat,
+      builder: (context, _) {
+        final reactions = [...widget.message.reactions.where((r) => r.users.isNotEmpty)]
+          ..sort((a, b) => b.users.length.compareTo(a.users.length));
+        if (only != null && !reactions.any((r) => r.emoji == only)) only = null;
+        final total = reactions.fold(0, (n, r) => n + r.users.length);
+        final people = [
+          for (final r in reactions)
+            if (only == null || r.emoji == only)
+              for (final u in r.users) (user: u, reaction: r),
+        ];
+        Widget tab({required String? emoji, required int count, required Widget label}) {
+          final on = only == emoji;
+          return Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Material(
+              color: on ? accent.withValues(alpha: .25) : const Color(0xFF33363E),
+              shape: StadiumBorder(side: BorderSide(color: on ? accent : Colors.transparent, width: 1.5)),
+              child: InkWell(
+                customBorder: const StadiumBorder(),
+                onTap: () => setState(() => only = emoji),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      label,
+                      const SizedBox(width: 6),
+                      Text('$count', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(20, 16, 20, 10),
+                  child: Text('Reactions', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                ),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      if (reactions.length > 1)
+                        tab(emoji: null, count: total, label: const Text('All', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600))),
+                      for (final r in reactions)
+                        tab(emoji: r.emoji, count: r.users.length, label: EmojiGlyph(r.emoji, size: 18, group: widget.group, savable: true)),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                if (people.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text('No reactions', textAlign: TextAlign.center, style: TextStyle(color: mutedText)),
+                  ),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.only(bottom: 12),
+                    children: [
+                      for (final p in people)
+                        ListTile(
+                          leading: Avatar(p.user, size: 36),
+                          title: Text(widget.nameOf(p.user), maxLines: 1, overflow: TextOverflow.ellipsis),
+                          subtitle: p.reaction.mine && p.user == widget.chat.myName
+                              ? const Text('Tap to take yours off', style: TextStyle(color: mutedText))
+                              : null,
+                          trailing: EmojiGlyph(p.reaction.emoji, size: 24, group: widget.group),
+                          onTap: p.reaction.mine && p.user == widget.chat.myName
+                              ? () => widget.onTakeOff(p.reaction.emoji)
+                              : null,
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

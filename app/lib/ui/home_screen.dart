@@ -1522,8 +1522,13 @@ class _RoomTile extends StatelessWidget {
   /// Wraps the room's own row, which picks the room up to put the rooms in order.
   final Widget Function(Widget) grip;
 
+  // Your own room is redrawn on its own as people start and stop talking (see VoiceController.speakers).
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => current
+      ? ListenableBuilder(listenable: state.voice.speakers, builder: (context, _) => _build(context))
+      : _build(context);
+
+  Widget _build(BuildContext context) {
     final voice = state.voice;
     // Your own room shows live (who's talking right now); others come from the server every few seconds.
     final people = current && voice.connected

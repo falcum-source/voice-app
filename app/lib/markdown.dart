@@ -63,7 +63,8 @@ class MdSpan {
 }
 
 /// Whether [text] has anything markdown would change (so plain messages skip the work).
-bool hasMarkdown(String text) => RegExp(r'[*_~`|\\>#]|^\s*([-*]|\d+\.) ', multiLine: true).hasMatch(text);
+bool hasMarkdown(String text) => _markdownChars.hasMatch(text);
+final _markdownChars = RegExp(r'[*_~`|\\>#]|^\s*([-*]|\d+\.) ', multiLine: true);
 
 final _fence = RegExp(r'^\s*```');
 final _heading = RegExp(r'^(#{1,3}) +(.+)$');
@@ -82,8 +83,20 @@ MdLine _line(String raw) {
   return MdLine(raw);
 }
 
-/// Splits a message into words, code blocks and quotes.
+/// Splits a message into words, code blocks and quotes. Kept for the most recent messages: a chat is rebuilt often
+/// (each refresh, each message), and parsing every message shown each time made phones stutter. Read only.
 List<MdBlock> parseBlocks(String text) {
+  final known = _parsed.remove(text);
+  if (known != null) return _parsed[text] = known; // now the most recent
+  final blocks = _parseBlocks(text);
+  _parsed[text] = blocks;
+  if (_parsed.length > 400) _parsed.remove(_parsed.keys.first);
+  return blocks;
+}
+
+final _parsed = <String, List<MdBlock>>{};
+
+List<MdBlock> _parseBlocks(String text) {
   final blocks = <MdBlock>[];
   final lines = text.split('\n');
   var words = <MdLine>[];
@@ -160,8 +173,19 @@ final _marks = <(RegExp, String)>[
   (RegExp(r'(?<![A-Za-z0-9_])_(?![\s_])(.+?)(?<![\s_])_(?![A-Za-z0-9_])', dotAll: true), 'italic'),
 ];
 
-/// The styled runs of one line or paragraph.
+/// The styled runs of one line or paragraph. Kept for recent lines, like [parseBlocks]. Read only.
 List<MdSpan> parseInline(String text) {
+  final known = _inline.remove(text);
+  if (known != null) return _inline[text] = known;
+  final spans = _parseInline(text);
+  _inline[text] = spans;
+  if (_inline.length > 600) _inline.remove(_inline.keys.first);
+  return spans;
+}
+
+final _inline = <String, List<MdSpan>>{};
+
+List<MdSpan> _parseInline(String text) {
   var spoilers = 0;
   List<MdSpan> walk(String s, MdSpan style) {
     final out = <MdSpan>[];

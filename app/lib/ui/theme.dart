@@ -112,10 +112,34 @@ class Appearance extends ChangeNotifier {
   double glassDarkness = 0; // extra darkness over the see-through window: 0 none, 1 nearly black (its own slider)
   String? season; // the seasonal theme in use (see [seasonalThemes]), or null for none
   bool snow = true; // whether snow falls with a seasonal theme
+  bool snowAlone = false; // whether snow falls with no seasonal theme (see [snowing])
+  String seasonSounds = 'theme'; // which sounds play: 'theme' (the seasonal theme's), 'usual', or a theme's id
   bool snowPile = true; // ...and piles up along the bottom
   bool snowSweep = true; // ...where the mouse (or a finger) brushes it away
+  double snowSpeed = 1; // how fast the snow falls: 1 the usual (see [snowRange])
+  double snowAmount = 1; // how much of it falls: 1 the usual
+  double snowSize = 1; // how big the flakes are: 1 the usual
+
+  /// The lowest and highest each snow slider goes, as a multiple of the usual.
+  static const snowRange = (min: .25, max: 3.0);
+  static double _snowValue(Object? v) => v is num ? v.toDouble().clamp(snowRange.min, snowRange.max) : 1.0;
 
   SeasonalTheme? get seasonTheme => seasonalTheme(season);
+
+  /// Whether snow falls now: with a seasonal theme its own switch, without one a switch of its own, so snow can be
+  /// had without the theme's colours (and a theme without snow).
+  bool get snowing => seasonTheme != null ? snow : snowAlone;
+
+  /// The sounds' choices: the seasonal theme's (whichever is on), the usual ones, or a theme's, whatever the look.
+  static String _knownSounds(Object? v) =>
+      v == 'usual' || seasonalThemes.any((t) => t.id == v) ? v as String : 'theme';
+
+  /// The seasonal sounds playing ('winter', 'christmas'), or null for the usual ones.
+  String? get soundSet => switch (seasonSounds) {
+    'theme' => season,
+    'usual' => null,
+    final id => id,
+  };
 
   /// How dark the black tint over the see-through window is: the see-through slider's tint, with the darkness slider's
   /// extra black on top (it darkens what shows through without making the panels any more solid).
@@ -142,8 +166,13 @@ class Appearance extends ChangeNotifier {
     );
     season = seasonalTheme(prefs.getString('appearance.season'))?.id;
     snow = prefs.getBool('appearance.snow') ?? true;
+    snowAlone = prefs.getBool('appearance.snowAlone') ?? false;
+    seasonSounds = _knownSounds(prefs.getString('appearance.seasonSounds'));
     snowPile = prefs.getBool('appearance.snowPile') ?? true;
     snowSweep = prefs.getBool('appearance.snowSweep') ?? true;
+    snowSpeed = _snowValue(prefs.getDouble('appearance.snowSpeed'));
+    snowAmount = _snowValue(prefs.getDouble('appearance.snowAmount'));
+    snowSize = _snowValue(prefs.getDouble('appearance.snowSize'));
     _apply();
     if (seeThrough) unawaited(setSeeThrough(true, style: glassStyle));
   }
@@ -172,9 +201,21 @@ class Appearance extends ChangeNotifier {
     _changed(byUser: true);
   }
 
+  /// Snow on or off: with a seasonal theme for it, without one on its own (see [snowing]).
   void setSnow(bool on) {
-    snow = on;
-    unawaited(_prefs?.setBool('appearance.snow', on));
+    if (seasonTheme != null) {
+      snow = on;
+      unawaited(_prefs?.setBool('appearance.snow', on));
+    } else {
+      snowAlone = on;
+      unawaited(_prefs?.setBool('appearance.snowAlone', on));
+    }
+    _changed(byUser: true);
+  }
+
+  void setSeasonSounds(String choice) {
+    seasonSounds = _knownSounds(choice);
+    unawaited(_prefs?.setString('appearance.seasonSounds', seasonSounds));
     _changed(byUser: true);
   }
 
@@ -187,6 +228,24 @@ class Appearance extends ChangeNotifier {
   void setSnowSweep(bool on) {
     snowSweep = on;
     unawaited(_prefs?.setBool('appearance.snowSweep', on));
+    _changed(byUser: true);
+  }
+
+  void setSnowSpeed(double v) {
+    snowSpeed = _snowValue(v);
+    unawaited(_prefs?.setDouble('appearance.snowSpeed', snowSpeed));
+    _changed(byUser: true);
+  }
+
+  void setSnowAmount(double v) {
+    snowAmount = _snowValue(v);
+    unawaited(_prefs?.setDouble('appearance.snowAmount', snowAmount));
+    _changed(byUser: true);
+  }
+
+  void setSnowSize(double v) {
+    snowSize = _snowValue(v);
+    unawaited(_prefs?.setDouble('appearance.snowSize', snowSize));
     _changed(byUser: true);
   }
 
@@ -249,9 +308,14 @@ class Appearance extends ChangeNotifier {
     frosted = false;
     season = null;
     snow = true;
+    snowAlone = false;
+    seasonSounds = 'theme';
     snowPile = true;
     snowSweep = true;
-    for (final key in ['appearance.season', 'appearance.snow', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
+    snowSpeed = 1;
+    snowAmount = 1;
+    snowSize = 1;
+    for (final key in ['appearance.season', 'appearance.snow', 'appearance.snowAlone', 'appearance.seasonSounds', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
       unawaited(_prefs?.remove(key));
     }
     _changed(byUser: byUser);
@@ -266,8 +330,13 @@ class Appearance extends ChangeNotifier {
     'glassLevel': glassLevel,
     'season': season ?? 'none',
     'snow': snow,
+    'snowAlone': snowAlone,
+    'seasonSounds': seasonSounds,
     'snowPile': snowPile,
     'snowSweep': snowSweep,
+    'snowSpeed': snowSpeed,
+    'snowAmount': snowAmount,
+    'snowSize': snowSize,
     if (canSeeThrough) 'seeThrough': seeThrough,
     if (canSeeThrough) 'glassStyle': glassStyle,
     if (canSeeThrough) 'glassDarkness': glassDarkness,
@@ -282,8 +351,13 @@ class Appearance extends ChangeNotifier {
     if (level is num) glassLevel = level.toDouble().clamp(0, 1);
     if (json['season'] is String) season = seasonalTheme(json['season'] as String)?.id;
     if (json['snow'] is bool) snow = json['snow'] as bool;
+    if (json['snowAlone'] is bool) snowAlone = json['snowAlone'] as bool;
+    if (json['seasonSounds'] is String) seasonSounds = _knownSounds(json['seasonSounds']);
     if (json['snowPile'] is bool) snowPile = json['snowPile'] as bool;
     if (json['snowSweep'] is bool) snowSweep = json['snowSweep'] as bool;
+    if (json['snowSpeed'] is num) snowSpeed = _snowValue(json['snowSpeed']);
+    if (json['snowAmount'] is num) snowAmount = _snowValue(json['snowAmount']);
+    if (json['snowSize'] is num) snowSize = _snowValue(json['snowSize']);
     final darkness = json['glassDarkness'];
     if (canSeeThrough && darkness is num) glassDarkness = darkness.toDouble().clamp(0, 1);
     if (canSeeThrough) {
@@ -305,8 +379,13 @@ class Appearance extends ChangeNotifier {
       unawaited(prefs.setBool('appearance.seeThrough', seeThrough));
       unawaited(prefs.setString('appearance.glassStyle', glassStyle));
       unawaited(prefs.setBool('appearance.snow', snow));
+      unawaited(prefs.setBool('appearance.snowAlone', snowAlone));
+      unawaited(prefs.setString('appearance.seasonSounds', seasonSounds));
       unawaited(prefs.setBool('appearance.snowPile', snowPile));
       unawaited(prefs.setBool('appearance.snowSweep', snowSweep));
+      unawaited(prefs.setDouble('appearance.snowSpeed', snowSpeed));
+      unawaited(prefs.setDouble('appearance.snowAmount', snowAmount));
+      unawaited(prefs.setDouble('appearance.snowSize', snowSize));
       unawaited(season == null ? prefs.remove('appearance.season') : prefs.setString('appearance.season', season!));
     }
     _changed(byUser: false);
@@ -322,7 +401,7 @@ class Appearance extends ChangeNotifier {
   void _apply() {
     final glass = glassy;
     final theme = seasonTheme;
-    Sounds.instance.soundSet = theme?.id;
+    Sounds.instance.soundSet = soundSet;
     accent = accentColor;
     // Dark text on light accents, white on dark ones; tinted with the accent so it doesn't look grey.
     accentInk = accent.computeLuminance() > .35 ? Color.lerp(Colors.black, accent, .14)! : Colors.white;

@@ -100,9 +100,41 @@ class Sounds {
     final player = alert ? (_alerts ?? _player) : _player;
     if (player == null) return;
     unawaited(
-      player.play(AssetSource(asset)).catchError((Object e) {
+      () async {
+        // Pings and messages come outside calls: on an iPhone they mix in with your music (see iphoneAudio). The
+        // join and leave chimes come as a call starts or ends, whose sound the call itself sets up.
+        if (alert) await iphoneAudio(duck: false);
+        await player.play(AssetSource(asset));
+      }().catchError((Object e) {
         debugPrint('Couldn’t play $asset: $e');
       }),
     );
+  }
+
+  /// Whether you're in a call (or joining one); set by the app state. The call has the iPhone's sound set up for it
+  /// then, and [iphoneAudio] leaves that alone.
+  bool Function() inCall = () => false;
+
+  /// iPhone: how the app's own sounds go with other apps' sound (one setting for the whole app). Left as it was, a
+  /// chime stopped your music (Spotify and the like) and it never came back. [duck] false (pings and messages): they
+  /// play over your music, and are silent with the phone on silent, like other apps' notifications. [duck] true
+  /// (voice messages): your music goes quieter while it plays and back up after, and it plays on silent too. Does
+  /// nothing elsewhere or in a call. Set again each time, as the call (or anything else) may have changed it since.
+  Future<void> iphoneAudio({required bool duck}) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS || inCall()) return;
+    try {
+      await AudioPlayer.global.setAudioContext(
+        AudioContext(
+          iOS: duck
+              ? AudioContextIOS(
+                  category: AVAudioSessionCategory.playback,
+                  options: const {AVAudioSessionOptions.duckOthers},
+                )
+              : AudioContextIOS(category: AVAudioSessionCategory.ambient),
+        ),
+      );
+    } catch (e) {
+      debugPrint('iPhone sound setting: $e');
+    }
   }
 }

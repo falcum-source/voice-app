@@ -23,8 +23,12 @@ class VoiceView extends StatelessWidget {
   final AppState state;
   final bool showHeader;
 
+  // Redrawn on its own as people start and stop talking (see VoiceController.speakers).
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      ListenableBuilder(listenable: state.voice.speakers, builder: (context, _) => _build(context));
+
+  Widget _build(BuildContext context) {
     final voice = state.voice;
     final members = voice.members;
     return Column(
@@ -716,7 +720,7 @@ class DmCallPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([state, state.voice]),
+    listenable: Listenable.merge([state, state.voice, state.voice.speakers]),
     builder: (context, _) {
       final voice = state.voice;
       final dm = state.dms.where((d) => d.channelId == channelId).firstOrNull;

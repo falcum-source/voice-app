@@ -569,6 +569,9 @@ class Ticket {
     this.platform,
     this.body,
     this.editedAt,
+    this.channelId,
+    this.pictureCount = 0,
+    this.pictures = const [],
   });
 
   factory Ticket.fromJson(Map<String, dynamic> json) => Ticket(
@@ -588,6 +591,9 @@ class Ticket {
     platform: json['platform'] as String?,
     body: json['body'] as String?,
     editedAt: json['editedAt'] is num ? DateTime.fromMillisecondsSinceEpoch((json['editedAt'] as num).toInt()) : null,
+    channelId: json['channelId'] as String?,
+    pictureCount: (json['pictureCount'] as num?)?.toInt() ?? 0,
+    pictures: _ticketPictures(json['pictures']),
   );
 
   final String id;
@@ -616,18 +622,36 @@ class Ticket {
 
   /// When its type, title or description was last changed (null: never).
   final DateTime? editedAt;
+
+  /// The tickets channel it's in (null from servers before pictures).
+  final String? channelId;
+
+  /// How many pictures it has, and (only when the ticket itself was asked for) the pictures.
+  final int pictureCount;
+  final List<ChatPicture> pictures;
 }
 
+List<ChatPicture> _ticketPictures(Object? json) => [
+  if (json is List)
+    for (final p in json)
+      if (p is Map<String, dynamic>) ChatPicture.fromJson(p),
+];
+
 class TicketList {
-  TicketList(this.tickets, {required this.canOpen, required this.canManage});
+  TicketList(this.tickets, {required this.canOpen, required this.canManage, this.seenUpTo});
   factory TicketList.fromJson(Map<String, dynamic> json) => TicketList(
     [for (final t in json['tickets'] as List) Ticket.fromJson(t as Map<String, dynamic>)],
     canOpen: json['canOpen'] == true,
     canManage: json['canManage'] == true,
+    seenUpTo: (json['seenUpTo'] as num?)?.toInt(),
   );
   final List<Ticket> tickets;
   final bool canOpen;
   final bool canManage;
+
+  /// The ticket number you had seen up to before this look at the list (null from older servers): the ones after it,
+  /// by others, are new to you.
+  final int? seenUpTo;
 }
 
 /// A reply to a ticket, or (kind 'status') a change of its status, [text] being the new status.
@@ -639,6 +663,7 @@ class TicketReply {
     required this.text,
     required this.at,
     this.kind,
+    this.pictures = const [],
   });
   factory TicketReply.fromJson(Map<String, dynamic> json) => TicketReply(
     id: json['id'] as String,
@@ -647,6 +672,7 @@ class TicketReply {
     text: json['text'] as String,
     at: DateTime.fromMillisecondsSinceEpoch((json['createdAt'] as num).toInt()),
     kind: json['kind'] as String?,
+    pictures: _ticketPictures(json['pictures']),
   );
   final String id;
   final String authorId;
@@ -654,6 +680,9 @@ class TicketReply {
   final String text;
   final DateTime at;
   final String? kind;
+
+  /// Pictures sent with it (screenshots); its text may be empty when it has some.
+  final List<ChatPicture> pictures;
 }
 
 class TicketDetail {
@@ -927,14 +956,18 @@ class Group {
 
 /// The message a reply answers, shown small above the reply.
 class ReplyPreview {
-  ReplyPreview({this.id, this.username, this.text = '', this.deleted = false, this.mine = false});
+  ReplyPreview({this.id, this.seq, this.username, this.text = '', this.deleted = false, this.mine = false});
   final String? id;
+
+  /// Where the replied-to message sits in its channel (to load back to it); null from servers before this.
+  final int? seq;
   final String? username;
   final String text;
   final bool deleted;
   final bool mine;
   factory ReplyPreview.fromJson(Map<String, dynamic> json) => ReplyPreview(
     id: json['id'] as String?,
+    seq: (json['seq'] as num?)?.toInt(),
     username: json['username'] as String?,
     text: json['text'] as String? ?? '',
     deleted: json['deleted'] == true,
@@ -1692,10 +1725,12 @@ class Api {
 
   Future<void> deleteAccount(String password) => _send('DELETE', '/api/me', {'password': password});
 
-  Future<List<GroupSummary>> groups() async => [
-    for (final g in (await _send('GET', '/api/groups'))['groups'] as List)
-      GroupSummary.fromJson(g as Map<String, dynamic>),
-  ];
+  /// Your servers, and the answer as text (for the poll to tell whether anything changed).
+  Future<(List<GroupSummary>, String)> groups() async {
+    final json = await _send('GET', '/api/groups');
+    final raw = jsonEncode(json);
+    return ([for (final g in json['groups'] as List) GroupSummary.fromJson(g as Map<String, dynamic>)], raw);
+  }
   Future<Group> group(String id) async =>
       Group.fromJson((await _send('GET', '/api/groups/$id'))['group'] as Map<String, dynamic>);
 
@@ -2039,7 +2074,11 @@ class Api {
   Future<void> addToGroup(String groupId, String userId) =>
       _send('POST', '/api/groups/$groupId/members', {'userId': userId});
 
-  Future<Friends> friends() async => Friends.fromJson(await _send('GET', '/api/friends'));
+  /// Your friends and requests, and the answer as text (as for [groups]).
+  Future<(Friends, String)> friends() async {
+    final json = await _send('GET', '/api/friends');
+    return (Friends.fromJson(json), jsonEncode(json));
+  }
 
   /// Sends a friend request; returns the updated lists and what happened, to show the user.
   Future<(Friends, String)> addFriend(String username) async {
@@ -2158,6 +2197,7 @@ class Api {
     required String body,
     String? appVersion,
     String? platform,
+    List<String> pictureIds = const [],
   }) async => Ticket.fromJson(
     (await _send('POST', '/api/channels/$channelId/tickets', {
           'kind': kind,
@@ -2165,20 +2205,33 @@ class Api {
           'body': body,
           'appVersion': ?appVersion,
           'platform': ?platform,
+          if (pictureIds.isNotEmpty) 'pictureIds': pictureIds,
         }))['ticket']
         as Map<String, dynamic>,
   );
   Future<TicketDetail> ticket(String ticketId) async =>
       TicketDetail.fromJson(await _send('GET', '/api/tickets/$ticketId'));
-  Future<void> replyToTicket(String ticketId, String text) =>
-      _send('POST', '/api/tickets/$ticketId/replies', {'text': text});
-  Future<Ticket> changeTicket(String ticketId, {String? status, String? kind, String? title, String? body}) async =>
-      Ticket.fromJson(
+  Future<void> replyToTicket(String ticketId, String text, {List<String> pictureIds = const []}) =>
+      _send('POST', '/api/tickets/$ticketId/replies', {
+        'text': text,
+        if (pictureIds.isNotEmpty) 'pictureIds': pictureIds,
+      });
+
+  /// [pictureIds], when given, are all the pictures it keeps (ones it has, and new ones uploaded for it).
+  Future<Ticket> changeTicket(
+    String ticketId, {
+    String? status,
+    String? kind,
+    String? title,
+    String? body,
+    List<String>? pictureIds,
+  }) async => Ticket.fromJson(
         (await _send('PATCH', '/api/tickets/$ticketId', {
               'status': ?status,
               'kind': ?kind,
               'title': ?title,
               'body': ?body,
+              'pictureIds': ?pictureIds,
             }))['ticket']
             as Map<String, dynamic>,
       );
@@ -2502,9 +2555,12 @@ class Api {
   Future<Profile> profile(String userId) async => Profile.fromJson(await _send('GET', '/api/users/$userId'));
 
   // ---------- DMs and group chats ----------
-  Future<List<DmChat>> dms() async => [
-    for (final d in (await _send('GET', '/api/dms'))['dms'] as List) await _dm(d as Map<String, dynamic>),
-  ];
+  /// Your DMs and group chats, and the answer as text before it's opened (as for [groups]).
+  Future<(List<DmChat>, String)> dms() async {
+    final json = await _send('GET', '/api/dms');
+    final raw = jsonEncode(json);
+    return ([for (final d in json['dms'] as List) await _dm(d as Map<String, dynamic>)], raw);
+  }
 
   /// A DM list entry: its channel noted as encrypted-capable, and its last message opened.
   Future<DmChat> _dm(Map<String, dynamic> json) async {
