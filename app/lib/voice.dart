@@ -10,7 +10,7 @@ import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleSta
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart'
     as rtc
-    show Helper, RTCPeerConnection, RTCRtpSender, StatsReport, getRtpSenderCapabilities, navigator;
+    show Helper, RTCRtpSender, StatsReport, getRtpSenderCapabilities, navigator;
 import 'package:livekit_client/livekit_client.dart';
 // The iPhone's screen sharing (the system's "Start Broadcast"); not exported by the package.
 // ignore: implementation_imports
@@ -1719,9 +1719,9 @@ class VoiceController extends ChangeNotifier {
     return reports;
   }
 
-  static rtc.StatsReport? _report(List<rtc.StatsReport> reports, String type, String trackId) {
+  static rtc.StatsReport? _report(List<rtc.StatsReport> reports, String type, String? trackId) {
     for (final r in reports) {
-      if (r.type == type && r.values['kind'] == 'audio' && r.values['trackIdentifier'] == trackId) return r;
+      if (r.type == type && trackId != null && r.values['kind'] == 'audio' && r.values['trackIdentifier'] == trackId) return r;
     }
     return null;
   }
