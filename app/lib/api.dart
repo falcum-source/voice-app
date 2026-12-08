@@ -12,9 +12,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'e2ee.dart';
 
 class ApiException implements Exception {
-  ApiException(this.status, this.message);
+  ApiException(this.status, this.message, {this.appeal});
   final int status;
   final String message;
+
+  /// A picture or video the check removed from a server: the id to appeal with ([Api.appeal]).
+  final String? appeal;
   @override
   String toString() => message;
 }
@@ -1137,6 +1140,9 @@ class ChatMessage {
   /// Why the server refused it (slow mode, the word filter...), shown under it; null when it just didn't get there.
   String? failReason;
 
+  /// Its picture or video was removed by the picture check: the id to appeal with.
+  String? appealId;
+
   /// The picture (or video, [ChatPicture.video]) sent with it, if any.
   ChatPicture? picture;
 
@@ -1650,6 +1656,7 @@ class Api {
       throw ApiException(
         response.statusCode,
         json['error'] as String? ?? 'Something went wrong (${response.statusCode}).',
+        appeal: json['appeal'] as String?,
       );
     }
     learnNames(json);
@@ -1802,10 +1809,13 @@ class Api {
     if (response.statusCode == 404 && method == 'GET') return null;
     if (response.statusCode >= 400) {
       var message = 'Something went wrong (${response.statusCode}).';
+      String? appeal;
       try {
-        message = (jsonDecode(response.body) as Map<String, dynamic>)['error'] as String? ?? message;
+        final json = jsonDecode(response.body) as Map<String, dynamic>;
+        message = json['error'] as String? ?? message;
+        appeal = json['appeal'] as String?;
       } catch (_) {}
-      throw ApiException(response.statusCode, message);
+      throw ApiException(response.statusCode, message, appeal: appeal);
     }
     return response.bodyBytes;
   }
@@ -2367,10 +2377,19 @@ class Api {
       _bytes('POST', '/api/reports/$reportId/picture', body: bytes, type: 'application/octet-stream');
 
   /// Your reports and what came of them.
-  Future<List<MyReport>> myReports() async => [
-    for (final r in (await _send('GET', '/api/me/reports'))['reports'] as List)
-      MyReport.fromJson(r as Map<String, dynamic>),
-  ];
+  Future<List<MyReport>> myReports() async => (await myReportsAndRemoved()).$1;
+
+  /// Your reports, and your pictures and videos the check removed from servers (with your appeals).
+  Future<(List<MyReport>, List<RemovedPicture>)> myReportsAndRemoved() async {
+    final json = await _send('GET', '/api/me/reports');
+    return (
+      [for (final r in json['reports'] as List) MyReport.fromJson(r as Map<String, dynamic>)],
+      [for (final r in json['removed'] as List? ?? const []) RemovedPicture.fromJson(r as Map<String, dynamic>)],
+    );
+  }
+
+  /// Appeals against the picture check removing your picture or video ([reason]: your words, may be empty).
+  Future<void> appeal(String id, String reason) => _send('POST', '/api/appeals/$id', {'reason': reason});
 
   /// Whether you're one of Destinova's admins (who see the moderation queue).
   Future<bool> isAdmin() async => (await _send('GET', '/api/me'))['admin'] == true;
@@ -2411,12 +2430,14 @@ class Api {
     int suspendDays = 0,
     String note = '',
     bool police = false,
+    bool allow = false,
   }) => _send('POST', '/api/admin/reports/$reportId/resolve', {
     'removeMessage': removeMessage,
     if (removePicture) 'removePicture': true,
     'suspendDays': suspendDays,
     'note': note,
     if (police) 'police': true,
+    if (allow) 'allow': true,
   });
   Future<void> unsuspend(String userId) => _send('POST', '/api/admin/users/$userId/unsuspend');
 
@@ -2860,6 +2881,23 @@ class MyReport {
     DateTime.fromMillisecondsSinceEpoch((json['at'] as num).toInt()),
     json['outcome'] as String,
     resolved: json['resolvedAt'] != null,
+  );
+}
+
+/// A picture or video of yours the check removed from a server, and what came of your appeal.
+class RemovedPicture {
+  RemovedPicture(this.id, this.what, this.at, this.outcome, {this.canAppeal = false});
+  final String id;
+  final String what;
+  final DateTime at;
+  final String outcome;
+  final bool canAppeal;
+  factory RemovedPicture.fromJson(Map<String, dynamic> json) => RemovedPicture(
+    json['id'] as String,
+    json['what'] as String,
+    DateTime.fromMillisecondsSinceEpoch((json['at'] as num).toInt()),
+    json['outcome'] as String,
+    canAppeal: json['canAppeal'] == true,
   );
 }
 

@@ -92,17 +92,29 @@ test('reports, decisions and suspensions', async () => {
   assert.match((await api('POST', '/api/login', { body: { login: 'troll', password: 'password123' } })).body.error, /suspended permanently/);
 });
 
-test('pictures: clearly sexual ones refused, borderline ones reported; encrypted messages reported with what the app showed', async () => {
+test('pictures: in servers sexual ones are removed (appealable); elsewhere clearly sexual ones refused, borderline ones reported; encrypted messages reported with what the app showed', async () => {
   const [ben, cy] = [await person('ben'), await person('cy')];
   const group = (await api('POST', '/api/groups', { token: ben.token, body: { name: 'Pics' } })).body.group;
   const channel = (await api('GET', `/api/groups/${group.id}`, { token: ben.token })).body.group.channels[0].id;
   verdicts.set(1, { explicit: 0.95, sexy: 0.02, verdict: 'block' });
   verdicts.set(2, { explicit: 0.5, sexy: 0.1, verdict: 'review' });
   assert.equal((await upload(`/api/channels/${channel}/pictures?width=1&height=1`, ben.token, picture(0))).status, 200);
-  const refused = await upload(`/api/channels/${channel}/pictures?width=1&height=1`, ben.token, picture(1));
+  // In a server, clearly sexual and borderline ones alike are removed, and can be appealed.
+  for (const n of [1, 2]) {
+    const removed = await upload(`/api/channels/${channel}/pictures?width=1&height=1`, ben.token, picture(n));
+    assert.equal(removed.status, 400);
+    assert.match(removed.body.error, /removed: it looks like sexual content.*appeal/);
+    assert.ok(removed.body.appeal);
+  }
+  // In a DM (not encrypted yet), clearly sexual ones are refused and borderline ones go through, reported.
+  await api('POST', '/api/friends', { token: ben.token, body: { username: cy.username } });
+  await api('POST', `/api/friends/${ben.id}/accept`, { token: cy.token });
+  const dm = (await api('POST', '/api/dms', { token: ben.token, body: { userIds: [cy.id] } })).body.dm;
+  const refused = await upload(`/api/channels/${dm.channelId}/pictures?width=1&height=1`, ben.token, picture(1));
   assert.equal(refused.status, 400);
-  assert.match(refused.body.error, /sexual content/);
-  assert.equal((await upload(`/api/channels/${channel}/pictures?width=1&height=1`, ben.token, picture(2))).status, 200);
+  assert.match(refused.body.error, /can’t be sent: it looks like sexual content/);
+  assert.equal(refused.body.appeal, undefined);
+  assert.equal((await upload(`/api/channels/${dm.channelId}/pictures?width=1&height=1`, ben.token, picture(2))).status, 200);
   const avatar = await fetch(base + '/api/me/avatar', { method: 'PUT', headers: { authorization: 'Bearer ' + cy.token, 'content-type': 'image/png' }, body: picture(1) });
   assert.equal(avatar.status, 400);
 
@@ -113,10 +125,13 @@ test('pictures: clearly sexual ones refused, borderline ones reported; encrypted
   const evidence = await fetch(`${base}/api/admin/reports/${kept.id}/picture`, { headers: { authorization: 'Bearer ' + admin.body.token } });
   assert.ok(Buffer.from(await evidence.arrayBuffer()).equals(picture(2)));
 
+  // The removed ones are handled already (only an appeal brings them to the admins), but kept.
+  const removed = (await api('GET', '/api/admin/reports?all=1', { token: admin.body.token })).body.reports
+    .filter(r => r.source === 'auto' && r.action === 'removed automatically');
+  assert.equal(removed.length, 2);
+  assert.ok(removed.every(r => r.hasPicture && shownName(r.target.username) === 'ben'));
+
   // An encrypted DM: the server can't read it, so the report carries what the reporter's app showed.
-  await api('POST', '/api/friends', { token: ben.token, body: { username: cy.username } });
-  await api('POST', `/api/friends/${ben.id}/accept`, { token: cy.token });
-  const dm = (await api('POST', '/api/dms', { token: ben.token, body: { userIds: [cy.id] } })).body.dm;
   const b64 = n => Buffer.alloc(n, 3).toString('base64');
   for (const who of [ben, cy]) await api('PUT', '/api/me/keys', { token: who.token, body: { publicKey: b64(32), privateKey: b64(60), salt: b64(16), iterations: 310000 } });
   const state = (await api('GET', `/api/dms/${dm.id}/keys`, { token: ben.token })).body;
@@ -136,7 +151,7 @@ test('pictures: clearly sexual ones refused, borderline ones reported; encrypted
 
 test('a flagged profile picture can be removed and blocked', async () => {
   const mod = (await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body.token;
-  const [fay, gus] = [await person('fay'), await person('gus')];
+  const [fay, gus] = [await person('pfpfay'), await person('pfpgus')];
   verdicts.set(4, { explicit: 0.5, sexy: 0.1, verdict: 'review' });
   const put = (who, bytes) => fetch(base + '/api/me/avatar', { method: 'PUT', headers: { authorization: 'Bearer ' + who.token, 'content-type': 'image/png' }, body: bytes });
   assert.equal((await put(fay, picture(4))).status, 200);
@@ -246,16 +261,17 @@ test('pictures sent as files and videos are checked too (videos from a few frame
   verdicts.set(0xd9, { explicit: 0.95, sexy: 0, verdict: 'block' });
   const refused = await send();
   assert.equal(refused.status, 400);
-  assert.match(refused.body.error, /video can’t be sent/);
+  assert.match(refused.body.error, /video was removed/);
   verdicts.set(0xd9, { explicit: 0.5, sexy: 0, verdict: 'review' });
-  assert.equal((await send()).status, 200);
+  assert.equal((await send()).status, 400);
   verdicts.delete(0xd9);
   assert.equal((await send()).status, 200);
 
   const admin = await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } });
-  const mine = (await api('GET', '/api/admin/reports', { token: admin.body.token })).body.reports
+  const mine = (await api('GET', '/api/admin/reports?all=1', { token: admin.body.token })).body.reports
     .filter(r => r.source === 'auto' && shownName(r.target.username) === 'newcomer');
-  assert.deepEqual(mine.map(r => r.hasPicture).sort(), [false, false, true]);
+  assert.deepEqual(mine.map(r => r.reason.slice(0, 7)).sort(), ['A pictu', 'A video', 'A video']);
+  assert.ok(mine.every(r => r.hasPicture && r.action === 'removed automatically'));
 });
 
 test('a child at risk: the message is hidden at once, its pictures kept as evidence, and it can be passed to the police', async () => {
@@ -308,4 +324,46 @@ test('a child at risk: the message is hidden at once, its pictures kept as evide
   await api('POST', `/api/admin/reports/${made.id}/resolve`, { token: mod.token, body: { police: true } });
   const done = (await api('GET', '/api/admin/reports?all=1', { token: mod.token })).body.reports.find(r => r.id === made.id);
   assert.match(done.action, /passed to the police/);
+});
+
+test('a picture the check removed from a server can be appealed: let through, or kept removed', async () => {
+  const mod = (await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body.token;
+  const [fay, gus] = [await person('fay'), await person('gus')];
+  const group = (await api('POST', '/api/groups', { token: fay.token, body: { name: 'Art' } })).body.group;
+  await api('POST', '/api/groups/join', { token: gus.token, body: { code: group.inviteCode } });
+  const channel = (await api('GET', `/api/groups/${group.id}`, { token: fay.token })).body.group.channels[0].id;
+  const send = (who, n) => upload(`/api/channels/${channel}/pictures?width=1&height=1`, who.token, picture(n));
+  verdicts.set(40, { explicit: 0.9, sexy: 0, verdict: 'block' });
+  verdicts.set(41, { explicit: 0.5, sexy: 0, verdict: 'review' });
+
+  const first = (await send(fay, 40)).body.appeal;
+  let mine = (await api('GET', '/api/me/reports', { token: fay.token })).body.removed;
+  assert.equal(mine.length, 1);
+  assert.deepEqual([mine[0].id, mine[0].canAppeal, mine[0].what], [first, true, 'A picture you sent in Art']);
+
+  // Only the sender appeals, once.
+  assert.equal((await api('POST', `/api/appeals/${first}`, { token: gus.token, body: {} })).status, 404);
+  assert.equal((await api('POST', `/api/appeals/${first}`, { token: fay.token, body: { reason: 'It is a painting' } })).status, 200);
+  assert.equal((await api('POST', `/api/appeals/${first}`, { token: fay.token, body: {} })).status, 400);
+  mine = (await api('GET', '/api/me/reports', { token: fay.token })).body.removed;
+  assert.equal(mine[0].canAppeal, false);
+  assert.match(mine[0].outcome, /appealed/);
+
+  // The admins see it in the queue with the appeal, and let it through: fay can send that picture now (not gus).
+  const open = (await api('GET', '/api/admin/reports', { token: mod })).body.reports.find(r => r.id === first);
+  assert.deepEqual(open.appeal.text, 'It is a painting');
+  assert.equal(open.hasPicture, true);
+  await api('POST', `/api/admin/reports/${first}/resolve`, { token: mod, body: { allow: true } });
+  assert.equal((await send(fay, 40)).status, 200);
+  assert.equal((await send(gus, 40)).status, 400);
+  assert.match((await api('GET', '/api/me/reports', { token: fay.token })).body.removed[0].outcome, /accepted/);
+
+  // Turned down: it stays removed.
+  const second = (await send(fay, 41)).body.appeal;
+  await api('POST', `/api/appeals/${second}`, { token: fay.token, body: {} });
+  await api('POST', `/api/admin/reports/${second}/resolve`, { token: mod, body: { note: 'Not a painting' } });
+  const handled = (await api('GET', '/api/admin/reports?all=1', { token: mod })).body.reports.find(r => r.id === second);
+  assert.equal(handled.action, 'kept it removed');
+  assert.match((await api('GET', '/api/me/reports', { token: fay.token })).body.removed[0].outcome, /turned down.*Not a painting/);
+  assert.equal((await send(fay, 41)).status, 400);
 });

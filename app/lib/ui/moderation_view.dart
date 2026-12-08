@@ -135,6 +135,9 @@ class _ReportCard extends StatelessWidget {
     var days = 0;
     final childSafety = report['childSafety'] != null;
     var police = false;
+    // An appeal against the picture check removing their picture or video: let it through, or keep it removed.
+    final appeal = report['appeal'] != null;
+    var allow = false;
     final note = TextEditingController();
     final go = await showDialog<bool>(
       context: context,
@@ -147,6 +150,14 @@ class _ReportCard extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (appeal)
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: allow,
+                    onChanged: (v) => setState(() => allow = v ?? false),
+                    title: const Text('Accept the appeal'),
+                    subtitle: const Text('It’s fine: they can send it again. Left off, it stays removed. They’re emailed either way.'),
+                  ),
                 if (hasMessage)
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
@@ -194,7 +205,13 @@ class _ReportCard extends StatelessWidget {
             TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: Text(!remove && !removePicture && days == 0 && !police ? 'Dismiss report' : 'Do it'),
+              child: Text(
+                appeal
+                    ? (allow ? 'Accept appeal' : 'Keep it removed')
+                    : !remove && !removePicture && days == 0 && !police
+                    ? 'Dismiss report'
+                    : 'Do it',
+              ),
             ),
           ],
         ),
@@ -210,6 +227,7 @@ class _ReportCard extends StatelessWidget {
         suspendDays: police ? -1 : days,
         note: reason,
         police: police,
+        allow: allow,
       );
       onDone();
     } catch (e) {
@@ -259,6 +277,18 @@ class _ReportCard extends StatelessWidget {
             ),
             const SizedBox(height: 10),
             Text(report['reason'] as String),
+            if (report['appeal'] case final Map<String, dynamic> appeal) ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(color: surfaceColor, borderRadius: BorderRadius.circular(10)),
+                child: Text(
+                  'Appealed ${_when(appeal['at'] as num)}: they say the picture check got it wrong.'
+                  '${appeal['text'] != null ? '\n“${appeal['text']}”' : ''}',
+                ),
+              ),
+            ],
             if (report['content'] != null) ...[
               const SizedBox(height: 10),
               Container(

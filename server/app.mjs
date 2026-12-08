@@ -39,9 +39,10 @@ const newCode = () => String(randomInt(0, 1e6)).padStart(6, '0');
 const codeMatches = (code, hash) => timingSafeEqual(Buffer.from(hashToken(String(code ?? '').replace(/\D/g, ''))), Buffer.from(hash));
 
 class ApiError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; }
 }
-const fail = (status, message) => { throw new ApiError(status, message); };
+// `extra`: more fields for the app beside the error's words (e.g. { appeal } for a picture the check removed).
+const fail = (status, message, extra) => { throw new ApiError(status, message, extra); };
 
 async function hashPassword(password) {
   const salt = randomBytes(16);
@@ -3200,7 +3201,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }
 
   app.use((error, _req, res, _next) => {
-    if (error instanceof ApiError) return res.status(error.status).json({ error: error.message });
+    if (error instanceof ApiError) return res.status(error.status).json({ ...error.extra, error: error.message });
     if (error.type === 'entity.too.large') return res.status(413).json({ error: 'That file is too big.' });
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request was not valid JSON.' });
     console.error(error);

@@ -15,8 +15,12 @@
 //   reported person's email is kept with the report too. The admins' email says what to do (report it to Child Focus
 //   or the police; never download or forward it), and an admin can mark the report as passed to the police, which
 //   bans the account for good.
-// - Pictures (and videos, from a few of their frames) are checked when they're sent (see scanner.mjs): clearly sexual
-//   ones are refused, borderline ones go through and are reported for an admin to look at.
+// - Pictures (and videos, from a few of their frames) are checked when they're sent (see scanner.mjs). In a server
+//   channel, any that look sexual (clearly or borderline) are removed: never shown, kept with an automatic report,
+//   and the sender can appeal. An appeal goes to the admins, who either let it through (that picture or video can then
+//   be sent by them) or keep it removed; the sender is emailed either way and sees it in Settings → Privacy & safety.
+//   Elsewhere (DMs, profile pictures, emoji...) clearly sexual ones are refused, borderline ones go through and are
+//   reported for an admin to look at.
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -48,7 +52,7 @@ const REPORT_FIELDS = `SELECT r.id, r.source, r.category, r.reason, r.created_at
     g.kind AS group_kind, t.suspended_until, (SELECT COUNT(*) FROM reports o WHERE o.target_id = r.target_id) AS target_reports,
     (SELECT deleted = 0 FROM messages m WHERE m.id = r.message_id) AS message_there,
     (SELECT COUNT(*) FROM report_pictures p WHERE p.report_id = r.id) AS screenshots,
-    (SELECT COUNT(*) FROM report_media x WHERE x.report_id = r.id) AS media, r.held, r.target_email,
+    (SELECT COUNT(*) FROM report_media x WHERE x.report_id = r.id) AS media, r.held, r.target_email, r.appeal, r.appealed_at,
     (SELECT a.image = r.evidence FROM avatars a WHERE a.user_id = r.target_id) AS is_avatar
   FROM reports r LEFT JOIN users u ON u.id = r.reporter_id LEFT JOIN groups g ON g.id = r.group_id LEFT JOIN users t ON t.id = r.target_id`;
 
@@ -99,6 +103,14 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     dropAvatar: db.prepare('DELETE FROM avatars WHERE user_id = ?'),
     block: db.prepare('INSERT OR IGNORE INTO blocked_pictures (hash, blocked_at, blocked_by, report_id) VALUES (?, ?, ?, ?)'),
     blocked: db.prepare('SELECT 1 FROM blocked_pictures WHERE hash = ?'),
+    // Removed by the picture check, and appeals against that (see judge).
+    setHash: db.prepare('UPDATE reports SET picture_hash = ? WHERE id = ?'),
+    allowed: db.prepare('SELECT 1 FROM allowed_pictures WHERE user_id = ? AND hash = ?'),
+    allow: db.prepare('INSERT OR IGNORE INTO allowed_pictures (user_id, hash) VALUES (?, ?)'),
+    appeal: db.prepare('UPDATE reports SET appeal = ?, appealed_at = ?, resolved_at = NULL, action = NULL, resolved_by = NULL WHERE id = ?'),
+    removedOfMine: db.prepare(`SELECT r.id, r.reason, r.created_at, r.appealed_at, r.resolved_at, r.action, r.note, g.name AS group_name
+      FROM reports r LEFT JOIN groups g ON g.id = r.group_id WHERE r.target_id = ? AND r.picture_hash IS NOT NULL
+      ORDER BY r.created_at DESC LIMIT 50`),
   };
   const hashOf = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -179,18 +191,23 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
    * Checks a picture someone is putting up (`where`: what it's for, for the report). Refuses clearly sexual ones; lets
    * borderline ones through but reports them. Encrypted pictures can't be checked and aren't given here.
    */
-  async function checkPicture(bytes, type, user, { where, groupId = null, channelId = null } = {}) {
+  async function checkPicture(bytes, type, user, { where, groupId = null, channelId = null, server = false } = {}) {
     // One an admin blocked (see the resolve route) is refused whether the check is on or not.
     if (q.blocked.get(hashOf(bytes))) fail(400, 'That picture can’t be used: it was removed by Destinova’s moderators.');
-    judge(await scanner?.check(bytes), bytes, type, user, { what: 'A picture', where, groupId, channelId });
+    if (!scanner || scanner.enabled === false) return;
+    const hash = server ? createHash('sha256').update(bytes).digest('hex') : null;
+    if (hash && q.allowed.get(user.id, hash)) return; // let through on appeal before
+    judge(await scanner.check(bytes), bytes, type, user, { what: 'A picture', where, groupId, channelId, hash });
   }
 
   /**
    * The same for a video, from a few of its frames (`frames()`: JPEGs, see media.mjs; only taken when the check is
    * on): its worst frame counts, and is what the admins see in a report.
    */
-  async function checkVideo(takeFrames, user, { where, groupId = null, channelId = null } = {}) {
+  async function checkVideo(takeFrames, user, { where, groupId = null, channelId = null, server = false, hash = null } = {}) {
     if (!scanner || scanner.enabled === false) return;
+    if (!server) hash = null;
+    if (hash && q.allowed.get(user.id, hash)) return; // let through on appeal before
     const frames = await takeFrames();
     let worst = null, shown = null;
     for (const frame of frames) {
@@ -198,12 +215,23 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       if (result && (!worst || result.explicit + result.sexy / 2 > worst.explicit + worst.sexy / 2)) [worst, shown] = [result, frame];
       if (worst?.verdict === 'block') break;
     }
-    judge(worst, shown, 'image/jpeg', user, { what: 'A video', where, groupId, channelId });
+    judge(worst, shown, 'image/jpeg', user, { what: 'A video', where, groupId, channelId, hash });
   }
 
-  function judge(result, bytes, type, user, { what, where, groupId, channelId }) {
+  // `hash`: given in a server channel (the picture's or video's fingerprint): anything flagged is removed there, with
+  // an appeal (see the top of this file).
+  function judge(result, bytes, type, user, { what, where, groupId, channelId, hash = null }) {
     if (!result || result.verdict === 'ok') return;
     const score = `explicit ${Math.round(result.explicit * 100)}%, suggestive ${Math.round(result.sexy * 100)}%`;
+    if (hash) {
+      // Kept (for an appeal), and handled already: the admins only hear about it if the sender appeals.
+      const id = addReport({ target: user, groupId, channelId, source: 'auto', category: 'sexual', evidence: bytes, evidenceType: type,
+        reason: `${what} for ${where} was removed as sexual content (${score}).`, notify: false });
+      q.setHash.run(hash, id);
+      q.resolve.run(now(), 'removed automatically', null, null, id);
+      fail(400, `That ${what.slice(2).toLowerCase()} was removed: it looks like sexual content, which isn’t allowed in servers. `
+        + 'If you think that’s wrong, you can appeal.', { appeal: id });
+    }
     if (result.verdict === 'block') {
       // Not kept: it was never shown to anyone. The admins see that someone tried.
       addReport({ target: user, groupId, channelId, source: 'auto', reason: `${what} for ${where} was refused as sexual content (${score}).` });
@@ -345,14 +373,37 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       q.setEvidence.run(bytes, type, report.id);
     }));
 
-    // Your reports and what came of them.
+    // Your reports and what came of them, and your pictures and videos the check removed (with your appeals).
     app.get('/api/me/reports', auth, route(req => ({
       reports: q.mine.all(req.user.id).map(r => ({
         about: r.target_name, reason: r.reason, at: r.created_at, resolvedAt: r.resolved_at,
         outcome: !r.resolved_at ? 'We’re looking at it.' : r.action === 'dismissed'
           ? 'We looked at it and didn’t find a rule broken.' : 'We took action. Thanks for reporting.',
       })),
+      removed: q.removedOfMine.all(req.user.id).map(r => ({
+        id: r.id, at: r.created_at, canAppeal: !r.appealed_at,
+        what: `${r.reason.startsWith('A video') ? 'A video' : 'A picture'} you sent${r.group_name ? ` in ${r.group_name}` : ''}`,
+        outcome: !r.appealed_at ? 'Removed by the picture check as sexual content.'
+          : !r.resolved_at ? 'You appealed: we’re looking at it.'
+          : r.action?.includes('accepted the appeal') ? 'Appeal accepted: you can send it again.'
+          : `Appeal turned down: it stays removed${r.note ? ` (${r.note})` : ''}.`,
+      })),
     })));
+
+    // Appealing against the picture check removing your picture or video ({ reason }: your words, optional). Once.
+    app.post('/api/appeals/:reportId', auth, limiter(10, 3600e3, req => req.user.id), route(req => {
+      const report = q.report.get(req.params.reportId);
+      if (!report?.picture_hash || report.target_id !== req.user.id) fail(404, 'That was not found.');
+      if (report.appealed_at) fail(400, 'You already appealed. We’ll email you what we decide.');
+      const reason = String(req.body?.reason ?? '').trim().slice(0, 1000);
+      q.appeal.run(reason || null, now(), report.id);
+      notifyAdmins(`Appeal on Destinova: ${req.user.username}`, [
+        `${req.user.username} says the picture check got it wrong.`, `What it did: ${report.reason}`,
+        ...(reason ? [`Their words: ${reason}`] : []),
+        '', 'Let it through, or keep it removed.',
+      ]);
+      return { appealed: true };
+    }));
 
     // ---------- For the admins ----------
     const reportJson = r => ({
@@ -364,6 +415,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       // The reported picture is the person's profile picture right now: the admins can remove and block it.
       profilePicture: r.is_avatar === 1,
       screenshots: r.screenshots, resolvedAt: r.resolved_at, action: r.action, note: r.note,
+      ...(r.appealed_at && { appeal: { at: r.appealed_at, text: r.appeal ?? null } }),
       ...(r.category === 'child' && { childSafety: { help: CHILD_SAFETY_HELP, hidden: r.held === 1, email: r.target_email ?? null,
         media: q.mediaList.all(r.id).map(m => ({ n: m.n, type: m.type, video: m.video === 1, encrypted: m.enc === 1 })) } }),
     });
@@ -426,10 +478,11 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       }
     });
 
-    // Deciding on a report: { removeMessage, removePicture (takes the reported picture off their profile if it's their
-    // profile picture, and blocks it: it's refused wherever it's put up again), suspendDays (0: no, -1: for good), note (told to the person suspended),
-    // police (a child-safety report passed to Child Focus or the police: the account is banned for good) }. With none
-    // of them it's dismissed.
+    // Deciding on a report: { removeMessage, removePicture (takes the reported picture off their
+    // profile if it's their profile picture, and blocks it: it's refused wherever it's put up again), suspendDays (0: no, -1: for good), note (told to the person suspended),
+    // police (a child-safety report passed to Child Focus or the police: the account is banned for good), allow (an
+    // appeal against the picture check: accepted, so they can send that picture or video) }. With none of them it's
+    // dismissed (an appeal: turned down, it stays removed).
     app.post('/api/admin/reports/:reportId/resolve', auth, admin, route(req => {
       const report = q.report.get(req.params.reportId);
       if (!report) fail(404, 'That report was not found.');
@@ -461,7 +514,25 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
         done.push(days < 0 ? 'banned the account' : `suspended the account for ${days} day${days === 1 ? '' : 's'}`);
         changed(report.target_id);
       }
+      // An appeal against the picture check: accepted (that picture or video can be sent by them now) or turned down.
+      const appealed = Boolean(report.appealed_at && report.picture_hash && report.target_id);
+      const allow = appealed && req.body?.allow === true;
+      if (allow) {
+        q.allow.run(report.target_id, report.picture_hash);
+        done.unshift('accepted the appeal');
+      } else if (appealed) {
+        done.unshift('kept it removed');
+      }
       q.resolve.run(now(), done.length ? done.join(', ') : 'dismissed', note || null, req.user.id, report.id);
+      const person = appealed && mail.ready ? q.user.get(report.target_id) : null;
+      if (person?.email) {
+        const what = report.reason.startsWith('A video') ? 'video' : 'picture';
+        mail.send({ to: person.email, subject: `Your appeal on Destinova was ${allow ? 'accepted' : 'turned down'}`,
+          text: allow
+            ? `We looked at the ${what} the picture check removed, and it's fine. You can send it again now.`
+            : `We looked at the ${what} the picture check removed, and it stays removed: sexual content isn't allowed in servers.${note ? `\n\n${note}` : ''}` })
+          .catch(error => console.error('Appeal email failed:', error.message));
+      }
     }));
 
     app.post('/api/admin/users/:userId/unsuspend', auth, admin, route(req => {

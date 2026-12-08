@@ -106,8 +106,10 @@ you as a JSON file (GDPR right of access).
 - Picture check (`server/scanner.mjs`): profile pictures, server icons, emoji, and pictures, picture files and videos
   (a few frames each, with ffmpeg) that aren't end-to-end encrypted are checked on the server with the open-source
   nsfwjs model (nothing leaves the server), in a thread of its own so it doesn't slow the server. With the optional
-  `@tensorflow/tfjs-node` it takes about 0.05 s a picture, else about 1 s. Clearly sexual ones are refused; borderline
-  ones go through and are reported. It needs the optional packages `npm install` adds; if they can't load, pictures
+  `@tensorflow/tfjs-node` it takes about 0.05 s a picture, else about 1 s. In server channels, any that look sexual
+  (clearly or borderline) are removed, and the sender can appeal (the admins accept it, so it can be sent, or keep it
+  removed; see `server/moderation.mjs`). Elsewhere clearly sexual ones are refused; borderline ones go through and are
+  reported. It needs the optional packages `npm install` adds; if they can't load, pictures
   go through unchecked. `/api/health` shows `pictureCheck: true` once it has loaded (`"loading"` for the first
   seconds after a start, `false` if it couldn't). `SCAN_PICTURES=1` turns it on (the default from `vps/setup.sh`),
   `SCAN_PICTURES=0` off. Encrypted pictures and videos can't be checked: those rely on reports.

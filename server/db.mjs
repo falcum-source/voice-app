@@ -336,7 +336,10 @@ export function openDatabase(dataDir) {
     source: "TEXT NOT NULL DEFAULT 'user'", action: 'TEXT', note: 'TEXT', resolved_by: 'TEXT', category: 'TEXT',
     // Child-safety reports (see moderation.mjs): the reported person's email, kept even if they delete their account,
     // and held (1) when the message was hidden for everyone as soon as it was reported.
-    target_email: 'TEXT', held: 'INTEGER' };
+    target_email: 'TEXT', held: 'INTEGER',
+    // A picture or video the check removed from a server channel: its fingerprint (sha256), and the sender's appeal
+    // (their words, and when) if they think the check got it wrong.
+    picture_hash: 'TEXT', appeal: 'TEXT', appealed_at: 'INTEGER' };
   // site_admin (1): made one of Destinova's admins by an owner (ADMIN_EMAILS), from the app (Settings → Admins).
   const userColumns = { suspended_until: 'INTEGER', suspended_reason: 'TEXT', site_admin: 'INTEGER NOT NULL DEFAULT 0' };
   for (const [table, columns] of [['reports', reportColumns], ['users', userColumns]]) {
@@ -344,6 +347,12 @@ export function openDatabase(dataDir) {
     for (const [name, type] of Object.entries(columns)) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   }
   db.exec('CREATE INDEX IF NOT EXISTS reports_by_target ON reports(target_id)');
+  // Pictures and videos an admin let through on appeal (by fingerprint, for that person): the check skips them after.
+  db.exec(`CREATE TABLE IF NOT EXISTS allowed_pictures (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    hash TEXT NOT NULL,
+    PRIMARY KEY (user_id, hash)
+  )`);
   db.exec('CREATE INDEX IF NOT EXISTS messages_by_user ON messages(user_id, seq)'); // a reported person's log
   // Screenshots the reporter added to a report (a few at most), kept with it.
   db.exec(`CREATE TABLE IF NOT EXISTS report_pictures (

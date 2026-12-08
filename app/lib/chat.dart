@@ -353,6 +353,7 @@ class ChannelChat extends ChangeNotifier {
     failed
       ..failed = false
       ..failReason = null
+      ..appealId = null
       ..pending = true;
     notifyListeners();
     await _deliver(failed, failed.replyTo?.id);
@@ -415,8 +416,17 @@ class ChannelChat extends ChangeNotifier {
         ..pending = false
         ..failed = true
         // Refused (not just unreachable): the server's words say why, e.g. slow mode or the word filter.
-        ..failReason = e is ApiException && e.status >= 400 && e.status < 500 && e.status != 401 ? e.message : null;
+        ..failReason = e is ApiException && e.status >= 400 && e.status < 500 && e.status != 401 ? e.message : null
+        ..appealId = e is ApiException ? e.appeal : null;
     }
+    notifyListeners();
+  }
+
+  /// Its removed picture or video was appealed: it says so, and can't be appealed again.
+  void appealed(ChatMessage failed) {
+    failed
+      ..appealId = null
+      ..failReason = 'appeal sent. If it’s let through, you’ll get an email and can try again.';
     notifyListeners();
   }
 
