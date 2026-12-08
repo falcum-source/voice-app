@@ -6,7 +6,8 @@
 //  * iPhone: the audio session mixes with other apps, and Apple's call processing (which lowers other audio) is off.
 // The trade-off: without the phone's call echo cancelling, use headphones, or friends may hear your game.
 // Out of call mode an iPhone records from its back microphone (by the cameras, under your hand), which sounds muffled;
-// ios/Runner/MicCleanup.m switches to the front or bottom microphone.
+// with headphones ios/Runner/MicCleanup.m switches to the front or bottom microphone. On the phone's own speakers it
+// stays on the back one, the furthest from the speakers (the others picked up the game and friends very loud).
 // LiveKit marks its audio-session controls experimental; they are the only way to choose these modes.
 // ignore_for_file: experimental_member_use
 import 'package:flutter/foundation.dart';

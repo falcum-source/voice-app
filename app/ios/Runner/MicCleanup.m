@@ -158,13 +158,18 @@ static inline float run(const Biquad *f, BiquadState *s, float x) {
 }
 
 // Which built-in microphone is used. In game audio mode the audio session isn't in call mode (Apple's call processing
-// would turn the game down), and with sound from the phone's speaker iOS then records from the back microphone, the
-// one by the cameras, meant for filming what's in front of you. It faces away from you and sits right where the hand
-// holding the phone goes, so friends heard you muffled, "like a hand over the mic". This picks the front microphone
-// (facing you), else the bottom one (the one used for calls). Headphone, Bluetooth and other microphones are left
-// alone: only the built-in microphone's own choice is set, and only while it's the one in use. In call mode (game
-// audio off) Apple's processing chooses itself, so nothing is changed then. iOS forgets the choice when the session's
-// mode or category changes, so it's made again on every route change.
+// would turn the game down), so Apple's echo cancelling is off. With headphones or Bluetooth (nothing coming out of the
+// phone's own speakers) iOS still records from the back microphone, the one by the cameras: it faces away from you and
+// sits where the hand holding the phone goes, so friends heard you muffled. Then this picks the front microphone
+// (facing you), else the bottom one.
+// With sound coming out of the phone's own speakers it must stay on the back microphone: the front one sits right by
+// the top speaker and the bottom one by the bottom speaker, so with no call echo cancelling they picked up the game,
+// friends' voices (a feedback beep) and taps on the screen, very loud (iPhone 13). Apple uses the back one for
+// speakerphone recording for that reason.
+// Headphone, Bluetooth and other microphones are left alone: only the built-in microphone's own choice is set, and only
+// while it's the one in use. In call mode (game audio off) Apple's processing chooses itself, so nothing is changed
+// then. iOS forgets the choice when the session's mode, category or route changes, so it's made again on every route
+// change.
 static void pickMic(void) {
   AVAudioSession *session = AVAudioSession.sharedInstance;
   if (![session.category isEqualToString:AVAudioSessionCategoryPlayAndRecord]) return;
@@ -175,8 +180,17 @@ static void pickMic(void) {
     if ([port.portType isEqualToString:AVAudioSessionPortBuiltInMic]) builtIn = port;
   }
   if (builtIn == nil) return;
+  BOOL speaker = NO;
+  for (AVAudioSessionPortDescription *port in session.currentRoute.outputs) {
+    if ([port.portType isEqualToString:AVAudioSessionPortBuiltInSpeaker] ||
+        [port.portType isEqualToString:AVAudioSessionPortBuiltInReceiver]) {
+      speaker = YES;
+    }
+  }
+  NSArray<NSString *> *order = speaker ? @[ AVAudioSessionOrientationBack ]
+                                       : @[ AVAudioSessionOrientationFront, AVAudioSessionOrientationBottom ];
   AVAudioSessionDataSourceDescription *want = nil;
-  for (NSString *side in @[ AVAudioSessionOrientationFront, AVAudioSessionOrientationBottom ]) {
+  for (NSString *side in order) {
     for (AVAudioSessionDataSourceDescription *source in builtIn.dataSources) {
       if ([source.orientation isEqualToString:side]) {
         want = source;
