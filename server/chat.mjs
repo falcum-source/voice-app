@@ -216,6 +216,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     otherMembers: db.prepare('SELECT user_id FROM members WHERE group_id = ? AND user_id != ?'),
     blocked: db.prepare('SELECT 1 FROM blocks WHERE user_id = ? AND blocked_id = ?'),
     blockedEither: db.prepare('SELECT 1 FROM blocks WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)'),
+    friendsOnlyBlocks: db.prepare(`SELECT 1 FROM users u WHERE u.id = ? AND u.dms_friends_only = 1
+      AND NOT EXISTS (SELECT 1 FROM friends f WHERE f.user_id = ? AND f.friend_id = u.id)`),
     setSlowMode: db.prepare('UPDATE channels SET slow_mode = ? WHERE id = ?'),
     // When someone last wrote in a channel (their own messages, not lines the server writes for them; deleted ones
     // count, so deleting a message doesn't get around slow mode).
@@ -279,6 +281,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     notMuted(group, userId);
     if (group.kind === 'dm' && q.otherMembers.all(group.id, userId).some(o => blockedBetween(userId, o.user_id))) {
       fail(403, 'You can’t message this person.');
+    }
+    // They only take messages from friends (Privacy & safety), and this person isn't one.
+    if (group.kind === 'dm' && q.otherMembers.all(group.id, userId).some(o => q.friendsOnlyBlocks.get(o.user_id, userId))) {
+      fail(403, 'This person only takes messages from friends.');
     }
   }
 

@@ -222,6 +222,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ORDER BY r.created_at DESC`),
     outgoingCount: db.prepare('SELECT COUNT(*) AS n FROM friend_requests WHERE from_id = ?'),
     isFriend: db.prepare('SELECT 1 FROM friends WHERE user_id = ? AND friend_id = ?'),
+    dmsFriendsOnly: db.prepare('SELECT dms_friends_only AS on_ FROM users WHERE id = ?'),
+    setDmsFriendsOnly: db.prepare('UPDATE users SET dms_friends_only = ? WHERE id = ?'),
     request: db.prepare('SELECT 1 FROM friend_requests WHERE from_id = ? AND to_id = ?'),
     insertRequest: db.prepare('INSERT OR IGNORE INTO friend_requests (from_id, to_id, created_at) VALUES (?, ?, ?)'),
     dropRequests: db.prepare('DELETE FROM friend_requests WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)'),
@@ -929,6 +931,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { settings };
   }));
 
+  // Privacy: whether only friends can message you (in DMs, and call you there).
+  app.get('/api/me/privacy', auth, route(req => ({ dmsFriendsOnly: Boolean(q.dmsFriendsOnly.get(req.user.id)?.on_) })));
+  app.put('/api/me/privacy', auth, limiter(60, 600e3, req => req.user.id), route(req => {
+    if (typeof req.body?.dmsFriendsOnly === 'boolean') q.setDmsFriendsOnly.run(req.body.dmsFriendsOnly ? 1 : 0, req.user.id);
+    return { dmsFriendsOnly: Boolean(q.dmsFriendsOnly.get(req.user.id)?.on_) };
+  }));
+
   // Deleting an account removes the person, their sign-ins, memberships, blocks and the servers they own. Their
   // messages in other servers and chats stay, shown as from "Deleted user".
   app.delete('/api/me', auth, signLimit, route(async req => {
@@ -1491,6 +1500,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
       friend, blocked: q.blocks.all(me).some(u => u.id === other.id),
+      ...(other.id !== me && friendsOnlyFor(me, other.id) && { friendsOnly: true }),
     };
   }));
 
@@ -1523,6 +1533,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return group;
   };
   const blockedEither = (a, b) => Boolean(q.blockedEither.get(a, b, b, a));
+  // [other] lets only friends message them, and [me] isn't one.
+  const friendsOnlyFor = (me, other) => Boolean(q.dmsFriendsOnly.get(other)?.on_) && !q.isFriend.get(me, other);
   const chatName = value => (value == null || String(value).trim() === '' ? '' : text(value, { max: 40, name: 'Group chat name' }));
 
   // Your DMs and group chats, newest conversation first.
@@ -1547,6 +1559,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (people.length === 1 && !req.body.group) {
       const [other] = people;
       if (!q.isFriend.get(me, other.id) && !q.sharesAny.get(other.id, me)) fail(403, `Add ${seenName(other.username)} as a friend to message them.`);
+      if (friendsOnlyFor(me, other.id)) fail(403, `${seenName(other.username)} only takes messages from friends. Add them as a friend first.`);
       const found = q.directWith.get(me, other.id);
       if (found) return { dm: dmSummary(found, me, readsEncrypted(req)) };
       const id = randomUUID();
@@ -2559,6 +2572,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = memberChat(req);
     if (group.kind === 'dm' && q.members.all(group.id).some(m => m.id !== req.user.id && blockedEither(req.user.id, m.id))) {
       fail(403, 'You can’t call this person.');
+    }
+    if (group.kind === 'dm' && q.members.all(group.id).some(m => m.id !== req.user.id && friendsOnlyFor(req.user.id, m.id))) {
+      fail(403, 'This person only takes calls and messages from friends.');
     }
     return group;
   }

@@ -100,3 +100,26 @@ test('DMs, group chats, profile cards', async () => {
   // Only the server's owner manages it.
   assert.equal((await api('PATCH', `/api/groups/${squad.id}`, { token: ana.token, body: { name: 'Mine' } })).body.error, 'You aren’t allowed to change this server’s settings.');
 });
+
+test('Only friends can message you, when you choose that', async () => {
+  const [fay, gus, hal] = [await person('fay'), await person('gus'), await person('hal')];
+  await befriend(fay, hal);
+  // Gus shares a server with Fay, so he can DM her until she turns it on.
+  const server = (await api('POST', '/api/groups', { token: fay.token, body: { name: 'Squad' } })).body.group;
+  await api('POST', '/api/groups/join', { token: gus.token, body: { code: server.inviteCode } });
+  const dm = (await api('POST', '/api/dms', { token: gus.token, body: { userIds: [fay.id] } })).body.dm;
+  assert.equal((await api('POST', `/api/channels/${dm.channelId}/messages`, { token: gus.token, body: { text: 'hi' } })).status, 200);
+
+  assert.equal((await api('GET', '/api/me/privacy', { token: fay.token })).body.dmsFriendsOnly, false);
+  assert.equal((await api('PUT', '/api/me/privacy', { token: fay.token, body: { dmsFriendsOnly: true } })).body.dmsFriendsOnly, true);
+  assert.equal((await api('POST', `/api/channels/${dm.channelId}/messages`, { token: gus.token, body: { text: 'hi?' } })).status, 403);
+  assert.equal((await api('POST', `/api/dms/${dm.id}/call/token`, { token: gus.token, body: {} })).status, 403);
+  assert.equal((await api('GET', `/api/users/${fay.id}`, { token: gus.token })).body.friendsOnly, true);
+  // Fay can still write to him, and her friends can still message her.
+  assert.equal((await api('POST', `/api/channels/${dm.channelId}/messages`, { token: fay.token, body: { text: 'sup' } })).status, 200);
+  const halDm = (await api('POST', '/api/dms', { token: hal.token, body: { userIds: [fay.id] } })).body.dm;
+  assert.equal((await api('POST', `/api/channels/${halDm.channelId}/messages`, { token: hal.token, body: { text: 'yo' } })).status, 200);
+  // Becoming friends lets Gus in again.
+  await befriend(gus, fay);
+  assert.equal((await api('POST', `/api/channels/${dm.channelId}/messages`, { token: gus.token, body: { text: 'friends now' } })).status, 200);
+});

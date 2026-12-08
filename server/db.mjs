@@ -424,6 +424,10 @@ export function openDatabase(dataDir) {
   for (const [column, type] of [['custom_status', 'TEXT'], ['custom_status_emoji', 'TEXT'], ['custom_status_until', 'INTEGER']]) {
     if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
   }
+  // Only friends can message you: no new DMs, messages or calls in a DM from anyone who isn't a friend (1: on).
+  if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'dms_friends_only')) {
+    db.exec('ALTER TABLE users ADD COLUMN dms_friends_only INTEGER NOT NULL DEFAULT 0');
+  }
   // A banner picture across the top of a profile card (like profile pictures, kept apart from users).
   db.exec(`CREATE TABLE IF NOT EXISTS banners (
     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,

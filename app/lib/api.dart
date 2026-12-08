@@ -1723,6 +1723,11 @@ class Api {
     return (User.fromJson(json['user'] as Map<String, dynamic>), json['admin'] == true);
   }
 
+  /// Whether only friends can message you (and call you in a DM).
+  Future<bool> dmsFriendsOnly() async => (await _send('GET', '/api/me/privacy'))['dmsFriendsOnly'] == true;
+  Future<bool> setDmsFriendsOnly(bool on) async =>
+      (await _send('PUT', '/api/me/privacy', {'dmsFriendsOnly': on}))['dmsFriendsOnly'] == true;
+
   Future<void> deleteAccount(String password) => _send('DELETE', '/api/me', {'password': password});
 
   /// Your servers, and the answer as text (for the poll to tell whether anything changed).

@@ -778,6 +778,7 @@ class SafetySettings extends StatelessWidget {
       title: 'Privacy & safety',
       // A builder, so the list changes as soon as someone is unblocked.
       builder: () => [
+        const SettingsSection('Who can message you', [_FriendsOnlyDms()]),
         SettingsSection('Blocked people', [
           if (state.blocked.isEmpty)
             const ListTile(
@@ -833,6 +834,55 @@ class SafetySettings extends StatelessWidget {
       ],
     );
   }
+}
+
+/// The switch for letting only friends message you (kept on the server, which turns the others away).
+class _FriendsOnlyDms extends StatefulWidget {
+  const _FriendsOnlyDms();
+  @override
+  State<_FriendsOnlyDms> createState() => _FriendsOnlyDmsState();
+}
+
+class _FriendsOnlyDmsState extends State<_FriendsOnlyDms> {
+  bool? on;
+  bool saving = false;
+  Api? api;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (api != null) return;
+    api = AppScope.of(context).api;
+    api!.dmsFriendsOnly().then((value) {
+      if (mounted) setState(() => on = value);
+    }, onError: (Object _) {});
+  }
+
+  Future<void> _set(bool value) async {
+    setState(() {
+      on = value;
+      saving = true;
+    });
+    try {
+      final saved = await api!.setDmsFriendsOnly(value);
+      if (mounted) setState(() => on = saved);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => on = !value);
+      showError(context, e);
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => SwitchListTile(
+    secondary: const Icon(Icons.mark_chat_read_outlined),
+    title: const Text('Only friends can message me'),
+    subtitle: const Text('People who aren’t your friends can’t DM or call you, even if you share a server.'),
+    value: on ?? false,
+    onChanged: on == null || saving ? null : _set,
+  );
 }
 
 /// The reports you've sent and what came of them.
