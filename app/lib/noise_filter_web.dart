@@ -5,23 +5,23 @@ import 'package:dart_webrtc/dart_webrtc.dart' show MediaStreamTrack, MediaStream
 import 'package:flutter/foundation.dart';
 import 'package:livekit_client/livekit_client.dart';
 
-/// A new clean-up for the microphone, at [strength] (0 off, 1 light, 2 normal, 3 strong) with the input [volume] (1 is
-/// as it comes); null if the page couldn't load it.
-NoiseFilter? newNoiseFilter({required int strength, required double volume}) =>
-    _noise == null ? null : _WebNoiseFilter(strength, volume);
+/// A new clean-up for the microphone, at [strength] (0 off, 1 light, 2 normal, 3 strong), followed by the sound [chain]
+/// (MicProcessing.chain); null if the page couldn't load it.
+NoiseFilter? newNoiseFilter({required int strength, required Map<String, Object> chain}) =>
+    _noise == null ? null : _WebNoiseFilter(strength, chain);
 
 abstract class NoiseFilter implements TrackProcessor<AudioProcessorOptions> {
-  /// Changes the strength and input volume straight away, while the microphone keeps going.
-  void set({required int strength, required double volume});
+  /// Changes the strength and the sound chain straight away, while the microphone keeps going.
+  void set({required int strength, required Map<String, Object> chain});
 }
 
 JSObject? get _noise => globalContext['destinovaNoise'] as JSObject?;
 
 class _WebNoiseFilter implements NoiseFilter {
-  _WebNoiseFilter(this._strength, this._volume);
+  _WebNoiseFilter(this._strength, this._chain);
   int _strength;
-  double _volume;
-  JSObject get _settings => {'strength': _strength, 'volume': _volume}.jsify()! as JSObject;
+  Map<String, Object> _chain;
+  JSObject get _settings => {'strength': _strength, 'chain': _chain}.jsify()! as JSObject;
   MediaStreamTrackWeb? _sent;
 
   @override
@@ -59,9 +59,9 @@ class _WebNoiseFilter implements NoiseFilter {
   }
 
   @override
-  void set({required int strength, required double volume}) {
+  void set({required int strength, required Map<String, Object> chain}) {
     _strength = strength;
-    _volume = volume;
+    _chain = chain;
     final sent = _sent;
     if (sent != null) _noise?.callMethod('set'.toJS, sent.jsTrack, _settings);
   }

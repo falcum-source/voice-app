@@ -8,13 +8,105 @@
 //     (200 Hz to 4 kHz), and has most of its energy there. A bump is mostly low rumble and rubbing is mostly hiss, so
 //     neither opens it. Once open it stays open while you talk, and closes 300 ms after you stop.
 //  3. The sound is held back 20 ms, so the gate can open before the start of a word and nothing gets cut.
+//
+// After it, the microphone's sound chain (boost, equaliser, automatic volume, compressor, limiter) runs: MicChain below,
+// from app/native/mic_chain.h, set from Dart with the channel's "chain" call (lib/mic_chain.dart).
 #import "MicCleanup.h"
 
 #import <flutter_webrtc/AudioManager.h>
 #import <flutter_webrtc/AudioProcessingAdapter.h>
 #import <math.h>
+#import <os/lock.h>
 #import <stdatomic.h>
 #import <string.h>
+
+#include "../../native/mic_chain.h"
+
+/// The sound chain on the microphone's first channel (others get the same sound).
+@interface MicChainProcessor : NSObject <ExternalAudioProcessingDelegate>
+- (void)setSettings:(MicChainSettings)settings;
+@end
+
+@implementation MicChainProcessor {
+  os_unfair_lock _lock;
+  MicChainSettings _settings;
+  MicChain _chain;
+  BOOL _ready;
+}
+
+- (instancetype)init {
+  if (self = [super init]) {
+    _lock = OS_UNFAIR_LOCK_INIT;
+    _settings = mic_chain_defaults();
+  }
+  return self;
+}
+
+- (void)setSettings:(MicChainSettings)settings {
+  os_unfair_lock_lock(&_lock);
+  _settings = settings;
+  if (_ready) mic_chain_set(&_chain, &_settings);
+  os_unfair_lock_unlock(&_lock);
+}
+
+- (void)audioProcessingInitializeWithSampleRate:(size_t)sampleRateHz channels:(size_t)channels {
+  os_unfair_lock_lock(&_lock);
+  _ready = NO;
+  os_unfair_lock_unlock(&_lock);
+}
+
+- (void)audioProcessingRelease {
+  os_unfair_lock_lock(&_lock);
+  _ready = NO;
+  os_unfair_lock_unlock(&_lock);
+}
+
+- (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
+  const size_t frames = audioBuffer.frames;
+  if (frames == 0 || frames > 960 || audioBuffer.channels == 0) return;
+  const float rate = frames * 100.0f; // blocks are 10 ms
+  float *first = [audioBuffer rawBufferForChannel:0];
+  os_unfair_lock_lock(&_lock);
+  if (!_ready || _chain.rate != rate) {
+    mic_chain_init(&_chain, rate, 32768, &_settings);
+    _ready = YES;
+  }
+  mic_chain_process(&_chain, first, (int)frames);
+  os_unfair_lock_unlock(&_lock);
+  for (size_t c = 1; c < audioBuffer.channels; c++) {
+    memcpy([audioBuffer rawBufferForChannel:c], first, frames * sizeof(float));
+  }
+}
+
+@end
+
+static float MicNumber(NSDictionary *map, NSString *key, float fallback) {
+  id v = map[key];
+  return [v isKindOfClass:[NSNumber class]] ? [v floatValue] : fallback;
+}
+
+static int MicFlag(NSDictionary *map, NSString *key, int fallback) {
+  id v = map[key];
+  return [v isKindOfClass:[NSNumber class]] ? ([v boolValue] ? 1 : 0) : fallback;
+}
+
+static MicChainSettings MicSettingsFrom(NSDictionary *map) {
+  MicChainSettings s = mic_chain_defaults();
+  if (![map isKindOfClass:[NSDictionary class]]) return s;
+  s.boost = MicNumber(map, @"boost", s.boost);
+  s.eq = MicFlag(map, @"eq", s.eq);
+  s.eq_low_db = MicNumber(map, @"eqLow", s.eq_low_db);
+  s.eq_mid_db = MicNumber(map, @"eqMid", s.eq_mid_db);
+  s.eq_high_db = MicNumber(map, @"eqHigh", s.eq_high_db);
+  s.level = MicFlag(map, @"level", s.level);
+  s.level_target_db = MicNumber(map, @"levelTarget", s.level_target_db);
+  s.level_max_db = MicNumber(map, @"levelMax", s.level_max_db);
+  s.gate_db = MicNumber(map, @"gate", s.gate_db);
+  s.comp = MicFlag(map, @"comp", s.comp);
+  s.comp_threshold_db = MicNumber(map, @"compThreshold", s.comp_threshold_db);
+  s.comp_ratio = MicNumber(map, @"compRatio", s.comp_ratio);
+  return s;
+}
 
 enum {
   kMaxChannels = 2,
@@ -90,6 +182,9 @@ static inline float run(const Biquad *f, BiquadState *s, float x) {
 + (void)startWithMessenger:(NSObject<FlutterBinaryMessenger> *)messenger {
   MicCleanup *cleanup = [MicCleanup shared];
   [AudioManager.sharedInstance.capturePostProcessingAdapter addProcessing:cleanup];
+  static MicChainProcessor *chain;
+  chain = [[MicChainProcessor alloc] init];
+  [AudioManager.sharedInstance.capturePostProcessingAdapter addProcessing:chain];
   FlutterMethodChannel *channel = [FlutterMethodChannel methodChannelWithName:@"destinova/mic"
                                                               binaryMessenger:messenger];
   [channel setMethodCallHandler:^(FlutterMethodCall *call, FlutterResult result) {
@@ -98,6 +193,9 @@ static inline float run(const Biquad *f, BiquadState *s, float x) {
       BOOL next = [on isKindOfClass:[NSNumber class]] && on.boolValue;
       if (atomic_exchange(&cleanup->_on, next) != next) atomic_store(&cleanup->_reset, YES);
       result(nil);
+    } else if ([call.method isEqualToString:@"chain"]) {
+      [chain setSettings:MicSettingsFrom(call.arguments)];
+      result(@YES);
     } else {
       result(FlutterMethodNotImplemented);
     }

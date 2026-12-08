@@ -18,6 +18,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api.dart';
 import 'audio_mode.dart';
 import 'desktop.dart';
+import 'mic_chain.dart';
 import 'noise_filter.dart';
 import 'sounds.dart';
 import 'track_volume.dart';
@@ -62,36 +63,114 @@ class SharedScreen {
   final bool isYou;
 }
 
-/// How the microphone is cleaned up before friends hear it.
+/// How the microphone is cleaned up and shaped before friends hear it: the voice engine's clean-up (noise suppression,
+/// echo cancellation), then our own sound chain (boost, equaliser, automatic volume, compressor, limiter; see
+/// native/mic_chain.h).
 class MicProcessing {
-  const MicProcessing({this.noiseStrength = 2, this.echoCancellation = true, this.autoGain = false, this.inputVolume = 1});
+  const MicProcessing({
+    this.noiseStrength = 2,
+    this.echoCancellation = true,
+    this.autoGain = false,
+    this.inputVolume = 1,
+    this.levelTarget = -20,
+    this.levelMax = 12,
+    this.gate = -55,
+    this.eq = true,
+    this.eqLow = defaultEqLow,
+    this.eqMid = defaultEqMid,
+    this.eqHigh = defaultEqHigh,
+    this.compressor = false,
+    this.compThreshold = -24,
+    this.compRatio = 3,
+  });
 
   /// Noise suppression: 0 off, 1 light, 2 normal, 3 strong. The apps' own suppression is only on or off.
   final int noiseStrength;
   bool get noiseSuppression => noiseStrength > 0;
   final bool echoCancellation;
 
-  /// Off by default: it turns the microphone up (in a browser, even the system's own microphone level), which makes
-  /// hiss and the room louder; most microphones sound better as they are.
+  /// Automatic volume: brings your voice to the same loudness ([levelTarget] dB, turning you up by at most [levelMax]
+  /// dB), and turns sound below [gate] dB down further, so the room stays quiet between words. Off by default. (It
+  /// used to be the voice engine's own automatic gain, which made microphones hiss; that's always off now.)
   final bool autoGain;
+  final double levelTarget;
+  final double levelMax;
+  final double gate;
 
-  /// How loud your microphone is sent in the browser version: 1 as it comes, up to 2 (twice as loud).
+  /// Mic boost: 1 as it comes, up to 2 (twice as loud). A limiter after it keeps you from clipping.
   final double inputVolume;
 
-  MicProcessing copyWith({int? noiseStrength, bool? echoCancellation, bool? autoGain, double? inputVolume}) => MicProcessing(
+  /// The three-band equaliser, in dB: low (below 200 Hz), mid (around 2.5 kHz) and high (above 6 kHz). On by default
+  /// with a little less boom and a little more clarity, which suits most microphones.
+  final bool eq;
+  final double eqLow;
+  final double eqMid;
+  final double eqHigh;
+  static const defaultEqLow = -2.0;
+  static const defaultEqMid = 2.0;
+  static const defaultEqHigh = 1.0;
+
+  /// The compressor: sound above [compThreshold] dB is turned down by [compRatio] to 1. Off by default.
+  final bool compressor;
+  final double compThreshold;
+  final double compRatio;
+
+  MicProcessing copyWith({
+    int? noiseStrength,
+    bool? echoCancellation,
+    bool? autoGain,
+    double? inputVolume,
+    double? levelTarget,
+    double? levelMax,
+    double? gate,
+    bool? eq,
+    double? eqLow,
+    double? eqMid,
+    double? eqHigh,
+    bool? compressor,
+    double? compThreshold,
+    double? compRatio,
+  }) => MicProcessing(
     noiseStrength: noiseStrength ?? this.noiseStrength,
     echoCancellation: echoCancellation ?? this.echoCancellation,
     autoGain: autoGain ?? this.autoGain,
     inputVolume: inputVolume ?? this.inputVolume,
+    levelTarget: levelTarget ?? this.levelTarget,
+    levelMax: levelMax ?? this.levelMax,
+    gate: gate ?? this.gate,
+    eq: eq ?? this.eq,
+    eqLow: eqLow ?? this.eqLow,
+    eqMid: eqMid ?? this.eqMid,
+    eqHigh: eqHigh ?? this.eqHigh,
+    compressor: compressor ?? this.compressor,
+    compThreshold: compThreshold ?? this.compThreshold,
+    compRatio: compRatio ?? this.compRatio,
   );
+
+  /// The sound chain's settings, as the apps' native code and the website's worklet read them.
+  Map<String, Object> get chain => {
+    'boost': inputVolume.clamp(1.0, 2.0),
+    'eq': eq,
+    'eqLow': eqLow,
+    'eqMid': eqMid,
+    'eqHigh': eqHigh,
+    'level': autoGain,
+    'levelTarget': levelTarget,
+    'levelMax': levelMax,
+    'gate': gate,
+    'comp': compressor,
+    'compThreshold': compThreshold,
+    'compRatio': compRatio,
+  };
 
   // The low-rumble filter (fans, desk bumps, hum) goes with noise suppression. In the browser, [filter] does the noise
   // suppression (much better than the browser's own, which leaves hiss and lets typing through), so that's off there.
+  // The voice engine's automatic gain stays off: automatic volume is our own (in the sound chain).
   AudioCaptureOptions captureOptions({String? deviceId, NoiseFilter? filter}) => AudioCaptureOptions(
     deviceId: deviceId,
     noiseSuppression: noiseSuppression && filter == null,
     echoCancellation: echoCancellation,
-    autoGainControl: autoGain,
+    autoGainControl: false,
     highPassFilter: noiseSuppression,
     typingNoiseDetection: noiseSuppression && filter == null,
     processor: filter,
@@ -101,7 +180,7 @@ class MicProcessing {
   AudioProcessingOptions get processingOptions => AudioProcessingOptions(
     noiseSuppression: noiseSuppression,
     echoCancellation: echoCancellation,
-    autoGainControl: autoGain,
+    autoGainControl: false,
     highPassFilter: noiseSuppression,
   );
 }
@@ -902,7 +981,7 @@ class VoiceController extends ChangeNotifier {
   NoiseFilter? get _filter => _room == null ? null : _filters[_room!];
 
   Room _newRoom() {
-    final filter = newNoiseFilter(strength: processing.noiseStrength, volume: processing.inputVolume);
+    final filter = newNoiseFilter(strength: processing.noiseStrength, chain: processing.chain);
     final room = Room(
       roomOptions: RoomOptions(
         defaultAudioCaptureOptions: processing.captureOptions(deviceId: inputId, filter: filter),
@@ -968,6 +1047,7 @@ class VoiceController extends ChangeNotifier {
         if (isPhone) Permission.microphone.request(),
         applyAudioMode(gameAudio: gameAudio).then((_) => null),
         setPhoneMicCleanup(processing.noiseSuppression).then((_) => null),
+        setMicChain(processing).then((_) => null),
         loadPass != null ? loadPass() : _passFor(api, roomId),
       ]);
       if (isPhone && !(results.first as PermissionStatus).isGranted) {
@@ -1221,14 +1301,18 @@ class VoiceController extends ChangeNotifier {
     processing = next;
     notifyListeners();
     if (before.noiseSuppression != next.noiseSuppression) unawaited(setPhoneMicCleanup(next.noiseSuppression));
+    // The sound chain changes live (in the apps; the browser's is part of its filter, below).
+    unawaited(setMicChain(next));
     final track = _room?.localParticipant?.audioTrackPublications.firstOrNull?.track;
     if (track == null) return;
-    // The browser's clean-up and input volume change live; only the other settings need the microphone reopened.
+    // The browser's clean-up and sound chain change live; only the other settings need the microphone reopened.
     final filter = _filter;
     if (filter != null) {
-      filter.set(strength: next.noiseStrength, volume: next.inputVolume);
-      if (before.echoCancellation == next.echoCancellation && before.autoGain == next.autoGain) return;
+      filter.set(strength: next.noiseStrength, chain: next.chain);
+      if (before.echoCancellation == next.echoCancellation) return;
     }
+    // In the apps, only the voice engine's own clean-up needs it.
+    if (before.noiseSuppression == next.noiseSuppression && before.echoCancellation == next.echoCancellation) return;
     try {
       if (kIsWeb) throw UnsupportedError('browser');
       // ignore: experimental_member_use
