@@ -36,6 +36,7 @@ class SeasonalOverlay extends StatelessWidget {
         return false;
       },
       child: Listener(
+        onPointerDown: snowing && _onPhone ? (_) => _SnowfallState._active?._woke() : null,
         onPointerHover: sweeping ? (event) => _sweep(event.localPosition) : null,
         onPointerMove: sweeping ? (event) => _sweep(event.localPosition) : null,
         child: Stack(
@@ -257,7 +258,11 @@ class _Layer {
 
 const _layers = [_Layer(34, 1.1, .32, 18), _Layer(24, 1.7, .45, 28), _Layer(12, 2.5, .6, 40)];
 
-const _fps = 30;
+// Phones draw the snow half as often: each frame redraws the whole screen, which is what heats a phone up.
+final _fps = _onPhone ? 15 : 30;
+// On a phone, after this long without a touch no new snow falls; once the last flakes are down it stops altogether
+// (no redrawing at all) until the next touch.
+const _restAfter = 60.0; // seconds
 const _column = 4.0; // the pile's width per height step, in pixels
 const _pileMax = 12.0; // the pile's highest point, in pixels: low enough not to cover anything
 const _sweepRadius = 22.0;
@@ -267,7 +272,8 @@ const _ledgeSweepRadius = 14.0;
 const _ledgeCatch = .55; // the share of flakes falling onto a ledge that stay there
 
 // On a phone the snow keeps to what's cheap: it doesn't settle on things (finding where they are, many times a
-// second), and it holds still while you scroll, so the scrolling gets every frame.
+// second), it holds still while you scroll, so the scrolling gets every frame, it moves half as often, and it stops
+// while the phone is left alone (see [_restAfter]).
 bool get _onPhone => defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android;
 
 class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
@@ -283,6 +289,9 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
   Size _size = Size.zero;
   bool _ready = false; // whether the flakes have places yet (after the first tick that knows the size)
   bool _piled = false; // whether there's any snow on the pile to draw
+  double _touched = 0; // when the screen was last touched (on [_clock]), for resting on a phone
+  bool _resting = false; // no new flakes fall (a phone left alone); fallen ones wait above the top (y 2)
+  bool _asleep = false; // resting with every flake down: stopped until a touch
 
   // Room for the most flakes the "How much falls" slider asks for; only [_shownIn] of each layer's are used.
   static final _room = [for (final l in _layers) (l.count * Appearance.snowRange.max).ceil()];
@@ -335,11 +344,34 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
     // Still shown while another window has focus; stopped once hidden or in the background.
     _shown = state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
     if (_shown) {
+      if (_onPhone) _woke(); // just opened: counts as a touch
       _start();
     } else {
       _resume?.cancel();
       _stop();
     }
+  }
+
+  // The screen was touched (on a phone): snow falls again, the waiting flakes spread out above the top so they
+  // don't come down all at once.
+  void _woke() {
+    _touched = _clock.elapsedMicroseconds / 1e6;
+    if (_resting) {
+      _resting = false;
+      for (var i = 0; i < _count; i++) {
+        if (_y[i] >= 2) _y[i] = -.02 - _random.nextDouble() * .6;
+      }
+    }
+    if (_asleep) {
+      _asleep = false;
+      if (_shown) _start();
+    }
+  }
+
+  // A flake has landed or fallen out of sight: back to the top, or waiting there while the snow rests.
+  double _again(int i) {
+    _x[i] = _random.nextDouble();
+    return _resting ? 2.0 : -.02;
   }
 
   // Something is being scrolled: the snow holds still until a moment after it stops.
@@ -354,7 +386,7 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
   void _start() {
     if (_timer != null) return;
     _clock.start();
-    _timer = Timer.periodic(const Duration(microseconds: 1000000 ~/ _fps), (_) => _tick());
+    _timer = Timer.periodic(Duration(microseconds: 1000000 ~/ _fps), (_) => _tick());
   }
 
   void _stop() {
@@ -381,6 +413,8 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
       _repaint.ping(); // to learn the size
       return;
     }
+    if (_onPhone && !_resting && now - _touched > _restAfter) _resting = true;
+    var falling = 0;
     final pile = widget.pile;
     // Where the ledges are now; only those shown take snow.
     final ledges = <_SnowLedgeState>[];
@@ -403,19 +437,23 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
       var i = first;
       first += _room[l];
       for (var k = 0; k < shown; k++, i++) {
+        if (_y[i] >= 2) {
+          // Waiting above the top while the snow rests: drawn out of sight.
+          points[k * 2] = -100;
+          points[k * 2 + 1] = -100;
+          continue;
+        }
+        falling++;
         final was = _y[i] * size.height;
         var y = _y[i] + layer.speed * speed * _jitter[i] * step / size.height;
         final px = (_x[i] * size.width + sin(now * _swaySpeed[i] + _phase[i]) * 14) % size.width;
         if (l > 0 && ledges.isNotEmpty && _onLedge(ledges, px, was, y * size.height, layer.radius)) {
-          y = -.02;
-          _x[i] = _random.nextDouble();
+          y = _again(i);
         } else if (pile && l > 0 && y * size.height >= size.height - _heightAt(px)) {
           _land(px, layer.radius);
-          y = -.02;
-          _x[i] = _random.nextDouble();
+          y = _again(i);
         } else if (y > 1.02) {
-          y = -.02;
-          _x[i] = _random.nextDouble();
+          y = _again(i);
         }
         _y[i] = y;
         points[k * 2] = px;
@@ -424,6 +462,11 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
     }
     _ready = true;
     _repaint.ping();
+    if (_resting && falling == 0) {
+      // Every flake is down: nothing moves, so stop drawing until a touch.
+      _asleep = true;
+      _stop();
+    }
   }
 
   // Whether a flake falling from [from] to [to] at [x] passes the top of a ledge's snow and stays there (some do).
