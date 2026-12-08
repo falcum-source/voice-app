@@ -75,7 +75,15 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     member: db.prepare('SELECT 1 FROM members WHERE group_id = ? AND user_id = ?'),
   };
 
-  const isAdmin = user => adminEmails.includes(String(user?.email ?? '').toLowerCase());
+  // The owners (ADMIN_EMAILS, set on the server) are admins and can make others admins (users.site_admin), who can do
+  // everything the owners can (statistics, moderation, crash reports, updates channels) except make or remove admins.
+  const isOwner = user => adminEmails.includes(String(user?.email ?? '').toLowerCase());
+  const isAdmin = user => isOwner(user) || user?.site_admin === 1;
+  const adminQ = {
+    made: db.prepare("SELECT id, username, email FROM users WHERE site_admin = 1 AND id != 'deleted' ORDER BY username"),
+    set: db.prepare('UPDATE users SET site_admin = ? WHERE id = ?'),
+  };
+  const allAdminEmails = () => [...new Set([...adminEmails, ...adminQ.made.all().map(u => u.email.toLowerCase())])];
   const appeal = contactEmail ? ` If you think this is a mistake, email ${contactEmail}.` : '';
   // What someone suspended is told (when they try to sign in), or null when they aren't.
   function suspension(user) {
@@ -85,9 +93,10 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
   }
 
   function notifyAdmins(subject, lines) {
-    if (!mail.ready || !adminEmails.length) return;
+    const to = mail.ready ? allAdminEmails() : [];
+    if (!to.length) return;
     const body = `${lines.join('\n')}\n\nOpen Destinova → Settings → Moderation to deal with it.`;
-    mail.send({ to: adminEmails.join(', '), subject, text: body })
+    mail.send({ to: to.join(', '), subject, text: body })
       .catch(error => console.error('Report email failed:', error.message));
   }
 
@@ -149,6 +158,41 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
         next(error);
       }
     };
+
+    // Destinova's admins: the owners (ADMIN_EMAILS) and whoever they made admins. Any admin sees the list; only an
+    // owner adds ({ name }: name#1234, or just the name while only one person has it) or removes them.
+    const adminList = req => ({ canManage: isOwner(req.user),
+      owners: adminEmails.map(email => db.prepare('SELECT username FROM users WHERE email = ?').get(email)?.username).filter(Boolean),
+      admins: adminQ.made.all().filter(u => !isOwner(u)).map(u => ({ id: u.id, username: u.username })),
+    });
+    const owner = (req, _res, next) => {
+      try {
+        if (!isOwner(req.user)) fail(403, 'Only the owners can make or remove admins.');
+        next();
+      } catch (error) {
+        next(error);
+      }
+    };
+    app.get('/api/admin/admins', auth, admin, route(req => adminList(req)));
+    app.post('/api/admin/admins', auth, owner, route(req => {
+      const name = String(req.body?.name ?? '').trim().replace(/^@/, '');
+      if (!name) fail(400, 'Type their name.');
+      let user = db.prepare("SELECT id, username, email FROM users WHERE username = ? AND id != 'deleted'").get(name);
+      if (!user && /^[A-Za-z0-9_.]{2,24}$/.test(name)) {
+        const named = db.prepare("SELECT id, username, email FROM users WHERE username LIKE ? ESCAPE '\\' LIMIT 2")
+          .all(name.replace(/[\\%_]/g, '\\$&') + '#____');
+        if (named.length > 1) fail(400, `More than one person is called ${name}. Add their # number (like ${name}#1234).`);
+        user = named[0];
+      }
+      if (!user) fail(404, `Nobody is called ${name}.`);
+      if (isOwner(user)) fail(400, `${user.username} is already an owner.`);
+      adminQ.set.run(1, user.id);
+      return adminList(req);
+    }));
+    app.delete('/api/admin/admins/:userId', auth, owner, route(req => {
+      adminQ.set.run(0, req.params.userId);
+      return adminList(req);
+    }));
 
     // A report about a person ({ userId }) or one of their messages ({ messageId, and for an encrypted one, content:
     // what the reporter's app showed }), saying why: { category (one of REPORT_CATEGORIES), details (needed for
@@ -317,5 +361,5 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     }));
   }
 
-  return { routes, suspension, checkPicture, checkVideo, addReport, isAdmin };
+  return { routes, suspension, checkPicture, checkVideo, addReport, isAdmin, isOwner };
 }

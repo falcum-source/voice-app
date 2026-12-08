@@ -20,6 +20,7 @@ import '../main.dart';
 import '../state.dart';
 import '../updater.dart';
 import 'card_styles.dart';
+import 'admins_view.dart';
 import 'crash_reports_view.dart';
 import 'moderation_view.dart';
 import 'my_emojis.dart';
@@ -55,6 +56,7 @@ class SettingsScreen extends StatelessWidget {
             SettingsNavRow(icon: Icons.insights_rounded, title: 'Statistics', onTap: () => open(const StatsScreen())),
             SettingsNavRow(icon: Icons.gavel_rounded, title: 'Moderation', onTap: () => open(const ModerationScreen())),
             SettingsNavRow(icon: Icons.bug_report_outlined, title: 'Crash reports', onTap: () => open(const CrashReportsScreen())),
+            SettingsNavRow(icon: Icons.admin_panel_settings_outlined, title: 'Admins', onTap: () => open(const AdminsScreen())),
           ]),
         SettingsSection('App settings', [
           SettingsNavRow(icon: Icons.palette_outlined, title: 'Appearance', onTap: () => open(const AppearanceSettings())),
