@@ -116,3 +116,31 @@ test('a tickets channel only some roles can see', async () => {
   await api('PUT', `/api/groups/${group.id}/members/${ben.id}/roles`, { token: ana.token, body: { roleIds: [tester] } });
   assert.equal((await api('GET', `/api/tickets/${ticket.id}`, { token: ben.token })).status, 200);
 });
+
+test('a new ticket lights the channel up for the others until they look at the list', async () => {
+  const [ana, ben] = [await person('nana'), await person('nben')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'New tickets' } })).body.group;
+  await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
+  const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: ana.token, body: { name: 'bugs', kind: 'tickets' } })).body.channel.id;
+  const unread = async who => (await api('GET', `/api/groups/${group.id}`, { token: who.token })).body.group.channels.find(c => c.id === channel).unread;
+  const open = (who, title) => api('POST', `/api/channels/${channel}/tickets`, { token: who.token, body: { kind: 'bug', title, body: 'Broken.' } });
+
+  assert.equal(await unread(ana), 0);
+  await open(ben, 'First one');
+  await open(ben, 'Second one');
+  assert.equal(await unread(ana), 2);
+  assert.equal(await unread(ben), 0); // your own tickets aren't new to you
+  const servers = (await api('GET', '/api/groups', { token: ana.token })).body;
+  assert.ok((servers.groups ?? servers).find(g => g.id === group.id).unread);
+
+  // Looking at the list sees them, and says how far you had seen so the app can tag the new ones.
+  const first = (await api('GET', `/api/channels/${channel}/tickets`, { token: ana.token })).body;
+  assert.equal(first.seenUpTo, 0);
+  assert.equal(await unread(ana), 0);
+  await open(ben, 'Third one');
+  assert.equal(await unread(ana), 1);
+  assert.equal((await api('GET', `/api/channels/${channel}/tickets`, { token: ana.token })).body.seenUpTo, 2);
+  // Reading the (empty) messages of the channel doesn't undo it.
+  await api('POST', `/api/channels/${channel}/read`, { token: ana.token, body: {} });
+  assert.equal(await unread(ana), 0);
+});
