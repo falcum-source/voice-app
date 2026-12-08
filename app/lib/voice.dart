@@ -190,12 +190,11 @@ class MicProcessing {
 
 /// The key that's held to talk in push to talk: a Windows key code in the Windows app (it's heard there even while a
 /// game is in front), else a Flutter logical key id (heard only while the app or site is in front).
-/// How sharp and smooth your shared screen goes out. Higher needs a faster upload: about 4, 15 and 21 Mbit/s
-/// (with the smaller copies).
+/// How sharp and smooth your shared screen goes out. Higher needs a faster upload (see [uploadMbps]).
 enum ScreenQuality {
   p720fps30('720p, 30 fps', 'For slower internet.', 1280, 720, 30, 3000),
-  p1080fps60('1080p, 60 fps', 'Smooth and sharp, for games and videos.', 1920, 1080, 60, 10000),
-  p1440fps60('1440p, 60 fps', 'The sharpest. Needs a fast upload (about 20 Mbit/s).', 2560, 1440, 60, 16000);
+  p1080fps60('1080p, 60 fps', 'Smooth and sharp.', 1920, 1080, 60, 10000),
+  p1440fps60('1440p, 60 fps', 'The sharpest.', 2560, 1440, 60, 16000);
 
   const ScreenQuality(this.label, this.hint, this.width, this.height, this.fps, this.kbps);
   final String label;
@@ -209,6 +208,28 @@ enum ScreenQuality {
     dimensions: VideoDimensions(width, height),
     encoding: VideoEncoding(maxBitrate: kbps * 1000, maxFramerate: fps),
   );
+
+  /// The smaller copies sent with it (720p, then 360p), in kbit/s at their normal bitrate: 720p 30 fps has no 720p copy.
+  List<int> get copyKbps => [if (this != p720fps30) fps > 30 ? 3500 : 2500, fps > 30 ? 1000 : 800];
+
+  /// About how much upload sharing at this quality takes in [use], smaller copies included, in Mbit/s.
+  int uploadMbps(ScreenUse use) => ((use.kbpsFor(kbps) + copyKbps.fold(0, (a, k) => a + use.kbpsFor(k))) / 1000).round();
+}
+
+/// What a shared screen is for. Fast games: half again the bitrate (fast motion stays clear instead of blocky), and
+/// when upload or processor runs short it keeps the frame rate and lowers the sharpness. Normal use: the normal
+/// bitrate, and it keeps the sharpness (text stays readable) and lowers the frame rate instead. Phones always share
+/// as before (normal bitrate, keeping the frame rate).
+enum ScreenUse {
+  games('Fast games', 'More bitrate so fast motion stays clear; stays smooth when your upload runs short.'),
+  normal('Normal use', 'For desktop, apps and text; stays sharp when your upload runs short.');
+
+  const ScreenUse(this.label, this.hint);
+  final String label;
+  final String hint;
+
+  /// The bitrate for a [kbps] that's normal use's.
+  int kbpsFor(int kbps) => this == games ? kbps * 3 ~/ 2 : kbps;
 }
 
 /// The most each shared screen in a call sends, by how many screens are shared in it, to keep the voice server's load
@@ -294,6 +315,8 @@ class VoiceController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       screenQuality = ScreenQuality.values.asNameMap()[prefs.getString('screenQuality')] ?? screenQuality;
+      screenUse = ScreenUse.values.asNameMap()[prefs.getString('screenUse')] ?? screenUse;
+      shareScreenSound = prefs.getBool('screenSound') ?? true;
       pushToTalk = prefs.getBool('pttOn') ?? false;
       talkReleaseDelay = prefs.getBool('pttDelay') ?? true;
       final code = prefs.getInt('pttKey');
@@ -605,21 +628,78 @@ class VoiceController extends ChangeNotifier {
     return rtt > 0 ? rtt : null;
   }
 
-  /// How good your connection is, 0 (lost) to 3 (great): the worse of the voice server's verdict (which counts lost
-  /// sound too) and the ping. Null while it isn't known yet.
+  /// How good your connection is, 0 (lost) to 3 (great), measured on this device: the worse of the ping and how much
+  /// sound is lost on the way (yours to the voice server, and the others' to you). Null while it isn't known yet.
+  ///
+  /// The voice server's own verdict isn't used while these are known: it rates the whole call (any one stream that
+  /// stalls, even someone else's, makes it "poor" or "lost"), so it showed red and orange beside a 30 ms ping.
   int? get connectionLevel {
-    final byQuality = switch (_room?.localParticipant?.connectionQuality) {
-      ConnectionQuality.excellent => 3,
-      ConnectionQuality.good => 2,
-      ConnectionQuality.poor => 1,
-      ConnectionQuality.lost => 0,
-      _ => null,
-    };
     final ms = ping;
     final byPing = ms == null ? null : (ms < 120 ? 3 : ms < 250 ? 2 : ms < 500 ? 1 : 0);
-    if (byQuality == null) return byPing;
-    if (byPing == null) return byQuality;
-    return byQuality < byPing ? byQuality : byPing;
+    int? byLoss;
+    for (final loss in [_sendLoss, _receiveLoss]) {
+      if (loss == null) continue;
+      final level = loss <= 0.03 ? 3 : loss <= 0.08 ? 2 : 1; // the sound recovers small losses; "lost" is only for no ping
+      if (byLoss == null || level < byLoss) byLoss = level;
+    }
+    if (byPing == null && byLoss == null) {
+      return switch (_room?.localParticipant?.connectionQuality) {
+        ConnectionQuality.excellent => 3,
+        ConnectionQuality.good => 2,
+        ConnectionQuality.poor => 1,
+        ConnectionQuality.lost => 0,
+        _ => null,
+      };
+    }
+    if (byPing == null) return byLoss;
+    if (byLoss == null) return byPing;
+    return min(byPing, byLoss);
+  }
+
+  // Lost sound (see connectionLevel), counted every few seconds from WebRTC's totals.
+  Timer? _lossTimer;
+  ({num sent, num sentLost, Map<String, (num, num)> received})? _lossTotals;
+  double? _sendLoss; // share of your sound lost on its way to the voice server, lately; null while you're quiet
+  double? _receiveLoss; // the same for the others' sound on its way to you (whoever comes through best)
+  static const _lossEvery = Duration(seconds: 5);
+  static const _lossEnough = 50; // packets in a stretch needed to judge it (silence sends very few)
+
+  Future<void> _measureLoss() async {
+    final room = _room;
+    if (room == null) return;
+    final reports = await _allStats(room);
+    if (_room != room) return;
+    num sent = 0, sentLost = 0;
+    final received = <String, (num, num)>{};
+    for (final r in reports) {
+      final v = r.values;
+      if (v['kind'] != 'audio') continue;
+      final lost = max<num>(0, (v['packetsLost'] as num?) ?? 0);
+      switch (r.type) {
+        case 'outbound-rtp':
+          sent += (v['packetsSent'] as num?) ?? 0;
+        case 'remote-inbound-rtp': // what the voice server says it lost of yours
+          sentLost += lost;
+        case 'inbound-rtp':
+          received[r.id] = ((v['packetsReceived'] as num?) ?? 0, lost);
+      }
+    }
+    final before = _lossTotals;
+    _lossTotals = (sent: sent, sentLost: sentLost, received: received);
+    if (before == null) return;
+    double? share(num got, num lost) =>
+        got < 0 || lost < 0 || got + lost < _lossEnough ? null : lost / (got + lost);
+    final sentNow = sent - before.sent, lostNow = sentLost - before.sentLost;
+    _sendLoss = share(sentNow - lostNow, lostNow);
+    double? best;
+    for (final MapEntry(:key, :value) in received.entries) {
+      final was = before.received[key];
+      if (was == null) continue;
+      final loss = share(value.$1 - was.$1, value.$2 - was.$2);
+      // One person's own bad connection shows as their sound arriving broken; yours breaks everyone's.
+      if (loss != null && (best == null || loss < best)) best = loss;
+    }
+    _receiveLoss = best;
   }
 
   set blocked(Set<String> ids) {
@@ -942,7 +1022,7 @@ class VoiceController extends ChangeNotifier {
     if (!isPhone) return;
     _screenSoundChange = _screenSoundChange.then((_) async {
       final local = _room?.localParticipant;
-      final sharing = local?.getTrackPublicationBySource(TrackSource.screenShareVideo) != null;
+      final sharing = shareScreenSound && local?.getTrackPublicationBySource(TrackSource.screenShareVideo) != null;
       if (sharing == _screenSoundOn) return;
       if (sharing) {
         _screenSoundOn = await setScreenSound(true);
@@ -965,6 +1045,37 @@ class VoiceController extends ChangeNotifier {
       await (await SharedPreferences.getInstance()).setString('screenQuality', quality.name);
     } catch (e) {
       debugPrint('Saving screen quality: $e');
+    }
+  }
+
+  /// What your shared screen is for (see [ScreenUse]); saved on this device. Used from the next share.
+  ScreenUse screenUse = ScreenUse.normal;
+
+  Future<void> setScreenUse(ScreenUse use) async {
+    screenUse = use;
+    notifyListeners();
+    try {
+      await (await SharedPreferences.getInstance()).setString('screenUse', use.name);
+    } catch (e) {
+      debugPrint('Saving screen use: $e');
+    }
+  }
+
+  /// What your live screen was shared for (the bitrate the call's limit allows depends on it).
+  ScreenUse _sharedUse = ScreenUse.normal;
+
+  /// Whether your shared screen's sound goes out with it (the Go live dialog, or Settings → Screen sharing);
+  /// saved on this device. Phones apply a change at once; the Windows app and the website from the next share.
+  bool shareScreenSound = true;
+
+  Future<void> setShareScreenSound(bool on) async {
+    shareScreenSound = on;
+    notifyListeners();
+    _syncScreenSound();
+    try {
+      await (await SharedPreferences.getInstance()).setBool('screenSound', on);
+    } catch (e) {
+      debugPrint('Saving screen sound: $e');
     }
   }
 
@@ -1058,7 +1169,7 @@ class VoiceController extends ChangeNotifier {
     }
     final shared = _sharedAt ??= isPhone
         ? (height: 1080, fps: 30, kbps: 5000)
-        : (height: screenQuality.height, fps: screenQuality.fps, kbps: screenQuality.kbps);
+        : (height: screenQuality.height, fps: screenQuality.fps, kbps: _sharedUse.kbpsFor(screenQuality.kbps));
     final base = _senderBase!;
     // The captured picture's size (a screen can be smaller than the quality chosen), read from what's being sent
     // once the last change has settled; the most seen is kept, as the encoder also sends smaller while it's short of
@@ -1086,7 +1197,7 @@ class VoiceController extends ChangeNotifier {
     final scale = base.scale *
         max(1.0, max(source.short / base.scale / maxShort, isPhone ? source.long / base.scale / (maxShort * 16 / 9) : 0));
     final fps = min(base.fps ?? shared.fps, limit.fps);
-    final kbps = min(base.kbps ?? shared.kbps * 1000, limit.kbps * 1000);
+    final kbps = min(base.kbps ?? shared.kbps * 1000, (isPhone ? limit.kbps : _sharedUse.kbpsFor(limit.kbps)) * 1000);
     // A phone's smaller copies: 720p- and 360p-sized whatever the screen's shape (LiveKit sizes them by the short side
     // only, so a tall phone screen's "720p" copy was 720x1600).
     final smaller = <double>[
@@ -1158,8 +1269,18 @@ class VoiceController extends ChangeNotifier {
 
   /// Starts sharing (see [sharingFrom]), or stops. [quality] also becomes your default. Sent at that quality, with
   /// smaller copies (720p and 360p) for viewers who show it small or have slow internet, in H.264 where it can be
-  /// (see [_screenCodec]); when the sender's upload can't keep up, it keeps the frame rate and lowers the sharpness. Sharing again while live switches over.
-  Future<void> setScreenShare(bool on, {String? sourceId, String? cameraId, String? label, ScreenQuality? quality}) async {
+  /// (see [_screenCodec]); [use] (also your default, see [ScreenUse]) sets the bitrate and what gives when the upload
+  /// can't keep up. Sharing again while live switches over.
+  /// [withSound]: whether the screen's sound goes too (also becomes your default; see [shareScreenSound]).
+  Future<void> setScreenShare(
+    bool on, {
+    String? sourceId,
+    String? cameraId,
+    String? label,
+    ScreenQuality? quality,
+    ScreenUse? use,
+    bool? withSound,
+  }) async {
     final local = _room?.localParticipant;
     if (local == null) return;
     if (_iPhone) {
@@ -1188,7 +1309,13 @@ class VoiceController extends ChangeNotifier {
         return;
       }
       if (quality != null && quality != screenQuality) await setScreenQuality(quality);
+      if (use != null && use != screenUse) await setScreenUse(use);
+      if (withSound != null && withSound != shareScreenSound) await setShareScreenSound(withSound);
       final q = screenQuality;
+      // Phones share as before (see ScreenUse).
+      final ScreenUse? forUse = isPhone ? null : screenUse;
+      int kbpsFor(int kbps) => forUse?.kbpsFor(kbps) ?? kbps;
+      _sharedUse = forUse ?? ScreenUse.normal;
       final LocalVideoTrack track;
       LocalAudioTrack? sound;
       if (isAndroid) {
@@ -1214,6 +1341,7 @@ class VoiceController extends ChangeNotifier {
       } else {
         (track, sound) = await _captureScreen(
           ScreenShareCaptureOptions(sourceId: sourceId, maxFrameRate: q.fps.toDouble(), params: q.params),
+          withSound: shareScreenSound,
         );
       }
       final codec = await _screenCodec();
@@ -1223,7 +1351,9 @@ class VoiceController extends ChangeNotifier {
           track,
           publishOptions: VideoPublishOptions(
             videoCodec: codec,
-            screenShareEncoding: isAndroid ? _phoneScreen.encoding : q.params.encoding,
+            screenShareEncoding: isAndroid
+                ? _phoneScreen.encoding
+                : VideoEncoding(maxBitrate: kbpsFor(q.kbps) * 1000, maxFramerate: q.fps),
             // The smaller copies are what most viewers get (LiveKit picks a copy by the tile's size in screen
             // points, so anything shown under about 1280 points wide gets the 720p or 360p one): at the chosen frame
             // rate, so a 60 fps screen stays smooth for them too.
@@ -1231,14 +1361,23 @@ class VoiceController extends ChangeNotifier {
               if (isAndroid || q != ScreenQuality.p720fps30)
                 VideoParameters(
                   dimensions: VideoDimensionsPresets.h720_169,
-                  encoding: VideoEncoding(maxBitrate: (sharedFps > 30 ? 3500 : 2500) * 1000, maxFramerate: sharedFps),
+                  encoding: VideoEncoding(
+                    maxBitrate: kbpsFor(sharedFps > 30 ? 3500 : 2500) * 1000,
+                    maxFramerate: sharedFps,
+                  ),
                 ),
               VideoParameters(
                 dimensions: VideoDimensionsPresets.h360_169,
-                encoding: VideoEncoding(maxBitrate: (sharedFps > 30 ? 1000 : 800) * 1000, maxFramerate: sharedFps),
+                encoding: VideoEncoding(
+                  maxBitrate: kbpsFor(sharedFps > 30 ? 1000 : 800) * 1000,
+                  maxFramerate: sharedFps,
+                ),
               ),
             ],
-            degradationPreference: DegradationPreference.maintainFramerate,
+            // Fast games stay smooth, normal use stays sharp, when upload or processor runs short.
+            degradationPreference: forUse == ScreenUse.normal
+                ? DegradationPreference.maintainResolution
+                : DegradationPreference.maintainFramerate,
           ),
         );
         if (sound != null) {
@@ -1271,21 +1410,26 @@ class VoiceController extends ChangeNotifier {
   /// everything you hear except this app (so the call's voices don't go back out), a window only its app's sound.
   /// Browsers ask in their own "choose what to share" (a tab's sound, or on Windows the whole computer's for a
   /// screen), and leave this page's own sound out where they can. Without sound (none chosen, or it can't be
-  /// captured), just the picture.
-  static Future<(LocalVideoTrack, LocalAudioTrack?)> _captureScreen(ScreenShareCaptureOptions options) async {
+  /// captured, or [withSound] off), just the picture.
+  static Future<(LocalVideoTrack, LocalAudioTrack?)> _captureScreen(
+    ScreenShareCaptureOptions options, {
+    bool withSound = true,
+  }) async {
     final constraints = <String, dynamic>{
       // Safari 17 shares at a low resolution when given one (as LiveKit does there).
       'video': kIsWeb && lkBrowser() == BrowserType.safari && lkBrowserVersion().major == 17
           ? true
           : options.toMediaConstraintsMap(),
       // Game and video sound as it is: the microphone's clean-up would take it for echo or noise.
-      'audio': {
-        'echoCancellation': false,
-        'noiseSuppression': false,
-        'autoGainControl': false,
-        if (kIsWeb) ...{'restrictOwnAudio': true, 'suppressLocalAudioPlayback': false},
-      },
-      if (kIsWeb) 'systemAudio': 'include',
+      'audio': withSound
+          ? {
+              'echoCancellation': false,
+              'noiseSuppression': false,
+              'autoGainControl': false,
+              if (kIsWeb) ...{'restrictOwnAudio': true, 'suppressLocalAudioPlayback': false},
+            }
+          : false,
+      if (kIsWeb) 'systemAudio': withSound ? 'include' : 'exclude',
     };
     final stream = await rtc.navigator.mediaDevices.getDisplayMedia(constraints);
     final video = stream.getVideoTracks();
@@ -1295,7 +1439,13 @@ class VoiceController extends ChangeNotifier {
     }
     // ignore: invalid_use_of_internal_member
     final track = LocalVideoTrack(TrackSource.screenShareVideo, stream, video.first, options);
-    final audio = stream.getAudioTracks().firstOrNull;
+    final audio = withSound ? stream.getAudioTracks().firstOrNull : null;
+    // Sound captured anyway (in case a capturer ignores 'audio': false) isn't sent.
+    if (!withSound) {
+      for (final a in stream.getAudioTracks()) {
+        await a.stop();
+      }
+    }
     // ignore: invalid_use_of_internal_member
     final sound = audio == null ? null : LocalAudioTrack(TrackSource.screenShareAudio, stream, audio, const AudioCaptureOptions());
     return (track, sound);
@@ -1583,6 +1733,10 @@ class VoiceController extends ChangeNotifier {
       // Who's talking is read from WebRTC's stats. On a phone that's done half as often (each read builds the whole
       // stats report, for every person, and it kept iPhones warm), and only while the call screen is open in front.
       _levelTimer = Timer.periodic(Duration(milliseconds: isPhone ? 300 : 150), (_) => unawaited(_measureLevels()));
+      _lossTimer = Timer.periodic(
+        _lossEvery,
+        (_) => unawaited(_measureLoss().catchError((Object e) => debugPrint('Voice loss: $e'))),
+      );
       await _applyMic();
       await _keepAliveInBackground(true);
     } catch (e) {
@@ -1636,6 +1790,11 @@ class VoiceController extends ChangeNotifier {
   void _cleanUp() {
     _levelTimer?.cancel();
     _levelTimer = null;
+    _lossTimer?.cancel();
+    _lossTimer = null;
+    _lossTotals = null;
+    _sendLoss = null;
+    _receiveLoss = null;
     _talking = {};
     _micStopped = false;
     serverMuted = false;
