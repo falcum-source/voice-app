@@ -4602,7 +4602,7 @@ class _PictureViewState extends State<_PictureView> {
                   );
                 }
                 return GestureDetector(
-                  onTap: () => _showPicture(context, bytes),
+                  onTap: () => showPictureFull(context, bytes),
                   child: MouseRegion(
                     cursor: SystemMouseCursors.zoomIn,
                     child: WhileActive(child: Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)),
@@ -4653,7 +4653,7 @@ class _Album extends StatelessWidget {
 }
 
 /// The picture over everything, as big as fits; pinch or scroll to zoom. Tap outside it, or ✕, to close.
-void _showPicture(BuildContext context, Uint8List bytes) {
+void showPictureFull(BuildContext context, Uint8List bytes) {
   showAppDialog<void>(
     context: context,
     barrierColor: Colors.black.withValues(alpha: .92),

@@ -569,6 +569,9 @@ class Ticket {
     this.platform,
     this.body,
     this.editedAt,
+    this.channelId,
+    this.pictureCount = 0,
+    this.pictures = const [],
   });
 
   factory Ticket.fromJson(Map<String, dynamic> json) => Ticket(
@@ -588,6 +591,9 @@ class Ticket {
     platform: json['platform'] as String?,
     body: json['body'] as String?,
     editedAt: json['editedAt'] is num ? DateTime.fromMillisecondsSinceEpoch((json['editedAt'] as num).toInt()) : null,
+    channelId: json['channelId'] as String?,
+    pictureCount: (json['pictureCount'] as num?)?.toInt() ?? 0,
+    pictures: _ticketPictures(json['pictures']),
   );
 
   final String id;
@@ -616,7 +622,20 @@ class Ticket {
 
   /// When its type, title or description was last changed (null: never).
   final DateTime? editedAt;
+
+  /// The tickets channel it's in (null from servers before pictures).
+  final String? channelId;
+
+  /// How many pictures it has, and (only when the ticket itself was asked for) the pictures.
+  final int pictureCount;
+  final List<ChatPicture> pictures;
 }
+
+List<ChatPicture> _ticketPictures(Object? json) => [
+  if (json is List)
+    for (final p in json)
+      if (p is Map<String, dynamic>) ChatPicture.fromJson(p),
+];
 
 class TicketList {
   TicketList(this.tickets, {required this.canOpen, required this.canManage, this.seenUpTo});
@@ -644,6 +663,7 @@ class TicketReply {
     required this.text,
     required this.at,
     this.kind,
+    this.pictures = const [],
   });
   factory TicketReply.fromJson(Map<String, dynamic> json) => TicketReply(
     id: json['id'] as String,
@@ -652,6 +672,7 @@ class TicketReply {
     text: json['text'] as String,
     at: DateTime.fromMillisecondsSinceEpoch((json['createdAt'] as num).toInt()),
     kind: json['kind'] as String?,
+    pictures: _ticketPictures(json['pictures']),
   );
   final String id;
   final String authorId;
@@ -659,6 +680,9 @@ class TicketReply {
   final String text;
   final DateTime at;
   final String? kind;
+
+  /// Pictures sent with it (screenshots); its text may be empty when it has some.
+  final List<ChatPicture> pictures;
 }
 
 class TicketDetail {
@@ -2167,6 +2191,7 @@ class Api {
     required String body,
     String? appVersion,
     String? platform,
+    List<String> pictureIds = const [],
   }) async => Ticket.fromJson(
     (await _send('POST', '/api/channels/$channelId/tickets', {
           'kind': kind,
@@ -2174,20 +2199,33 @@ class Api {
           'body': body,
           'appVersion': ?appVersion,
           'platform': ?platform,
+          if (pictureIds.isNotEmpty) 'pictureIds': pictureIds,
         }))['ticket']
         as Map<String, dynamic>,
   );
   Future<TicketDetail> ticket(String ticketId) async =>
       TicketDetail.fromJson(await _send('GET', '/api/tickets/$ticketId'));
-  Future<void> replyToTicket(String ticketId, String text) =>
-      _send('POST', '/api/tickets/$ticketId/replies', {'text': text});
-  Future<Ticket> changeTicket(String ticketId, {String? status, String? kind, String? title, String? body}) async =>
-      Ticket.fromJson(
+  Future<void> replyToTicket(String ticketId, String text, {List<String> pictureIds = const []}) =>
+      _send('POST', '/api/tickets/$ticketId/replies', {
+        'text': text,
+        if (pictureIds.isNotEmpty) 'pictureIds': pictureIds,
+      });
+
+  /// [pictureIds], when given, are all the pictures it keeps (ones it has, and new ones uploaded for it).
+  Future<Ticket> changeTicket(
+    String ticketId, {
+    String? status,
+    String? kind,
+    String? title,
+    String? body,
+    List<String>? pictureIds,
+  }) async => Ticket.fromJson(
         (await _send('PATCH', '/api/tickets/$ticketId', {
               'status': ?status,
               'kind': ?kind,
               'title': ?title,
               'body': ?body,
+              'pictureIds': ?pictureIds,
             }))['ticket']
             as Map<String, dynamic>,
       );
