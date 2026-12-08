@@ -1638,9 +1638,11 @@ class _RoomTile extends StatelessWidget {
             // Your own room shows the call again (on a PC, when a text channel was open instead).
             onTap: current
                 ? state.closeChannel
-                : () => state.joinVoice(room).then((_) {
+                : () async {
+                    if (state.askBeforeJoining && !await confirmJoinVoice(context, state, room.name)) return;
+                    await state.joinVoice(room);
                     if (context.mounted && voice.error != null) showError(context, voice.error!);
-                  }),
+                  },
             onLongPress: group.can(ServerPermission.manageChannels) && !_touchFirst
                 ? () => roomMenu(context, state, group, room)
                 : null,

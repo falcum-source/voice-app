@@ -172,6 +172,15 @@ class VoiceSettings extends StatelessWidget {
   List<Widget> _items(BuildContext context, AppState state) {
     final processing = state.voice.processing;
     return [
+        SettingsSection('Joining', [
+          SwitchListTile(
+            value: state.askBeforeJoining,
+            onChanged: state.setAskBeforeJoining,
+            secondary: const Icon(Icons.help_outline_rounded),
+            title: const Text('Ask before joining a voice room'),
+            subtitle: const Text('Shows “Join …?” when you tap a voice room.'),
+          ),
+        ]),
         // Game audio mode only does anything in the phone apps, so the PC app and website don't show it.
         if (isPhone)
           SettingsSection('Your game', [

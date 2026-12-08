@@ -80,6 +80,7 @@ class AppState extends ChangeNotifier {
     unawaited(state.alerts.start());
     ChatCache.prefs = prefs;
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
+    state.askBeforeJoining = prefs.getBool('askBeforeJoining') ?? true;
     state.emojiHistory = prefs.getStringList('emojiHistory') ?? [];
     state.favoriteEmojis = prefs.getStringList('favoriteEmojis') ?? [];
     state.voice.processing = MicProcessing(
@@ -350,6 +351,9 @@ class AppState extends ChangeNotifier {
   /// True while the Friends page is open instead of a group (PC/tablet layout).
   bool showFriends = false;
   bool gameAudio = true;
+
+  /// Asks "Join …?" before joining a voice room. Turned off by "Don't ask again" there, or in Voice & audio settings.
+  bool askBeforeJoining = true;
 
   /// Set by the home screen: true when the PC/tablet layout (chat beside the lists) is showing.
   bool wideLayout = false;
@@ -689,6 +693,12 @@ class AppState extends ChangeNotifier {
       await _prefs.setString('cameraDevice', device.deviceId);
       await _prefs.setString('cameraDeviceName', device.label.isEmpty ? 'Unnamed camera' : device.label);
     }
+    notifyListeners();
+  }
+
+  Future<void> setAskBeforeJoining(bool on) async {
+    askBeforeJoining = on;
+    await _prefs.setBool('askBeforeJoining', on);
     notifyListeners();
   }
 
