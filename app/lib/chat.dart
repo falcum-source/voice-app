@@ -200,6 +200,14 @@ class ChannelChat extends ChangeNotifier {
       for (final m in messages)
         if (m.seq == 0) m,
     ];
+    // A poll you're voting on keeps showing your picks until the vote is through.
+    for (final m in page.messages) {
+      final wanted = _wantedVotes[m.id];
+      final poll = m.poll;
+      if (wanted == null || poll == null) continue;
+      _serverPolls[m.id] = poll;
+      m.poll = _withPicks(poll, wanted);
+    }
     messages = [...kept, ...page.messages.where((m) => !m.deleted), ...pending];
     if (!loaded) more = page.more;
     loaded = true;
@@ -511,21 +519,21 @@ class ChannelChat extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Votes [option] on [message]'s poll: picks it (instead of your earlier pick, unless several answers are
-  /// allowed) or, picked already, takes it back. Shown at once, put back if it fails.
-  Future<void> votePoll(ChatMessage message, int option) async {
-    final poll = message.poll;
-    if (poll == null || poll.isOver) return;
-    final mine = [for (final (i, o) in poll.options.indexed) if (o.mine) i];
-    final picked = mine.contains(option) ? ([...mine]..remove(option)) : (poll.multi ? [...mine, option] : [option]);
-    // Counted here first so the bar moves straight away; the server's answer replaces it.
-    final hadVote = mine.isNotEmpty;
-    message.poll = Poll(
+  /// Your picks on polls whose vote is still on its way (message id → option indexes), and the poll as the server
+  /// last gave it. While one is there, the poll shows your picks over the server's counts, whatever comes in
+  /// meanwhile (the vote's own answers, the channel's refreshes), so quick taps don't flip back and forth.
+  final _wantedVotes = <String, List<int>>{};
+  final _serverPolls = <String, Poll>{};
+
+  /// [poll] with your picks set to [picked]: the counts moved to match.
+  static Poll _withPicks(Poll poll, List<int> picked) {
+    final hadVote = poll.options.any((o) => o.mine);
+    return Poll(
       question: poll.question,
       multi: poll.multi,
       ended: poll.ended,
       endsAt: poll.endsAt,
-      voters: poll.voters + (picked.isEmpty ? -1 : 0) + (!hadVote && picked.isNotEmpty ? 1 : 0),
+      voters: poll.voters + (hadVote && picked.isEmpty ? -1 : 0) + (!hadVote && picked.isNotEmpty ? 1 : 0),
       options: [
         for (final (i, o) in poll.options.indexed)
           PollOption(
@@ -535,13 +543,44 @@ class ChannelChat extends ChangeNotifier {
           ),
       ],
     );
+  }
+
+  /// The message with this id as the chat shows it now (a refresh replaces the message objects).
+  ChatMessage? _shown(String id) => messages.where((m) => m.id == id).firstOrNull;
+
+  /// Votes [option] on [message]'s poll: picks it (instead of your earlier pick, unless several answers are
+  /// allowed) or, picked already, takes it back. Shown at once, put back if it fails. Votes on one poll go one at a
+  /// time, the newest picks last, so the server ends up with what you see.
+  Future<void> votePoll(ChatMessage message, int option) async {
+    final id = message.id;
+    final shown = _shown(id) ?? message;
+    final poll = shown.poll;
+    if (poll == null || poll.isOver) return;
+    final mine = [for (final (i, o) in poll.options.indexed) if (o.mine) i];
+    final picked = mine.contains(option) ? ([...mine]..remove(option)) : (poll.multi ? [...mine, option] : [option]);
+    final sending = _wantedVotes.containsKey(id);
+    _serverPolls.putIfAbsent(id, () => poll);
+    _wantedVotes[id] = picked;
+    shown.poll = _withPicks(_serverPolls[id]!, picked);
     notifyListeners();
+    if (sending) return; // the vote on its way sends these picks next
     try {
-      message.poll = await api.votePoll(message.id, picked) ?? message.poll;
+      while (!_closed) {
+        final sent = _wantedVotes[id]!;
+        final answer = await api.votePoll(id, sent);
+        if (answer != null) _serverPolls[id] = answer;
+        if (identical(_wantedVotes[id], sent)) break;
+      }
+      final server = _serverPolls[id];
+      final current = _shown(id);
+      if (server != null && current != null) current.poll = server;
     } catch (e) {
-      message.poll = poll;
+      final current = _shown(id);
+      if (current != null) current.poll = _serverPolls[id];
       rethrow;
     } finally {
+      _wantedVotes.remove(id);
+      _serverPolls.remove(id);
       if (!_closed) notifyListeners();
     }
   }
