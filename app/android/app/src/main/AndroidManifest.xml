@@ -17,6 +17,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Sharing your screen in a call (ScreenShareService.kt). Android asks the person each time. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- Installing the app's own updates (lib/android_update.dart). Android still asks the person each time. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application
@@ -26,6 +28,11 @@
         <service
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
             android:foregroundServiceType="microphone|mediaPlayback"
+            android:stopWithTask="true"
+            android:exported="false" />
+        <service
+            android:name=".ScreenShareService"
+            android:foregroundServiceType="mediaProjection"
             android:stopWithTask="true"
             android:exported="false" />
         <!-- Lets Android's installer read a downloaded update (MainActivity.kt, res/xml/update_paths.xml). -->
