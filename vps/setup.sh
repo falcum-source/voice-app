@@ -133,7 +133,8 @@ SMTP_PASS=
 MAIL_FROM=
 GIPHY_API_KEY=
 TICKETS_KEY=
-SCAN_PICTURES=0
+# Checks pictures and videos for sexual content (0 turns it off).
+SCAN_PICTURES=1
 EOF
   chown root:destinova "$file"; chmod 640 "$file"
 }

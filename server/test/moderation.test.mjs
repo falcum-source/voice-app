@@ -136,7 +136,7 @@ test('pictures: clearly sexual ones refused, borderline ones reported; encrypted
 
 test('reports say why from a list, carry the reporter’s screenshots, and admins see the person’s log', async () => {
   const mod = (await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body.token;
-  const [dee, eve] = [await person('dee'), await person('eve')];
+  const [dee, eve] = [await person('deeclips'), await person('eve')];
   const group = (await api('POST', '/api/groups', { token: dee.token, body: { name: 'Hangout' } })).body.group;
   await api('POST', '/api/groups/join', { token: eve.token, body: { code: group.inviteCode } });
   const channel = (await api('GET', `/api/groups/${group.id}`, { token: dee.token })).body.group.channels[0].id;
@@ -199,4 +199,40 @@ test('admins see how many people signed up and are online', async () => {
   assert.equal(stats.body.signupsPerDay.at(-1).count, total);
   assert.equal(shownName(stats.body.newest[0].username), 'newcomer');
   assert.equal((await api('GET', '/api/admin/stats', { token: someone.token })).status, 403);
+});
+
+test('pictures sent as files and videos are checked too (videos from a few frames)', async () => {
+  const dee = (await api('POST', '/api/login', { body: { login: 'newcomer', password: 'password123' } })).body;
+  const group = (await api('POST', '/api/groups', { token: dee.token, body: { name: 'Clips' } })).body.group;
+  const channel = (await api('GET', `/api/groups/${group.id}`, { token: dee.token })).body.group.channels[0].id;
+  verdicts.set(1, { explicit: 0.95, sexy: 0.02, verdict: 'block' });
+  const file = await upload(`/api/channels/${channel}/files?name=a.png&type=image/png`, dee.token, picture(1));
+  assert.equal(file.status, 400);
+  assert.match(file.body.error, /sexual content/);
+  assert.equal((await upload(`/api/channels/${channel}/files?name=a.png&type=image/png`, dee.token, picture(0))).status, 200);
+
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  if (spawnSync('ffmpeg', ['-version']).status !== 0) return; // no ffmpeg here: videos go through unchecked
+  const out = `${mkdtempSync(`${tmpdir()}/clip-`)}/clip.mp4`;
+  spawnSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=64x64:d=2', '-pix_fmt', 'yuv420p', out]);
+  const video = readFileSync(out);
+  const send = () => fetch(`${base}/api/channels/${channel}/videos?width=64&height=64`, {
+    method: 'POST', headers: { authorization: 'Bearer ' + dee.token, 'content-type': 'video/mp4' }, body: video,
+  }).then(async r => ({ status: r.status, body: await r.json() }));
+  // The stand-in classifier reads a frame's last byte: a JPEG ends in 0xD9.
+  verdicts.set(0xd9, { explicit: 0.95, sexy: 0, verdict: 'block' });
+  const refused = await send();
+  assert.equal(refused.status, 400);
+  assert.match(refused.body.error, /video can’t be sent/);
+  verdicts.set(0xd9, { explicit: 0.5, sexy: 0, verdict: 'review' });
+  assert.equal((await send()).status, 200);
+  verdicts.delete(0xd9);
+  assert.equal((await send()).status, 200);
+
+  const admin = await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } });
+  const mine = (await api('GET', '/api/admin/reports', { token: admin.body.token })).body.reports
+    .filter(r => r.source === 'auto' && shownName(r.target.username) === 'newcomer');
+  assert.deepEqual(mine.map(r => r.hasPicture).sort(), [false, false, true]);
 });

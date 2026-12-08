@@ -227,6 +227,45 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     }, LINK_MS).unref?.();
   }
 
+  // ---------- Frames, for the picture check ----------
+  // Runs ffmpeg and gives what it wrote out (null when it failed).
+  const output = (args, timeoutMs) => new Promise(resolve => {
+    let child;
+    try {
+      child = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch {
+      return resolve({ out: null, error: '' });
+    }
+    const out = [];
+    let error = '';
+    child.stdout.on('data', chunk => out.push(chunk));
+    child.stderr.on('data', chunk => { error = (error + chunk).slice(-4000); });
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    child.on('error', () => { clearTimeout(timer); resolve({ out: null, error }); });
+    child.on('close', code => { clearTimeout(timer); resolve({ out: code === 0 ? Buffer.concat(out) : null, error }); });
+  });
+  /**
+   * Up to `count` frames spread through a video file (JPEGs, 480 on the long side), for the picture check; [] when
+   * ffmpeg isn't here or can't read it.
+   */
+  async function frames(name, count = 4) {
+    if (!(await hasFfmpeg())) return [];
+    const input = pathOf(name);
+    // ffmpeg with no output says how long the video is (and fails, as it was given nothing to do).
+    const probe = await output(['-hide_banner', '-nostdin', '-i', input], 20e3);
+    const [, h, m, sec] = probe.error.match(/Duration: (\d+):(\d+):([\d.]+)/) ?? [];
+    const length = h == null ? 0 : Number(h) * 3600 + Number(m) * 60 + Number(sec);
+    const times = length > 0.5 ? Array.from({ length: count }, (_, i) => length * (i + 0.5) / count) : [0];
+    const shots = [];
+    for (const at of times) {
+      const { out } = await output(['-hide_banner', '-loglevel', 'error', '-nostdin', '-ss', at.toFixed(2), '-i', input,
+        '-frames:v', '1', '-vf', "scale='if(gte(iw,ih),480,-2)':'if(gte(iw,ih),-2,480)'", '-f', 'image2pipe', '-c:v', 'mjpeg',
+        '-q:v', '4', 'pipe:1'], 20e3);
+      if (out?.length) shots.push(out);
+    }
+    return shots;
+  }
+
   // ---------- Housekeeping ----------
   // Files no picture names any more (their message or channel was deleted, or they were never sent): removed once
   // they're an hour old (so one just uploaded isn't), and unfinished uploads after a day.
@@ -271,5 +310,5 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     setTimeout(() => moveOldVideos().catch(error => log.error('Moving old videos failed:', error.message)), 2 * 60e3).unref();
   }
 
-  return { receive, link, opened, send, compressLater, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
+  return { receive, link, opened, send, frames, compressLater, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
 }

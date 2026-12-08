@@ -20,7 +20,7 @@ const dataDir = (env.DATA_DIR || join(homedir(), '.destinova')).replace(/^~(?=\/
 const db = openDatabase(dataDir);
 startBackups(db, dataDir);
 // Loaded once the server is up, so /api/health says at once whether it works.
-// Off unless SCAN_PICTURES=1: the model made the whole server slow on the current hosting (see scanner.mjs).
+// Off unless SCAN_PICTURES=1 (see scanner.mjs). It runs in a thread of its own, so it doesn't slow the server down.
 const scanner = pictureScanner({ enabled: env.SCAN_PICTURES === '1' });
 // The update notes, posted once in every updates channel (see chat.mjs shareUpdate). The deploy keeps
 // update-builds.json: for each platform (web, windows, android, ios) whose build has gone out, the notes it went out
@@ -61,7 +61,7 @@ const app = createApp({
   trustProxy: env.TRUST_PROXY === '1',
   // On the test site: the live site's address, so people can sign in there with their live account (see app.mjs).
   accountsFrom: env.ACCOUNTS_FROM?.trim() || null,
-  // Checks pictures for sexual content before they're shown (see scanner.mjs); only with SCAN_PICTURES=1.
+  // Checks pictures and videos for sexual content before they're shown (see scanner.mjs); only with SCAN_PICTURES=1.
   scanner,
   updateNotes: readUpdateNotes,
   // Everyone is put in this server (an invite code or link) for now; AUTO_JOIN_INVITE= (empty) turns it off.
@@ -85,5 +85,5 @@ const app = createApp({
 const port = Number(env.PORT) || 8080;
 app.listen(port, () => {
   console.log(`Destinova server on http://localhost:${port}`);
-  scanner.warm().then(() => scanner.enabled && console.log('Picture checking is on.'));
+  scanner.warm().then(() => scanner.enabled && console.log(`Picture checking is on (${scanner.backend === 'tensorflow' ? 'native' : 'JavaScript'}).`));
 });
