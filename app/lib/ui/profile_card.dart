@@ -654,7 +654,6 @@ class _ProfileCardState extends State<_ProfileCard> {
   );
 
   Widget _buttons(Profile p) {
-    final name = widget.person.name;
     final Widget friendButton = switch (p.friend) {
       'friends' => OutlinedButton.icon(
         onPressed: busy ? null : () => Navigator.pop(context, _Action('unfriend')),
@@ -675,7 +674,7 @@ class _ProfileCardState extends State<_ProfileCard> {
         onPressed: busy || p.blocked
             ? null
             : () => _friend(() async {
-                final message = await state.addFriend(name);
+                final message = await state.addFriend(widget.person.username);
                 if (mounted) showMessage(context, message);
               }),
         icon: const Icon(Icons.person_add_alt_1, size: 18),
