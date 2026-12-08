@@ -483,7 +483,7 @@ class SharedScreens extends StatelessWidget {
                   child: Text(
                     VoiceController.choosesWhatToShare
                         ? 'You’re live: ${voice.sharingFrom ?? 'your screen'} · '
-                              '${voice.screenLoweredTo ?? voice.screenQuality.label} · ${voice.screenUse.label}'
+                              '${voice.screenLoweredTo ?? voice.liveScreenQuality.label} · ${voice.screenUse.label}'
                         : 'You’re live: your screen',
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.w600),
@@ -494,6 +494,7 @@ class SharedScreens extends StatelessWidget {
                   label: Text(voice.watchingOwnScreen ? 'Hide' : 'Watch'),
                   onPressed: () => voice.setWatchingOwnScreen(!voice.watchingOwnScreen),
                 ),
+                if (VoiceController.choosesWhatToShare) _LiveQualityButton(voice),
                 if (VoiceController.choosesWhatToShare)
                   TextButton.icon(
                     icon: const Icon(Icons.tune_rounded, size: 18),
@@ -516,6 +517,49 @@ class SharedScreens extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+/// Changes your live screen's quality while you're live (see VoiceController.setLiveScreenQuality).
+class _LiveQualityButton extends StatelessWidget {
+  const _LiveQualityButton(this.voice);
+  final VoiceController voice;
+
+  @override
+  Widget build(BuildContext context) {
+    final current = voice.liveScreenQuality;
+    return PopupMenuButton<ScreenQuality>(
+      tooltip: 'Stream quality',
+      onSelected: voice.setLiveScreenQuality,
+      itemBuilder: (context) => [
+        for (final q in ScreenQuality.values)
+          PopupMenuItem<ScreenQuality>(
+            value: q,
+            child: Row(
+              children: [
+                SizedBox(width: 26, child: q == current ? const Icon(Icons.check_rounded, size: 18) : null),
+                Text(q.label),
+                const SizedBox(width: 12),
+                Text(
+                  '~${q.uploadMbps(voice.screenUse)} Mbit/s',
+                  style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
+                ),
+              ],
+            ),
+          ),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.hd_rounded, size: 18, color: Theme.of(context).colorScheme.primary),
+            const SizedBox(width: 6),
+            Text('Quality', style: TextStyle(color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.w500)),
+          ],
+        ),
+      ),
     );
   }
 }
