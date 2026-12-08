@@ -352,6 +352,15 @@ class AppState extends ChangeNotifier {
     await _prefs.setBool('showMembers', showMembers);
   }
 
+  /// On a tablet (too narrow for the chat with the member list beside it), the member list slides over the chat
+  /// instead. Opened with the members button each time; not kept, so the chat isn't covered next time.
+  bool membersOver = false;
+
+  void toggleMembersOver([bool? open]) {
+    membersOver = open ?? !membersOver;
+    notifyListeners();
+  }
+
   /// The website's "Get the app" bar stays away once closed.
   bool downloadBarClosed = false;
   Timer? _poll;
