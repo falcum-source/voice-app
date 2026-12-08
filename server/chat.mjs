@@ -101,7 +101,7 @@ export function viewerPlatform(req) {
   return said ? null : /^Mozilla\//.test(req.get('user-agent') ?? '') ? 'web' : null;
 }
 
-export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {},
+export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {}, onMessage = () => {},
   keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
   rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, media }) {
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
@@ -567,15 +567,21 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   const channelName = value => text(value, { max: 32, name: 'Channel name' }).toLowerCase().replace(/[\s#]+/g, '-').replace(/^-+|-+$/g, '') || fail(400, 'Choose a channel name.');
 
   // Who a new server message pings: those it @names and whoever it replies to, if they can see the channel.
-  function pingedBy(channel, group, senderId, words, replyTo, extra = []) {
+  // With `tagged`, the ones it @names (or tags through a role) are added to that set; the rest only get a reply.
+  function pingedBy(channel, group, senderId, words, replyTo, extra = [], tagged = null) {
     const ids = new Set(extra);
+    for (const id of extra) tagged?.add(id);
     if (replyTo) {
       const original = q.message.get(replyTo);
       if (original) ids.add(original.user_id);
     }
     const named = new Set([...String(words ?? '').matchAll(/(?<![\w@])@([A-Za-z0-9_.]+)/g)]
       .map(m => m[1].replace(/\.+$/, '').toLowerCase()));
-    if (named.size) for (const m of q.memberNames.all(group.id)) if (named.has(shownName(m.username).toLowerCase())) ids.add(m.id);
+    if (named.size) {
+      for (const m of q.memberNames.all(group.id)) {
+        if (named.has(shownName(m.username).toLowerCase())) { ids.add(m.id); tagged?.add(m.id); }
+      }
+    }
     ids.delete(senderId);
     // Someone who blocked the sender isn't pinged by them (their messages are hidden from them anyway).
     return [...ids].filter(id => access(channel, group, id).view && !q.blocked.get(id, senderId));
@@ -904,9 +910,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       setTyping(channel.id, req.user, false);
       bump(channel.id);
       // DMs and group chats: everyone in it sees the new message (and its unread number) at once.
-      if (group.kind !== 'server') onDmActivity(group.id, null);
-      // In a server, whoever it pings hears about it at once (their app shows the mention and plays its sound).
-      else onPing(pingedBy(channel, group, req.user.id, words, replyTo, roleTagged));
+      if (group.kind !== 'server') {
+        onDmActivity(group.id, null);
+        onMessage({ group, channel, sender: req.user, words, enc, picture: Boolean(picture) });
+      } else {
+        // In a server, whoever it pings hears about it at once (their app shows the mention and plays its sound).
+        const tagged = new Set();
+        const pinged = pingedBy(channel, group, req.user.id, words, replyTo, roleTagged, tagged);
+        onPing(pinged);
+        if (pinged.length) onMessage({ group, channel, sender: req.user, words, enc, picture: Boolean(picture), pinged, tagged });
+      }
       // Levels (if the server has them on): XP for writing, maybe a level-up.
       if (group.kind === 'server') onServerMessage(group, channel, req.user);
       return { message: shape([q.message.get(id)], req.user.id, readsEncrypted(req))[0] };

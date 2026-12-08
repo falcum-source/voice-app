@@ -1,0 +1,155 @@
+// Push notifications for the iPhone app, through Apple (APNs). The app can't keep a connection open in the background
+// (iOS freezes it a few seconds after you leave it), so without these nothing tells you about a DM or a mention while
+// it's closed. The app sends its device token (POST /api/me/push) once you allow notifications; a new DM or group chat
+// message, or an @mention of you or a reply to you in a server, is then sent to each of your iPhones, as you chose in
+// Settings → Notifications (each kind's "Notification", muted servers, Do not disturb). While the app is open in
+// front it doesn't show them (it tells you itself).
+//
+// Off unless APNS_KEY_ID, APNS_TEAM_ID and the key (APNS_KEY_FILE: the .p8 file from Apple's developer site, or
+// APNS_KEY: its text) are set. The token is kept with the sign-in it came with, so signing out stops them.
+import { createPrivateKey, sign } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import http2 from 'node:http2';
+
+const HOSTS = { production: 'https://api.push.apple.com', sandbox: 'https://api.sandbox.push.apple.com' };
+
+/// Sends to Apple: `send(token, sandbox, payload, headers)` → { status, reason }. Off (null) without a key.
+export function apnsSender({ keyId, teamId, key, keyFile, topic = 'com.destinovacall.app', connect = http2.connect } = {}) {
+  keyId = keyId?.trim();
+  teamId = teamId?.trim();
+  let pem = key?.trim();
+  if (!pem && keyFile?.trim()) {
+    try { pem = readFileSync(keyFile.trim(), 'utf8'); } catch (error) { console.error('APNS_KEY_FILE:', error.message); }
+  }
+  if (!keyId || !teamId || !pem) return null;
+  // A key pasted on one line (\n written out) still reads.
+  const privateKey = createPrivateKey(pem.replace(/\\n/g, '\n'));
+  const b64 = value => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url');
+  let jwt = null;
+  let jwtAt = 0;
+  // Apple wants a new one at most every 20 minutes and at least every hour.
+  const bearer = () => {
+    if (!jwt || Date.now() - jwtAt > 40 * 60e3) {
+      jwtAt = Date.now();
+      const head = `${b64({ alg: 'ES256', kid: keyId })}.${b64({ iss: teamId, iat: Math.floor(jwtAt / 1000) })}`;
+      jwt = `${head}.${sign('sha256', Buffer.from(head), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
+    }
+    return jwt;
+  };
+  const sessions = {};
+  const session = host => {
+    let s = sessions[host];
+    if (!s || s.closed || s.destroyed) {
+      s = sessions[host] = connect(host);
+      s.on('error', () => { if (sessions[host] === s) delete sessions[host]; });
+      s.on('goaway', () => { if (sessions[host] === s) delete sessions[host]; });
+      s.unref?.();
+    }
+    return s;
+  };
+  return {
+    send: (token, sandbox, payload, headers = {}) => new Promise(resolve => {
+      let req;
+      try {
+        req = session(sandbox ? HOSTS.sandbox : HOSTS.production).request({
+          ':method': 'POST', ':path': `/3/device/${token}`, authorization: `bearer ${bearer()}`,
+          'apns-topic': topic, 'apns-push-type': 'alert', 'apns-priority': '10', ...headers,
+        });
+      } catch (error) {
+        resolve({ status: 0, reason: error.message });
+        return;
+      }
+      let status = 0;
+      let body = '';
+      req.setTimeout(15e3, () => req.close());
+      req.on('response', h => { status = h[':status']; });
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        let reason = null;
+        try { reason = body ? JSON.parse(body).reason : null; } catch {}
+        resolve({ status, reason });
+      });
+      req.on('error', error => resolve({ status: 0, reason: error.message }));
+      req.end(JSON.stringify(payload));
+    }),
+  };
+}
+
+const KINDS = ['dm', 'groupChat', 'mention', 'reply'];
+
+/// The tokens, the routes the app uses, and `tell` for a new message. `sender` null: push is off (tokens are still kept).
+export function createPush({ db, now, sender, fail }) {
+  db.exec(`CREATE TABLE IF NOT EXISTS push_devices (
+    token TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session TEXT NOT NULL,
+    sandbox INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS push_devices_by_user ON push_devices(user_id)`);
+  const q = {
+    save: db.prepare(`INSERT INTO push_devices (token, user_id, session, sandbox, created_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, session = excluded.session, sandbox = excluded.sandbox`),
+    remove: db.prepare('DELETE FROM push_devices WHERE token = ? AND user_id = ?'),
+    forget: db.prepare('DELETE FROM push_devices WHERE token = ?'),
+    // Only tokens whose sign-in is still there: signing out (or a password change ending it) stops them.
+    devices: db.prepare(`SELECT d.token, d.sandbox, u.status, u.settings FROM push_devices d
+      JOIN sessions s ON s.token_hash = d.session JOIN users u ON u.id = d.user_id WHERE d.user_id = ?`),
+  };
+
+  function routes(app, { auth, route, limiter }) {
+    // { token: the hex device token, sandbox: true for a development build }
+    app.post('/api/me/push', auth, limiter(30, 600e3, req => req.user.id), route(req => {
+      const token = String(req.body?.token ?? '').toLowerCase();
+      if (!/^[0-9a-f]{32,200}$/.test(token)) fail(400, 'Bad request.');
+      q.save.run(token, req.user.id, req.tokenHash, req.body?.sandbox === true ? 1 : 0, now());
+      return { ok: true, on: Boolean(sender) };
+    }));
+    app.delete('/api/me/push', auth, route(req => {
+      q.remove.run(String(req.body?.token ?? req.query.token ?? '').toLowerCase(), req.user.id);
+      return { ok: true };
+    }));
+  }
+
+  // What the person chose for [kind] (on by default), and whether they muted the server.
+  function wants(device, kind, groupId) {
+    if (device.status === 'dnd') return false;
+    let n = null;
+    try { n = JSON.parse(device.settings ?? '{}')?.notifications; } catch {}
+    if (groupId && Array.isArray(n?.muted) && n.muted.includes(groupId)) return false;
+    return n?.choices?.[kind]?.notify !== false;
+  }
+
+  /// Tells each of [recipients] ({ userId, kind, title, body, subtitle, target, groupId }) on their iPhones.
+  function tell(recipients) {
+    if (!sender) return;
+    for (const r of recipients) {
+      if (!KINDS.includes(r.kind)) continue;
+      let devices;
+      try { devices = q.devices.all(r.userId); } catch { continue; }
+      for (const d of devices) {
+        if (!wants(d, r.kind, r.groupId)) continue;
+        let sound = true;
+        try { sound = JSON.parse(d.settings ?? '{}')?.notifications?.choices?.[r.kind]?.sound !== false; } catch {}
+        const payload = {
+          aps: {
+            alert: { title: r.title, ...(r.subtitle && { subtitle: r.subtitle }), body: r.body },
+            ...(sound && { sound: 'default' }),
+            'thread-id': r.target,
+          },
+          target: r.target,
+        };
+        sender.send(d.token, d.sandbox === 1, payload).then(({ status, reason }) => {
+          // The app was deleted, or the token is no longer good: no more sends to it.
+          if (status === 410 || (status === 400 && ['BadDeviceToken', 'DeviceTokenNotForTopic'].includes(reason))) {
+            q.forget.run(d.token);
+          } else if (status !== 200) {
+            console.error(`Push to an iPhone failed: ${status} ${reason ?? ''}`);
+          }
+        }, () => {});
+      }
+    }
+  }
+
+  return { routes, tell, on: Boolean(sender) };
+}

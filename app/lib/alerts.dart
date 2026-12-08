@@ -84,6 +84,13 @@ class Alerts extends ChangeNotifier {
   /// Opens what a notification was about: `dm:ID` or `group:ID`.
   void Function(String target)? onOpen;
 
+  /// The iPhone gets push notifications from the server (see push.dart): while the app isn't in front, it then shows
+  /// and sounds nothing itself, so nothing comes twice.
+  bool Function() pushActive = () => false;
+
+  /// "Push notifications" was turned on or off on this device.
+  void Function(bool on)? onNotificationsChanged;
+
   /// Whether you're in do not disturb (no sounds or notifications then).
   bool Function() quiet = () => false;
 
@@ -126,6 +133,7 @@ class Alerts extends ChangeNotifier {
     }
     notificationsOn = on;
     await _prefs.setBool('alerts.notifications', on);
+    onNotificationsChanged?.call(on);
   }
 
   AlertChoice choice(AlertKind kind) => _choices[kind]!;
@@ -457,6 +465,8 @@ class Alerts extends ChangeNotifier {
     final inFront = await _appInFront();
     // A new message in the chat you're looking at needs no telling.
     if (dmId != null && inFront && openDm() == dmId) return;
+    // In the background on an iPhone with push: the push from the server tells you instead.
+    if (!inFront && pushActive()) return;
     if (sound) {
       if (ping) {
         Sounds.instance.pinged();

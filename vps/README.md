@@ -82,3 +82,7 @@ The apps don't need an update: they use the same addresses.
   `setup.sh` leaves the relay out and the sites run as before.
 - Screen sharing is what uses the traffic: about 3.6 GB an hour per viewer at 1080p 60 fps (viewers watching small
   get a smaller copy). Voice is about 70 MB an hour per listener.
+- iPhone push notifications (Apple's push key, see `server/push.mjs`): copy the `.p8` file to the server
+  (`scp AuthKey_XXXX.p8 root@<server>:/etc/destinova/apns.p8`, then `chown root:destinova /etc/destinova/apns.p8`
+  and `chmod 640 /etc/destinova/apns.p8`), add `APNS_KEY_ID=`, `APNS_TEAM_ID=` and
+  `APNS_KEY_FILE=/etc/destinova/apns.p8` to `live.env` (and `test.env` if wanted), and restart that site.
