@@ -8,7 +8,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
-import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc show Helper, RTCRtpSender, getRtpSenderCapabilities, navigator;
+import 'package:flutter_webrtc/flutter_webrtc.dart'
+    as rtc
+    show Helper, RTCPeerConnection, RTCRtpSender, StatsReport, getRtpSenderCapabilities, navigator;
 import 'package:livekit_client/livekit_client.dart';
 // The iPhone's screen sharing (the system's "Start Broadcast"); not exported by the package.
 // ignore: implementation_imports
@@ -1698,11 +1700,40 @@ class VoiceController extends ChangeNotifier {
   void callViewOpened() => _callViews++;
   void callViewClosed() => _callViews--;
 
+  /// Every stats report of the call's connections (one read each; with a single connection, one read).
+  static Future<List<rtc.StatsReport>> _allStats(Room room) async {
+    // LiveKit keeps its connections to itself (the package's version is pinned, so a change shows up on upgrading).
+    // ignore: invalid_use_of_internal_member
+    final out = room.engine.publisher?.pc;
+    // ignore: invalid_use_of_internal_member
+    final inbound = room.engine.subscriber?.pc;
+    final pcs = {?out, ?inbound};
+    final reports = <rtc.StatsReport>[];
+    for (final pc in pcs) {
+      try {
+        reports.addAll(await pc.getStats());
+      } catch (e) {
+        debugPrint('Voice stats: $e');
+      }
+    }
+    return reports;
+  }
+
+  static rtc.StatsReport? _report(List<rtc.StatsReport> reports, String type, String trackId) {
+    for (final r in reports) {
+      if (r.type == type && r.values['kind'] == 'audio' && r.values['trackIdentifier'] == trackId) return r;
+    }
+    return null;
+  }
+
   Future<void> _measureLevels() async {
     final room = _room;
     if (room == null || _measuring) return;
-    if (isPhone && (_callViews == 0 || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed)) {
-      // Nobody sees the rings: the first read once they're shown again only sets where the totals start.
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    final hidden = lifecycle == AppLifecycleState.hidden || lifecycle == AppLifecycleState.paused;
+    if (hidden || (isPhone && (_callViews == 0 || lifecycle != AppLifecycleState.resumed))) {
+      // Nobody sees the rings (on a computer: the window is minimized): the first read once they're shown again only
+      // sets where the totals start.
       _energy.clear();
       _lastLoud.clear();
       if (_talking.isNotEmpty) {
@@ -1716,18 +1747,44 @@ class VoiceController extends ChangeNotifier {
       final now = DateTime.now();
       final local = room.localParticipant;
       final mine = _localMic(local);
+      // One stats read per connection (yours out, everyone else's in), not one per person: each read builds the whole
+      // report anyway, and in the Windows app every read also waits on the window's own thread, so reading it for each
+      // person several times a second made the app (and with it the PC) lag in calls.
+      final reports = await _allStats(room);
       if (local != null && mine != null && sending) {
-        final source = (await mine.getSenderStats())?.audioSourceStats;
-        final loud = source?.totalAudioEnergy != null
-            ? _loud(local.identity, source!.totalAudioEnergy, source.totalSamplesDuration)
-            : (source?.audioLevel ?? 0) >= _loudEnough * 2;
-        if (loud) _lastLoud[local.identity] = now;
+        final id = mine.mediaStreamTrack.id;
+        final source = _report(reports, 'media-source', id);
+        if (source != null) {
+          final energy = source.values['totalAudioEnergy'] as num?;
+          final level = source.values['audioLevel'] as num?;
+          final loud = energy != null
+              ? _loud(local.identity, energy, source.values['totalSamplesDuration'] as num?)
+              : (level ?? 0) >= _loudEnough * 2;
+          if (loud) _lastLoud[local.identity] = now;
+        } else {
+          final stats = (await mine.getSenderStats())?.audioSourceStats;
+          final loud = stats?.totalAudioEnergy != null
+              ? _loud(local.identity, stats!.totalAudioEnergy, stats.totalSamplesDuration)
+              : (stats?.audioLevel ?? 0) >= _loudEnough * 2;
+          if (loud) _lastLoud[local.identity] = now;
+        }
       }
       for (final person in room.remoteParticipants.values) {
         final track = _remoteMic(person);
         if (track == null) continue;
-        final stats = await track.getReceiverStats();
-        if (_loud(person.identity, stats?.totalAudioEnergy, stats?.totalSamplesDuration)) _lastLoud[person.identity] = now;
+        final id = track.mediaStreamTrack.id;
+        final inbound = _report(reports, 'inbound-rtp', id);
+        num? energy, seconds;
+        if (inbound != null) {
+          energy = inbound.values['totalAudioEnergy'] as num?;
+          seconds = inbound.values['totalSamplesDuration'] as num?;
+        } else {
+          // Not found in the shared read (a platform that names tracks differently): this person's own read.
+          final stats = await track.getReceiverStats();
+          energy = stats?.totalAudioEnergy;
+          seconds = stats?.totalSamplesDuration;
+        }
+        if (_loud(person.identity, energy, seconds)) _lastLoud[person.identity] = now;
       }
       final talking = {
         for (final entry in _lastLoud.entries)
