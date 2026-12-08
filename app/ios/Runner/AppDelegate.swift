@@ -15,5 +15,9 @@ import UserNotifications
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    // The microphone clean-up against handling noise (MicCleanup.m).
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "MicCleanup") {
+      MicCleanup.start(messenger: registrar.messenger())
+    }
   }
 }

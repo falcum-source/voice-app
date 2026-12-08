@@ -926,6 +926,7 @@ class VoiceController extends ChangeNotifier {
       final results = await Future.wait<Object?>([
         if (isPhone) Permission.microphone.request(),
         applyAudioMode(gameAudio: gameAudio).then((_) => null),
+        setPhoneMicCleanup(processing.noiseSuppression).then((_) => null),
         loadPass != null ? loadPass() : _passFor(api, roomId),
       ]);
       if (isPhone && !(results.first as PermissionStatus).isGranted) {
@@ -1161,6 +1162,7 @@ class VoiceController extends ChangeNotifier {
     final before = processing;
     processing = next;
     notifyListeners();
+    if (before.noiseSuppression != next.noiseSuppression) unawaited(setPhoneMicCleanup(next.noiseSuppression));
     final track = _room?.localParticipant?.audioTrackPublications.firstOrNull?.track;
     if (track == null) return;
     // The browser's clean-up and input volume change live; only the other settings need the microphone reopened.

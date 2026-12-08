@@ -298,8 +298,8 @@ class VoiceSettings extends StatelessWidget {
               secondary: const Icon(Icons.graphic_eq),
               title: const Text('Noise suppression'),
               subtitle: const Text(
-                'Filters out background noise like fans, keyboards, hiss and hum. The app’s voice engine only offers it '
-                'on or off; the website also has strengths.',
+                'Filters out background noise like fans, keyboards, hiss and hum (and on iPhone, your hands moving on '
+                'the phone). The app’s voice engine only offers it on or off; the website also has strengths.',
               ),
             ),
           if (kIsWeb)

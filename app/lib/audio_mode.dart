@@ -8,6 +8,7 @@
 // LiveKit marks its audio-session controls experimental; they are the only way to choose these modes.
 // ignore_for_file: experimental_member_use
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:livekit_client/livekit_client.dart';
 
 bool get isAndroid => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -64,5 +65,18 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
     }
   } catch (error) {
     debugPrint('Audio mode setup failed: $error');
+  }
+}
+
+const _mic = MethodChannel('destinova/mic');
+
+/// iPhone: the app's own clean-up against handling noise (fingers on the phone, bumps; ios/Runner/MicCleanup.m),
+/// on together with noise suppression.
+Future<void> setPhoneMicCleanup(bool on) async {
+  if (!isIOS) return;
+  try {
+    await _mic.invokeMethod('set', {'on': on});
+  } catch (error) {
+    debugPrint('Mic clean-up: $error');
   }
 }
