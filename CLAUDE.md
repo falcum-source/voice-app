@@ -52,6 +52,8 @@ The user relies on it and it has broken before. When changing anything near it:
 - `server/update-notes.md` is posted once in every Updates channel (only Destinova's admins can make one) when a
   server starts with a new `<!-- id: ... -->` on its first line. The test site posts it on the next push to `main`,
   the live site when the user releases. Format: `## Added`, `## Fixed`, `## Removed`, `## To test`, with `- ` points.
+- Keep the notes short (the user finds long ones too much): one short line per point, no explaining how a feature
+  works, small things grouped into one line, and `## To test` only for the main new features (about five points).
 - When the user asks for an update or a release, write the notes for everything since the last ones (plain, no
   emojis, not AI-sounding), **show them to the user in a copyable code block and let them edit. Commit them only
   once the user says they're good**, with a new id (e.g. the date and a word). Never push changed notes without that OK.
