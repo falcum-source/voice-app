@@ -22,3 +22,29 @@ Future<void> setMicChain(MicProcessing processing) async {
     debugPrint('Mic sound chain: $error');
   }
 }
+
+bool get _phoneApp =>
+    !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
+
+/// Phones: starts (or stops) mixing your shared screen's sound into the microphone's stream (ScreenSound.java on
+/// Android 10 and newer, ScreenSoundMixer in MicCleanup.m on the iPhone). True if it's going.
+Future<bool> setScreenSound(bool on) async {
+  if (!_phoneApp) return false;
+  try {
+    return await _mic.invokeMethod<bool>('screenSound', on) ?? false;
+  } catch (error) {
+    debugPrint('Screen sound: $error');
+    return false;
+  }
+}
+
+/// Phones: whether your voice goes out in the microphone's stream; false silences it while the stream stays on to
+/// carry your shared screen's sound.
+Future<void> setVoiceGoesOut(bool on) async {
+  if (!_phoneApp) return;
+  try {
+    await _mic.invokeMethod<void>('voice', on);
+  } catch (error) {
+    debugPrint('Voice: $error');
+  }
+}

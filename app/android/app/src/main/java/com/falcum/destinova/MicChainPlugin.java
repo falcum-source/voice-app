@@ -3,16 +3,20 @@ package com.falcum.destinova;
 import com.cloudwebrtc.webrtc.FlutterWebRTCPlugin;
 import com.cloudwebrtc.webrtc.audio.AudioProcessingAdapter;
 import com.cloudwebrtc.webrtc.audio.AudioProcessingController;
+import android.content.Context;
 import io.flutter.plugin.common.BinaryMessenger;
 import io.flutter.plugin.common.MethodChannel;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.util.Arrays;
 import java.util.Map;
 
 /**
  * Runs {@link MicChain} on the microphone, after the voice engine's own clean-up and before it's sent (the
- * "destinova/mic" channel's "chain" call, from lib/mic_chain.dart, sets it up and changes it).
+ * "destinova/mic" channel's "chain" call, from lib/mic_chain.dart, sets it up and changes it). Then, while you share
+ * your screen, mixes in its sound ({@link ScreenSound}; "screenSound"), with your voice silenced while you're muted
+ * ("voice": the microphone stays on to carry the screen's sound).
  */
 public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudioFrameProcessing {
   private static final MicChainPlugin shared = new MicChainPlugin();
@@ -21,16 +25,33 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
   private MicChain chain;
   private float[] block = new float[960];
   private AudioProcessingController attachedTo;
+  private final ScreenSound screenSound = new ScreenSound();
+  private volatile boolean voice = true;
 
-  public static void start(BinaryMessenger messenger) {
+  public static void start(Context context, BinaryMessenger messenger) {
+    final Context app = context.getApplicationContext();
     new MethodChannel(messenger, "destinova/mic").setMethodCallHandler((call, result) -> {
-      if (!"chain".equals(call.method)) {
-        result.notImplemented();
-        return;
-      }
       try {
-        shared.set(call.arguments());
-        result.success(shared.attach());
+        switch (call.method) {
+          case "chain":
+            shared.set(call.arguments());
+            result.success(shared.attach());
+            break;
+          case "screenSound":
+            if (Boolean.TRUE.equals(call.arguments())) {
+              result.success(shared.attach() && shared.screenSound.start(app));
+            } else {
+              shared.screenSound.stop();
+              result.success(false);
+            }
+            break;
+          case "voice":
+            shared.voice = !Boolean.FALSE.equals(call.arguments());
+            result.success(null);
+            break;
+          default:
+            result.notImplemented();
+        }
       } catch (Exception e) {
         result.error("mic", e.toString(), null);
       }
@@ -105,6 +126,8 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
       if (samples.capacity() < numFrames) return;
       samples.get(block, 0, numFrames);
       chain.process(block, numFrames);
+      if (!voice) Arrays.fill(block, 0, numFrames, 0f);
+      screenSound.mixInto(block, numFrames, (int) rate);
       samples.position(0);
       samples.put(block, 0, numFrames);
     }
