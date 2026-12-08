@@ -408,7 +408,9 @@ class SharedScreens extends StatelessWidget {
   final VoiceController voice;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ScreensOnView(child: _build(context));
+
+  Widget _build(BuildContext context) {
     final screens = voice.screens;
     final mine = screens.where((s) => s.isYou).firstOrNull;
     final shown = [
@@ -578,7 +580,7 @@ class _FullScreen extends StatelessWidget {
     child: _view(context),
   );
 
-  Widget _view(BuildContext context) => CallbackShortcuts(
+  Widget _view(BuildContext context) => ScreensOnView(child: CallbackShortcuts(
     bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.maybePop(context)},
     child: Focus(
       autofocus: true,
@@ -618,5 +620,54 @@ class _FullScreen extends StatelessWidget {
         ),
       ),
     ),
-  );
+  ));
+}
+
+/// How many places show the screens you watch right now (the call, a DM's call, a screen full size). The mini player
+/// (mini_player.dart) only shows while there are none.
+final screensOnView = ValueNotifier<int>(0);
+
+/// Counts [child] in [screensOnView] while its page is on view: not while another page covers it (a dialog doesn't).
+class ScreensOnView extends StatefulWidget {
+  const ScreensOnView({super.key, required this.child});
+  final Widget child;
+
+  @override
+  State<ScreensOnView> createState() => _ScreensOnViewState();
+}
+
+class _ScreensOnViewState extends State<ScreensOnView> {
+  // Moves away from dismissed once a page is opened on top of this one (dialogs leave it be).
+  Animation<double>? _covered;
+  bool _counted = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final covered = ModalRoute.of(context)?.secondaryAnimation;
+    if (!identical(covered, _covered)) {
+      _covered?.removeStatusListener(_update);
+      _covered = covered?..addStatusListener(_update);
+    }
+    _update();
+  }
+
+  void _update([AnimationStatus? _]) => _count(mounted && (_covered?.isDismissed ?? true));
+
+  // After the frame: the mini player rebuilds when the count changes, which can't happen mid-build.
+  void _count(bool on) {
+    if (on == _counted) return;
+    _counted = on;
+    WidgetsBinding.instance.addPostFrameCallback((_) => screensOnView.value += on ? 1 : -1);
+  }
+
+  @override
+  void dispose() {
+    _covered?.removeStatusListener(_update);
+    _count(false);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
