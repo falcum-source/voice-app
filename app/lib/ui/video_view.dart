@@ -1,5 +1,6 @@
 // A video sent in a chat: its own player, not in a message bubble. A dark card with a play button until it's tapped,
-// then the video with a floating bar of controls (play and pause, a bar to skip along, sound on or off, full screen)
+// then the video with a floating bar of controls (play and pause, a bar to skip along, sound on or off and how loud
+// (a slider beside the sound button, shown while the pointer is on it), full screen)
 // that fades while it plays. Loaded only when played, and then as it plays (streamed from a link the server signs); an
 // encrypted one, or one from a server from before, is downloaded whole first. It keeps playing while new messages come in.
 import 'dart:async';
@@ -7,6 +8,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 
 import '../api.dart';
@@ -97,6 +99,7 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
         await made.initialize();
       }
       if (!mounted) return unawaited(made.dispose());
+      await made.setVolume(await _VideoVolume.load());
       setState(() => player = made);
       updateKeepAlive();
       await made.play();
@@ -252,6 +255,7 @@ class _Playing extends StatefulWidget {
 class _PlayingState extends State<_Playing> {
   bool controls = true;
   bool hovering = false;
+  bool volumeOpen = false; // the volume slider is out: on a small video the time makes room for it
   Timer? hide;
 
   VideoPlayerController get player => widget.player;
@@ -359,36 +363,37 @@ class _PlayingState extends State<_Playing> {
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(color: Colors.white.withValues(alpha: .08)),
                       ),
-                      child: Row(
-                        children: [
-                          _ControlButton(
-                            icon: value.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                            tooltip: value.isPlaying ? 'Pause' : 'Play',
-                            onPressed: _toggle,
-                          ),
-                          Expanded(child: _Scrubber(player, value, onUsed: _wake)),
-                          Padding(
-                            padding: const EdgeInsets.only(left: 8, right: 2),
-                            child: Text(
-                              '${_time(value.position)} / ${_time(value.duration)}',
-                              style: const TextStyle(color: Colors.white70, fontSize: 11),
-                            ),
-                          ),
-                          _ControlButton(
-                            icon: value.volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                            tooltip: value.volume == 0 ? 'Sound on' : 'Sound off',
-                            onPressed: () {
-                              unawaited(player.setVolume(value.volume == 0 ? 1 : 0));
-                              _wake();
-                            },
-                          ),
-                          if (widget.onFullScreen != null)
+                      child: LayoutBuilder(
+                        builder: (context, bar) => Row(
+                          children: [
                             _ControlButton(
-                              icon: Icons.fullscreen_rounded,
-                              tooltip: 'Bigger',
-                              onPressed: widget.onFullScreen!,
+                              icon: value.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                              tooltip: value.isPlaying ? 'Pause' : 'Play',
+                              onPressed: _toggle,
                             ),
-                        ],
+                            Expanded(child: _Scrubber(player, value, onUsed: _wake)),
+                            if (!volumeOpen || bar.maxWidth >= 300)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 8, right: 2),
+                                child: Text(
+                                  '${_time(value.position)} / ${_time(value.duration)}',
+                                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                                ),
+                              ),
+                            _Volume(
+                              player,
+                              value,
+                              onUsed: _wake,
+                              onOpen: (open) => setState(() => volumeOpen = open),
+                            ),
+                            if (widget.onFullScreen != null)
+                              _ControlButton(
+                                icon: Icons.fullscreen_rounded,
+                                tooltip: 'Bigger',
+                                onPressed: widget.onFullScreen!,
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -400,6 +405,105 @@ class _PlayingState extends State<_Playing> {
       ),
     ),
   );
+}
+
+/// How loud videos play, kept on the device so the next video starts the same (1 is full).
+class _VideoVolume {
+  static const _key = 'videoVolume';
+  static double? _level;
+
+  /// The level last set (never 0: a muted video's next one still has sound).
+  static Future<double> load() async {
+    if (_level != null) return _level!;
+    try {
+      _level = ((await SharedPreferences.getInstance()).getDouble(_key) ?? 1).clamp(.05, 1.0);
+    } catch (_) {
+      _level = 1;
+    }
+    return _level!;
+  }
+
+  static void save(double level) {
+    if (level <= 0) return;
+    _level = level;
+    unawaited(SharedPreferences.getInstance().then((p) => p.setDouble(_key, level)).catchError((_) => false));
+  }
+}
+
+/// The sound button (sound off or back on) and, while the pointer is on it, a slider for how loud.
+class _Volume extends StatefulWidget {
+  const _Volume(this.player, this.value, {required this.onUsed, required this.onOpen});
+  final VideoPlayerController player;
+  final VideoPlayerValue value;
+  final VoidCallback onUsed;
+  final ValueChanged<bool> onOpen;
+
+  @override
+  State<_Volume> createState() => _VolumeState();
+}
+
+class _VolumeState extends State<_Volume> {
+  bool open = false;
+  double? before; // the level to go back to when the sound is turned back on
+
+  void _show(bool show) {
+    setState(() => open = show);
+    widget.onOpen(show);
+  }
+
+  void _set(double level) {
+    unawaited(widget.player.setVolume(level));
+    _VideoVolume.save(level);
+    widget.onUsed();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final volume = widget.value.volume;
+    return MouseRegion(
+      onEnter: (_) => _show(true),
+      onExit: (_) => _show(false),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            width: open ? 72 : 0,
+            child: open
+                ? SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      trackHeight: 3,
+                      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                      overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                      activeTrackColor: accent,
+                      thumbColor: accent,
+                      inactiveTrackColor: Colors.white.withValues(alpha: .2),
+                    ),
+                    child: Slider(value: volume.clamp(0.0, 1.0), onChanged: _set),
+                  )
+                : null,
+          ),
+          _ControlButton(
+            icon: volume == 0
+                ? Icons.volume_off_rounded
+                : volume < .5
+                ? Icons.volume_down_rounded
+                : Icons.volume_up_rounded,
+            tooltip: volume == 0 ? 'Sound on' : 'Sound off',
+            onPressed: () {
+              if (volume == 0) {
+                _set(before ?? _VideoVolume._level ?? 1);
+              } else {
+                before = volume;
+                unawaited(widget.player.setVolume(0));
+                widget.onUsed();
+              }
+            },
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// The bar to skip along: a thin rounded track in the accent with a knob; tap or drag it.
