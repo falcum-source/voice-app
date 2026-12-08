@@ -10,7 +10,7 @@ Windows and in any browser, and they can all talk to each other.
 | --- | --- | --- |
 | App | `app/` | One Flutter codebase for Android, iPhone, Windows, Mac and the web. |
 | Server | `server/` | Accounts, servers, invite codes, voice rooms, text channels, DMs, blocking, reports. Also serves the web version. |
-| Voice | LiveKit | Carries the live audio. LiveKit Cloud for now, your own rented server later; only three settings change. |
+| Voice | LiveKit | Carries the live audio. LiveKit Cloud, or your own on a rented VPS (`voice-server/`); only three settings change. |
 
 **Game audio mode** (`app/lib/audio_mode.dart`, on by default):
 
