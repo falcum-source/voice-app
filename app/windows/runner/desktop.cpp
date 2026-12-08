@@ -455,6 +455,145 @@ namespace {
 // joining turned other apps' sound down after all, for some people and not others.
 std::mutex kept_sessions_lock;
 std::vector<IAudioSessionControl2*> kept_sessions;
+
+// Opts [session] out if it's one of the app's own.
+void DontDuck(IAudioSessionControl* session) {
+  IAudioSessionControl2* session2 = nullptr;
+  if (session && SUCCEEDED(session->QueryInterface(IID_PPV_ARGS(&session2)))) {
+    DWORD process = 0;
+    if (SUCCEEDED(session2->GetProcessId(&process)) && process == GetCurrentProcessId()) {
+      session2->SetDuckingPreference(TRUE);
+    }
+  }
+  Release(session2);
+}
+
+// Every session of the app's already open on [sessions]' device: not only the default one. The call's sound out
+// opens only once someone else is in the call, and it may not be in the default session: then Windows turned other
+// sounds down as soon as a second person joined.
+void DontDuckAnyOf(IAudioSessionManager2* sessions) {
+  IAudioSessionEnumerator* all = nullptr;
+  int count = 0;
+  if (SUCCEEDED(sessions->GetSessionEnumerator(&all)) && SUCCEEDED(all->GetCount(&count))) {
+    for (int i = 0; i < count; i++) {
+      IAudioSessionControl* session = nullptr;
+      if (SUCCEEDED(all->GetSession(i, &session))) DontDuck(session);
+      Release(session);
+    }
+  }
+  Release(all);
+}
+
+// ---- Sessions opened later ----
+// Each sound device is watched for new sessions, and the app's are opted out as they open, before their sound
+// starts. Devices that turn on later are watched too (a Bluetooth headset's call device appears only once its
+// microphone opens). Windows sends these only to a thread in the multithreaded apartment, so it all runs on a thread
+// of its own that stays for the app's life.
+
+class NewSessions : public IAudioSessionNotification {
+ public:
+  ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs_); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG left = InterlockedDecrement(&refs_);
+    if (!left) delete this;
+    return left;
+  }
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+    if (id == __uuidof(IUnknown) || id == __uuidof(IAudioSessionNotification)) {
+      *out = static_cast<IAudioSessionNotification*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *out = nullptr;
+    return E_NOINTERFACE;
+  }
+  HRESULT STDMETHODCALLTYPE OnSessionCreated(IAudioSessionControl* session) override {
+    DontDuck(session);
+    return S_OK;
+  }
+
+ private:
+  LONG refs_ = 1;
+};
+
+HANDLE devices_changed = nullptr;  // set when a sound device turns on: the watching thread looks again
+
+class DeviceChanges : public IMMNotificationClient {
+ public:
+  ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs_); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG left = InterlockedDecrement(&refs_);
+    if (!left) delete this;
+    return left;
+  }
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+    if (id == __uuidof(IUnknown) || id == __uuidof(IMMNotificationClient)) {
+      *out = static_cast<IMMNotificationClient*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *out = nullptr;
+    return E_NOINTERFACE;
+  }
+  HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD state) override {
+    if (state == DEVICE_STATE_ACTIVE) SetEvent(devices_changed);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override {
+    SetEvent(devices_changed);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow, ERole, LPCWSTR) override {
+    SetEvent(devices_changed);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+
+ private:
+  LONG refs_ = 1;
+};
+
+void WatchNewSessions() {
+  if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return;
+  IMMDeviceEnumerator* devices = nullptr;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices)))) return;
+  devices_changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  if (!devices_changed) return;
+  DeviceChanges* changes = new DeviceChanges();
+  devices->RegisterEndpointNotificationCallback(changes);
+  NewSessions* watcher = new NewSessions();
+  std::vector<std::wstring> watched;
+  std::vector<IAudioSessionManager2*> kept;  // held while watched, for the app's life
+  for (;;) {
+    IMMDeviceCollection* list = nullptr;
+    UINT count = 0;
+    if (SUCCEEDED(devices->EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE, &list)) && SUCCEEDED(list->GetCount(&count))) {
+      for (UINT i = 0; i < count; i++) {
+        IMMDevice* device = nullptr;
+        LPWSTR id = nullptr;
+        IAudioSessionManager2* sessions = nullptr;
+        if (SUCCEEDED(list->Item(i, &device)) && SUCCEEDED(device->GetId(&id)) &&
+            std::find(watched.begin(), watched.end(), id) == watched.end() &&
+            SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
+                                       reinterpret_cast<void**>(&sessions)))) {
+          // Windows sends new sessions only once the device's sessions have been listed.
+          DontDuckAnyOf(sessions);
+          if (SUCCEEDED(sessions->RegisterSessionNotification(watcher))) {
+            watched.push_back(id);
+            kept.push_back(sessions);
+            sessions = nullptr;
+          }
+        }
+        Release(sessions);
+        if (id) CoTaskMemFree(id);
+        Release(device);
+      }
+    }
+    Release(list);
+    WaitForSingleObject(devices_changed, INFINITE);
+  }
+}
 }  // namespace
 
 void DontDuckOtherSounds() { DontDuckOtherSounds(true); }
@@ -471,17 +610,20 @@ void DontDuckOtherSounds(bool keep) {
       IAudioSessionManager2* sessions = nullptr;
       IAudioSessionControl* session = nullptr;
       IAudioSessionControl2* session2 = nullptr;
-      // The app's own (default) session on this device: the one the voice engine's streams join.
       if (SUCCEEDED(list->Item(i, &device)) &&
           SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
-                                     reinterpret_cast<void**>(&sessions))) &&
-          SUCCEEDED(sessions->GetAudioSessionControl(&GUID_NULL, 0, &session)) &&
-          SUCCEEDED(session->QueryInterface(IID_PPV_ARGS(&session2)))) {
-        session2->SetDuckingPreference(TRUE);
-        if (keep) {
-          found.push_back(session2);
-          session2 = nullptr;
+                                     reinterpret_cast<void**>(&sessions)))) {
+        // The app's own (default) session on this device: the one the voice engine's streams join.
+        if (SUCCEEDED(sessions->GetAudioSessionControl(&GUID_NULL, 0, &session)) &&
+            SUCCEEDED(session->QueryInterface(IID_PPV_ARGS(&session2)))) {
+          session2->SetDuckingPreference(TRUE);
+          if (keep) {
+            found.push_back(session2);
+            session2 = nullptr;
+          }
         }
+        // And any other of the app's sessions open now (a call's sound out, once someone else has joined).
+        DontDuckAnyOf(sessions);
       }
       Release(session2);
       Release(session);
@@ -526,6 +668,9 @@ void DontDuckOtherSoundsSoon() {
     DontDuckOtherSounds(false);  // kept by the call made on the window's thread before joining, not this one's
     if (SUCCEEDED(com)) CoUninitialize();
   }).detach();
+}
+  // And the sessions the app opens later, as they open (see WatchNewSessions).
+  std::thread(WatchNewSessions).detach();
 }
 
 // ---------- The pointer in shared screens ----------
