@@ -13,6 +13,7 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/widgets.dart';
 
 import 'theme.dart';
@@ -29,18 +30,24 @@ class SeasonalOverlay extends StatelessWidget {
     final snowing = look.seasonTheme != null && look.snow && !MediaQuery.disableAnimationsOf(context);
     final sweeping = snowing && look.snowPile && look.snowSweep;
     // The listener only watches the pointer; it never takes it from the app.
-    return Listener(
-      onPointerHover: sweeping ? (event) => _sweep(event.localPosition) : null,
-      onPointerMove: sweeping ? (event) => _sweep(event.localPosition) : null,
-      child: Stack(
-        children: [
-          Positioned.fill(child: child),
-          Positioned.fill(
-            child: IgnorePointer(
-              child: snowing ? RepaintBoundary(child: _Snowfall(pile: look.snowPile)) : const SizedBox.shrink(),
+    return NotificationListener<ScrollUpdateNotification>(
+      onNotification: (_) {
+        if (_onPhone) _SnowfallState._active?._scrolled();
+        return false;
+      },
+      child: Listener(
+        onPointerHover: sweeping ? (event) => _sweep(event.localPosition) : null,
+        onPointerMove: sweeping ? (event) => _sweep(event.localPosition) : null,
+        child: Stack(
+          children: [
+            Positioned.fill(child: child),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: snowing ? RepaintBoundary(child: _Snowfall(pile: look.snowPile)) : const SizedBox.shrink(),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -259,6 +266,10 @@ const _ledgeMax = 6.5; // the most snow on a ledge, in pixels
 const _ledgeSweepRadius = 14.0;
 const _ledgeCatch = .55; // the share of flakes falling onto a ledge that stay there
 
+// On a phone the snow keeps to what's cheap: it doesn't settle on things (finding where they are, many times a
+// second), and it holds still while you scroll, so the scrolling gets every frame.
+bool get _onPhone => defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android;
+
 class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
   static _SnowfallState? _active;
 
@@ -266,6 +277,8 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
   final _repaint = _Repaint();
   final _clock = Stopwatch();
   Timer? _timer;
+  Timer? _resume; // after scrolling (on a phone)
+  bool _shown = true; // the app is on screen
   double _time = 0;
   Size _size = Size.zero;
   bool _ready = false; // whether the flakes have places yet (after the first tick that knows the size)
@@ -315,11 +328,22 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // Still shown while another window has focus; stopped once hidden or in the background.
-    if (state == AppLifecycleState.resumed || state == AppLifecycleState.inactive) {
+    _shown = state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+    if (_shown) {
       _start();
     } else {
+      _resume?.cancel();
       _stop();
     }
+  }
+
+  // Something is being scrolled: the snow holds still until a moment after it stops.
+  void _scrolled() {
+    _stop();
+    _resume?.cancel();
+    _resume = Timer(const Duration(milliseconds: 300), () {
+      if (mounted && _shown) _start();
+    });
   }
 
   void _start() {
@@ -336,6 +360,7 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _resume?.cancel();
     _stop();
     WidgetsBinding.instance.removeObserver(this);
     if (_active == this) _active = null;
@@ -354,7 +379,7 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
     final pile = widget.pile;
     // Where the ledges are now; only those shown take snow.
     final ledges = <_SnowLedgeState>[];
-    if (pile) {
+    if (pile && !_onPhone) {
       final snow = context.findRenderObject();
       if (snow is RenderBox && snow.attached && snow.hasSize) {
         final origin = snow.localToGlobal(Offset.zero);
