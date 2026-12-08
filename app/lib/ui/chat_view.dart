@@ -4731,8 +4731,7 @@ class _PictureViewState extends State<_PictureView> {
   }
 }
 
-/// Several pictures and videos sent in one message, in a grid: two across, with the first on a row of its own when
-/// there's an odd number. Each opens big (or plays) as it does on its own.
+/// Several pictures and videos sent in one message, in a grid of squares (each cropped to fill its square). Each opens big (or plays) as it does on its own.
 class _Album extends StatelessWidget {
   const _Album(this.message, {required this.api});
   final ChatMessage message;
@@ -4747,16 +4746,15 @@ class _Album extends StatelessWidget {
         // As wide as its widest picture would be on its own, up to the bubble's width (70% of the chat).
         final widest = parts.map((p) => (p.outgoing?.width ?? p.picture?.width ?? 0).toDouble()).fold(0.0, (a, b) => math.max(a, b));
         final width = math.min(constraints.maxWidth, math.max(widest, 240.0));
-        final half = (width - gap) / 2;
+        // A tidy grid of squares: two across for 2 and 4, three across otherwise.
+        final across = parts.length == 2 || parts.length == 4 ? 2 : 3;
+        final side = ((width - gap * (across - 1)) / across).floorToDouble();
         return SizedBox(
-          width: width,
+          width: side * across + gap * (across - 1),
           child: Wrap(
             spacing: gap,
             runSpacing: gap,
-            children: [
-              for (var i = 0; i < parts.length; i++)
-                _tile(parts[i], parts.length.isOdd && i == 0 ? Size(width, half) : Size.square(half)),
-            ],
+            children: [for (final part in parts) _tile(part, Size.square(side))],
           ),
         );
       },
