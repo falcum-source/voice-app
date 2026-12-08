@@ -2,6 +2,7 @@
 // the open channel, voice room (or the member list) filling the rest, like Discord. On a phone: the channels and rooms
 // list, with a voice bar along the bottom; a channel opens as its own page.
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
@@ -2563,48 +2564,62 @@ class _DeviceMenuState extends State<_DeviceMenu> {
     return MenuAnchor(
       controller: menu,
       onOpen: () => setState(() => devices = voice.devices(input: input)),
+      // Frosted, not see-through: the menu's own colour is clear in the see-through window, so the chat behind
+      // showed through the device names. The panel blurs what's behind it under a dark tint instead.
+      style: MenuStyle(
+        backgroundColor: const WidgetStatePropertyAll(Colors.transparent),
+        shadowColor: const WidgetStatePropertyAll(Colors.black54),
+        padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+        shape: WidgetStatePropertyAll(
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: const BorderSide(color: lineColor)),
+        ),
+      ),
       menuChildren: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
-          child: Text(
-            input ? 'Microphone' : 'Speakers or headphones',
-            style: const TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600),
-          ),
-        ),
-        FutureBuilder(
-          future: devices,
-          builder: (context, list) {
-            if (!list.hasData && !list.hasError) {
-              return const Padding(
-                padding: EdgeInsets.all(16),
-                child: SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)),
-              );
-            }
-            final found = list.data ?? const <MediaDevice>[];
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                option(null, 'System default'),
-                for (final d in found) option(d, d.label.isEmpty ? 'Unnamed device' : d.label),
-                if (found.isEmpty && !input)
-                  const Padding(
-                    padding: EdgeInsets.fromLTRB(14, 4, 14, 8),
-                    child: Text(
-                      'This browser can’t choose where sound plays.',
-                      style: TextStyle(color: mutedText, fontSize: 12),
-                    ),
-                  ),
-              ],
-            );
-          },
-        ),
-        const Divider(height: 8),
-        MenuItemButton(
-          leadingIcon: const Icon(Icons.settings_outlined, size: 18),
-          onPressed: () =>
-              Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
-          child: const Text('Voice settings'),
+        _FrostedMenu(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+              child: Text(
+                input ? 'Microphone' : 'Speakers or headphones',
+                style: const TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+            ),
+            FutureBuilder(
+              future: devices,
+              builder: (context, list) {
+                if (!list.hasData && !list.hasError) {
+                  return const Padding(
+                    padding: EdgeInsets.all(16),
+                    child: SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                  );
+                }
+                final found = list.data ?? const <MediaDevice>[];
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    option(null, 'System default'),
+                    for (final d in found) option(d, d.label.isEmpty ? 'Unnamed device' : d.label),
+                    if (found.isEmpty && !input)
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(14, 4, 14, 8),
+                        child: Text(
+                          'This browser can’t choose where sound plays.',
+                          style: TextStyle(color: mutedText, fontSize: 12),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+            const Divider(height: 8),
+            MenuItemButton(
+              leadingIcon: const Icon(Icons.settings_outlined, size: 18),
+              onPressed: () =>
+                  Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
+              child: const Text('Voice settings'),
+            ),
+          ],
         ),
       ],
       builder: (context, controller, _) => Tooltip(
@@ -2621,6 +2636,32 @@ class _DeviceMenuState extends State<_DeviceMenu> {
       ),
     );
   }
+}
+
+/// A menu's items on frosted glass: what's behind is blurred under a dark, nearly solid tint, so the words stay
+/// readable over the chat even in the see-through window.
+class _FrostedMenu extends StatelessWidget {
+  const _FrostedMenu({required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(10),
+    child: BackdropFilter(
+      filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+      child: ColoredBox(
+        color: const Color(0xFF1E2026).withValues(alpha: Appearance.instance.glassy ? .78 : 1),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: children,
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 /// The red count on a server's picture: messages there that @mention you or reply to you.

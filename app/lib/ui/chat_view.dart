@@ -3132,6 +3132,11 @@ class _MessageRow extends StatefulWidget {
 }
 
 class _MessageRowState extends State<_MessageRow> {
+  static bool get _onPc =>
+      defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.macOS ||
+      defaultTargetPlatform == TargetPlatform.linux;
+
   final bubbleKey = GlobalKey();
   bool hovering = false;
   bool pressing = false;
@@ -3209,6 +3214,8 @@ class _MessageRowState extends State<_MessageRow> {
           : null,
       onLongPressEnd: (_) => _press(false),
       onSecondaryTapUp: canHold ? (_) => widget.onHold(m, bubbleKey) : null,
+      // On PC, double-clicking a message replies to it.
+      onDoubleTap: canHold && !m.deleted && _onPc ? widget.onReply : null,
       onTap: m.failed ? () => _failedMenu(context) : null,
       child: AnimatedScale(
         scale: pressing ? .95 : 1,
