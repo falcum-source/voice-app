@@ -28,7 +28,7 @@ const now = () => Date.now();
 const hashToken = token => createHash('sha256').update(token).digest('hex');
 const SESSION_DAYS = 90;
 const MAX_GROUPS_OWNED = 25;
-const MAX_GROUP_CHAT = 10; // people in a group chat, you included
+const MAX_GROUP_CHAT = 30; // people in a group chat, you included
 const MAX_ROOMS = 20;
 const CODE_MINUTES = 15;
 const CODE_ATTEMPTS = 5;
