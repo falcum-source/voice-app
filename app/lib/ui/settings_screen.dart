@@ -333,10 +333,36 @@ class AppearanceSettings extends StatelessWidget {
           if (look.seasonTheme != null)
             SwitchListTile(
               value: look.snow,
-              onChanged: look.setSnow,
+              onChanged: (on) {
+                look.setSnow(on);
+                if (on) {
+                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+                    content: Text('Falling snow is on. It keeps the app redrawing, so it uses more CPU, GPU and battery.'),
+                  ));
+                }
+              },
               secondary: const Icon(Icons.ac_unit),
               title: const Text('Falling snow'),
-              subtitle: const Text('Light snow drifting over the app.'),
+              subtitle: const Text(
+                'Light snow drifting over the app. Performance hit: the app keeps redrawing the screen while it snows, '
+                'which uses more CPU, GPU and battery and can make slower devices lag.',
+              ),
+            ),
+          if (look.seasonTheme != null && look.snow)
+            SwitchListTile(
+              value: look.snowPile,
+              onChanged: look.setSnowPile,
+              secondary: const Icon(Icons.landscape_outlined),
+              title: const Text('Snow piles up'),
+              subtitle: const Text('A thin layer of snow builds up along the bottom over time. It never gets in the way of clicks.'),
+            ),
+          if (look.seasonTheme != null && look.snow && look.snowPile)
+            SwitchListTile(
+              value: look.snowSweep,
+              onChanged: look.setSnowSweep,
+              secondary: const Icon(Icons.mouse_outlined),
+              title: const Text('Brush snow away'),
+              subtitle: const Text('Move the mouse (or drag a finger) over the piled-up snow to clear it.'),
             ),
         ]),
         SettingsSection('Accent colour', [

@@ -112,6 +112,8 @@ class Appearance extends ChangeNotifier {
   double glassDarkness = 0; // extra darkness over the see-through window: 0 none, 1 nearly black (its own slider)
   String? season; // the seasonal theme in use (see [seasonalThemes]), or null for none
   bool snow = true; // whether snow falls with a seasonal theme
+  bool snowPile = true; // ...and piles up along the bottom
+  bool snowSweep = true; // ...where the mouse (or a finger) brushes it away
 
   SeasonalTheme? get seasonTheme => seasonalTheme(season);
 
@@ -140,6 +142,8 @@ class Appearance extends ChangeNotifier {
     );
     season = seasonalTheme(prefs.getString('appearance.season'))?.id;
     snow = prefs.getBool('appearance.snow') ?? true;
+    snowPile = prefs.getBool('appearance.snowPile') ?? true;
+    snowSweep = prefs.getBool('appearance.snowSweep') ?? true;
     _apply();
     if (seeThrough) unawaited(setSeeThrough(true, style: glassStyle));
   }
@@ -171,6 +175,18 @@ class Appearance extends ChangeNotifier {
   void setSnow(bool on) {
     snow = on;
     unawaited(_prefs?.setBool('appearance.snow', on));
+    _changed(byUser: true);
+  }
+
+  void setSnowPile(bool on) {
+    snowPile = on;
+    unawaited(_prefs?.setBool('appearance.snowPile', on));
+    _changed(byUser: true);
+  }
+
+  void setSnowSweep(bool on) {
+    snowSweep = on;
+    unawaited(_prefs?.setBool('appearance.snowSweep', on));
     _changed(byUser: true);
   }
 
@@ -233,7 +249,9 @@ class Appearance extends ChangeNotifier {
     frosted = false;
     season = null;
     snow = true;
-    for (final key in ['appearance.season', 'appearance.snow', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
+    snowPile = true;
+    snowSweep = true;
+    for (final key in ['appearance.season', 'appearance.snow', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
       unawaited(_prefs?.remove(key));
     }
     _changed(byUser: byUser);
@@ -248,6 +266,8 @@ class Appearance extends ChangeNotifier {
     'glassLevel': glassLevel,
     'season': season ?? 'none',
     'snow': snow,
+    'snowPile': snowPile,
+    'snowSweep': snowSweep,
     if (canSeeThrough) 'seeThrough': seeThrough,
     if (canSeeThrough) 'glassStyle': glassStyle,
     if (canSeeThrough) 'glassDarkness': glassDarkness,
@@ -262,6 +282,8 @@ class Appearance extends ChangeNotifier {
     if (level is num) glassLevel = level.toDouble().clamp(0, 1);
     if (json['season'] is String) season = seasonalTheme(json['season'] as String)?.id;
     if (json['snow'] is bool) snow = json['snow'] as bool;
+    if (json['snowPile'] is bool) snowPile = json['snowPile'] as bool;
+    if (json['snowSweep'] is bool) snowSweep = json['snowSweep'] as bool;
     final darkness = json['glassDarkness'];
     if (canSeeThrough && darkness is num) glassDarkness = darkness.toDouble().clamp(0, 1);
     if (canSeeThrough) {
@@ -283,6 +305,8 @@ class Appearance extends ChangeNotifier {
       unawaited(prefs.setBool('appearance.seeThrough', seeThrough));
       unawaited(prefs.setString('appearance.glassStyle', glassStyle));
       unawaited(prefs.setBool('appearance.snow', snow));
+      unawaited(prefs.setBool('appearance.snowPile', snowPile));
+      unawaited(prefs.setBool('appearance.snowSweep', snowSweep));
       unawaited(season == null ? prefs.remove('appearance.season') : prefs.setString('appearance.season', season!));
     }
     _changed(byUser: false);
