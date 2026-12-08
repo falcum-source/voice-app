@@ -40,8 +40,10 @@ Future<void> showProfile(BuildContext context, AppState state, User person, {Gro
           isScrollControlled: true,
           clipBehavior: Clip.antiAlias,
           shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+          // The card paints its own box and frame, so the whole of it moves when it's pulled down.
+          backgroundColor: Colors.transparent,
           constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .85),
-          builder: (context) => card,
+          builder: (context) => _PullToClose(child: card),
         );
   if (!context.mounted || next == null) return;
   try {
@@ -65,6 +67,56 @@ Future<void> showProfile(BuildContext context, AppState state, User person, {Gro
   } catch (e) {
     if (context.mounted) showError(context, e);
   }
+}
+
+/// On a phone, the card's sheet: pulling down when its contents are at the top moves the whole card (frame and glow
+/// too) with your finger, and far or fast enough closes it; otherwise it springs back.
+class _PullToClose extends StatefulWidget {
+  const _PullToClose({required this.child});
+  final Widget child;
+
+  @override
+  State<_PullToClose> createState() => _PullToCloseState();
+}
+
+class _PullToCloseState extends State<_PullToClose> with SingleTickerProviderStateMixin {
+  late final back = AnimationController(vsync: this, duration: const Duration(milliseconds: 220))
+    ..addListener(() => setState(() => pulled = from * (1 - Curves.easeOutCubic.transform(back.value))));
+  double pulled = 0, from = 0;
+  bool closing = false;
+
+  @override
+  void dispose() {
+    back.dispose();
+    super.dispose();
+  }
+
+  bool _scrolled(ScrollNotification n) {
+    if (closing || n.depth != 0) return false;
+    if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0) {
+      back.stop();
+      setState(() => pulled -= n.overscroll);
+    } else if (n is ScrollUpdateNotification && n.dragDetails != null && pulled > 0 && (n.scrollDelta ?? 0) > 0) {
+      // Pushing back up while pulled: the card goes up first.
+      setState(() => pulled = (pulled - n.scrollDelta!).clamp(0, double.infinity));
+    } else if (n is ScrollEndNotification && pulled > 0) {
+      final speed = n.dragDetails?.velocity.pixelsPerSecond.dy ?? 0;
+      if (pulled > 110 || speed > 700) {
+        closing = true;
+        Navigator.of(context).maybePop();
+      } else {
+        from = pulled;
+        back.forward(from: 0);
+      }
+    }
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) => NotificationListener<ScrollNotification>(
+    onNotification: _scrolled,
+    child: Transform.translate(offset: Offset(0, pulled), child: widget.child),
+  );
 }
 
 /// What to do once the card has closed.
@@ -420,7 +472,9 @@ class _ProfileCardState extends State<_ProfileCard> {
       banner: banner,
       child: Material(
       type: MaterialType.transparency,
+      // No bounce: on a phone, pulling down at the top moves the whole card instead (see _PullToClose).
       child: SingleChildScrollView(
+        physics: const ClampingScrollPhysics(),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
