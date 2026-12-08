@@ -101,8 +101,9 @@ class _MyEmojisListState extends State<MyEmojisList> {
     try {
       file = await ImagePicker().pickImage(source: ImageSource.gallery);
     } catch (_) {
-      if (context.mounted)
+      if (context.mounted) {
         showError(context, 'Couldn’t open your pictures. Check that the app is allowed to see them.');
+      }
       return;
     }
     if (file == null) return;
