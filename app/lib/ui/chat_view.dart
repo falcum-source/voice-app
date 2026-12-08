@@ -1792,8 +1792,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       final next = i < messages.length - 1 ? messages[i + 1] : null;
       // Everything of the message below is in: the "New messages" line goes above it (and above its time).
       if (next != null && identical(next, firstUnread)) rows.add(_NewMessagesLine(key: _newLine));
+      // A notice ("Welcome sky", a call) is never part of someone's run, so their message after it shows their name.
       bool joined(ChatMessage? a, ChatMessage? b) =>
-          a != null && b != null && a.userId == b.userId && b.at.difference(a.at) <= _timeGap && _sameDay(a.at, b.at);
+          a != null &&
+          b != null &&
+          a.kind == null &&
+          b.kind == null &&
+          a.userId == b.userId &&
+          b.at.difference(a.at) <= _timeGap &&
+          _sameDay(a.at, b.at);
       final startsRun = !joined(prev, m);
       final endsRun = !joined(m, next);
       if (m.kind != null) {
