@@ -17,6 +17,7 @@ import 'avatars.dart';
 import 'chat.dart';
 import 'music.dart';
 import 'soundboard.dart';
+import 'sounds.dart';
 import 'voice.dart';
 
 /// The server the phone and PC apps talk to. A different one can be set when building:
@@ -43,6 +44,7 @@ class AppState extends ChangeNotifier {
       }),
     );
     // The music of the server voice room you're in plays while you're connected (not in DM calls), quiet when deafened.
+    Sounds.instance.inCall = () => voice.connected || voice.connecting;
     voice.addListener(() {
       music.follow(voice.connected && !voice.dmCall ? voice.roomId : null);
       music.deafened = voice.deafened;
