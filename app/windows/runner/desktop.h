@@ -51,7 +51,8 @@ void DontDuckOtherSounds(bool keep);
 int WindowsDucking();
 bool SetWindowsDucking(int setting);
 
-// The same, on a thread of its own (at startup, so the window doesn't wait for the sound devices).
+// The same, on a thread of its own (at startup, so the window doesn't wait for the sound devices); and from then on,
+// each new session of the app's (on any device, plugged in later too) is opted out as it opens.
 void DontDuckOtherSoundsSoon();
 
 // Shared screens leave the mouse pointer out while it's hidden (as games hide it). The screen capture
