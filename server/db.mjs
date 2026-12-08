@@ -510,6 +510,13 @@ export function openDatabase(dataDir) {
     created_at INTEGER NOT NULL
   )`);
   db.exec('CREATE INDEX IF NOT EXISTS ticket_replies_by_ticket ON ticket_replies (ticket_id, created_at)');
+  // Pictures with a ticket's description or a reply (screenshots of a bug): a JSON list of picture ids (see pictures),
+  // uploaded to the tickets channel first like pictures in a chat.
+  for (const table of ['tickets', 'ticket_replies']) {
+    if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'pictures')) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN pictures TEXT`);
+    }
+  }
   // Votes for tickets: one per person (most-voted first in the list).
   db.exec(`CREATE TABLE IF NOT EXISTS ticket_votes (
     ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
