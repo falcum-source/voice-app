@@ -2330,8 +2330,6 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     const SizedBox(width: 8),
                     // On a phone, the emojis and GIFs are in the + menu, to leave room for typing.
                     if (!compact) ...[
-                      _EmojiButton(onPick: _insertEmoji, group: _group),
-                      const SizedBox(width: 8),
                       _RoundButton(icon: Icons.gif_box_outlined, tooltip: 'GIFs', onPressed: editing == null ? _sendGif : null),
                       const SizedBox(width: 8),
                     ],
@@ -2379,6 +2377,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                         ),
                       ),
                     ),
+                  ],
+                  // The emoji button sits by Send while the box is empty, and makes room once you start typing.
+                  if (!recording && input.text.isEmpty) ...[
+                    const SizedBox(width: 8),
+                    _EmojiButton(onPick: _insertEmoji, group: _group),
                   ],
                   const SizedBox(width: 8),
                   if (mic)
