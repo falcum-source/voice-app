@@ -554,6 +554,8 @@ class _RoleSettings extends StatelessWidget {
         hidden: made.hidden,
         plain: made.plain,
         mentionable: made.mentionable,
+        noLinks: made.noLinks,
+        noEmbeds: made.noEmbeds,
       );
       state.setGroup(after);
       final newRole = after.roles.where((r) => !before.contains(r.id)).firstOrNull;
@@ -1365,6 +1367,8 @@ class _RoleRow extends StatelessWidget {
         hidden: changed.hidden,
         plain: changed.plain,
         mentionable: changed.mentionable,
+        noLinks: changed.noLinks,
+        noEmbeds: changed.noEmbeds,
       );
       state.setGroup(after);
       if (changed.icon != null) state.setGroup(await _saveIcon(state, after, role.id, changed.icon));
@@ -1414,6 +1418,8 @@ typedef RoleChoice = ({
   bool hidden,
   bool plain,
   bool mentionable,
+  bool noLinks,
+  bool noEmbeds,
 });
 
 /// A new icon for a role: an emoji, a picture (its bytes and type), or with all three null, none. Null in [RoleChoice]
@@ -1500,6 +1506,8 @@ class _RolePageState extends State<_RolePage> {
   late var hidden = widget.role?.hidden ?? false;
   late var plain = widget.role?.plain ?? false;
   late var mentionable = widget.role?.mentionable ?? true;
+  late var noLinks = widget.role?.noLinks ?? false;
+  late var noEmbeds = widget.role?.noEmbeds ?? false;
   late final perms = {...?widget.role?.permissions};
 
   bool get _new => widget.role == null;
@@ -1527,6 +1535,8 @@ class _RolePageState extends State<_RolePage> {
       hidden: hidden,
       plain: plain,
       mentionable: mentionable,
+      noLinks: noLinks,
+      noEmbeds: noEmbeds,
     ));
   }
 
@@ -1805,6 +1815,22 @@ class _RolePageState extends State<_RolePage> {
               ),
             ),
           ]),
+        SettingsSection('Links', [
+          SwitchListTile(
+            value: noLinks,
+            onChanged: (on) => setState(() => noLinks = on),
+            secondary: const Icon(Icons.link_off),
+            title: const Text('Can’t send links'),
+            subtitle: const Text('Messages with links are refused. GIFs still work. Not for the owner, admins or moderators.'),
+          ),
+          SwitchListTile(
+            value: noEmbeds,
+            onChanged: (on) => setState(() => noEmbeds = on),
+            secondary: const Icon(Icons.visibility_off_outlined),
+            title: const Text('No link previews'),
+            subtitle: const Text('Their links show without a preview card. Not for the owner, admins or moderators.'),
+          ),
+        ]),
         SettingsSection('New members', [
           SwitchListTile(
             value: auto,

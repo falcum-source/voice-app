@@ -495,6 +495,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     isAdmin: user => moderation.isAdmin(user),
     customEmoji: (...a) => usableEmoji(...a),
     rolePings: (...a) => rolePings(...a),
+    linkLimits: (...a) => linkLimits(...a),
     onServerMessage: (...a) => earnXp(...a), media });
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
   // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
@@ -550,6 +551,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const perms = new Set(roles.flatMap(permsOf));
     if (perms.has('admin')) for (const p of PERMISSIONS) perms.add(p);
     return { owner: false, perms, rank: Math.min(Infinity, ...roles.map(r => r.position)) };
+  }
+  /// What a role holds back about links for someone in a server: { noLinks, noEmbeds }. The owner, admins and those
+  /// who can manage messages are never held back.
+  function linkLimits(group, userId) {
+    if (group.kind !== 'server') return { noLinks: false, noEmbeds: false };
+    const mine = powers(group, userId);
+    if (mine.owner || mine.perms.has('manage_messages')) return { noLinks: false, noEmbeds: false };
+    const r = db.prepare(`SELECT MAX(r.no_links) AS no_links, MAX(r.no_embeds) AS no_embeds FROM roles r
+      JOIN member_roles m ON m.role_id = r.id WHERE m.group_id = ? AND m.user_id = ?`).get(group.id, userId);
+    return { noLinks: r?.no_links === 1, noEmbeds: r?.no_embeds === 1 };
   }
   function allowedGroup(req, permission, groupId = req.params.groupId) {
     const group = memberGroup(req, groupId);
@@ -658,6 +669,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     roleCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS top FROM roles WHERE group_id = ?'),
     insertRole: db.prepare(`INSERT INTO roles (id, group_id, name, color, position, auto, created_at, permissions, color2, animated,
       hidden, plain, mentionable) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    setLinkLimits: db.prepare('UPDATE roles SET no_links = ?, no_embeds = ? WHERE id = ?'),
     updateRole: db.prepare(`UPDATE roles SET name = ?, color = ?, auto = ?, permissions = ?, color2 = ?, animated = ?, hidden = ?,
       plain = ?, mentionable = ? WHERE id = ?`),
     saveEveryoneMentions: db.prepare(`INSERT INTO server_settings (group_id, everyone_mentions) VALUES (?, ?)
@@ -747,6 +759,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     // hidden: not shown on profiles; plain: doesn't colour names.
     ...(r.hidden === 1 && { hidden: true }),
     ...(r.plain === 1 && { plain: true }),
+    // noLinks: its members can't send links; noEmbeds: their links show no card. Neither holds back the owner, admins
+    // or those who can manage messages.
+    ...(r.no_links === 1 && { noLinks: true }),
+    ...(r.no_embeds === 1 && { noEmbeds: true }),
     ...(r.icon && { icon: r.icon }),
     // The picture's version: it changes when a new one is put up, so apps know to fetch it again.
     ...(r.icon_at && { iconPicture: r.icon_at.toString(36) }) });
@@ -1769,9 +1785,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const perms = cleanPerms(req.body.permissions);
     mustHavePerms(group, req, perms);
     const roleName = text(req.body.name, { max: 32, name: 'Role name' });
-    rq.insertRole.run(randomUUID(), group.id, roleName, roleColor(req.body.color), top + 1,
+    const roleId = randomUUID();
+    rq.insertRole.run(roleId, group.id, roleName, roleColor(req.body.color), top + 1,
       req.body.auto ? 1 : 0, now(), perms.join(','), secondColor(req.body.color2), req.body.animated ? 1 : 0,
       req.body.hidden ? 1 : 0, req.body.plain ? 1 : 0, req.body.mentionable === false ? 0 : 1);
+    if (req.body.noLinks || req.body.noEmbeds) rq.setLinkLimits.run(req.body.noLinks ? 1 : 0, req.body.noEmbeds ? 1 : 0, roleId);
     audit(group, req, `made the role ${roleName}`);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
@@ -1808,6 +1826,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       req.body.mentionable == null ? role.mentionable : req.body.mentionable ? 1 : 0,
       role.id,
     );
+    // Link limits. Left out (as older apps do): kept.
+    if (req.body.noLinks != null || req.body.noEmbeds != null) {
+      const noLinks = req.body.noLinks == null ? role.no_links : req.body.noLinks ? 1 : 0;
+      const noEmbeds = req.body.noEmbeds == null ? role.no_embeds : req.body.noEmbeds ? 1 : 0;
+      rq.setLinkLimits.run(noLinks, noEmbeds, role.id);
+      if (noLinks !== role.no_links) audit(group, req, noLinks ? `stopped the role ${role.name} from sending links` : `let the role ${role.name} send links again`);
+      if (noEmbeds !== role.no_embeds) audit(group, req, noEmbeds ? `turned off link previews for the role ${role.name}` : `turned link previews back on for the role ${role.name}`);
+    }
     if (req.body.mentionable != null && (req.body.mentionable ? 1 : 0) !== role.mentionable) {
       audit(group, req, req.body.mentionable ? `let anyone @mention the role ${role.name}`
         : `made the role ${role.name} mentionable only by those who can mention everyone`);

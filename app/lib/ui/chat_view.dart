@@ -3557,7 +3557,7 @@ class _Bubble extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (m.text.isNotEmpty) _LinkText(m.text, color: ink, group: group),
-                  if (m.text.isNotEmpty && !m.pending) LinkCardList(api: chat.api, text: m.text),
+                  if (m.text.isNotEmpty && !m.pending && !m.noEmbeds) LinkCardList(api: chat.api, text: m.text),
                   if (m.editedAt != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 2),
@@ -3631,7 +3631,7 @@ class _Bubble extends StatelessWidget {
                           // A GIF link (from the picker or pasted) shows as the GIF, without its link; the link
                           // shows only if the GIF can't be loaded.
                           if (m.text.isNotEmpty && !isLoneGifLink(m.text)) _LinkText(m.text, color: ink, group: group),
-                          if (m.text.isNotEmpty && !m.pending)
+                          if (m.text.isNotEmpty && !m.pending && (!m.noEmbeds || isLoneGifLink(m.text)))
                             LinkCardList(
                               api: chat.api,
                               text: m.text,
