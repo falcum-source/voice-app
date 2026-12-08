@@ -7,7 +7,7 @@
 const BIT = {
   kick: 1n << 1n, ban: 1n << 2n, admin: 1n << 3n, manageChannels: 1n << 4n, manageServer: 1n << 5n,
   view: 1n << 10n, send: 1n << 11n, manageMessages: 1n << 13n, mentionEveryone: 1n << 17n, mute: 1n << 22n, move: 1n << 24n,
-  manageRoles: 1n << 28n, timeout: 1n << 40n,
+  manageRoles: 1n << 28n, timeout: 1n << 40n, bypassSlowMode: 1n << 52n,
 };
 const has = (bits, bit) => (bits & bit) === bit;
 const bigint = value => { try { return BigInt(value ?? 0); } catch { return 0n; } };
@@ -49,6 +49,7 @@ export function permissionsOf(bits) {
     has(b, BIT.move) && 'move',
     (has(b, BIT.mute) || has(b, BIT.timeout)) && 'mute',
     has(b, BIT.mentionEveryone) && 'mention_everyone',
+    has(b, BIT.bypassSlowMode) && 'bypass_slow_mode',
   ].filter(Boolean);
 }
 

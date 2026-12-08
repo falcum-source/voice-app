@@ -9,7 +9,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { liveEntries } from './live.mjs';
 import { shownName } from './db.mjs';
-import { BLOCKED_TEXT, hasBlockedWord } from './word-filter.mjs';
+import { BLOCKED_TEXT, hasBlockedWord, hasProfanity } from './word-filter.mjs';
 
 export const reactionEmojis = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
 // One emoji, as people see it: a picture character with its skin tone, variation and joined parts (👍🏽, ❤️, 👨‍👩‍👧),
@@ -226,7 +226,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // count, so deleting a message doesn't get around slow mode).
     lastSent: db.prepare(`SELECT created_at FROM messages WHERE user_id = ? AND channel_id = ? AND kind IS NULL
       ORDER BY seq DESC LIMIT 1`),
-    blockedWords: db.prepare('SELECT blocked_words FROM server_settings WHERE group_id = ?'),
+    blockedWords: db.prepare('SELECT blocked_words, profanity_filter FROM server_settings WHERE group_id = ?'),
   };
 
   // ---------- Live marks: what each open channel waits on ----------
@@ -303,9 +303,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
   // ---------- Slow mode and the word filter ----------
   // Slow mode makes everyone wait between messages in a channel; those who can manage messages or channels don't
-  // (they're the ones keeping it calm, and may need to answer quickly).
+  // (they're the ones keeping it calm, and may need to answer quickly), nor roles given 'Ignore slow mode'.
   const slowModeOf = channel => (SLOW_MODES.includes(channel.slow_mode) ? channel.slow_mode : 0);
-  const slowModeExempt = (group, userId) => can(group, userId, 'manage_messages') || can(group, userId, 'manage_channels');
+  const slowModeExempt = (group, userId) =>
+    can(group, userId, 'bypass_slow_mode') || can(group, userId, 'manage_messages') || can(group, userId, 'manage_channels');
   /// How many milliseconds [userId] still has to wait before writing in [channel] (0: they can write now).
   function slowModeLeft(channel, group, userId) {
     const seconds = group.kind === 'server' ? slowModeOf(channel) : 0;
@@ -328,14 +329,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const left = slowModeLeft(channel, group, userId);
     if (left > 0) fail(429, `Slow mode: you can send another message in ${waitWords(left)}.`);
   }
-  /// Refuses words that have one of the server's blocked words (Server settings → Word filter). It applies to
+  /// Refuses words that have one of the server's blocked words (Server settings → Word filter), or, with its
+  /// profanity filter on, swearing or a slur from the built-in list. It applies to
   /// everyone, moderators and the owner too: it's the server's rule, the same for all, and a moderator can still word
   /// a warning without the word itself. Encrypted messages are only in DMs and group chats, which have no filter.
   /// The refusal doesn't repeat the word.
   function allowedWords(group, words, enc) {
     if (group.kind !== 'server' || enc || !words) return;
-    const list = String(q.blockedWords.get(group.id)?.blocked_words ?? '').split('\n').filter(Boolean);
-    if (hasBlockedWord(words, list)) fail(400, BLOCKED_TEXT);
+    const s = q.blockedWords.get(group.id);
+    const list = String(s?.blocked_words ?? '').split('\n').filter(Boolean);
+    if (hasBlockedWord(words, list) || (s?.profanity_filter && hasProfanity(words))) fail(400, BLOCKED_TEXT);
   }
 
   // ---------- Shapes sent to the app ----------
