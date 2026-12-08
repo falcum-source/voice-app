@@ -391,7 +391,15 @@ class E2ee extends ChangeNotifier {
     }
     final reply = m['replyTo'];
     if (reply is Map<String, dynamic>) await openMessage(chatId, reply);
-    for (final attached in [m['picture'], m['video'], m['file'], m['voice']]) {
+    final album = m['more'];
+    for (final attached in [
+      m['picture'],
+      m['video'],
+      m['file'],
+      m['voice'],
+      if (album is List)
+        for (final part in album.whereType<Map<String, dynamic>>()) ...[part['picture'], part['video']],
+    ]) {
       if (attached is Map<String, dynamic>) attached['chat'] = chatId;
     }
     // A file's name and a voice message's loudness bars are scrambled like the words.

@@ -669,8 +669,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       lq.save.run(group.id, user.id, xp, level, t);
       if (level <= (row?.level ?? 0)) return;
       giveLevelRoles(group.id, user.id, level);
-      if (s.level_announce) {
-        const where = s.level_channel_id && rq.channelOf.get(s.level_channel_id, group.id) ? s.level_channel_id : channel.id;
+      // In the level-up channel if one is chosen, else where they wrote, but only in an ordinary chat channel (not
+      // announcements, updates, rules and the like).
+      const chosen = s.level_channel_id && rq.channelOf.get(s.level_channel_id, group.id) ? s.level_channel_id : null;
+      const where = chosen ?? ((channel.kind ?? 'text') === 'text' ? channel.id : null);
+      if (s.level_announce && where) {
         chat.postNotice(where, user.id, 'level', fill(s.level_text || defaultLevelUp, user, group).replaceAll('{level}', String(level)));
       }
       groupChanged(group.id);
@@ -2771,10 +2774,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         .map(f => ({ username: f.username, since: at(f.created_at) })),
       friendRequestsSent: all(`SELECT u.username FROM friend_requests r JOIN users u ON u.id = r.to_id WHERE r.from_id = ?`, userId).map(r => r.username),
       blocked: all(`SELECT u.username FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ?`, userId).map(b => b.username),
-      messages: all(`SELECT m.id, m.channel_id, c.group_id, m.text, m.enc, m.picture_id, m.reply_to, m.created_at, m.edited_at, m.deleted
+      messages: all(`SELECT m.id, m.channel_id, c.group_id, m.text, m.enc, m.picture_id, m.more_pictures, m.reply_to, m.created_at, m.edited_at, m.deleted
         FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.user_id = ? AND m.kind IS NULL ORDER BY m.seq`, userId)
         .map(m => ({ id: m.id, conversation: m.group_id, channel: m.channel_id, ...(m.enc ? { encrypted: m.text, enc: m.enc } : { text: m.text }),
-          picture: m.picture_id, replyTo: m.reply_to, sentAt: at(m.created_at), editedAt: at(m.edited_at), deleted: Boolean(m.deleted) })),
+          picture: m.picture_id, ...(m.more_pictures && { morePictures: JSON.parse(m.more_pictures) }), replyTo: m.reply_to, sentAt: at(m.created_at), editedAt: at(m.edited_at), deleted: Boolean(m.deleted) })),
       reactions: all('SELECT message_id, emoji, created_at FROM reactions WHERE user_id = ?', userId)
         .map(r => ({ message: r.message_id, emoji: r.emoji, at: at(r.created_at) })),
       reportsMade: all('SELECT target_name, reason, created_at, resolved_at FROM reports WHERE reporter_id = ?', userId)

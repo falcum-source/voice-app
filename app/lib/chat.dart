@@ -298,8 +298,15 @@ class ChannelChat extends ChangeNotifier {
   }
 
   /// Shows the message at once as "sending", then swaps in the saved one.
-  /// Sends a message: words, a picture (or a file or voice message), or both.
-  Future<void> send(String text, {ChatMessage? replyTo, OutgoingPicture? picture, OutgoingFile? file}) async {
+  /// Sends a message: words, a picture (or a file or voice message), or both. [morePictures]: more pictures and videos
+  /// in the same message, after [picture] (an album).
+  Future<void> send(
+    String text, {
+    ChatMessage? replyTo,
+    OutgoingPicture? picture,
+    List<OutgoingPicture> morePictures = const [],
+    OutgoingFile? file,
+  }) async {
     final words = text.trim();
     if (words.isEmpty && picture == null && file == null) return;
     final temp = ChatMessage(
@@ -322,6 +329,7 @@ class ChannelChat extends ChangeNotifier {
       outgoing: picture,
       outgoingFile: file,
     );
+    if (picture != null) temp.more = [for (final p in morePictures) temp.part(outgoing: p)];
     messages = [...messages, temp];
     notifyListeners();
     await _deliver(temp, replyTo?.id);
@@ -342,6 +350,10 @@ class ChannelChat extends ChangeNotifier {
       // The picture goes up first (once: trying again reuses it), then the message that shows it.
       final outgoing = temp.outgoing;
       if (outgoing != null && temp.picture == null) temp.picture = await api.uploadPicture(channelId, outgoing);
+      // The rest of an album the same way, each once.
+      for (final part in temp.more) {
+        if (part.outgoing != null && part.picture == null) part.picture = await api.uploadPicture(channelId, part.outgoing!);
+      }
       // A file or voice message the same way.
       final outgoingFile = temp.outgoingFile;
       if (outgoingFile != null && temp.file == null && temp.voice == null) {
@@ -355,18 +367,23 @@ class ChannelChat extends ChangeNotifier {
         temp.text,
         replyTo: replyId,
         pictureId: temp.picture?.id ?? temp.file?.id ?? temp.voice?.id,
+        morePictureIds: [for (final part in temp.more) part.picture!.id],
         fallback: outgoingFile?.fallback,
       );
       // Your voice message plays without downloading it again.
       if (outgoingFile != null && outgoingFile.voice && saved.voice != null) {
         VoicePlayer.instance.keep(saved.voice!.id, outgoingFile.bytes);
       }
-      if (outgoing != null && saved.picture != null) {
-        // Kept here, so it shows (or plays) without downloading it again.
-        if (outgoing.video) {
-          unawaited(keepVideo(saved.picture!.id, outgoing.bytes));
+      // Kept here, so they show (or play) without downloading them again.
+      for (final (sent, picture) in [
+        (outgoing, saved.picture),
+        for (final part in temp.more) (part.outgoing, part.picture),
+      ]) {
+        if (sent == null || picture == null) continue;
+        if (sent.video) {
+          unawaited(keepVideo(picture.id, sent.bytes));
         } else {
-          Pictures.instance.put(saved.picture!.id, outgoing.bytes);
+          Pictures.instance.put(picture.id, sent.bytes);
         }
       }
       final arrived = messages.any((m) => m.id == saved.id);

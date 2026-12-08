@@ -27,6 +27,7 @@ export const SLOW_MODES = [0, 5, 10, 30, 60, 300, 900, 3600];
 const TYPING_MS = 6000;
 const WAIT_MS = 25000;
 export const MAX_PICTURE_BYTES = 6 * 1024 * 1024;
+export const MAX_ALBUM = 10; // the most pictures and videos sent together in one message
 export const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
 // A voice message is up to 5 minutes; even uncompressed (the website's WAV) that fits in 12 MB.
@@ -147,6 +148,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     pictureFile: db.prepare('SELECT image, type, channel_id, kind, name, enc FROM pictures WHERE id = ?'),
     attachPicture: db.prepare('UPDATE pictures SET attached = 1 WHERE id = ?'),
     dropPicture: db.prepare('DELETE FROM pictures WHERE id = ?'),
+    setMorePictures: db.prepare('UPDATE messages SET more_pictures = ? WHERE id = ?'),
     // Pictures uploaded but never sent (the app was closed in between) are cleared out after a day.
     dropUnsent: db.prepare('DELETE FROM pictures WHERE attached = 0 AND created_at < ?'),
     editMessage: db.prepare('UPDATE messages SET text = ?, enc = ?, edited_at = ? WHERE id = ?'),
@@ -350,6 +352,19 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   };
   // A file or voice message ('file' or 'voice'); undefined for a picture or video.
   const attachmentKind = pictureId => q.attachmentKind.get(pictureId)?.kind ?? undefined;
+  // A message's other pictures and videos, after its first (see more_pictures in db.mjs).
+  const morePictures = row => {
+    try {
+      const ids = JSON.parse(row.more_pictures ?? '[]');
+      return Array.isArray(ids) ? ids.filter(id => typeof id === 'string') : [];
+    } catch {
+      return [];
+    }
+  };
+  // Deletes a message's pictures, files and videos (all of them).
+  const dropPicturesOf = row => {
+    for (const id of [row.picture_id, ...morePictures(row)]) if (id) q.dropPicture.run(id);
+  };
   // A file as the app shows it: its name and type (in an encrypted chat the name is scrambled and the type left out:
   // the app works it out from the name), and its size. A voice message: its length (ms) and loudness bars.
   const fileShape = p => ({ id: p.id, name: p.name ?? 'file', size: p.size,
@@ -360,7 +375,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // "Voice message").
   const kindPreview = { file: '📎 File', voice: '🎤 Voice message' };
   const preview = row => row.text || (row.picture_id
-    ? kindPreview[attachmentKind(row.picture_id)] ?? (isVideo(row.picture_id) ? '🎬 Video' : '📷 Photo') : '');
+    ? (morePictures(row).length ? `📷 ${morePictures(row).length + 1} photos`
+      : kindPreview[attachmentKind(row.picture_id)] ?? (isVideo(row.picture_id) ? '🎬 Video' : '📷 Photo')) : '');
   // What apps from before files and voice messages show for one sent without words (they can't show the file).
   const durationText = ms => `${Math.floor(ms / 60e3)}:${String(Math.floor(ms / 1e3) % 60).padStart(2, '0')}`;
   const sizeText = bytes => bytes < 1024 * 1024
@@ -410,6 +426,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       ...(row.deleted && { deleted: true }),
       ...(row.reply_to && { replyTo: replyPreview(q.message.get(row.reply_to), viewerId, encrypted) }),
       ...(row.picture_id && !row.deleted && (encrypted || !row.enc) && attachment(row.picture_id)),
+      // The rest of an album, each as { picture } or { video } (apps from before albums show only the first).
+      ...(row.more_pictures && !row.deleted && (encrypted || !row.enc) && {
+        more: morePictures(row).filter(id => pictureShape(id)).map(id => ({ [isVideo(id) ? 'video' : 'picture']: pictureShape(id) })),
+      }),
       reactions: row.deleted ? [] : reactions.get(row.id) ?? [],
       ...(row.kind && { kind: row.kind }),
       ...(row.forwarded && !row.deleted && { forwarded: true }),
@@ -804,8 +824,23 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           fail(404, 'That picture didn’t upload. Try sending it again.');
         }
       }
+      // An album: more pictures and videos with the first (not files or voice messages).
+      const more = [];
+      const moreIds = Array.isArray(req.body.morePictureIds) ? req.body.morePictureIds.map(String) : [];
+      if (moreIds.length) {
+        if (!picture || attachmentKind(picture.id)) fail(400, 'Send several pictures or videos together, not files.');
+        if (moreIds.length > MAX_ALBUM - 1) fail(400, `Send up to ${MAX_ALBUM} pictures or videos at a time.`);
+        for (const moreId of moreIds) {
+          const p = q.pictureInfo.get(moreId);
+          if (!p || p.channel_id !== channel.id || p.user_id !== req.user.id || p.attached || attachmentKind(p.id)
+            || p.id === picture.id || more.some(m => m.id === p.id)) {
+            fail(404, 'One of the pictures didn’t upload. Try sending them again.');
+          }
+          more.push(p);
+        }
+      }
       if (!words && !picture) fail(400, 'Write a message first.');
-      if (picture?.enc && !enc) fail(400, 'Send the words of an encrypted picture encrypted too.');
+      if ((picture?.enc || more.some(p => p.enc)) && !enc) fail(400, 'Send the words of an encrypted picture encrypted too.');
       let replyTo = null;
       if (req.body.replyTo) {
         const original = q.message.get(String(req.body.replyTo));
@@ -820,6 +855,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now(), picture?.id ?? null, enc, req.body.forwarded === true ? 1 : 0);
         for (const uid of roleTagged) q.notePing.run(id, uid);
         if (picture) q.attachPicture.run(picture.id);
+        if (more.length) {
+          q.setMorePictures.run(JSON.stringify(more.map(p => p.id)), id);
+          for (const p of more) q.attachPicture.run(p.id);
+        }
         const { seq } = q.message.get(id);
         q.markRead.run(channel.id, req.user.id, seq, now());
       });
@@ -1068,7 +1107,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         for (const message of gone) {
           q.eraseMessage.run(message.id);
           q.dropReactions.run(message.id);
-          if (message.picture_id) q.dropPicture.run(message.picture_id);
+          dropPicturesOf(message);
         }
       });
       bump(channel.id);
@@ -1400,7 +1439,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     transaction(() => {
       q.eraseMessage.run(message.id);
       q.dropReactions.run(message.id);
-      if (message.picture_id) q.dropPicture.run(message.picture_id);
+      dropPicturesOf(message);
     });
     bump(message.channel_id);
   }

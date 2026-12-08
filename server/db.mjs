@@ -191,6 +191,11 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'picture_id')) {
     db.exec('ALTER TABLE messages ADD COLUMN picture_id TEXT REFERENCES pictures(id) ON DELETE SET NULL');
   }
+  // A message with several pictures or videos: the first is picture_id (all that apps from before albums show), the
+  // rest are in more_pictures, a JSON list of their ids.
+  if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'more_pictures')) {
+    db.exec('ALTER TABLE messages ADD COLUMN more_pictures TEXT');
+  }
   // Videos are sent the same way as pictures, and kept with them (video = 1).
   if (!db.prepare('PRAGMA table_info(pictures)').all().some(column => column.name === 'video')) {
     db.exec('ALTER TABLE pictures ADD COLUMN video INTEGER NOT NULL DEFAULT 0');

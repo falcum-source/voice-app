@@ -724,12 +724,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       }
       return;
     }
-    // Slow mode: nothing new goes until the wait is over (the Send button says how long). Each picture is a message of
-    // its own, so only one can go at a time.
+    // Slow mode: nothing new goes until the wait is over (the Send button says how long).
     if (editing == null && chat.slowModeLeft > Duration.zero) return;
-    if (editing == null && pictures.length > 1 && chat.slowMode > 0 && !chat.slowModeExempt) {
-      return showMessage(context, 'Slow mode is on here: send one picture or video at a time.');
-    }
     final editingNow = editing;
     final answering = replyTo;
     input.clear();
@@ -758,9 +754,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (_group?.emoji(m[0]!) != null) m[0]!,
     ]);
     if (pictures.isEmpty && files.isEmpty) return chat.send(words, replyTo: answering);
-    // Each picture is a message of its own; the words (and the reply) go with the first.
-    for (var i = 0; i < pictures.length; i++) {
-      await chat.send(i == 0 ? words : '', replyTo: i == 0 ? answering : null, picture: pictures[i]);
+    // All the pictures and videos go in one message, with the words (and the reply).
+    if (pictures.isNotEmpty) {
+      await chat.send(words, replyTo: answering, picture: pictures.first, morePictures: pictures.sublist(1));
     }
     // And each file, after the pictures (with the words when there are no pictures).
     for (var i = 0; i < files.length; i++) {
@@ -1637,19 +1633,25 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     );
     if (to == null || !mounted) return;
     final api = chat.api;
-    OutgoingPicture? picture;
-    final sent = message.picture;
-    if (sent != null) {
+    // Its pictures and videos (all of an album) are downloaded and sent up again there.
+    Future<ChatPicture> again(ChatPicture sent) async {
       final bytes = sent.video ? await api.picture(sent) : await Pictures.instance.load(api, sent);
       if (bytes == null) throw ApiException(404, 'That ${sent.video ? 'video' : 'picture'} couldn’t be loaded.');
-      picture = OutgoingPicture(
+      final picture = OutgoingPicture(
         bytes,
         sent.video ? videoTypeOf(bytes) ?? 'video/mp4' : pictureType(bytes) ?? 'image/png',
         sent.width,
         sent.height,
       );
+      return api.uploadPicture(to.$1, picture);
     }
-    final uploaded = picture == null ? null : await api.uploadPicture(to.$1, picture);
+
+    final sent = message.picture;
+    final uploaded = sent == null ? null : await again(sent);
+    final more = [
+      for (final part in message.more)
+        if (part.picture != null) await again(part.picture!),
+    ];
     // A file or voice message is downloaded (and opened, if encrypted) and sent again, as it was.
     final (file, voice) = (message.file, message.voice);
     OutgoingFile? again;
@@ -1671,6 +1673,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       to.$1,
       message.text,
       pictureId: uploaded?.id ?? sentFile?.id ?? sentVoice?.id,
+      morePictureIds: uploaded == null ? const [] : [for (final p in more) p.id],
       forwarded: true,
       fallback: again?.fallback,
     );
@@ -3384,7 +3387,7 @@ class _Bubble extends StatelessWidget {
           style: TextStyle(fontSize: emoji == 1 ? 48 : 38, height: 1.15),
         ),
       );
-    } else if (m.hasVideo && !m.hasFile && !m.hasVoice) {
+    } else if (m.hasVideo && !m.hasFile && !m.hasVoice && m.more.isEmpty) {
       // A video stands on its own, in its own player, never inside a bubble: the reply it answers above it, and any
       // words in a bubble of their own below it.
       final words = m.text.isNotEmpty || m.editedAt != null;
@@ -3437,8 +3440,11 @@ class _Bubble extends StatelessWidget {
       const textPad = EdgeInsets.fromLTRB(12, 7, 12, 7);
       // A picture on its own (no words, no reply) shows bare, without a bubble around it.
       final bare = picture && !attachment && !words && m.replyTo == null;
+      final pictures = m.more.isNotEmpty
+          ? _Album(m, api: chat.api)
+          : (m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api));
       body = bare
-          ? (m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api))
+          ? pictures
           : Container(
               padding: picture ? const EdgeInsets.all(3) : textPad,
               decoration: BoxDecoration(
@@ -3467,7 +3473,7 @@ class _Bubble extends StatelessWidget {
                   else if (m.hasFile)
                     ChatFileCard(m, api: chat.api)
                   else if (picture)
-                    m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api),
+                    pictures,
                   if (words)
                     Padding(
                       padding: picture ? textPad.copyWith(top: 6) : EdgeInsets.zero,
@@ -4447,9 +4453,12 @@ bool _mentions(String text, String username) => RegExp(
 
 /// A picture in a message, sized from its width and height so the chat doesn't jump while it loads. Tap to see it big.
 class _PictureView extends StatefulWidget {
-  const _PictureView(this.message, {required this.api});
+  const _PictureView(this.message, {super.key, required this.api, this.tile});
   final ChatMessage message;
   final Api api;
+
+  /// In an album: the tile it fills (cropped to fit), instead of its own shape.
+  final Size? tile;
 
   @override
   State<_PictureView> createState() => _PictureViewState();
@@ -4479,9 +4488,9 @@ class _PictureViewState extends State<_PictureView> {
       builder: (context, constraints) {
         final most = math.min(constraints.maxWidth, 240.0);
         final scale = math.min(1.0, math.min(most / width, 240 / height));
-        final size = Size(math.max(width * scale, 90), math.max(height * scale, 60));
+        final size = widget.tile ?? Size(math.max(width * scale, 90), math.max(height * scale, 60));
         return ClipRRect(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(widget.tile == null ? 9 : 6),
           child: SizedBox.fromSize(
             size: size,
             child: FutureBuilder<Uint8List?>(
@@ -4512,6 +4521,41 @@ class _PictureViewState extends State<_PictureView> {
       },
     );
   }
+}
+
+/// Several pictures and videos sent in one message, in a grid: two across, with the first on a row of its own when
+/// there's an odd number. Each opens big (or plays) as it does on its own.
+class _Album extends StatelessWidget {
+  const _Album(this.message, {required this.api});
+  final ChatMessage message;
+  final Api api;
+
+  @override
+  Widget build(BuildContext context) {
+    final parts = [message, ...message.more];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const gap = 4.0;
+        final width = math.min(constraints.maxWidth, 300.0);
+        final half = (width - gap) / 2;
+        return SizedBox(
+          width: width,
+          child: Wrap(
+            spacing: gap,
+            runSpacing: gap,
+            children: [
+              for (var i = 0; i < parts.length; i++)
+                _tile(parts[i], parts.length.isOdd && i == 0 ? Size(width, half) : Size.square(half)),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _tile(ChatMessage part, Size size) => part.hasVideo
+      ? ChatVideo(part, api: api, tile: size, key: ValueKey('video:${part.picture?.id ?? part.id}'))
+      : _PictureView(part, api: api, tile: size, key: ValueKey('picture:${part.picture?.id ?? part.id}'));
 }
 
 /// The picture over everything, as big as fits; pinch or scroll to zoom. Tap outside it, or ✕, to close.
