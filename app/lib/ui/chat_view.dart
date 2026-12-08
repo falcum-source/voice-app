@@ -3199,11 +3199,17 @@ class _MessageRowState extends State<_MessageRow> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) => _build(context, box.maxWidth));
+
+  Widget _build(BuildContext context, double chatWidth) {
     final m = widget.message;
     final mine = m.mine;
     final width = MediaQuery.sizeOf(context).width;
-    final maxBubble = math.min(width * (width < 600 ? .76 : .6), 560.0);
+    // Pictures and videos show at their own size, up to 70% of the chat's width; words wrap sooner.
+    final media = (m.hasPicture || m.hasVideo) && !m.deleted;
+    final maxBubble = media && chatWidth.isFinite
+        ? chatWidth * .7
+        : math.min(width * (width < 600 ? .76 : .6), 560.0);
     final canHold = !m.pending && !m.failed;
 
     final bubble = GestureDetector(
@@ -4687,8 +4693,9 @@ class _PictureViewState extends State<_PictureView> {
     final height = (m.outgoing?.height ?? m.picture!.height).toDouble();
     return LayoutBuilder(
       builder: (context, constraints) {
-        final most = math.min(constraints.maxWidth, 240.0);
-        final scale = math.min(1.0, math.min(most / width, 240 / height));
+        // Its own size, as wide as the bubble lets it (70% of the chat) and at most 70% of the window's height.
+        final tallest = MediaQuery.sizeOf(context).height * .7;
+        final scale = math.min(1.0, math.min(constraints.maxWidth / width, tallest / height));
         final size = widget.tile ?? Size(math.max(width * scale, 90), math.max(height * scale, 60));
         return ClipRRect(
           borderRadius: BorderRadius.circular(widget.tile == null ? 9 : 6),
@@ -4737,7 +4744,9 @@ class _Album extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         const gap = 4.0;
-        final width = math.min(constraints.maxWidth, 300.0);
+        // As wide as its widest picture would be on its own, up to the bubble's width (70% of the chat).
+        final widest = parts.map((p) => (p.outgoing?.width ?? p.picture?.width ?? 0).toDouble()).fold(0.0, (a, b) => math.max(a, b));
+        final width = math.min(constraints.maxWidth, math.max(widest, 240.0));
         final half = (width - gap) / 2;
         return SizedBox(
           width: width,

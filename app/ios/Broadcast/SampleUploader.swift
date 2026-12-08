@@ -12,6 +12,11 @@ import OSLog
 
 private enum Constants {
     static let bufferMaxLength = 10240
+    // The app sends the screen at 1080p and 30 fps at most, so nothing bigger or faster is passed on: an iPad's
+    // screen is up to 2732x2048, and every frame at full size (as a top-quality JPEG) made iPads overheat.
+    static let maxLongSide = 1920.0
+    static let minFrameGap = 1.0 / 30.0 - 0.004
+    static let jpegQuality: Float = 0.7
 }
 
 class SampleUploader {
@@ -23,6 +28,7 @@ class SampleUploader {
   
     private var dataToSend: Data?
     private var byteIndex = 0
+    private var lastSent = CMTime.invalid
   
     private let serialQueue: DispatchQueue
     
@@ -37,6 +43,11 @@ class SampleUploader {
         guard isReady else {
             return false
         }
+        let time = CMSampleBufferGetPresentationTimeStamp(buffer)
+        if lastSent.isValid && time.isValid && CMTimeGetSeconds(CMTimeSubtract(time, lastSent)) < Constants.minFrameGap {
+            return false
+        }
+        lastSent = time
         
         isReady = false
 
@@ -105,12 +116,15 @@ private extension SampleUploader {
         
         CVPixelBufferLockBaseAddress(imageBuffer, .readOnly)
         
-        let scaleFactor = 1.0
-        let width = CVPixelBufferGetWidth(imageBuffer)/Int(scaleFactor)
-        let height = CVPixelBufferGetHeight(imageBuffer)/Int(scaleFactor)
+        let fullWidth = CVPixelBufferGetWidth(imageBuffer)
+        let fullHeight = CVPixelBufferGetHeight(imageBuffer)
+        let scale = min(1.0, Constants.maxLongSide / Double(max(fullWidth, fullHeight, 1)))
+        // Even sizes, which the video encoder wants.
+        let width = max(2, Int(Double(fullWidth) * scale) & ~1)
+        let height = max(2, Int(Double(fullHeight) * scale) & ~1)
         let orientation = CMGetAttachment(buffer, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil)?.uintValue ?? 0
-                                    
-        let scaleTransform = CGAffineTransform(scaleX: CGFloat(1.0/scaleFactor), y: CGFloat(1.0/scaleFactor))
+
+        let scaleTransform = CGAffineTransform(scaleX: CGFloat(width) / CGFloat(fullWidth), y: CGFloat(height) / CGFloat(fullHeight))
         let bufferData = self.jpegData(from: imageBuffer, scale: scaleTransform)
         
         CVPixelBufferUnlockBaseAddress(imageBuffer, .readOnly)
@@ -140,7 +154,7 @@ private extension SampleUploader {
             return nil
         }
       
-        let options: [CIImageRepresentationOption: Float] = [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 1.0]
+        let options: [CIImageRepresentationOption: Float] = [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: Constants.jpegQuality]
 
         return SampleUploader.imageContext.jpegRepresentation(of: image, colorSpace: colorSpace, options: options)
     }

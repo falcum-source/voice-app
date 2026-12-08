@@ -908,6 +908,25 @@ class VoiceController extends ChangeNotifier {
     encoding: VideoEncoding(maxBitrate: 5000 * 1000, maxFramerate: 30),
   );
 
+  /// How the iPhone's and iPad's shared screen goes out: in H.264, which they encode in hardware (VP8, LiveKit's
+  /// default, is encoded on the processor and made iPads overheat while sharing in a call), with smaller copies as
+  /// on Android.
+  static const _iPhonePublish = VideoPublishOptions(
+    videoCodec: 'h264',
+    screenShareEncoding: VideoEncoding(maxBitrate: 5000 * 1000, maxFramerate: 30),
+    screenShareSimulcastLayers: [
+      VideoParameters(
+        dimensions: VideoDimensionsPresets.h720_169,
+        encoding: VideoEncoding(maxBitrate: 2500 * 1000, maxFramerate: 30),
+      ),
+      VideoParameters(
+        dimensions: VideoDimensionsPresets.h360_169,
+        encoding: VideoEncoding(maxBitrate: 600 * 1000, maxFramerate: 15),
+      ),
+    ],
+    degradationPreference: DegradationPreference.maintainFramerate,
+  );
+
   bool get sharingScreen => _room?.localParticipant?.isScreenShareEnabled() ?? false;
 
   /// Phones: your shared screen's sound is going out, mixed into the microphone's stream (a phone's voice engine
@@ -1333,7 +1352,9 @@ class VoiceController extends ChangeNotifier {
           maxFrameRate: 30,
           params: _phoneScreen,
         ),
-        defaultVideoPublishOptions: VideoPublishOptions(screenShareEncoding: _phoneScreen.encoding),
+        defaultVideoPublishOptions: _iPhone
+            ? _iPhonePublish
+            : VideoPublishOptions(screenShareEncoding: _phoneScreen.encoding),
       ),
     );
     if (filter != null) _filters[room] = filter;
