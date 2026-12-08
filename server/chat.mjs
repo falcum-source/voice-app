@@ -1286,11 +1286,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     vote: db.prepare('INSERT OR IGNORE INTO ticket_votes (ticket_id, user_id, created_at) VALUES (?, ?, ?)'),
     unvote: db.prepare('DELETE FROM ticket_votes WHERE ticket_id = ? AND user_id = ?'),
     next: db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM tickets WHERE channel_id = ?'),
-    insert: db.prepare(`INSERT INTO tickets (id, channel_id, user_id, number, kind, title, body, status, app_version, platform, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`),
+    insert: db.prepare(`INSERT INTO tickets (id, channel_id, user_id, number, kind, title, body, status, app_version, platform, created_at, updated_at,
+        pictures) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`),
     replies: db.prepare(`SELECT r.*, u.username FROM ticket_replies r JOIN users u ON u.id = r.user_id WHERE r.ticket_id = ?
       ORDER BY r.created_at, r.rowid LIMIT 1000`),
-    reply: db.prepare('INSERT INTO ticket_replies (id, ticket_id, user_id, kind, text, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    reply: db.prepare('INSERT INTO ticket_replies (id, ticket_id, user_id, kind, text, created_at, pictures) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+    setPictures: db.prepare('UPDATE tickets SET pictures = ? WHERE id = ?'),
+    replyPictures: db.prepare('SELECT pictures FROM ticket_replies WHERE ticket_id = ? AND pictures IS NOT NULL'),
     touch: db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?'),
     status: db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?'),
     edit: db.prepare('UPDATE tickets SET kind = ?, title = ?, body = ?, updated_at = ?, edited_at = ? WHERE id = ?'),
@@ -1305,6 +1307,41 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   };
   const shortLabel = (value, max) => (value == null ? null : String(value).trim().slice(0, max) || null);
 
+  // Pictures with a ticket or a reply: ids from the list in its `pictures` column, and as the app shows them.
+  const MAX_TICKET_PICTURES = 6;
+  const ticketPictureIds = value => {
+    try {
+      const ids = JSON.parse(value ?? '[]');
+      return Array.isArray(ids) ? ids.filter(id => typeof id === 'string') : [];
+    } catch {
+      return [];
+    }
+  };
+  const ticketPictures = value => ticketPictureIds(value).map(pictureShape).filter(Boolean);
+  // The pictures asked for (?pictureIds): each one you uploaded to this channel and haven't sent yet, or (when
+  // changing a ticket) one it already has. Pictures only: no videos, files or voice messages.
+  const chosenPictures = (req, channel, { had = [] } = {}) => {
+    const given = req.body?.pictureIds;
+    if (given == null) return [];
+    if (!Array.isArray(given)) fail(400, 'Those pictures aren’t valid.');
+    const ids = [...new Set(given.map(String))];
+    if (ids.length > MAX_TICKET_PICTURES) fail(400, `Add up to ${MAX_TICKET_PICTURES} pictures.`);
+    for (const id of ids) {
+      if (had.includes(id)) continue;
+      const p = q.pictureInfo.get(id);
+      if (!p || p.channel_id !== channel.id || p.user_id !== req.user.id || p.attached || p.video || p.enc || attachmentKind(id)) {
+        fail(404, 'One of the pictures didn’t upload. Try adding it again.');
+      }
+    }
+    return ids;
+  };
+  const keepPictures = ids => {
+    for (const id of ids) q.attachPicture.run(id);
+  };
+  const dropPictures = ids => {
+    for (const id of ids) q.dropPicture.run(id);
+  };
+
   const ticketShape = row => ({
     id: row.id, number: row.number, kind: row.kind, title: row.title, status: row.status,
     author: { id: row.user_id, username: row.username }, createdAt: row.created_at, updatedAt: row.updated_at,
@@ -1312,6 +1349,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     ...(row.replies != null && { replies: row.replies }),
     votes: row.votes ?? 0, voted: Boolean(row.voted),
     ...(row.app_version && { appVersion: row.app_version }), ...(row.platform && { platform: row.platform }),
+    channelId: row.channel_id,
+    ...(row.pictures && { pictureCount: ticketPictureIds(row.pictures).length }),
   });
 
   function ticketsChannel(req, id, { send = false } = {}) {
@@ -1340,11 +1379,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const kind = TICKET_KINDS.includes(req.body?.kind) ? req.body.kind : fail(400, 'Choose what kind of ticket it is.');
       const title = text(req.body?.title, { min: 3, max: 120, name: 'The title' });
       const body = longText(req.body?.body, { min: 1, max: 5000, name: 'The description' });
+      const pictures = chosenPictures(req, channel);
       const id = randomUUID();
       const at = now();
       transaction(() => {
         tq.insert.run(id, channel.id, req.user.id, tq.next.get(channel.id).n, kind, title, body,
-          shortLabel(req.body?.appVersion, 40), shortLabel(req.body?.platform, 40), at, at);
+          shortLabel(req.body?.appVersion, 40), shortLabel(req.body?.platform, 40), at, at,
+          pictures.length ? JSON.stringify(pictures) : null);
+        keepPictures(pictures);
       });
       bump(channel.id);
       return { ticket: ticketShape(tq.one.get(req.user.id, id)) };
@@ -1355,9 +1397,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const { ticket, channel, group } = ticketFor(req);
       const mine = ticket.user_id === req.user.id;
       return {
-        ticket: { ...ticketShape(ticket), body: ticket.body },
+        ticket: { ...ticketShape(ticket), body: ticket.body, pictures: ticketPictures(ticket.pictures) },
         replies: tq.replies.all(ticket.id).map(r => ({
           id: r.id, author: { id: r.user_id, username: r.username }, text: r.text, createdAt: r.created_at, ...(r.kind && { kind: r.kind }),
+          ...(r.pictures && { pictures: ticketPictures(r.pictures) }),
         })),
         canReply: access(channel, group, req.user.id).send,
         canManage: managesTickets(group, req.user.id),
@@ -1366,12 +1409,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     }));
 
     app.post('/api/tickets/:ticketId/replies', auth, sendLimit, route(req => {
-      const { ticket, group } = ticketFor(req, { send: true });
+      const { ticket, channel, group } = ticketFor(req, { send: true });
       mayWriteIn(group, req.user.id);
-      const words = longText(req.body?.text, { min: 1, max: 3000, name: 'A reply' });
+      const pictures = chosenPictures(req, channel);
+      // Words, pictures, or both.
+      const words = pictures.length && !String(req.body?.text ?? '').trim() ? ''
+        : longText(req.body?.text, { min: 1, max: 3000, name: 'A reply' });
       const at = now();
       transaction(() => {
-        tq.reply.run(randomUUID(), ticket.id, req.user.id, null, words, at);
+        tq.reply.run(randomUUID(), ticket.id, req.user.id, null, words, at, pictures.length ? JSON.stringify(pictures) : null);
+        keepPictures(pictures);
         tq.touch.run(at, ticket.id);
       });
       bump(ticket.channel_id);
@@ -1380,7 +1427,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // Its status (moderators; the person who opened it can close it or open it again), or its title and description
     // (the person who opened it, or a moderator).
     app.patch('/api/tickets/:ticketId', auth, route(req => {
-      const { ticket, group } = ticketFor(req);
+      const { ticket, channel, group } = ticketFor(req);
       const manager = managesTickets(group, req.user.id);
       const mine = ticket.user_id === req.user.id;
       const at = now();
@@ -1392,21 +1439,29 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         if (status !== ticket.status) {
           transaction(() => {
             tq.status.run(status, at, ticket.id);
-            tq.reply.run(randomUUID(), ticket.id, req.user.id, 'status', status, at);
+            tq.reply.run(randomUUID(), ticket.id, req.user.id, 'status', status, at, null);
           });
         }
       }
-      if (req.body?.title !== undefined || req.body?.body !== undefined || req.body?.kind !== undefined) {
+      if (req.body?.title !== undefined || req.body?.body !== undefined || req.body?.kind !== undefined
+        || req.body?.pictureIds !== undefined) {
         if (!manager && !mine) fail(403, 'Only the person who opened it, or a moderator, can change it.');
         mayWriteIn(group, req.user.id);
         const kind = req.body.kind === undefined ? ticket.kind
           : TICKET_KINDS.includes(req.body.kind) ? req.body.kind : fail(400, 'Choose what kind of ticket it is.');
-        tq.edit.run(
-          kind,
-          req.body.title === undefined ? ticket.title : text(req.body.title, { min: 3, max: 120, name: 'The title' }),
-          req.body.body === undefined ? ticket.body : longText(req.body.body, { min: 1, max: 5000, name: 'The description' }),
-          at, at, ticket.id,
-        );
+        const title = req.body.title === undefined ? ticket.title : text(req.body.title, { min: 3, max: 120, name: 'The title' });
+        const body = req.body.body === undefined ? ticket.body : longText(req.body.body, { min: 1, max: 5000, name: 'The description' });
+        // Its pictures (when given): the ones it keeps, and new ones uploaded for it. The rest are deleted.
+        const had = ticketPictureIds(ticket.pictures);
+        const pictures = req.body.pictureIds === undefined ? null : chosenPictures(req, channel, { had });
+        transaction(() => {
+          tq.edit.run(kind, title, body, at, at, ticket.id);
+          if (pictures) {
+            tq.setPictures.run(pictures.length ? JSON.stringify(pictures) : null, ticket.id);
+            keepPictures(pictures.filter(id => !had.includes(id)));
+            dropPictures(had.filter(id => !pictures.includes(id)));
+          }
+        });
       }
       bump(ticket.channel_id);
       return { ticket: ticketShape(tq.one.get(req.user.id, ticket.id)) };
@@ -1429,7 +1484,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const { ticket, channel, group } = ticketFor(req);
       const mine = ticket.user_id === req.user.id;
       if (!mine && !managesTickets(group, req.user.id)) fail(403, 'Only the person who opened it, or a moderator, can delete it.');
-      tq.remove.run(ticket.id);
+      transaction(() => {
+        dropPictures([...ticketPictureIds(ticket.pictures), ...tq.replyPictures.all(ticket.id).flatMap(r => ticketPictureIds(r.pictures))]);
+        tq.remove.run(ticket.id);
+      });
       bump(ticket.channel_id);
       if (!mine) audit(group.id, req.user.id, `deleted ticket #${ticket.number} (“${ticket.title}”) in #${channel.name}`);
     }));

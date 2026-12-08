@@ -2721,21 +2721,49 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         (SELECT COUNT(*) FROM ticket_votes v WHERE v.ticket_id = t.id) AS votes
       FROM tickets t JOIN users u ON u.id = t.user_id JOIN channels c ON c.id = t.channel_id JOIN groups g ON g.id = c.group_id
       ORDER BY t.updated_at DESC LIMIT 500`),
-    replies: db.prepare(`SELECT r.kind, r.text, r.created_at, u.username FROM ticket_replies r JOIN users u ON u.id = r.user_id
+    replies: db.prepare(`SELECT r.kind, r.text, r.created_at, r.pictures, u.username FROM ticket_replies r JOIN users u ON u.id = r.user_id
       WHERE r.ticket_id = ? ORDER BY r.created_at, r.rowid LIMIT 200`),
   };
-  app.get('/api/admin/tickets', limiter(30, 60e3, req => req.ip), route(req => {
+  const ticketsKeyOk = req => {
     if (!ticketsKeyHash) fail(404, 'Not found.');
     const given = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1] ?? '';
     if (!timingSafeEqual(createHash('sha256').update(given).digest(), ticketsKeyHash)) fail(401, 'Wrong key.');
+  };
+  // A ticket's or reply's pictures, as addresses to fetch them from with the same key (below).
+  const ticketPictureLinks = value => {
+    try {
+      const ids = JSON.parse(value ?? '[]');
+      return Array.isArray(ids) ? ids.filter(id => typeof id === 'string').map(id => `/api/admin/tickets/pictures/${id}`) : [];
+    } catch {
+      return [];
+    }
+  };
+  tx.picture = db.prepare(`SELECT p.image, p.type FROM pictures p WHERE p.id = ? AND (
+      EXISTS (SELECT 1 FROM tickets t, json_each(t.pictures) j WHERE t.pictures IS NOT NULL AND j.value = p.id)
+      OR EXISTS (SELECT 1 FROM ticket_replies r, json_each(r.pictures) j WHERE r.pictures IS NOT NULL AND j.value = p.id))`);
+  app.get('/api/admin/tickets/pictures/:pictureId', limiter(120, 60e3, req => req.ip), (req, res, next) => {
+    try {
+      ticketsKeyOk(req);
+      const picture = tx.picture.get(req.params.pictureId);
+      if (!picture) fail(404, 'That picture is gone.');
+      res.set({ 'content-type': picture.type, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store' });
+      res.end(Buffer.from(picture.image));
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.get('/api/admin/tickets', limiter(30, 60e3, req => req.ip), route(req => {
+    ticketsKeyOk(req);
     const statuses = String(req.query.status ?? '').split(',').map(x => x.trim()).filter(Boolean);
     const iso = ms => new Date(ms).toISOString();
     return {
       tickets: tx.all.all().filter(t => !statuses.length || statuses.includes(t.status)).map(t => ({
         server: t.group_name, channel: t.channel_name, number: t.number, kind: t.kind, status: t.status, title: t.title,
         body: t.body, author: t.username, votes: t.votes, appVersion: t.app_version ?? null, platform: t.platform ?? null,
+        ...(t.pictures && { pictures: ticketPictureLinks(t.pictures) }),
         createdAt: iso(t.created_at), updatedAt: iso(t.updated_at),
-        replies: tx.replies.all(t.id).map(r => ({ author: r.username, text: r.text, ...(r.kind && { kind: r.kind }), at: iso(r.created_at) })),
+        replies: tx.replies.all(t.id).map(r => ({ author: r.username, text: r.text, ...(r.kind && { kind: r.kind }),
+          ...(r.pictures && { pictures: ticketPictureLinks(r.pictures) }), at: iso(r.created_at) })),
       })),
     };
   }));

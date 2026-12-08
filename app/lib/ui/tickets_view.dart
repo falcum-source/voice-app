@@ -13,6 +13,7 @@ import '../chat.dart';
 import '../state.dart';
 import '../updater.dart';
 import 'theme.dart';
+import 'ticket_pictures.dart';
 
 /// (id, name, icon, colour, what to write in the description).
 const ticketKinds = [
@@ -61,6 +62,9 @@ String get _platform => kIsWeb
         TargetPlatform.linux => 'Linux',
         _ => defaultTargetPlatform.name,
       };
+
+bool get _isPhone =>
+    !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
 
 String _ago(DateTime t) {
   final d = DateTime.now().difference(t);
@@ -395,6 +399,12 @@ class _TicketRow extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (ticket.pictureCount > 0) ...[
+                  const SizedBox(width: 8),
+                  const Icon(Icons.image_outlined, size: 16, color: mutedText),
+                  const SizedBox(width: 4),
+                  Text('${ticket.pictureCount}', style: const TextStyle(color: mutedText)),
+                ],
                 if (ticket.replies > 0) ...[
                   const SizedBox(width: 8),
                   const Icon(Icons.chat_bubble_outline_rounded, size: 16, color: mutedText),
@@ -410,8 +420,8 @@ class _TicketRow extends StatelessWidget {
   }
 }
 
-/// "New ticket": its kind, a title and a description. The app's version and platform go with it on their own.
-/// With [editing]: the same form, filled in, to change that ticket.
+/// "New ticket": its kind, a title, a description and pictures (screenshots). The app's version and platform go with
+/// it on their own. With [editing]: the same form, filled in, to change that ticket.
 Future<Ticket?> openTicketDialog(
   BuildContext context,
   AppState state,
@@ -423,24 +433,30 @@ Future<Ticket?> openTicketDialog(
   final body = TextEditingController(text: editing?.body ?? '');
   var chosen = editing?.kind ?? kind ?? 'bug';
   var sending = false;
+  final pictures = TicketPictureDraft(editing?.pictures ?? const []);
+  // The channel pictures are uploaded to (unknown when editing a ticket from a server before pictures).
+  final channel = editing == null ? channelId : editing.channelId ?? '';
   return showAppDialog<Ticket>(
     context: context,
     builder: (context) => DisposeWith(
-      [title, body],
+      [title, body, pictures],
       child: StatefulBuilder(
         builder: (context, setState) {
           Future<void> send() async {
             if (sending) return;
             if (title.text.trim().length < 3) return showMessage(context, 'Give it a title (at least 3 characters).');
             if (body.text.trim().isEmpty) return showMessage(context, 'Add a description.');
+            if (pictures.adding) return showMessage(context, 'Wait a moment: the pictures are still being added.');
             setState(() => sending = true);
             try {
+              final pictureIds = channel.isEmpty ? null : await pictures.upload(state.api, channel);
               final ticket = editing != null
                   ? await state.api.changeTicket(
                       editing.id,
                       kind: chosen,
                       title: title.text.trim(),
                       body: body.text.trim(),
+                      pictureIds: pictureIds,
                     )
                   : await state.api.openTicket(
                       channelId,
@@ -449,6 +465,7 @@ Future<Ticket?> openTicketDialog(
                       body: body.text.trim(),
                       appVersion: appVersion.isEmpty ? 'dev' : appVersion,
                       platform: _platform,
+                      pictureIds: pictureIds ?? const [],
                     );
               if (context.mounted) Navigator.pop(context, ticket);
             } catch (e) {
@@ -460,67 +477,82 @@ Future<Ticket?> openTicketDialog(
           }
 
           final hint = _kind(chosen).$5;
-          return AlertDialog(
-            title: Text(editing == null ? 'New ticket' : 'Edit ticket #${editing.number}'),
-            content: SizedBox(
-              width: 480,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final (id, name, icon, color, _) in ticketKinds)
-                          ChoiceChip(
-                            avatar: Icon(icon, size: 16, color: color),
-                            label: Text(name),
-                            selected: chosen == id,
-                            onSelected: (_) => setState(() => chosen = id),
+          return TicketPictureListener(
+            draft: pictures,
+            child: AlertDialog(
+              title: Text(editing == null ? 'New ticket' : 'Edit ticket #${editing.number}'),
+              content: SizedBox(
+                width: 480,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final (id, name, icon, color, _) in ticketKinds)
+                            ChoiceChip(
+                              avatar: Icon(icon, size: 16, color: color),
+                              label: Text(name),
+                              selected: chosen == id,
+                              onSelected: (_) => setState(() => chosen = id),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      TextField(
+                        controller: title,
+                        autofocus: true,
+                        maxLength: 120,
+                        textCapitalization: TextCapitalization.sentences,
+                        decoration: InputDecoration(
+                          labelText: 'Title',
+                          hintText: switch (chosen) {
+                            'bug' => 'Short summary of the problem',
+                            'feature' => 'Short summary of the idea',
+                            'question' => 'Your question in a few words',
+                            _ => 'What it is about',
+                          },
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: body,
+                        minLines: 5,
+                        maxLines: 12,
+                        maxLength: 5000,
+                        textCapitalization: TextCapitalization.sentences,
+                        keyboardType: TextInputType.multiline,
+                        decoration: InputDecoration(labelText: 'Description', hintText: hint, alignLabelWithHint: true),
+                      ),
+                      if (channel.isNotEmpty) ...[
+                        TicketPictureDraftView(pictures, api: state.api),
+                        if (!_isPhone)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 4),
+                            child: Text(
+                              'Screenshots can be pasted with Ctrl+V.',
+                              style: TextStyle(fontSize: 12, color: mutedText),
+                            ),
                           ),
+                        const SizedBox(height: 10),
                       ],
-                    ),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: title,
-                      autofocus: true,
-                      maxLength: 120,
-                      textCapitalization: TextCapitalization.sentences,
-                      decoration: InputDecoration(
-                        labelText: 'Title',
-                        hintText: switch (chosen) {
-                          'bug' => 'Short summary of the problem',
-                          'feature' => 'Short summary of the idea',
-                          'question' => 'Your question in a few words',
-                          _ => 'What it is about',
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: body,
-                      minLines: 5,
-                      maxLines: 12,
-                      maxLength: 5000,
-                      textCapitalization: TextCapitalization.sentences,
-                      keyboardType: TextInputType.multiline,
-                      decoration: InputDecoration(labelText: 'Description', hintText: hint, alignLabelWithHint: true),
-                    ),
-                    if (editing == null)
-                      Text(
-                        'Sent with it: $appName ${appVersion.isEmpty ? 'dev' : appVersion} on $_platform.',
-                        style: const TextStyle(fontSize: 12, color: mutedText),
-                      ),
-                  ],
+                      if (editing == null)
+                        Text(
+                          'Sent with it: $appName ${appVersion.isEmpty ? 'dev' : appVersion} on $_platform.',
+                          style: const TextStyle(fontSize: 12, color: mutedText),
+                        ),
+                    ],
+                  ),
                 ),
               ),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                FilledButton(onPressed: sending ? null : send, child: Text(editing == null ? 'Open ticket' : 'Save')),
+              ],
             ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-              FilledButton(onPressed: sending ? null : send, child: Text(editing == null ? 'Open ticket' : 'Save')),
-            ],
           );
         },
       ),
@@ -542,6 +574,7 @@ class _TicketScreenState extends State<TicketScreen> {
   TicketDetail? detail;
   Object? error;
   final reply = TextEditingController();
+  final replyPictures = TicketPictureDraft();
   bool sending = false;
   Timer? _poll;
 
@@ -559,6 +592,7 @@ class _TicketScreenState extends State<TicketScreen> {
   void dispose() {
     _poll?.cancel();
     reply.dispose();
+    replyPictures.dispose();
     super.dispose();
   }
 
@@ -590,11 +624,15 @@ class _TicketScreenState extends State<TicketScreen> {
 
   Future<void> _send() async {
     final words = reply.text.trim();
-    if (words.isEmpty || sending) return;
+    if ((words.isEmpty && replyPictures.isEmpty) || sending) return;
+    if (replyPictures.adding) return showMessage(context, 'Wait a moment: the pictures are still being added.');
+    final channel = detail?.ticket.channelId;
     setState(() => sending = true);
     try {
-      await api.replyToTicket(widget.ticketId, words);
+      final pictureIds = channel == null ? const <String>[] : await replyPictures.upload(api, channel);
+      await api.replyToTicket(widget.ticketId, words, pictureIds: pictureIds);
       reply.clear();
+      replyPictures.clear();
       await _load();
     } catch (e) {
       if (mounted) showError(context, e);
@@ -682,6 +720,10 @@ class _TicketScreenState extends State<TicketScreen> {
                           _head(detail!, ticket),
                           const SizedBox(height: 14),
                           SelectableText(ticket.body ?? '', style: const TextStyle(fontSize: 15, height: 1.4)),
+                          if (ticket.pictures.isNotEmpty) ...[
+                            const SizedBox(height: 12),
+                            TicketPictures(ticket.pictures, api: api, height: 160),
+                          ],
                           const SizedBox(height: 20),
                           Text(
                             detail.replies.where((r) => r.kind == null).isEmpty ? 'No replies yet' : 'Replies',
@@ -832,7 +874,11 @@ class _TicketScreenState extends State<TicketScreen> {
                 ),
               ),
               const SizedBox(height: 2),
-              SelectableText(r.text, style: const TextStyle(height: 1.35)),
+              if (r.text.isNotEmpty) SelectableText(r.text, style: const TextStyle(height: 1.35)),
+              if (r.pictures.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                TicketPictures(r.pictures, api: api, height: 120),
+              ],
             ],
           ),
         ),
@@ -842,40 +888,65 @@ class _TicketScreenState extends State<TicketScreen> {
 
   Widget _composer() => SafeArea(
     top: false,
-    child: Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-      decoration: const BoxDecoration(
-        border: Border(top: BorderSide(color: Colors.black26)),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            // With a keyboard (PC, website), Enter sends and Shift+Enter starts a new line, as in chats.
-            child: CallbackShortcuts(
-              bindings: {
-                if (defaultTargetPlatform != TargetPlatform.android && defaultTargetPlatform != TargetPlatform.iOS)
-                  const SingleActivator(LogicalKeyboardKey.enter): _send,
-              },
-              child: TextField(
-                controller: reply,
-                minLines: 1,
-                maxLines: 6,
-                maxLength: 3000,
-                textCapitalization: TextCapitalization.sentences,
-                decoration: const InputDecoration(
-                  hintText: 'Add to this: more details, ideas, or the same problem',
-                  counterText: '',
-                ),
-              ),
+    child: TicketPictureListener(
+      draft: replyPictures,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(4, 8, 8, 8),
+        decoration: const BoxDecoration(
+          border: Border(top: BorderSide(color: Colors.black26)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 0, 0),
+              child: TicketPictureDraftView(replyPictures, api: api, button: false),
             ),
-          ),
-          const SizedBox(width: 6),
-          IconButton(
-            tooltip: 'Send',
-            onPressed: sending ? null : _send,
-            icon: Icon(Icons.send_rounded, color: accent),
-          ),
-        ],
+            Row(
+              children: [
+                if (detail?.ticket.channelId != null)
+                  ListenableBuilder(
+                    listenable: replyPictures,
+                    builder: (context, _) => IconButton(
+                      tooltip: 'Add pictures',
+                      onPressed: replyPictures.adding || replyPictures.count >= maxTicketPictures
+                          ? null
+                          : () => replyPictures.pick(context),
+                      icon: const Icon(Icons.add_photo_alternate_outlined),
+                    ),
+                  ),
+                Expanded(
+                  // With a keyboard (PC, website), Enter sends and Shift+Enter starts a new line, as in chats.
+                  child: CallbackShortcuts(
+                    bindings: {
+                      if (defaultTargetPlatform != TargetPlatform.android &&
+                          defaultTargetPlatform != TargetPlatform.iOS)
+                        const SingleActivator(LogicalKeyboardKey.enter): _send,
+                    },
+                    child: TextField(
+                      controller: reply,
+                      minLines: 1,
+                      maxLines: 6,
+                      maxLength: 3000,
+                      textCapitalization: TextCapitalization.sentences,
+                      decoration: const InputDecoration(
+                        hintText: 'Add to this: more details, ideas, or the same problem',
+                        counterText: '',
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                IconButton(
+                  tooltip: 'Send',
+                  onPressed: sending ? null : _send,
+                  icon: Icon(Icons.send_rounded, color: accent),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     ),
   );

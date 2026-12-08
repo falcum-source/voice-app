@@ -116,3 +116,64 @@ test('a tickets channel only some roles can see', async () => {
   await api('PUT', `/api/groups/${group.id}/members/${ben.id}/roles`, { token: ana.token, body: { roleIds: [tester] } });
   assert.equal((await api('GET', `/api/tickets/${ticket.id}`, { token: ben.token })).status, 200);
 });
+
+const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000' + '1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082', 'hex');
+async function upload(channel, token) {
+  const response = await fetch(`${base}/api/channels/${channel}/pictures?width=40&height=30`, {
+    method: 'POST', headers: { 'content-type': 'image/png', authorization: 'Bearer ' + token }, body: PNG,
+  });
+  return (await response.json()).picture.id;
+}
+
+test('pictures with a ticket and its replies', async () => {
+  const [ana, ben, cy] = [await person('pana'), await person('pben'), await person('pcy')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Screens' } })).body.group;
+  for (const who of [ben, cy]) await api('POST', '/api/groups/join', { token: who.token, body: { code: group.inviteCode } });
+  const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: ana.token, body: { name: 'bugs', kind: 'tickets' } })).body.channel.id;
+
+  // Opened with two screenshots: everyone in the channel sees them, and can load them.
+  const [one, two] = [await upload(channel, ben.token), await upload(channel, ben.token)];
+  const ticket = (await api('POST', `/api/channels/${channel}/tickets`, { token: ben.token,
+    body: { kind: 'bug', title: 'Button cut off', body: 'See the pictures.', pictureIds: [one, two] } })).body.ticket;
+  assert.equal(ticket.pictureCount, 2);
+  assert.equal(ticket.channelId, channel);
+  let detail = (await api('GET', `/api/tickets/${ticket.id}`, { token: cy.token })).body;
+  assert.deepEqual(detail.ticket.pictures.map(p => [p.id, p.width, p.height]), [[one, 40, 30], [two, 40, 30]]);
+  const seen = await fetch(`${base}/api/pictures/${one}`, { headers: { authorization: 'Bearer ' + cy.token } });
+  assert.equal(seen.status, 200);
+  assert.equal(seen.headers.get('content-type'), 'image/png');
+
+  // A picture can't be used twice, nor someone else's.
+  assert.equal((await api('POST', `/api/channels/${channel}/tickets`, { token: ben.token,
+    body: { kind: 'bug', title: 'Again', body: 'x', pictureIds: [one] } })).status, 404);
+  const anas = await upload(channel, ana.token);
+  assert.equal((await api('POST', `/api/tickets/${ticket.id}/replies`, { token: ben.token, body: { text: 'hi', pictureIds: [anas] } })).status, 404);
+  assert.equal((await api('POST', `/api/tickets/${ticket.id}/replies`, { token: ben.token, body: { text: 'hi', pictureIds: 'nope' } })).status, 400);
+  const many = await Promise.all(Array.from({ length: 7 }, () => upload(channel, ben.token)));
+  assert.equal((await api('POST', `/api/tickets/${ticket.id}/replies`, { token: ben.token, body: { text: 'lots', pictureIds: many } })).status, 400);
+
+  // A reply can be only a picture.
+  const three = await upload(channel, cy.token);
+  assert.equal((await api('POST', `/api/tickets/${ticket.id}/replies`, { token: cy.token, body: { pictureIds: [three] } })).status, 200);
+  assert.equal((await api('POST', `/api/tickets/${ticket.id}/replies`, { token: cy.token, body: {} })).status, 400);
+  detail = (await api('GET', `/api/tickets/${ticket.id}`, { token: ana.token })).body;
+  assert.deepEqual(detail.replies.map(r => [r.text, r.pictures?.map(p => p.id)]), [['', [three]]]);
+
+  // Editing: keep one, drop one (deleted), add a new one.
+  const four = await upload(channel, ben.token);
+  const changed = await api('PATCH', `/api/tickets/${ticket.id}`, { token: ben.token, body: { pictureIds: [two, four] } });
+  assert.equal(changed.status, 200);
+  detail = (await api('GET', `/api/tickets/${ticket.id}`, { token: ana.token })).body;
+  assert.deepEqual(detail.ticket.pictures.map(p => p.id), [two, four]);
+  assert.equal((await fetch(`${base}/api/pictures/${one}`, { headers: { authorization: 'Bearer ' + ana.token } })).status, 404);
+  // A bad title changes nothing, pictures included.
+  const five = await upload(channel, ben.token);
+  assert.equal((await api('PATCH', `/api/tickets/${ticket.id}`, { token: ben.token, body: { title: 'x', pictureIds: [five] } })).status, 400);
+  assert.deepEqual((await api('GET', `/api/tickets/${ticket.id}`, { token: ana.token })).body.ticket.pictures.map(p => p.id), [two, four]);
+
+  // Deleting the ticket deletes its pictures and its replies' pictures.
+  assert.equal((await api('DELETE', `/api/tickets/${ticket.id}`, { token: ben.token })).status, 200);
+  for (const id of [two, four, three]) {
+    assert.equal((await fetch(`${base}/api/pictures/${id}`, { headers: { authorization: 'Bearer ' + ana.token } })).status, 404);
+  }
+});
