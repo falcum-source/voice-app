@@ -377,9 +377,9 @@ class GroupRail extends StatelessWidget {
                                 ),
                               ),
                             ),
-                          if (g.mentions > 0 && state.group?.id != g.id)
-                            Positioned(right: -4, bottom: -4, child: _MentionCount(g.mentions)),
-                          if (state.voice.groupId == g.id && (g.mentions == 0 || state.group?.id == g.id))
+                          if (state.mentionsIn(g) > 0)
+                            Positioned(right: -4, bottom: -4, child: _MentionCount(state.mentionsIn(g))),
+                          if (state.voice.groupId == g.id && state.mentionsIn(g) == 0)
                             Positioned(
                               right: -2,
                               bottom: -2,
@@ -630,9 +630,9 @@ class GroupList extends StatelessWidget {
         ),
         for (final g in state.groups)
           ListTile(
-            leading: g.mentions > 0 && state.group?.id != g.id
+            leading: state.mentionsIn(g) > 0
                 ? Badge(
-                    label: Text(g.mentions > 99 ? '99+' : '${g.mentions}'),
+                    label: Text(state.mentionsIn(g) > 99 ? '99+' : '${state.mentionsIn(g)}'),
                     backgroundColor: danger,
                     textColor: Colors.white,
                     child: ServerAvatar(g.id, g.name, icon: g.icon, size: 40),

@@ -353,6 +353,15 @@ class AppState extends ChangeNotifier {
 
   /// The DM or group chat that's open (its chat is [chat]).
   DmChat? get openDm => chat == null || chat!.isServer ? null : dms.where((d) => d.channelId == chat!.channelId).firstOrNull;
+
+  /// A server's red count: messages for you (@mentions and replies) across its channels. For the server on screen it's
+  /// added up from its channels as last loaded, leaving out the channel you're reading.
+  int mentionsIn(GroupSummary g) {
+    final open = group;
+    if (open == null || open.id != g.id) return g.mentions;
+    return open.channels.fold(0, (n, c) => n + (c.id == chat?.channelId ? 0 : c.mentions));
+  }
+
   int get dmUnread => dms.fold(0, (n, d) => n + (d.channelId == chat?.channelId ? 0 : d.unread));
   Timer? _dmPoll;
 
@@ -738,9 +747,16 @@ class AppState extends ChangeNotifier {
       alerts.groupsLoaded(loaded);
       return;
     }
+    // The open server's channels show their own counts: when its count or dot changed (someone pinged you in another
+    // of its channels), they're loaded now instead of at the open server's next 25-second check.
+    final openId = group?.id;
+    final before = groups.where((g) => g.id == openId).firstOrNull;
+    final after = loaded.where((g) => g.id == openId).firstOrNull;
+    final openChanged = before != null && after != null && (before.mentions != after.mentions || before.unread != after.unread);
     groups = loaded;
     _save();
     alerts.groupsLoaded(groups);
+    if (openChanged) unawaited(reloadGroup(quiet: true).catchError((Object _) {}));
     _seen.removeWhere((id, _) => !groups.any((g) => g.id == id));
     unawaited(_prefetchGroups());
     final last = _prefs.getString('lastGroup');
