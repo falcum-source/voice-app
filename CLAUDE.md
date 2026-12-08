@@ -24,6 +24,10 @@
   APPSTORE_ISSUER_ID, APPSTORE_PRIVATE_KEY, APPLE_TEAM_ID); it runs on GitHub's Intel Macs (free: the repository is
   public). Sending a build to the App Store for review is done by the user in App Store Connect. Setup and how signing
   works: IPHONE_SETUP.md.
+- Microsoft Store (Windows): `-f 'inputs[store]=true'` builds `Destinova.msix` (live server; without `release`, the
+  newest release's app code), as the run's artifact `destinova-microsoft-store`. The user uploads it in Partner Center
+  (identity `Destinova.Destinova`, publisher `CN=7A845180-9764-443C-8AE7-4A9DECDE5BF2`). The Store copy doesn't update
+  itself (`STORE_APP`); the Store updates it.
 - Versions: each release is the next 0.1.x (0.1.0 was the first; counted by the `v0.1.*` tags the release adds).
   Test builds show the release they lead up to (`0.1.1-test.240`). Apps update by build number (the run number), not
   by the version name; `latest.json` keeps `version: 0.1.<run>` for apps from before (up to 0.1.211). Keep that.

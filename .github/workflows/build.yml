@@ -44,6 +44,10 @@ on:
         description: With "ios" (no release), build the iPhone app that's live now (the newest release's app code) for the live server
         type: boolean
         default: false
+      store:
+        description: Also build the Microsoft Store package (.msix, live server; without release, the newest release's app code). Upload it in Partner Center
+        type: boolean
+        default: false
       apple_silicon:
         description: Build the iPhone app on GitHub's Apple Silicon Macs (faster, but often too busy to start) instead of the Intel ones
         type: boolean
@@ -378,6 +382,68 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with: { name: destinova-windows-installer, path: app/build/installer/DestinovaSetup.exe }
+
+  # The Microsoft Store package (Destinova.msix): the normal app for the live server, which the Store signs and
+  # updates (STORE_APP turns the app's own updater off). With a release it's that release's code; without, the newest
+  # release's app code (what's live now). Only built here: it's uploaded by hand in Partner Center (Destinova →
+  # Start submission → Packages), from the run's artifacts.
+  store:
+    if: github.event_name == 'workflow_dispatch' && inputs.store
+    runs-on: windows-latest
+    defaults: { run: { working-directory: app } }
+    env:
+      API_URL: ${{ vars.API_URL || 'https://destinovacall.com' }}
+      TEST_APP: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Live release's app code
+        if: ${{ !inputs.release }}
+        shell: bash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          git fetch --quiet --depth=1 origin 'refs/tags/v0.1.*:refs/tags/v0.1.*'
+          tag=$(git tag -l 'v0.1.*' --sort=-v:refname | head -n 1)
+          echo "Building the app code of $tag"
+          rm -rf app && git checkout "$tag" -- app
+          # Releases from before the Store package don't know STORE_APP: their own updater is switched off here.
+          if ! grep -q STORE_APP app/lib/updater.dart; then
+            sed -i 's/^bool get canAutoUpdate => /bool get canAutoUpdate => false \&\& /' app/lib/updater.dart
+            grep -q 'canAutoUpdate => false &&' app/lib/updater.dart
+          fi
+          echo "LIVE_TAG=$tag" >> "$GITHUB_ENV"
+      - name: Version
+        shell: bash
+        run: |
+          n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
+          if [ "$RELEASE" = true ]; then v="0.1.$n"; elif [ -n "${LIVE_TAG:-}" ]; then v="${LIVE_TAG#v}"; else v="0.1.$n"; fi
+          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
+          echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
+          echo "Version $v (build ${{ github.run_number }})"
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+      - run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=false --dart-define=STORE_APP=true
+      - name: Add the C++ runtime
+        shell: pwsh
+        run: |
+          foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
+            Copy-Item "$env:WINDIR\System32\$dll" build\windows\x64\runner\Release\
+          }
+      # The package's identity is the one Partner Center reserved for Destinova (Product management → Product
+      # identity). Its version must go up with every upload and end in .0: 0.1.<run number>.0.
+      - name: Make the Store package
+        shell: pwsh
+        run: |
+          flutter pub add --dev msix
+          dart run msix:create --store true --build-windows false `
+            --display-name "Destinova" --publisher-display-name "Destinova" `
+            --identity-name "Destinova.Destinova" --publisher "CN=7A845180-9764-443C-8AE7-4A9DECDE5BF2" `
+            --version "0.1.${{ github.run_number }}.0" --logo-path assets\icon\icon.png `
+            --capabilities "internetClient,microphone,webcam" --languages en-us `
+            --output-path build\store --output-name Destinova
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with: { name: destinova-microsoft-store, path: app/build/store/Destinova.msix }
 
   # A release that went out counts: the next one is 0.1.(this + 1). Only once the site (and the apps, when built)
   # are published, so a failed release is simply done again under the same number.
