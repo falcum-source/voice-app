@@ -9,6 +9,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:livekit_client/livekit_client.dart';
+// The iPhone's screen sharing (the system's "Start Broadcast"); not exported by the package.
+// ignore: implementation_imports
+import 'package:livekit_client/src/managers/broadcast_manager.dart' show BroadcastManager;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -720,11 +723,25 @@ class VoiceController extends ChangeNotifier {
 
   // ---------- Sharing your screen ----------
 
-  /// Whether this device can share its screen: the website on a computer, and the Windows app. (Phones can watch.)
+  /// Whether this device can share its screen: the website on a computer, the Windows app and the iPhone app.
+  /// (Android and phone browsers can watch.)
   static bool get canShareScreen {
     final phoneOs = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
-    return kIsWeb ? !phoneOs : defaultTargetPlatform == TargetPlatform.windows;
+    return kIsWeb ? !phoneOs : defaultTargetPlatform == TargetPlatform.windows || _iPhone;
   }
+
+  /// The iPhone app shares through its broadcast extension (app/ios/Broadcast): the system's "Start Broadcast" sheet
+  /// starts it, and LiveKit publishes the screen once it's running (and stops when it ends, also from Control Center).
+  static bool get _iPhone => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
+  /// Whether you choose what to share and its quality in the app (GoLiveDialog, Settings): not on the iPhone, where
+  /// the system's sheet starts sharing the whole screen.
+  static bool get choosesWhatToShare => canShareScreen && !_iPhone;
+
+  static const _iPhoneScreen = VideoParameters(
+    dimensions: VideoDimensions(1920, 1080),
+    encoding: VideoEncoding(maxBitrate: 5000 * 1000, maxFramerate: 30),
+  );
 
   bool get sharingScreen => _room?.localParticipant?.isScreenShareEnabled() ?? false;
 
@@ -762,6 +779,23 @@ class VoiceController extends ChangeNotifier {
   Future<void> setScreenShare(bool on, {String? sourceId, String? cameraId, String? label, ScreenQuality? quality}) async {
     final local = _room?.localParticipant;
     if (local == null) return;
+    if (_iPhone) {
+      try {
+        if (on) {
+          await BroadcastManager().requestActivation();
+        } else {
+          sharingFrom = null;
+          watchingOwnScreen = false;
+          await local.setScreenShareEnabled(false);
+          await BroadcastManager().requestStop();
+        }
+      } catch (e) {
+        debugPrint('Screen share: $e');
+      } finally {
+        notifyListeners();
+      }
+      return;
+    }
     try {
       if (local.isScreenShareEnabled()) await local.setScreenShareEnabled(false);
       if (!on) {
@@ -878,6 +912,13 @@ class VoiceController extends ChangeNotifier {
         // (another page open, the app in the background), which keeps the voice service's data use down.
         adaptiveStream: true,
         dynacast: true,
+        // The iPhone's shared screen (see setScreenShare), which LiveKit publishes itself: 1080p at 30 fps at most.
+        defaultScreenShareCaptureOptions: ScreenShareCaptureOptions(
+          useiOSBroadcastExtension: _iPhone,
+          maxFrameRate: 30,
+          params: _iPhoneScreen,
+        ),
+        defaultVideoPublishOptions: VideoPublishOptions(screenShareEncoding: _iPhoneScreen.encoding),
       ),
     );
     if (filter != null) _filters[room] = filter;

@@ -10,6 +10,10 @@
 	<string>Destinova uses the microphone so your friends can hear you in voice rooms and voice messages.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Destinova uses the camera when you turn it on in a call, so your friends can see you.</string>
+	<key>RTCAppGroupIdentifier</key>
+	<string>group.com.destinovacall.app</string>
+	<key>RTCScreenSharingExtension</key>
+	<string>com.destinovacall.app.broadcast</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

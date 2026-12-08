@@ -16,6 +16,8 @@ import 'theme.dart';
 /// Starts sharing, after choosing what and how in [GoLiveDialog], or stops.
 Future<void> toggleScreenShare(BuildContext context, VoiceController voice) async {
   if (voice.sharingScreen) return voice.setScreenShare(false);
+  // The iPhone: the system's "Start Broadcast" sheet.
+  if (!VoiceController.choosesWhatToShare) return voice.setScreenShare(true);
   await chooseAndShare(context, voice);
 }
 
@@ -414,7 +416,9 @@ class SharedScreens extends StatelessWidget {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'You’re live: ${voice.sharingFrom ?? 'your screen'} · ${voice.screenQuality.label}',
+                    VoiceController.choosesWhatToShare
+                        ? 'You’re live: ${voice.sharingFrom ?? 'your screen'} · ${voice.screenQuality.label}'
+                        : 'You’re live: your screen',
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
@@ -424,11 +428,12 @@ class SharedScreens extends StatelessWidget {
                   label: Text(voice.watchingOwnScreen ? 'Hide' : 'Watch'),
                   onPressed: () => voice.setWatchingOwnScreen(!voice.watchingOwnScreen),
                 ),
-                TextButton.icon(
-                  icon: const Icon(Icons.tune_rounded, size: 18),
-                  label: const Text('Change'),
-                  onPressed: () => chooseAndShare(context, voice),
-                ),
+                if (VoiceController.choosesWhatToShare)
+                  TextButton.icon(
+                    icon: const Icon(Icons.tune_rounded, size: 18),
+                    label: const Text('Change'),
+                    onPressed: () => chooseAndShare(context, voice),
+                  ),
                 TextButton(onPressed: () => voice.setScreenShare(false), child: const Text('Stop')),
               ],
             ),

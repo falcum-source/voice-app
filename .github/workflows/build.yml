@@ -624,8 +624,18 @@ jobs:
           export PATH="$HOME/codemagic/bin:$PATH"
           ssh-keygen -t rsa -b 2048 -m PEM -f "$RUNNER_TEMP/cert_key" -q -N ""
           keychain initialize
-          app-store-connect fetch-signing-files com.destinovacall.app --platform IOS --type IOS_APP_STORE \
-            --certificate-key "@file:$RUNNER_TEMP/cert_key" --create
+          # The app, and its screen sharing extension (app/ios/Broadcast). Both share the app group
+          # group.com.destinovacall.app, which is set up once on Apple's site (IPHONE_SETUP.md, step 3b).
+          for id in com.destinovacall.app com.destinovacall.app.broadcast; do
+            app-store-connect fetch-signing-files "$id" --platform IOS --type IOS_APP_STORE \
+              --certificate-key "@file:$RUNNER_TEMP/cert_key" --create
+          done
+          for f in ~/Library/MobileDevice/Provisioning\ Profiles/*.mobileprovision; do
+            if ! security cms -D -i "$f" | grep -q 'group.com.destinovacall.app'; then
+              echo "::error::A signing profile is missing the app group (needed for iPhone screen sharing): do step 3b in IPHONE_SETUP.md, then build again."
+              exit 1
+            fi
+          done
           keychain add-certificates
           xcode-project use-profiles --project ios/Runner.xcodeproj
       # Faster: no code index (only Xcode's editor uses it), and test builds skip the crash symbol files (dSYM);
