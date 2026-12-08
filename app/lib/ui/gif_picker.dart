@@ -13,6 +13,20 @@ import 'theme.dart';
 bool isGifLink(String text) => _gifLink.hasMatch(text.trim());
 final _gifLink = RegExp(r'^https://media\d*\.giphy\.com/media/[A-Za-z0-9]+/[A-Za-z0-9_]+\.(gif|webp)$');
 
+/// Whether [text] is only a link to a GIF: the picker's, any address ending in .gif, or a GIPHY or Tenor page. The
+/// chat shows the GIF (its link card) without the link.
+bool isLoneGifLink(String text) {
+  final t = text.trim();
+  return isGifLink(t) || _anyGifLink.hasMatch(t);
+}
+
+final _anyGifLink = RegExp(
+  r'^https?://(?:[^\s/]+/[^\s?#]*\.gif(?:[?#]\S*)?'
+  r'|(?:www\.)?giphy\.com/(?:gifs|stickers)/\S+'
+  r'|(?:www\.)?tenor\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?view/\S+)$',
+  caseSensitive: false,
+);
+
 /// Makes a GIPHY GIF ([url], as the picker sends it) an emoji: yours (usable anywhere), or [server]'s when you can
 /// manage it and choose that. It stays animated. [title] (the GIF's) suggests its name.
 Future<void> addGifAsEmoji(BuildContext context, String url, {Group? server, String? title}) async {

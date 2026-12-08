@@ -3555,9 +3555,17 @@ class _Bubble extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          // A GIF from the picker shows as the GIF, without its link.
-                          if (m.text.isNotEmpty && !isGifLink(m.text)) _LinkText(m.text, color: ink, group: group),
-                          if (m.text.isNotEmpty && !m.pending) LinkCardList(api: chat.api, text: m.text),
+                          // A GIF link (from the picker or pasted) shows as the GIF, without its link; the link
+                          // shows only if the GIF can't be loaded.
+                          if (m.text.isNotEmpty && !isLoneGifLink(m.text)) _LinkText(m.text, color: ink, group: group),
+                          if (m.text.isNotEmpty && !m.pending)
+                            LinkCardList(
+                              api: chat.api,
+                              text: m.text,
+                              orElse: isLoneGifLink(m.text) ? _LinkText(m.text, color: ink, group: group) : null,
+                            )
+                          else if (isLoneGifLink(m.text))
+                            _LinkText(m.text, color: ink, group: group),
                           if (m.editedAt != null)
                             Padding(
                               padding: const EdgeInsets.only(top: 2),
