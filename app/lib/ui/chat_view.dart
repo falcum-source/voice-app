@@ -2577,15 +2577,69 @@ class _FollowUpdatesBar extends StatelessWidget {
 }
 
 /// Destinova's update notes, posted by the server in an updates channel: the first line is the title ("Destinova
-/// 0.1.215"), then "## " headings and "- " points.
-class _UpdatePost extends StatelessWidget {
+/// 0.1.215"), then "## " headings and "- " points. The "Fixed" section is folded into a button ("Bug fixes (12)")
+/// that shows the list when pressed, so a long list of fixes doesn't fill the channel.
+class _UpdatePost extends StatefulWidget {
   const _UpdatePost(this.message);
   final ChatMessage message;
 
   @override
+  State<_UpdatePost> createState() => _UpdatePostState();
+}
+
+class _UpdatePostState extends State<_UpdatePost> {
+  bool _showFixes = false;
+
+  static final _heading = RegExp(r'^#+\s*');
+  static final _point = RegExp(r'^\s*[-*] ');
+
+  /// A "## Fixed" (or "Fixes", "Bug fixes") heading.
+  static bool _isFixes(String heading) => RegExp(r'^(bug\s*)?fix', caseSensitive: false).hasMatch(heading.trim());
+
+  Widget _line(String line) {
+    if (line.trim().isEmpty) return const SizedBox(height: 6);
+    if (line.startsWith('#')) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 6, bottom: 2),
+        child: Text(line.replaceFirst(_heading, ''), style: TextStyle(fontWeight: FontWeight.w700, color: accent)),
+      );
+    }
+    if (_point.hasMatch(line)) {
+      return Padding(
+        padding: EdgeInsets.only(left: line.startsWith(' ') ? 22 : 6, top: 2),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('•  ', style: TextStyle(color: mutedText)),
+            Expanded(child: Text(line.replaceFirst(_point, ''))),
+          ],
+        ),
+      );
+    }
+    return Padding(padding: const EdgeInsets.only(top: 2), child: Text(line));
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final lines = message.text.split('\n');
-    final at = message.at;
+    final lines = widget.message.text.split('\n');
+    final at = widget.message.at;
+    // The lines before the fixes, the fixes, and what comes after them (the next heading on).
+    final before = <String>[], fixes = <String>[], after = <String>[];
+    var section = before;
+    for (final line in lines.skip(1)) {
+      if (line.startsWith('#')) {
+        if (_isFixes(line.replaceFirst(_heading, ''))) {
+          section = fixes;
+          continue;
+        }
+        if (section == fixes) section = after;
+      }
+      section.add(line);
+    }
+    while (fixes.isNotEmpty && fixes.last.trim().isEmpty) {
+      fixes.removeLast();
+    }
+    final fixCount = fixes.where(_point.hasMatch).length;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Align(
@@ -2614,30 +2668,26 @@ class _UpdatePost extends StatelessWidget {
                       Text('${at.day}/${at.month}/${at.year}', style: const TextStyle(fontSize: 11, color: mutedText)),
                     ],
                   ),
-                  for (final line in lines.skip(1))
-                    if (line.trim().isEmpty)
-                      const SizedBox(height: 6)
-                    else if (line.startsWith('#'))
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6, bottom: 2),
-                        child: Text(
-                          line.replaceFirst(RegExp(r'^#+\s*'), ''),
-                          style: TextStyle(fontWeight: FontWeight.w700, color: accent),
+                  for (final line in before) _line(line),
+                  if (fixes.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6, bottom: 2),
+                      child: OutlinedButton.icon(
+                        onPressed: () => setState(() => _showFixes = !_showFixes),
+                        icon: Icon(_showFixes ? Icons.expand_less_rounded : Icons.build_circle_outlined, size: 18),
+                        label: Text(
+                          _showFixes ? 'Hide bug fixes' : 'Bug fixes${fixCount > 0 ? ' ($fixCount)' : ''}',
                         ),
-                      )
-                    else if (RegExp(r'^\s*[-*] ').hasMatch(line))
-                      Padding(
-                        padding: EdgeInsets.only(left: line.startsWith(' ') ? 22 : 6, top: 2),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text('•  ', style: TextStyle(color: mutedText)),
-                            Expanded(child: Text(line.replaceFirst(RegExp(r'^\s*[-*] '), ''))),
-                          ],
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: accent,
+                          side: BorderSide(color: accent.withValues(alpha: .45)),
+                          visualDensity: VisualDensity.compact,
                         ),
-                      )
-                    else
-                      Padding(padding: const EdgeInsets.only(top: 2), child: Text(line)),
+                      ),
+                    ),
+                    if (_showFixes) for (final line in fixes) _line(line),
+                  ],
+                  for (final line in after) _line(line),
                 ],
               ),
             ),
