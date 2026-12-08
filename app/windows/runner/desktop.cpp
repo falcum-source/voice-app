@@ -668,7 +668,6 @@ void DontDuckOtherSoundsSoon() {
     DontDuckOtherSounds(false);  // kept by the call made on the window's thread before joining, not this one's
     if (SUCCEEDED(com)) CoUninitialize();
   }).detach();
-}
   // And the sessions the app opens later, as they open (see WatchNewSessions).
   std::thread(WatchNewSessions).detach();
 }
