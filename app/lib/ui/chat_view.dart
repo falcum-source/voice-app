@@ -3205,7 +3205,7 @@ class _MessageRowState extends State<_MessageRow> {
     final m = widget.message;
     final mine = m.mine;
     final width = MediaQuery.sizeOf(context).width;
-    // Pictures and videos show at their own size, up to 70% of the chat's width; words wrap sooner.
+    // Pictures and videos may take up to 70% of the chat's width (they keep to their own preview size within it).
     final media = (m.hasPicture || m.hasVideo) && !m.deleted;
     final maxBubble = media && chatWidth.isFinite
         ? chatWidth * .7
@@ -4693,9 +4693,10 @@ class _PictureViewState extends State<_PictureView> {
     final height = (m.outgoing?.height ?? m.picture!.height).toDouble();
     return LayoutBuilder(
       builder: (context, constraints) {
-        // Its own size, as wide as the bubble lets it (70% of the chat) and at most 70% of the window's height.
-        final tallest = MediaQuery.sizeOf(context).height * .7;
-        final scale = math.min(1.0, math.min(constraints.maxWidth / width, tallest / height));
+        // A preview at its own size, at most 400 wide (and 70% of the chat, the bubble's limit) and 320 tall, like a
+        // link card. Tap it for the full picture.
+        final most = math.min(constraints.maxWidth, 400.0);
+        final scale = math.min(1.0, math.min(most / width, 320 / height));
         final size = widget.tile ?? Size(math.max(width * scale, 90), math.max(height * scale, 60));
         return ClipRRect(
           borderRadius: BorderRadius.circular(widget.tile == null ? 9 : 6),
@@ -4743,9 +4744,8 @@ class _Album extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         const gap = 4.0;
-        // As wide as its widest picture would be on its own, up to the bubble's width (70% of the chat).
-        final widest = parts.map((p) => (p.outgoing?.width ?? p.picture?.width ?? 0).toDouble()).fold(0.0, (a, b) => math.max(a, b));
-        final width = math.min(constraints.maxWidth, math.max(widest, 240.0));
+        // As wide as a single picture's preview at most (400), within the bubble (70% of the chat).
+        final width = math.min(constraints.maxWidth, 400.0);
         // A tidy grid of squares: two across for 2 and 4, three across otherwise.
         final across = parts.length == 2 || parts.length == 4 ? 2 : 3;
         final side = ((width - gap * (across - 1)) / across).floorToDouble();
