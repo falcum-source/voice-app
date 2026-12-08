@@ -1,6 +1,6 @@
 // Framing a new profile picture or banner before it goes up: drag it to move it, pinch, scroll or use the slider to
 // zoom. For a profile picture the circle shows what people will see and the square around it is what's kept; for a
-// banner ([aspect] 3) the whole wide frame is kept. A moving picture (a GIF) is loaded whole first and plays while
+// banner ([aspect] 16:9) the whole wide frame is kept. A moving picture (a GIF) is loaded whole first and plays while
 // it's framed, so you see the animation you're cutting; "Use this" waits until it has loaded.
 import 'dart:async';
 import 'dart:math';

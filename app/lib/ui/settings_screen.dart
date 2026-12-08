@@ -1454,14 +1454,17 @@ class _ProfileState extends State<_Profile> {
         child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SizedBox(
-            height: 140,
+          LayoutBuilder(
+            builder: (context, box) {
+              final bannerHeight = ProfileBanner.heightFor(box.maxWidth);
+              return SizedBox(
+            height: bannerHeight + 40,
             child: Stack(
               children: [
-                ProfileBanner(userId: userId, username: name, look: look, height: 100),
+                ProfileBanner(userId: userId, username: name, look: look, height: bannerHeight),
                 Positioned(
                   left: 14,
-                  top: 56,
+                  top: bannerHeight - 44,
                   child: Tooltip(
                     message: hasPicture ? 'Change your profile picture' : 'Add a profile picture',
                     child: InkWell(
@@ -1499,6 +1502,8 @@ class _ProfileState extends State<_Profile> {
                 ),
               ],
             ),
+          );
+            },
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),

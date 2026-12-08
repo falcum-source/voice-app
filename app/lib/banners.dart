@@ -92,17 +92,18 @@ bool _isAnimatedWebp(Uint8List bytes) {
   return String.fromCharCodes(bytes.sublist(12, 16)) == 'VP8X' && bytes[20] & 0x02 != 0;
 }
 
-/// A banner's shape: three times as wide as it's tall.
-const bannerAspect = 3.0;
+/// A banner's shape: 16:9, like 1920 x 1080.
+const bannerAspect = 16 / 9;
 
 /// Gets a chosen banner ready to upload: (bytes, type). GIFs stay as they are, so they keep moving (they're shown
-/// cropped to fit); anything else becomes a 960 x 320 PNG of [area] (see [widePicture]).
+/// cropped to fit; framed ones are cut to [area] at up to 960 x 540, so they stay small); anything else becomes a
+/// 1920 x 1080 PNG of [area] (see [widePicture]).
 Future<(Uint8List, String)> prepareBanner(Uint8List bytes, {Rect? area}) async {
   if (isMovingBanner(bytes)) {
     // Cropped to [area] (every frame, as a GIF), or as it is without one or when the cropping can't read it.
     if (area != null) {
       try {
-        final cropped = await cropMoving(bytes, area, width: 960, height: 320);
+        final cropped = await cropMoving(bytes, area, width: 960, height: 540);
         if (cropped.length > maxBannerBytes) throw ApiException(413, 'That moving picture is too big. Banners can be up to 10 MB.');
         return (cropped, 'image/gif');
       } on ApiException {
@@ -121,7 +122,7 @@ Future<(Uint8List, String)> prepareBanner(Uint8List bytes, {Rect? area}) async {
 
 /// Makes a picture a [width] x [height] PNG. [area]: the part to keep, as fractions of the picture's width and height
 /// (as the framing dialog gives it); without, the widest strip of the right shape from the middle.
-Future<Uint8List> widePicture(Uint8List bytes, {int width = 960, int height = 320, Rect? area}) async {
+Future<Uint8List> widePicture(Uint8List bytes, {int width = 1920, int height = 1080, Rect? area}) async {
   final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
   // Decoded at no more than about the final size of the part kept, so big phone photos don't use lots of memory.
   final codec = await ui.instantiateImageCodecWithSize(
