@@ -93,6 +93,9 @@ class Alerts extends ChangeNotifier {
   final _plugin = FlutterLocalNotificationsPlugin();
   bool _ready = false;
   int _nextId = 1;
+  // The notifications showing, by what they're about (`mention:ID`, `update:ID` or `dm:ID`): taken away once it's
+  // been read (here or on another device), so a ping you've checked doesn't stay in the notification list.
+  final _showing = <String, List<int>>{};
 
   Map<String, int>? _mentions; // server → its @mentions of you and replies to you
   Map<String, int>? _tags; // server → its @mentions of you
@@ -292,6 +295,10 @@ class Alerts extends ChangeNotifier {
     _mentions = {for (final g in groups) g.id: g.mentions};
     _tags = {for (final g in groups) g.id: g.tags};
     _updateCount();
+    for (final g in groups) {
+      if (g.mentions == 0) _dismiss('mention:${g.id}');
+      if (g.updates == 0) _dismiss('update:${g.id}');
+    }
     final catchUp = _groupsCatchUp && _catchingUp;
     _groupsCatchUp = false;
     if (before == null || catchUp) return; // just started or back: what was already there isn't new
@@ -307,6 +314,7 @@ class Alerts extends ChangeNotifier {
             title: g.name,
             body: '$appName has a new update: see what\'s new and what to test.',
             target: 'group:${g.id}',
+            about: 'update:${g.id}',
           ),
         );
       }
@@ -332,6 +340,7 @@ class Alerts extends ChangeNotifier {
           title: from == null ? g.name : g.latestFromName ?? shownName(from),
           body: from == null || words.isEmpty ? summary : words,
           target: 'group:${g.id}',
+          about: 'mention:${g.id}',
           from: from,
           conversation: from == null ? null : (added == 1 ? g.name : '${g.name} ($added new)'),
         ),
@@ -345,6 +354,9 @@ class Alerts extends ChangeNotifier {
     final before = _unread;
     _unread = now;
     _updateCount();
+    for (final d in dms) {
+      if (d.unread == 0) _dismiss('dm:${d.id}');
+    }
     final catchUp = _dmsCatchUp && _catchingUp;
     _dmsCatchUp = false;
     if (before == null || catchUp) return; // just started or back: what was already there isn't new
@@ -377,6 +389,18 @@ class Alerts extends ChangeNotifier {
     _updates = null;
     _unread = null;
     _updateCount();
+    for (final about in _showing.keys.toList()) {
+      _dismiss(about);
+    }
+  }
+
+  /// Takes away the notifications about [about] (it's been read).
+  void _dismiss(String about) {
+    final ids = _showing.remove(about);
+    if (ids == null || !_ready) return;
+    for (final id in ids) {
+      unawaited(_plugin.cancel(id: id).catchError((Object e) => debugPrint('Couldn’t take a notification away: $e')));
+    }
   }
 
   int get count {
@@ -422,6 +446,7 @@ class Alerts extends ChangeNotifier {
     required String title,
     required String body,
     required String target,
+    String? about,
     String? dmId,
     String? from,
     String? conversation,
@@ -458,9 +483,11 @@ class Alerts extends ChangeNotifier {
     final sender = from == null
         ? null
         : Person(key: from, name: title, icon: picture == null ? null : ByteArrayAndroidIcon(picture));
+    final id = _nextId++;
+    (_showing[about ?? target] ??= []).add(id);
     try {
       await _plugin.show(
-        id: _nextId++,
+        id: id,
         title: title,
         body: text,
         payload: target,
