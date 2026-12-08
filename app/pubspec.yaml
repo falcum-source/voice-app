@@ -55,6 +55,7 @@ dependencies:
   cryptography: ^2.9.0
   flutter_local_notifications: ^23.0.4
   file_selector: ^1.1.0
+  image: ^4.3.0 # cropping moving pictures (GIF profile pictures, banners, emojis) to their frame
   video_player: ^2.10.0 # videos sent in chats
   video_player_win: ^3.2.0 # video_player on Windows (draws into a texture; doesn't touch the see-through window)
   record: ^7.2.0 # voice messages (its Windows side records with Media Foundation; it doesn't touch the see-through window)

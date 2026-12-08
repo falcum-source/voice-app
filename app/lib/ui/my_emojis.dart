@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../avatars.dart' show emojiPicture, isGif, squarePicture;
 import '../main.dart';
+import '../moving_picture.dart';
 import '../state.dart';
 import 'custom_emoji.dart';
 import 'dialogs.dart';
@@ -31,8 +32,16 @@ Future<(Uint8List, String, String)?> pickEmojiPicture(BuildContext context) asyn
   final bytes = await file.readAsBytes();
   try {
     if (isGif(bytes)) {
-      if (bytes.length > 1024 * 1024) throw 'That GIF is too big. It can be up to 1 MB.';
-      return (bytes, 'image/gif', file.name);
+      // Framed too: every frame is cropped, so it keeps moving.
+      if (!context.mounted) return null;
+      final area = await framePicture(context, bytes, emoji: true);
+      if (area == null) return null;
+      var gif = bytes;
+      try {
+        gif = await cropMoving(bytes, area, width: 128, height: 128);
+      } catch (_) {} // one the cropping can't read goes up as it is
+      if (gif.length > 1024 * 1024) throw 'That GIF is too big. It can be up to 1 MB.';
+      return (gif, 'image/gif', file.name);
     }
     final ready = await emojiPicture(bytes);
     if (!context.mounted) return null;

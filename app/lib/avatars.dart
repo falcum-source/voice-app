@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 
 import 'api.dart';
+import 'moving_picture.dart';
 
 class Avatars {
   Avatars._();
@@ -110,12 +111,18 @@ const maxGifBytes = 5 * 1024 * 1024;
 bool isGif(Uint8List bytes) =>
     bytes.length > 6 && const {'GIF87a', 'GIF89a'}.contains(String.fromCharCodes(bytes.sublist(0, 6)));
 
-/// Gets a chosen picture ready to upload: (bytes, type). GIFs stay as they are, so they keep moving (they're shown
-/// cropped to a circle like any picture); anything else becomes a small square PNG of [area] (see [squarePicture]).
+/// Gets a chosen picture ready to upload: (bytes, type). A GIF stays a GIF, so it keeps moving: cropped to [area]
+/// (every frame), or as it is without one; anything else becomes a small square PNG of [area] (see [squarePicture]).
 Future<(Uint8List, String)> preparePicture(Uint8List bytes, {Rect? area}) async {
   if (isGif(bytes)) {
-    if (bytes.length > maxGifBytes) throw ApiException(413, 'That GIF is too big. Profile pictures can be up to 5 MB.');
-    return (bytes, 'image/gif');
+    var gif = bytes;
+    if (area != null) {
+      try {
+        gif = await cropMoving(bytes, area, width: 256, height: 256);
+      } catch (_) {} // one the cropping can't read goes up as it is
+    }
+    if (gif.length > maxGifBytes) throw ApiException(413, 'That GIF is too big. Profile pictures can be up to 5 MB.');
+    return (gif, 'image/gif');
   }
   try {
     return (await squarePicture(bytes, area: area), 'image/png');

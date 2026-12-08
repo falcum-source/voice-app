@@ -9,6 +9,7 @@ import 'package:flutter/painting.dart';
 
 import 'api.dart';
 import 'avatars.dart';
+import 'moving_picture.dart';
 
 class Banners {
   Banners._();
@@ -98,6 +99,16 @@ const bannerAspect = 3.0;
 /// cropped to fit); anything else becomes a 960 x 320 PNG of [area] (see [widePicture]).
 Future<(Uint8List, String)> prepareBanner(Uint8List bytes, {Rect? area}) async {
   if (isMovingBanner(bytes)) {
+    // Cropped to [area] (every frame, as a GIF), or as it is without one or when the cropping can't read it.
+    if (area != null) {
+      try {
+        final cropped = await cropMoving(bytes, area, width: 960, height: 320);
+        if (cropped.length > maxBannerBytes) throw ApiException(413, 'That moving picture is too big. Banners can be up to 10 MB.');
+        return (cropped, 'image/gif');
+      } on ApiException {
+        rethrow;
+      } catch (_) {}
+    }
     if (bytes.length > maxBannerBytes) throw ApiException(413, 'That moving picture is too big. Banners can be up to 10 MB.');
     return (bytes, isGif(bytes) ? 'image/gif' : 'image/webp');
   }

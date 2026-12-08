@@ -1034,9 +1034,9 @@ class _ProfileState extends State<_Profile> {
     }
     if (file == null) return;
     final chosen = await file.readAsBytes();
-    // Framing it first (a GIF goes up as it is, so it keeps moving).
+    // Framing it first (a GIF too: every frame is cropped, so it keeps moving).
     Rect? area;
-    if (!isGif(chosen) && mounted) {
+    if (mounted) {
       try {
         area = await framePicture(context, chosen);
       } catch (_) {
@@ -1083,7 +1083,7 @@ class _ProfileState extends State<_Profile> {
     if (file == null) return;
     final chosen = await file.readAsBytes();
     Rect? area;
-    if (!isMovingBanner(chosen) && mounted) {
+    if (mounted) {
       try {
         area = await framePicture(context, chosen, aspect: bannerAspect);
       } catch (_) {
