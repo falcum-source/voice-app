@@ -375,15 +375,17 @@ class VoiceController extends ChangeNotifier {
         // In push to talk the microphone stays open between presses and is only silenced, so your first word isn't
         // lost while it reopens. Joining publishes it silenced, ready for the key.
         if (publication == null) {
-          final track = await LocalAudioTrack.create(room.roomOptions.defaultAudioCaptureOptions);
-          if (!want) await track.disable();
-          final published = await local.publishAudioTrack(track);
-          if (!want) await published.mute(stopOnMute: false);
+          await _publishMic(room, local, live: want);
         } else if (want) {
           await publication.unmute(stopOnMute: _micStopped);
         } else {
           await publication.mute(stopOnMute: false);
         }
+        _micStopped = false;
+        return;
+      }
+      if (publication == null && want) {
+        await _publishMic(room, local, live: true);
         _micStopped = false;
         return;
       }
@@ -395,6 +397,33 @@ class VoiceController extends ChangeNotifier {
       debugPrint('Microphone: $e');
     }
   });
+
+  // How long a newly opened microphone sends silence. Joining plays your join chime out loud, and the microphone's
+  // noise suppression (and echo cancelling) needs a moment to learn your room; until then the chime and a burst of
+  // hiss went out. Worse, the voice service's silence saving (DTX) then had the others' apps keep playing that hiss
+  // as "comfort noise" until you next spoke, for seconds. The microphone records (and learns) meanwhile.
+  static const _micSettle = Duration(seconds: 2);
+
+  /// Opens and publishes the microphone, silent for [_micSettle]; [live] false publishes it muted (push to talk).
+  Future<void> _publishMic(Room room, LocalParticipant local, {required bool live}) async {
+    final track = await LocalAudioTrack.create(room.roomOptions.defaultAudioCaptureOptions);
+    final LocalTrackPublication<LocalAudioTrack> published;
+    try {
+      // Started here (publishing would start it) so it can be silenced before its first sound goes out.
+      await track.start();
+      await track.disable();
+      published = await local.publishAudioTrack(track);
+    } catch (_) {
+      await track.stop();
+      rethrow;
+    }
+    if (!live) await published.mute(stopOnMute: false);
+    Timer(_micSettle, () {
+      // Muted meanwhile: unmuting turns it on then. (A push to talk press before this already turned it on.)
+      if (_room != room || published.muted || !sending) return;
+      unawaited(track.enable().catchError((Object _) {}));
+    });
+  }
 
   /// The microphone and the speakers/headphones picked in Settings (their device ids); null for the system's default.
   String? _inputId;
@@ -1112,14 +1141,9 @@ class VoiceController extends ChangeNotifier {
           // LiveKit has taken the camera off for the others; stop filming too (see setCamera).
           if (serverMuted) unawaited(_stopCamera(e.participant as LocalParticipant).then((_) => notifyListeners()));
         });
-      // The microphone is switched on while connecting, rather than after.
-      final micWanted = sending;
       await Desktop.dontDuckOtherSounds();
-      await room.connect(
-        pass.url,
-        pass.token,
-        fastConnectOptions: FastConnectOptions(microphone: TrackOption(enabled: micWanted)),
-      );
+      // The microphone is opened once in (by _applyMic, below), silent for its first moments: see _micSettle.
+      await room.connect(pass.url, pass.token);
       if (this.roomId != roomId) {
         // Left or switched rooms while this one was connecting.
         await room.disconnect();

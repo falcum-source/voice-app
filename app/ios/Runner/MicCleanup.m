@@ -9,10 +9,13 @@
 //     neither opens it. Once open it stays open while you talk, and closes 300 ms after you stop.
 //  3. The sound is held back 20 ms, so the gate can open before the start of a word and nothing gets cut.
 //
+// It also picks which of the iPhone's microphones is used (pickMic, below).
+//
 // After it, the microphone's sound chain (boost, equaliser, automatic volume, compressor, limiter) runs: MicChain below,
 // from app/native/mic_chain.h, set from Dart with the channel's "chain" call (lib/mic_chain.dart).
 #import "MicCleanup.h"
 
+#import <AVFoundation/AVFoundation.h>
 #import <flutter_webrtc/AudioManager.h>
 #import <flutter_webrtc/AudioProcessingAdapter.h>
 #import <math.h>
@@ -154,6 +157,46 @@ static inline float run(const Biquad *f, BiquadState *s, float x) {
   return y;
 }
 
+// Which built-in microphone is used. In game audio mode the audio session isn't in call mode (Apple's call processing
+// would turn the game down), and with sound from the phone's speaker iOS then records from the back microphone, the
+// one by the cameras, meant for filming what's in front of you. It faces away from you and sits right where the hand
+// holding the phone goes, so friends heard you muffled, "like a hand over the mic". This picks the front microphone
+// (facing you), else the bottom one (the one used for calls). Headphone, Bluetooth and other microphones are left
+// alone: only the built-in microphone's own choice is set, and only while it's the one in use. In call mode (game
+// audio off) Apple's processing chooses itself, so nothing is changed then. iOS forgets the choice when the session's
+// mode or category changes, so it's made again on every route change.
+static void pickMic(void) {
+  AVAudioSession *session = AVAudioSession.sharedInstance;
+  if (![session.category isEqualToString:AVAudioSessionCategoryPlayAndRecord]) return;
+  NSString *mode = session.mode;
+  if ([mode isEqualToString:AVAudioSessionModeVoiceChat] || [mode isEqualToString:AVAudioSessionModeVideoChat]) return;
+  AVAudioSessionPortDescription *builtIn = nil;
+  for (AVAudioSessionPortDescription *port in session.currentRoute.inputs) {
+    if ([port.portType isEqualToString:AVAudioSessionPortBuiltInMic]) builtIn = port;
+  }
+  if (builtIn == nil) return;
+  AVAudioSessionDataSourceDescription *want = nil;
+  for (NSString *side in @[ AVAudioSessionOrientationFront, AVAudioSessionOrientationBottom ]) {
+    for (AVAudioSessionDataSourceDescription *source in builtIn.dataSources) {
+      if ([source.orientation isEqualToString:side]) {
+        want = source;
+        break;
+      }
+    }
+    if (want != nil) break;
+  }
+  if (want == nil || [builtIn.selectedDataSource.dataSourceID isEqualToNumber:want.dataSourceID]) return;
+  NSError *error = nil;
+  if (![builtIn setPreferredDataSource:want error:&error]) NSLog(@"Mic choice: %@", error);
+}
+
+// On the main queue, one at a time (route changes arrive on other threads).
+static void pickMicSoon(void) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    pickMic();
+  });
+}
+
 @interface MicCleanup () <ExternalAudioProcessingDelegate>
 @end
 
@@ -196,10 +239,19 @@ static inline float run(const Biquad *f, BiquadState *s, float x) {
     } else if ([call.method isEqualToString:@"chain"]) {
       [chain setSettings:MicSettingsFrom(call.arguments)];
       result(@YES);
+    } else if ([call.method isEqualToString:@"pickMic"]) {
+      pickMicSoon();
+      result(nil);
     } else {
       result(FlutterMethodNotImplemented);
     }
   }];
+  [NSNotificationCenter.defaultCenter addObserverForName:AVAudioSessionRouteChangeNotification
+                                                  object:nil
+                                                   queue:nil
+                                              usingBlock:^(NSNotification *note) {
+                                                pickMicSoon();
+                                              }];
 }
 
 - (instancetype)init {

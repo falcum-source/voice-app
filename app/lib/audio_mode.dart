@@ -5,6 +5,8 @@
 //  * Android: normal (not in-call) audio mode, the media stream, and no audio focus taken, so the game keeps playing.
 //  * iPhone: the audio session mixes with other apps, and Apple's call processing (which lowers other audio) is off.
 // The trade-off: without the phone's call echo cancelling, use headphones, or friends may hear your game.
+// Out of call mode an iPhone records from its back microphone (by the cameras, under your hand), which sounds muffled;
+// ios/Runner/MicCleanup.m switches to the front or bottom microphone.
 // LiveKit marks its audio-session controls experimental; they are the only way to choose these modes.
 // ignore_for_file: experimental_member_use
 import 'package:flutter/foundation.dart';
@@ -59,6 +61,7 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
     if (gameAudio) {
       await AudioManager.instance.setPlatformVoiceProcessingAllowed(false);
       await AudioManager.instance.setAudioSessionOptions(const AudioSessionOptions.communication(apple: _gameApple));
+      await _mic.invokeMethod('pickMic');
     } else {
       await AudioManager.instance.setPlatformVoiceProcessingAllowed(true);
       await AudioManager.instance.setAudioSessionManagementMode(AudioSessionManagementMode.automatic);
