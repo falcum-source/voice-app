@@ -88,4 +88,8 @@ dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     // FileProvider, which hands a downloaded update to Android's installer (MainActivity.kt).
     implementation("androidx.core:core:1.13.1")
+    // The WebRTC library flutter_webrtc uses (its own `implementation`, so not visible here): MicChainPlugin.java
+    // implements its ExternalAudioProcessingFactory interface. Keep the version the same as flutter_webrtc's
+    // android/build.gradle (flutter_webrtc 1.7.0: 150.7871.09).
+    implementation("io.github.webrtc-sdk:android:150.7871.09")
 }
