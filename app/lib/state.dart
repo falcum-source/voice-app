@@ -723,7 +723,9 @@ class AppState extends ChangeNotifier {
   Future<void> _show(Group g) async {
     // A DM, or another server's channel, closes when a server opens.
     if (group?.id != g.id || !(chat?.isServer ?? true)) closeChannel(notify: false);
+    final left = group;
     group = g;
+    if (left != null && left.id != g.id) _leftGroup(left);
     showFriends = false;
     // On a PC or tablet the server opens on the channel you had open there last time (or its first one).
     if (wideLayout && chat == null && g.channels.isNotEmpty) {
@@ -794,9 +796,27 @@ class AppState extends ChangeNotifier {
     _opening = null;
     _unwatchGroup();
     _poll?.cancel();
+    final left = group;
     group = null;
     closeChannel(notify: false);
+    if (left != null) _leftGroup(left);
     notifyListeners();
+  }
+
+  /// A server you've just switched away from: its dot in the server list (which only shows once it's no longer open)
+  /// goes at once if none of its channels has anything unread left, rather than showing what the last check said
+  /// until the next one; a fresh check follows to be sure.
+  void _leftGroup(Group left) {
+    final i = groups.indexWhere((s) => s.id == left.id);
+    if (i >= 0 && groups[i].unread && left.channels.every((c) => c.unread == 0)) {
+      final old = groups[i];
+      groups = [...groups]..[i] = GroupSummary(old.id, old.name, old.isOwner, icon: old.icon);
+    }
+    // After the read the channel just sent (a moment's head start), the server's own answer.
+    unawaited(() async {
+      await Future<void>.delayed(const Duration(seconds: 1));
+      if (signedIn) await refreshGroups().catchError((Object _) {});
+    }());
   }
 
   /// The text channel last opened in the server on screen (a phone's list shows it as the one you're in).
