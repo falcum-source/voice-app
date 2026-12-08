@@ -3443,11 +3443,19 @@ class _MessageRowState extends State<_MessageRow> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ListTile(
-              leading: const Icon(Icons.refresh),
-              title: const Text('Try again'),
-              onTap: () => Navigator.pop(context, 'retry'),
-            ),
+            if (widget.message.appealId != null)
+              ListTile(
+                leading: const Icon(Icons.gavel_rounded),
+                title: const Text('Appeal'),
+                subtitle: const Text('If the picture check got it wrong, an admin looks at it.'),
+                onTap: () => Navigator.pop(context, 'appeal'),
+              )
+            else
+              ListTile(
+                leading: const Icon(Icons.refresh),
+                title: const Text('Try again'),
+                onTap: () => Navigator.pop(context, 'retry'),
+              ),
             ListTile(
               leading: const Icon(Icons.delete_outline, color: danger),
               title: const Text('Delete', style: TextStyle(color: danger)),
@@ -3459,6 +3467,11 @@ class _MessageRowState extends State<_MessageRow> {
     );
     if (choice == 'retry') unawaited(widget.chat.retry(widget.message));
     if (choice == 'discard') widget.chat.discard(widget.message);
+    final appealId = widget.message.appealId;
+    if (choice == 'appeal' && appealId != null && context.mounted) {
+      // Sent: it stays here unsent (its words kept), saying so; once let through, it can be sent again.
+      if (await appealRemoval(context, widget.chat.api, appealId)) widget.chat.appealed(widget.message);
+    }
   }
 }
 

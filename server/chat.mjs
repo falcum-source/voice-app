@@ -939,6 +939,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (!enc) {
         await checkPicture(bytes, type, req.user, {
           where: group.kind === 'server' ? 'a server channel' : 'a direct message', groupId: group.id, channelId: channel.id,
+          server: group.kind === 'server',
         });
       }
       const size = value => Math.min(Math.max(Math.round(Number(value) || 0), 1), 20000);
@@ -966,6 +967,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         if (!enc) {
           await checkVideo(() => media.frames(got.name), req.user, {
             where: group.kind === 'server' ? 'a server channel' : 'a direct message', groupId: group.id, channelId: channel.id,
+            server: group.kind === 'server', hash: got.hash,
           });
         }
         const size = value => Math.min(Math.max(Math.round(Number(value) || 0), 1), 20000);
@@ -1004,6 +1006,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (picture) {
         await checkPicture(bytes, picture, req.user, {
           where: group.kind === 'server' ? 'a server channel' : 'a direct message', groupId: group.id, channelId: channel.id,
+          server: group.kind === 'server',
         });
       }
       q.insertAttachment.run(id, channel.id, req.user.id, bytes, type, now(), enc, 'file', name, null, null);

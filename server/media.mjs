@@ -10,7 +10,7 @@
 // Players can't always send the sign-in header (a browser's <video>, Windows' player), so the app asks for a link
 // (signed, for one person, for a few hours) and plays that.
 import { spawn } from 'node:child_process';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createWriteStream, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -42,8 +42,8 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   // Files replaced by a smaller copy: kept until the links to them run out (name → when they can go).
   const retired = new Map();
 
-  // Writes a request's body to a new file, up to `limit` bytes; { name, size, head } (head: its first bytes, to tell
-  // what it is). Too big: the error from `tooBig` (straight away when the request says its length).
+  // Writes a request's body to a new file, up to `limit` bytes; { name, size, head, hash } (head: its first bytes, to
+  // tell what it is; hash: its sha256, hex, the fingerprint an appeal against the picture check goes by). Too big: the error from `tooBig` (straight away when the request says its length).
   function receive(req, id, limit, tooBig) {
     return new Promise((resolve, reject) => {
       if (Number(req.get('content-length')) > limit) {
@@ -54,6 +54,7 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
       const part = pathOf(name + '.part');
       const out = createWriteStream(part);
       let size = 0, done = false;
+      const sha = createHash('sha256');
       const heads = [];
       let headSize = 0;
       const fail = error => {
@@ -67,6 +68,7 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
       };
       req.on('data', chunk => {
         size += chunk.length;
+        sha.update(chunk);
         if (headSize < 64) {
           heads.push(chunk);
           headSize += chunk.length;
@@ -85,7 +87,7 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
           rmSync(part, { force: true });
           return reject(error);
         }
-        resolve({ name, size, head: Buffer.concat(heads).subarray(0, 64) });
+        resolve({ name, size, head: Buffer.concat(heads).subarray(0, 64), hash: sha.digest('hex') });
       });
       req.pipe(out);
     });

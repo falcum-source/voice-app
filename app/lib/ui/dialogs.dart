@@ -6,6 +6,27 @@ import 'password_field.dart';
 import 'profile_card.dart';
 import 'theme.dart';
 
+/// Appeals against the picture check removing a picture or video ([id]), with the person's words if they add any.
+/// true once it's sent.
+Future<bool> appealRemoval(BuildContext context, Api api, String id) async {
+  final reason = await askText(
+    context,
+    title: 'Appeal',
+    label: 'Why is it fine? (optional)',
+    action: 'Send appeal',
+    allowEmpty: true,
+  );
+  if (reason == null || !context.mounted) return false;
+  try {
+    await api.appeal(id, reason);
+    if (context.mounted) showMessage(context, 'Appeal sent. We’ll email you what we decide.');
+    return true;
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+    return false;
+  }
+}
+
 Future<String?> askText(
   BuildContext context, {
   required String title,

@@ -846,7 +846,7 @@ class SafetySettings extends StatelessWidget {
               ),
             ),
         ]),
-        const SettingsSection('Your reports', [_MyReports()]),
+        const _MyReports(),
         SettingsSection('Your data', [
           ListTile(
             leading: const Icon(Icons.download_outlined),
@@ -933,7 +933,8 @@ class _FriendsOnlyDmsState extends State<_FriendsOnlyDms> {
   );
 }
 
-/// The reports you've sent and what came of them.
+/// The reports you've sent and what came of them, and (when there are any) your pictures and videos the picture
+/// check removed from servers, which you can appeal.
 class _MyReports extends StatefulWidget {
   const _MyReports();
   @override
@@ -941,34 +942,60 @@ class _MyReports extends StatefulWidget {
 }
 
 class _MyReportsState extends State<_MyReports> {
-  late final Future<List<MyReport>> reports = AppScope.of(context).api.myReports();
+  late Future<(List<MyReport>, List<RemovedPicture>)> reports = AppScope.of(context).api.myReportsAndRemoved();
 
   @override
   Widget build(BuildContext context) => FutureBuilder(
     future: reports,
     builder: (context, snapshot) {
-      final list = snapshot.data;
-      if (list == null) {
-        return ListTile(
-          leading: const Icon(Icons.flag_outlined),
-          title: Text(snapshot.hasError ? 'Couldn’t load your reports.' : 'Loading…'),
-        );
+      final data = snapshot.data;
+      if (data == null) {
+        return SettingsSection('Your reports', [
+          ListTile(
+            leading: const Icon(Icons.flag_outlined),
+            title: Text(snapshot.hasError ? 'Couldn’t load your reports.' : 'Loading…'),
+          ),
+        ]);
       }
-      if (list.isEmpty) {
-        return const ListTile(
-          leading: Icon(Icons.flag_outlined),
-          title: Text('None'),
-          subtitle: Text('Report a message by holding it (or right-clicking it), or a person from their profile card.'),
-        );
-      }
+      final (list, removed) = data;
       return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (final r in list)
-            ListTile(
-              leading: Icon(r.resolved ? Icons.check_circle_outline : Icons.hourglass_empty_rounded),
-              title: Text('${r.about}: ${r.reason}', maxLines: 2, overflow: TextOverflow.ellipsis),
-              subtitle: Text(r.outcome),
-            ),
+          if (removed.isNotEmpty)
+            SettingsSection('Removed by the picture check', [
+              for (final r in removed)
+                ListTile(
+                  leading: const Icon(Icons.hide_image_outlined),
+                  title: Text(r.what, maxLines: 2, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(r.outcome),
+                  trailing: r.canAppeal
+                      ? TextButton(
+                          onPressed: () async {
+                            final api = AppScope.of(context).api;
+                            if (await appealRemoval(context, api, r.id) && mounted) {
+                              setState(() => reports = api.myReportsAndRemoved());
+                            }
+                          },
+                          child: const Text('Appeal'),
+                        )
+                      : null,
+                ),
+            ]),
+          SettingsSection('Your reports', [
+            if (list.isEmpty)
+              const ListTile(
+                leading: Icon(Icons.flag_outlined),
+                title: Text('None'),
+                subtitle: Text('Report a message by holding it (or right-clicking it), or a person from their profile card.'),
+              )
+            else
+              for (final r in list)
+                ListTile(
+                  leading: Icon(r.resolved ? Icons.check_circle_outline : Icons.hourglass_empty_rounded),
+                  title: Text('${r.about}: ${r.reason}', maxLines: 2, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(r.outcome),
+                ),
+          ]),
         ],
       );
     },
