@@ -528,6 +528,63 @@ void DontDuckOtherSoundsSoon() {
   }).detach();
 }
 
+// ---------- The pointer in shared screens ----------
+
+#ifndef CURSOR_SUPPRESSED
+#define CURSOR_SUPPRESSED 0x00000002
+#endif
+
+namespace {
+
+using GetCursorInfoFn = BOOL(WINAPI*)(PCURSORINFO);
+GetCursorInfoFn real_get_cursor_info = nullptr;
+HCURSOR blank_cursor = nullptr;
+
+BOOL WINAPI CursorInfoForShares(PCURSORINFO info) {
+  if (!real_get_cursor_info(info)) return FALSE;
+  // Hidden (ShowCursor(FALSE): no CURSOR_SHOWING), or shown with no picture (SetCursor(NULL)): as games do.
+  if (!(info->flags & CURSOR_SHOWING) || !info->hCursor) {
+    info->flags = CURSOR_SUPPRESSED;
+    // Drawn as nothing too, in case the capture uses the picture anyway.
+    if (blank_cursor) info->hCursor = blank_cursor;
+  }
+  return TRUE;
+}
+
+}  // namespace
+
+void LeaveHiddenPointerOutOfShares() {
+  HMODULE capture = GetModuleHandleW(L"libwebrtc.dll");
+  HMODULE user32 = GetModuleHandleW(L"user32.dll");
+  if (!capture || !user32 || real_get_cursor_info) return;
+  const auto real = reinterpret_cast<GetCursorInfoFn>(GetProcAddress(user32, "GetCursorInfo"));
+  if (!real) return;
+  // A fully see-through pointer (AND mask all 1s, XOR mask all 0s).
+  const int w = GetSystemMetrics(SM_CXCURSOR), h = GetSystemMetrics(SM_CYCURSOR);
+  std::vector<BYTE> and_mask(static_cast<size_t>((w + 7) / 8) * h, 0xFF), xor_mask(and_mask.size(), 0);
+  blank_cursor = CreateCursor(GetModuleHandleW(nullptr), 0, 0, w, h, and_mask.data(), xor_mask.data());
+
+  auto* base = reinterpret_cast<BYTE*>(capture);
+  const auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+  if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+  const auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+  if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+  const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+  if (!dir.VirtualAddress) return;
+  real_get_cursor_info = real;
+  for (auto* entry = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); entry->Name; ++entry) {
+    if (_stricmp(reinterpret_cast<const char*>(base + entry->Name), "user32.dll") != 0) continue;
+    for (auto* slot = reinterpret_cast<IMAGE_THUNK_DATA*>(base + entry->FirstThunk); slot->u1.Function; ++slot) {
+      if (slot->u1.Function != reinterpret_cast<ULONG_PTR>(real)) continue;
+      DWORD was = 0;
+      if (VirtualProtect(&slot->u1.Function, sizeof(slot->u1.Function), PAGE_READWRITE, &was)) {
+        slot->u1.Function = reinterpret_cast<ULONG_PTR>(&CursorInfoForShares);
+        VirtualProtect(&slot->u1.Function, sizeof(slot->u1.Function), was, &was);
+      }
+    }
+  }
+}
+
 void Stop() {
   talk_key = 0;
   on_talk = nullptr;
