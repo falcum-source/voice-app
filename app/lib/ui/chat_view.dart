@@ -3228,9 +3228,11 @@ class _MessageRowState extends State<_MessageRow> {
               child: CompositedTransformFollower(
                 link: toolsLink,
                 showWhenUnlinked: false,
-                targetAnchor: Alignment.topRight,
-                followerAnchor: Alignment.bottomRight,
-                offset: Offset(mine ? 0 : 36, 4),
+                // Under a sender's name, the bar goes beside the name, not over it, so the name can still be
+                // clicked.
+                targetAnchor: _named ? Alignment.bottomRight : Alignment.topRight,
+                followerAnchor: _named ? Alignment.bottomLeft : Alignment.bottomRight,
+                offset: _named ? const Offset(10, 3) : Offset(mine ? 0 : 36, 4),
                 child: tools,
               ),
             ),
@@ -3242,7 +3244,11 @@ class _MessageRowState extends State<_MessageRow> {
     );
   }
 
+  /// Whether the sender's name shows above this message (the hover bar is then placed beside it).
+  bool get _named => !widget.message.mine && widget.startsRun && widget.chat.kind != 'dm';
+
   Widget _row(BuildContext context, ChatMessage m, bool mine, Widget bubble, Widget time) {
+    final named = _named;
     final avatar = SizedBox(
       width: 34,
       child: !mine && widget.endsRun
@@ -3263,19 +3269,22 @@ class _MessageRowState extends State<_MessageRow> {
           child: Column(
             crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
             children: [
-              if (!mine && widget.startsRun && widget.chat.kind != 'dm')
+              if (named)
                 Padding(
                   padding: const EdgeInsets.only(left: 48, bottom: 3),
                   child: GestureDetector(
                     onTap: () => _profile(context, User(m.userId, m.username)),
                     onSecondaryTapDown: (d) => _menu(context, User(m.userId, m.username), d.globalPosition),
                     // In a server: in their highest role's colours; white without a role.
-                    child: MemberName(
-                      m.username,
-                      group: widget.chat.isServer ? widget.state.group : null,
-                      userId: m.userId,
-                      fallback: Colors.white,
-                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    child: CompositedTransformTarget(
+                      link: toolsLink,
+                      child: MemberName(
+                        m.username,
+                        group: widget.chat.isServer ? widget.state.group : null,
+                        userId: m.userId,
+                        fallback: Colors.white,
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                      ),
                     ),
                   ),
                 ),
@@ -3286,7 +3295,7 @@ class _MessageRowState extends State<_MessageRow> {
                   if (!mine) ...[avatar, const SizedBox(width: 6)],
                   if (mine) ...[time, const SizedBox(width: 8)],
                   Flexible(
-                    child: CompositedTransformTarget(link: toolsLink, child: bubble),
+                    child: named ? bubble : CompositedTransformTarget(link: toolsLink, child: bubble),
                   ),
                   if (!mine) ...[const SizedBox(width: 8), time],
                 ],
