@@ -390,6 +390,11 @@ jobs:
           (Get-Content windows\runner\Runner.rc) -replace '"ProductName", "Destinova"', '"ProductName", "Destinova Test"' -replace '"FileDescription", "Destinova"', '"FileDescription", "Destinova Test"' | Set-Content windows\runner\Runner.rc
           Copy-Item test_app\app_icon.ico windows\runner\resources\app_icon.ico -Force
           Copy-Item test_app\icon_rounded.png assets\icon\icon_rounded.png -Force
+      # Our WebRTC library, which sends shared screens in H.264 on the graphics card (see libwebrtc.yml).
+      - name: WebRTC with hardware H.264
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: ../.github/use-webrtc-h264.ps1
       # Keeps the C++ build (Flutter's plugins, LiveKit's WebRTC download) between runs: only what changed is redone.
       - uses: actions/cache@v4
         with:
@@ -456,6 +461,10 @@ jobs:
           echo "Version $v (build ${{ github.run_number }})"
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+      - name: WebRTC with hardware H.264
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: ../.github/use-webrtc-h264.ps1
       - run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=false --dart-define=STORE_APP=true
       - name: Add the C++ runtime
         shell: pwsh

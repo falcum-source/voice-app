@@ -1,0 +1,63 @@
+# The Windows app's WebRTC library (libwebrtc.dll), built with H.264 on the graphics card (native/libwebrtc): the
+# same library flutter_webrtc downloads (webrtc-sdk's m150.7871.09, the versions below), plus a Media Foundation
+# H.264 encoder that prefers NVIDIA's (NVENC) and falls back to OpenH264 on the processor. Shared screens are sent in
+# H.264 (voice.dart), so this is what keeps a 1440p/1080p 60 fps share from loading the processor.
+#
+# Takes a few hours (all of WebRTC is built). Runs when native/libwebrtc changes on main, or by hand. The result goes to
+# the pre-release "webrtc-win-h264" on GitHub, which the Windows app builds (build.yml) use in place of the stock
+# library. When flutter_webrtc is updated to a new WebRTC version, update the three versions here to match it
+# (third_party/libwebrtc_version.ini in flutter_webrtc, and the libwebrtc commit it was built with).
+name: WebRTC library for Windows (hardware H.264)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['native/libwebrtc/**', '.github/workflows/libwebrtc.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: libwebrtc
+  cancel-in-progress: true
+
+env:
+  WEBRTC_BUILD_REF: m150.7871.09 # webrtc-sdk/webrtc-build tag (the binary_version flutter_webrtc 1.7.0 downloads)
+  WEBRTC_COMMIT: bcc1cac333ec91dde4fbc7ae5bc92008ed76c85e # webrtc-sdk/webrtc, from that tag's VERSION
+  LIBWEBRTC_COMMIT: 030d6cb35cd9a90ed4309cd5da339922adcb6c4c # webrtc-sdk/libwebrtc the release was built from
+  RELEASE_TAG: webrtc-win-h264
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: destinova, sparse-checkout: native/libwebrtc }
+      - uses: actions/checkout@v5
+        with: { repository: webrtc-sdk/webrtc-build, ref: '${{ env.WEBRTC_BUILD_REF }}', path: webrtc-build }
+      - uses: actions/checkout@v5
+        with: { repository: webrtc-sdk/libwebrtc, ref: '${{ env.LIBWEBRTC_COMMIT }}', path: libwebrtc }
+      - name: Add the hardware H.264 encoder
+        run: python destinova/native/libwebrtc/apply.py libwebrtc
+      - name: Build
+        # C:\ as webrtc-build does: the D:\ work drive is too small for a WebRTC checkout.
+        working-directory: webrtc-build
+        shell: pwsh
+        run: |
+          python3 scripts/build.py build libwebrtc_win_x64 --libwebrtc-dir "$env:GITHUB_WORKSPACE\libwebrtc" `
+            --work-dir 'C:\wb' --commit $env:WEBRTC_COMMIT --no-history
+      - name: Publish
+        shell: bash
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          zip=$(ls /c/wb/_package/libwebrtc-win-x64-release.zip)
+          notes="libwebrtc.dll for the Windows app: webrtc-sdk $WEBRTC_BUILD_REF plus hardware H.264 (native/libwebrtc), built from ${GITHUB_SHA::7}. Used by build.yml; not an app release."
+          if ! gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "WebRTC library for Windows (hardware H.264)" --notes "$notes"
+          else
+            gh release edit "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --notes "$notes"
+          fi
+          gh release upload "$RELEASE_TAG" "$zip" "$zip.shasum" --clobber -R "$GITHUB_REPOSITORY"
