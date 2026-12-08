@@ -247,7 +247,9 @@ points_here() { [ -n "$MY_IP" ] && [ "$(dig +short A "$1" | tail -n1)" = "$MY_IP
   echo "# Written by vps/setup.sh; running it again rewrites this."
   echo "{"
   echo "  servers {"
-  echo "    timeouts { idle 5m }"
+  echo "    timeouts {"
+  echo "      idle 5m"
+  echo "    }"
   echo "  }"
   echo "}"
 } > /etc/caddy/Caddyfile
