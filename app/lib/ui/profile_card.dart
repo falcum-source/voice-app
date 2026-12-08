@@ -115,7 +115,11 @@ class _PullToCloseState extends State<_PullToClose> with SingleTickerProviderSta
   @override
   Widget build(BuildContext context) => NotificationListener<ScrollNotification>(
     onNotification: _scrolled,
-    child: Transform.translate(offset: Offset(0, pulled), child: widget.child),
+    // Rounded here too: the sheet only rounds its own top, which stays put while the card moves down.
+    child: Transform.translate(
+      offset: Offset(0, pulled),
+      child: ClipRRect(borderRadius: const BorderRadius.vertical(top: Radius.circular(18)), child: widget.child),
+    ),
   );
 }
 
