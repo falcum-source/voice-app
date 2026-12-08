@@ -464,6 +464,9 @@ class AppearanceSettings extends StatelessWidget {
                     min: Appearance.minTextScale,
                     max: Appearance.maxTextScale,
                     divisions: 12,
+                    // Only moved by dragging the knob: a tap on the bar (easy to make by accident while scrolling,
+                    // above all on a phone) used to jump the size, often to the smallest.
+                    allowedInteraction: SliderInteraction.slideThumb,
                     label: '${(look.textScale * 100).round()}%',
                     onChanged: look.setTextScale,
                   ),
