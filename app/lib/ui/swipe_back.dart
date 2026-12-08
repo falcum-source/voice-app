@@ -3,6 +3,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'theme.dart';
+
 bool get _touch => defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android;
 
 /// A page (a chat, the members) that slides in from the right on a phone and goes back with a swipe to the right
@@ -28,12 +30,28 @@ class SwipeBackRoute<T> extends MaterialPageRoute<T> {
     final moving = navigator?.userGestureInProgress ?? false
         ? animation
         : CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
-    return SlideTransition(
+    final page = SlideTransition(
       position: Tween(begin: const Offset(1, 0), end: Offset.zero).animate(moving),
       child: DecoratedBox(
         decoration: const BoxDecoration(boxShadow: [BoxShadow(color: Colors.black38, blurRadius: 16)]),
         child: _SwipeBackDetector(route: this, child: child),
       ),
+    );
+    if (!Appearance.instance.glassy) return page;
+    // With the glass look the page is see-through: the page under it would show through it as it slides. So the
+    // app's own background fades in over that page as this one comes in (and out again as you swipe it away).
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: IgnorePointer(
+            child: FadeTransition(
+              opacity: animation,
+              child: const AppBackground(child: SizedBox.expand()),
+            ),
+          ),
+        ),
+        Positioned.fill(child: page),
+      ],
     );
   }
 
