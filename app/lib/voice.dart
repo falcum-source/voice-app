@@ -2011,6 +2011,9 @@ class VoiceController extends ChangeNotifier {
       for (final publication in person.audioTrackPublications) {
         final stream = publication.source == TrackSource.screenShareAudio;
         final watched = !stream || (_watching.contains(person.identity) && !streamMuted(person.identity));
+        // The voice service sends a stream's sound from the moment you join until it hears it's turned off, which
+        // played half a second of it before you chose to watch: silence it here right away too.
+        if (stream) publication.track?.mediaStreamTrack.enabled = listen && watched;
         if (listen && watched) {
           publication.enable();
         } else {
