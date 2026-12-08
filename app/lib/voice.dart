@@ -547,7 +547,7 @@ class VoiceController extends ChangeNotifier {
           final track = _localMic(room?.localParticipant);
           await track?.restartTrack(processing.captureOptions(filter: _filter));
         } else {
-          final fallback = (await devices(input: false)).firstOrNull;
+          final fallback = await _defaultOutput() ?? (await devices(input: false)).firstOrNull;
           if (fallback != null) await (room?.setAudioOutputDevice(fallback) ?? Hardware.instance.selectAudioOutput(fallback));
         }
       } else if (room != null) {
@@ -561,10 +561,25 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// On PCs and phones the speakers are chosen for the whole app (in a browser, per call, through the room's options).
+  /// With "System default" in Windows, the voice engine (WebRTC) plays calls on Windows' default *communications*
+  /// device, not the one other apps play on. On some PCs that's a Bluetooth headset's call side (hands-free), which
+  /// turns the headset's sound down and worse for everything as soon as someone else joins, or a stream Windows
+  /// counts as a call and turns other sounds down for. So the app plays on Windows' usual default device, like other
+  /// apps do. Null elsewhere, or where it isn't among the engine's devices.
+  Future<MediaDevice?> _defaultOutput() async {
+    if (!Desktop.available) return null;
+    final id = await Desktop.defaultOutputId();
+    if (id == null) return null;
+    return (await Hardware.instance.audioOutputs()).where((d) => d.deviceId == id).firstOrNull;
+  }
+
   Future<void> _useChosenOutput() async {
-    if (kIsWeb || outputId == null) return;
+    if (kIsWeb) return;
     try {
-      final device = (await Hardware.instance.audioOutputs()).where((d) => d.deviceId == outputId).firstOrNull;
+      final id = outputId;
+      final device = id == null
+          ? await _defaultOutput()
+          : (await Hardware.instance.audioOutputs()).where((d) => d.deviceId == id).firstOrNull;
       if (device != null) await Hardware.instance.selectAudioOutput(device);
     } catch (_) {}
   }

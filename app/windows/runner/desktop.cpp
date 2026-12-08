@@ -660,6 +660,21 @@ bool SetWindowsDucking(int setting) {
                          REG_DWORD, &value, sizeof(value)) == ERROR_SUCCESS;
 }
 
+std::wstring DefaultOutputId() {
+  IMMDeviceEnumerator* devices = nullptr;
+  IMMDevice* device = nullptr;
+  LPWSTR id = nullptr;
+  std::wstring found;
+  if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices))) &&
+      SUCCEEDED(devices->GetDefaultAudioEndpoint(eRender, eConsole, &device)) && SUCCEEDED(device->GetId(&id))) {
+    found = id;
+  }
+  if (id) CoTaskMemFree(id);
+  Release(device);
+  Release(devices);
+  return found;
+}
+
 void DontDuckOtherSoundsSoon() {
   // Opening each device's sessions can take seconds (Bluetooth headsets especially): on the window's thread that held
   // up the app's start, so it runs on a thread of its own.
