@@ -1089,11 +1089,23 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       return recent != 0 ? recent : _nameOf(a.username).toLowerCase().compareTo(_nameOf(b.username).toLowerCase());
     }
 
-    // A site admin can also @mention the platform roles (only theirs ping anyone).
-    final roles = widget.state.admin
-        ? (_group?.roles ?? const <Role>[]).where((r) => r.platform != null && r.name.toLowerCase().startsWith(typed))
-        : const <Role>[];
+    // Roles anyone can @mention (all of them for those who can mention everyone), and @everyone / @here for those
+    // allowed. A site admin can also @mention the platform roles (only theirs ping anyone).
+    final group = _group;
+    final all = group?.canMentionEveryone ?? false;
+    final roles = (group?.roles ?? const <Role>[]).where(
+      (r) =>
+          (r.platform != null ? widget.state.admin : (all || r.mentionable)) &&
+          r.name.toLowerCase().startsWith(typed),
+    );
+    final pingAll = all
+        ? [
+            for (final p in _PingAll.both)
+              if (p.name.startsWith(typed)) p,
+          ]
+        : const <_PingAll>[];
     suggestions = [
+      ...pingAll,
       ...roles,
       ...(_people
           .where(
@@ -1449,6 +1461,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   void _accept(Object suggestion) => switch (suggestion) {
     User person => _mention(person.handle),
     Role role => _mention(role.name),
+    _PingAll all => _mention(all.name),
     CustomEmoji emoji => _putEmoji(emoji),
     _NamedEmoji emoji => _putStandard(emoji.emoji),
     _Command command => _putCommand(command),
@@ -2081,6 +2094,25 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 child: switch (item) {
+                  _PingAll all => Row(
+                    children: [
+                      const SizedBox.square(
+                        dimension: 28,
+                        child: Center(child: Icon(Icons.campaign_outlined, size: 20, color: mutedText)),
+                      ),
+                      const SizedBox(width: 10),
+                      Text('@${all.name}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          all.about,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.end,
+                          style: const TextStyle(fontSize: 12, color: mutedText),
+                        ),
+                      ),
+                    ],
+                  ),
                   _NamedEmoji emoji => Row(
                     children: [
                       SizedBox.square(
@@ -3451,7 +3483,9 @@ class _Bubble extends StatelessWidget {
     final mentionsMe =
         !mine &&
         !m.deleted &&
-        (_mentions(m.text, handleName(chat.myName)) || myPlatformRoles.any((r) => _mentions(m.text, r.name)));
+        (m.pingedMe ||
+            _mentions(m.text, handleName(chat.myName)) ||
+            myPlatformRoles.any((r) => _mentions(m.text, r.name)));
     const ink = Colors.white;
     const r = Radius.circular(14);
 
@@ -4964,6 +4998,14 @@ const _commands = [
     Icons.delete_sweep,
   ),
 ];
+
+/// @everyone or @here in the @ suggestions (for those who can mention everyone).
+class _PingAll {
+  const _PingAll(this.name, this.about);
+  final String name;
+  final String about;
+  static const both = [_PingAll('everyone', 'Everyone in the server'), _PingAll('here', 'Everyone online')];
+}
 
 class _NamedEmoji {
   const _NamedEmoji(this.name, this.emoji);

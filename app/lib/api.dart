@@ -201,7 +201,12 @@ class Role {
     this.platform,
     this.hidden = false,
     this.plain = false,
+    this.mentionable = true,
   });
+
+  /// Whether anyone can @mention it. When not, only those who can mention everyone can
+  /// ([Group.canMentionEveryone]).
+  final bool mentionable;
 
   /// Not shown on its members' profiles.
   final bool hidden;
@@ -243,6 +248,7 @@ class Role {
     platform: json['platform'] as String?,
     hidden: json['hidden'] == true,
     plain: json['plain'] == true,
+    mentionable: json['mentionable'] != false,
   );
 }
 
@@ -270,6 +276,7 @@ abstract final class ServerPermission {
   static const mute = 'mute';
   static const move = 'move';
   static const manageNicknames = 'manage_nicknames';
+  static const mentionEveryone = 'mention_everyone';
 
   /// In the order the role editor lists them: (permission, name, what it lets someone do).
   static const all = [
@@ -288,6 +295,11 @@ abstract final class ServerPermission {
     (mute, 'Mute members', 'Stop people from writing in the text channels and talking in voice for a while (/mute).'),
     (move, 'Move members', 'Move people between voice rooms.'),
     (manageNicknames, 'Manage nicknames', 'Change or clear the nicknames of people below them.'),
+    (
+      mentionEveryone,
+      'Mention @everyone, @here and all roles',
+      'Ping everyone in the server, everyone online, and roles that don’t let just anyone mention them.',
+    ),
   ];
 
   /// What this app knows about, sent when saving a role: the server keeps any others the role has as they are.
@@ -322,7 +334,12 @@ class ServerSettings {
     this.levelText = '',
     this.levelRoles = const [],
     this.blockedWords = const [],
+    this.everyoneMentions = false,
   });
+
+  /// Whether everyone in the server can use @everyone, @here and mention every role (off: only roles with
+  /// [ServerPermission.mentionEveryone]).
+  final bool everyoneMentions;
   final String? welcomeChannelId;
   final String welcomeText;
   final String? goodbyeChannelId;
@@ -350,6 +367,7 @@ class ServerSettings {
     levelText: json['levelText'] as String? ?? '',
     levelRoles: [for (final r in json['levelRoles'] as List? ?? []) LevelReward.fromJson(r as Map<String, dynamic>)],
     blockedWords: (json['blockedWords'] as List?)?.cast<String>() ?? const [],
+    everyoneMentions: json['everyoneMentions'] == true,
   );
 }
 
@@ -840,7 +858,12 @@ class Group {
     this.icon,
     this.levels = false,
     this.categories = const [],
+    this.canMentionEveryone = false,
   });
+
+  /// Whether you can use @everyone and @here, and mention roles that don't let just anyone (your roles allow it, or
+  /// the server lets everyone).
+  final bool canMentionEveryone;
 
   /// Its categories, in order (each holds some of [channels] and [rooms]).
   final List<ChannelCategory> categories;
@@ -951,6 +974,7 @@ class Group {
     icon: json['icon'] as String?,
     levels: json['levels'] == true,
     categories: [for (final c in json['categories'] as List? ?? []) ChannelCategory.fromJson(c as Map<String, dynamic>)],
+    canMentionEveryone: json['canMentionEveryone'] == true,
   );
 }
 
@@ -1013,7 +1037,11 @@ class ChatMessage {
     this.forwarded = false,
     this.pinned = false,
     this.poll,
+    this.pingedMe = false,
   });
+
+  /// It pinged you through a role it @mentions, or @everyone / @here (shown like an @you).
+  final bool pingedMe;
 
   /// A poll (server channels only): shown instead of [text], which is a readable stand-in for apps from before polls.
   Poll? poll;
@@ -1136,6 +1164,7 @@ class ChatMessage {
     forwarded: json['forwarded'] == true,
     pinned: json['pinned'] == true,
     poll: json['poll'] == null ? null : Poll.fromJson(json['poll'] as Map<String, dynamic>),
+    pingedMe: json['pingedMe'] == true,
   );
 }
 
@@ -1776,10 +1805,12 @@ class Api {
     bool animated = false,
     bool hidden = false,
     bool plain = false,
+    bool mentionable = true,
   }) => _groupFrom(
     _send('POST', '/api/groups/$groupId/roles', {
       'hidden': hidden,
       'plain': plain,
+      'mentionable': mentionable,
       'name': name,
       'color': color,
       'auto': auto,
@@ -1801,10 +1832,12 @@ class Api {
     bool animated = false,
     bool? hidden,
     bool? plain,
+    bool? mentionable,
   }) => _groupFrom(
     _send('PATCH', '/api/roles/$roleId', {
       'hidden': ?hidden,
       'plain': ?plain,
+      'mentionable': ?mentionable,
       'name': ?name,
       'color': ?color,
       'auto': ?auto,

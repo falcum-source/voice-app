@@ -208,6 +208,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         AND m.deleted = 0 AND (m.user_id != ? OR m.kind = 'update') AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0)
         AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform()))`),
     notePing: db.prepare('INSERT OR IGNORE INTO message_pings (message_id, user_id) VALUES (?, ?)'),
+    pingsOf: db.prepare('SELECT message_id FROM message_pings WHERE user_id = ? AND message_id IN (SELECT value FROM json_each(?))'),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
     firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
     last: db.prepare(`SELECT m.text, m.enc, m.deleted, m.picture_id, m.created_at, m.user_id, u.username FROM messages m JOIN users u ON u.id = m.user_id
@@ -427,6 +428,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       reactions.set(r.message_id, list);
     }
     const polls = pollsOf(rows.filter(row => !row.deleted).map(row => row.id), viewerId);
+    // Ones that pinged you through a role they @mention, or @everyone / @here (apps highlight them like an @you).
+    const pinged = new Set(q.pingsOf.all(viewerId, JSON.stringify(rows.map(row => row.id))).map(r => r.message_id));
     return rows.map(row => ({
       id: row.id, seq: row.seq, userId: row.user_id, username: row.username, mine: row.user_id === viewerId,
       text: row.deleted ? '' : row.text, at: row.created_at,
@@ -447,6 +450,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       ...(row.forwarded && !row.deleted && { forwarded: true }),
       ...(row.pinned_at && !row.deleted && { pinned: true }),
       ...(polls.has(row.id) && { poll: polls.get(row.id) }),
+      ...(pinged.has(row.id) && !row.deleted && { pingedMe: true }),
     }));
   }
 
@@ -860,7 +864,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         replyTo = original.id;
       }
       const id = randomUUID();
-      // Everyone in a role it @mentions (platform roles, by a site admin), who can see the channel.
+      // Everyone in a role it @mentions, or @everyone / @here (for those allowed, see rolePings in app.mjs), who can see the channel.
       const roleTagged = enc || group.kind !== 'server' ? []
         : rolePings(group, req.user, words).filter(uid => uid !== req.user.id && access(channel, group, uid).view);
       transaction(() => {

@@ -485,6 +485,26 @@ class _RoleSettings extends StatelessWidget {
             onTap: () => _createRole(context, state, group),
           ),
         ]),
+        // What everyone in the server can do without a role (those who can change the server's settings): off, only
+        // roles with "Mention @everyone, @here and all roles" can.
+        if (group.settings case final settings?)
+          SettingsSection('Everyone · all members, whatever their roles', [
+            SwitchListTile(
+              secondary: const Icon(Icons.campaign_outlined),
+              title: const Text('Mention @everyone, @here and all roles'),
+              subtitle: const Text(
+                'Off: nobody can, except people with a role that has this permission (and the owner).',
+              ),
+              value: settings.everyoneMentions,
+              onChanged: (on) async {
+                try {
+                  state.setGroup(await state.api.saveServerSettings(group.id, {'everyoneMentions': on}));
+                } catch (e) {
+                  if (context.mounted) showError(context, e);
+                }
+              },
+            ),
+          ]),
         // Site admins only: Windows, Android and Browser roles, given to whoever uses that app, which only a site
         // admin's @Android (etc.) pings.
         if (state.admin)
@@ -533,6 +553,7 @@ class _RoleSettings extends StatelessWidget {
         animated: made.animated,
         hidden: made.hidden,
         plain: made.plain,
+        mentionable: made.mentionable,
       );
       state.setGroup(after);
       final newRole = after.roles.where((r) => !before.contains(r.id)).firstOrNull;
@@ -1343,6 +1364,7 @@ class _RoleRow extends StatelessWidget {
         animated: changed.animated,
         hidden: changed.hidden,
         plain: changed.plain,
+        mentionable: changed.mentionable,
       );
       state.setGroup(after);
       if (changed.icon != null) state.setGroup(await _saveIcon(state, after, role.id, changed.icon));
@@ -1391,6 +1413,7 @@ typedef RoleChoice = ({
   RoleIconChoice? icon,
   bool hidden,
   bool plain,
+  bool mentionable,
 });
 
 /// A new icon for a role: an emoji, a picture (its bytes and type), or with all three null, none. Null in [RoleChoice]
@@ -1476,6 +1499,7 @@ class _RolePageState extends State<_RolePage> {
   late var auto = widget.role?.auto ?? false;
   late var hidden = widget.role?.hidden ?? false;
   late var plain = widget.role?.plain ?? false;
+  late var mentionable = widget.role?.mentionable ?? true;
   late final perms = {...?widget.role?.permissions};
 
   bool get _new => widget.role == null;
@@ -1502,6 +1526,7 @@ class _RolePageState extends State<_RolePage> {
       icon: icon,
       hidden: hidden,
       plain: plain,
+      mentionable: mentionable,
     ));
   }
 
@@ -1766,6 +1791,20 @@ class _RolePageState extends State<_RolePage> {
             subtitle: const Text('Off: the role isn’t listed on its members’ profiles. It still works as usual.'),
           ),
         ]),
+        // Platform roles are pinged only by site admins, so this doesn't apply to them.
+        if (widget.role?.platform == null)
+          SettingsSection('Mentions', [
+            SwitchListTile(
+              value: mentionable,
+              onChanged: (on) => setState(() => mentionable = on),
+              secondary: const Icon(Icons.alternate_email),
+              title: const Text('Anyone can @mention this role'),
+              subtitle: const Text(
+                'Pings everyone with the role. Off: only people whose role lets them mention @everyone, @here and all '
+                'roles can.',
+              ),
+            ),
+          ]),
         SettingsSection('New members', [
           SwitchListTile(
             value: auto,

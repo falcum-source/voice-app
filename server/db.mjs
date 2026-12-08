@@ -469,7 +469,7 @@ export function openDatabase(dataDir) {
     last_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, platform)
   );
-  -- People a message pinged without naming them: everyone in a role it @mentions (a platform role, by a site admin).
+  -- People a message pinged without naming them: everyone in a role it @mentions, or @everyone / @here.
   CREATE TABLE IF NOT EXISTS message_pings (
     message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -608,6 +608,14 @@ export function openDatabase(dataDir) {
   // A server's word filter: the words and phrases its messages may not have, one on each line (see word-filter.mjs).
   if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'blocked_words')) {
     db.exec("ALTER TABLE server_settings ADD COLUMN blocked_words TEXT NOT NULL DEFAULT ''");
+  }
+  // Mentions: whether anyone may @mention a role (mentionable; those with the mention_everyone permission always can),
+  // and whether everyone in a server may use @everyone, @here and @mention every role (off: only roles that allow it).
+  if (!db.prepare('PRAGMA table_info(roles)').all().some(c => c.name === 'mentionable')) {
+    db.exec('ALTER TABLE roles ADD COLUMN mentionable INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'everyone_mentions')) {
+    db.exec('ALTER TABLE server_settings ADD COLUMN everyone_mentions INTEGER NOT NULL DEFAULT 0');
   }
   // Everyone's name ends in # and 4 digits (ana#4821): the name is what people see, and the whole thing is how they're
   // added as a friend, so names don't have to be unique. Accounts from before get theirs here. The two accounts with

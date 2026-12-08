@@ -6,7 +6,7 @@
 // Discord's permission bits that mean something here.
 const BIT = {
   kick: 1n << 1n, ban: 1n << 2n, admin: 1n << 3n, manageChannels: 1n << 4n, manageServer: 1n << 5n,
-  view: 1n << 10n, send: 1n << 11n, manageMessages: 1n << 13n, mute: 1n << 22n, move: 1n << 24n,
+  view: 1n << 10n, send: 1n << 11n, manageMessages: 1n << 13n, mentionEveryone: 1n << 17n, mute: 1n << 22n, move: 1n << 24n,
   manageRoles: 1n << 28n, timeout: 1n << 40n,
 };
 const has = (bits, bit) => (bits & bit) === bit;
@@ -48,6 +48,7 @@ export function permissionsOf(bits) {
     has(b, BIT.move) && 'disconnect',
     has(b, BIT.move) && 'move',
     (has(b, BIT.mute) || has(b, BIT.timeout)) && 'mute',
+    has(b, BIT.mentionEveryone) && 'mention_everyone',
   ].filter(Boolean);
 }
 
@@ -63,6 +64,8 @@ export function planImport(template, limits) {
   const ordered = roles.slice().reverse().slice(0, limits.roles).map(r => ({
     id: String(r.id), name: String(r.name ?? 'role').trim().slice(0, 32) || 'role', color: Number(r.color) || null,
     permissions: permissionsOf(r.permissions),
+    // Whether anyone can @mention it (Discord's mentionable; left out: no).
+    mentionable: r.mentionable === true,
   }));
   const roleIndex = new Map(ordered.map((r, i) => [r.id, i]));
 
@@ -123,6 +126,8 @@ export function planImport(template, limits) {
   }
   return {
     name: String(source.name ?? template?.name ?? 'Imported server').trim().slice(0, 40) || 'Imported server',
+    // Whether everyone can use @everyone, @here and mention every role (Discord's @everyone role has the permission).
+    everyoneMentions: has(bigint((Array.isArray(source.roles) ? source.roles : []).find(r => String(r.id) === '0')?.permissions), BIT.mentionEveryone),
     roles: ordered, categories: kept.map(c => String(c.name ?? '').trim().slice(0, 40) || 'Category'), channels, rooms, items, skipped,
   };
 }
