@@ -1062,7 +1062,10 @@ class _ChannelTile extends StatelessWidget {
     final unread = open ? 0 : channel.unread;
     // Like Discord: a new message just puts a dot beside the channel; one for you (an @mention or a reply) is counted.
     final mentions = open ? 0 : channel.mentions;
-    final bright = open || unread > 0;
+    // On a phone, going back to the list closes the channel: it stays marked as the one you're in.
+    final here = open ||
+        (state.chat == null && MediaQuery.sizeOf(context).width < 820 && state.lastChannelId == channel.id);
+    final bright = here || unread > 0;
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: Stack(
@@ -1081,7 +1084,7 @@ class _ChannelTile extends StatelessWidget {
                 ),
               ),
             ),
-          _tile(context, open, unread, mentions, bright),
+          _tile(context, here, unread, mentions, bright),
         ],
       ),
     );

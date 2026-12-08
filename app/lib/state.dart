@@ -799,6 +799,9 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The text channel last opened in the server on screen (a phone's list shows it as the one you're in).
+  String? get lastChannelId => group == null ? null : _prefs.getString('lastChannel.${group!.id}');
+
   /// Opens one of the server's text channels.
   void openChannel(TextChannel channel) {
     if (group?.channels.any((c) => c.id == channel.id) ?? false) {
