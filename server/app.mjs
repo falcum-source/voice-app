@@ -12,7 +12,7 @@ import { codeEmail } from './mail.mjs';
 import { createMedia } from './media.mjs';
 import { createPieces } from './pieces.mjs';
 import { createChat, isEmoji, readsEncrypted, viewer, viewerPlatform } from './chat.mjs';
-import { tidyBlockedWords } from './word-filter.mjs';
+import { muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunishment } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
 import { fetchTemplate, planImport, templateCode } from './discord-import.mjs';
@@ -491,6 +491,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     checkPicture: (...a) => moderation.checkPicture(...a),
     checkVideo: (...a) => moderation.checkVideo(...a),
     mutedUntil: (...a) => mutedUntil(...a),
+    onBlockedWord: (...a) => wordFilterStrike(...a),
     updateNotes,
     isAdmin: user => moderation.isAdmin(user),
     customEmoji: (...a) => usableEmoji(...a),
@@ -690,6 +691,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     channelOf: db.prepare('SELECT id FROM channels WHERE id = ? AND group_id = ?'),
     saveBlockedWords: db.prepare(`INSERT INTO server_settings (group_id, blocked_words) VALUES (?, ?)
       ON CONFLICT(group_id) DO UPDATE SET blocked_words = excluded.blocked_words`),
+    saveFilterPunish: db.prepare(`INSERT INTO server_settings (group_id, filter_punish) VALUES (?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET filter_punish = excluded.filter_punish`),
     saveProfanityFilter: db.prepare(`INSERT INTO server_settings (group_id, profanity_filter) VALUES (?, ?)
       ON CONFLICT(group_id) DO UPDATE SET profanity_filter = excluded.profanity_filter`),
   };
@@ -785,6 +788,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       blockedWords: String(s?.blocked_words ?? '').split('\n').filter(Boolean),
       // The profanity filter: common swearing and slurs blocked too, from a built-in list.
       profanityFilter: Boolean(s?.profanity_filter),
+      // What happens to someone who uses a blocked word (see word-filter.mjs).
+      filterPunish: punishmentOf(s?.filter_punish),
       // Whether everyone here can use @everyone, @here and mention every role (off: only roles with that permission).
       everyoneMentions: Boolean(s?.everyone_mentions),
     };
@@ -1398,6 +1403,57 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }
   }, 15e3);
   unmuteTimer.unref();
+
+  // ---------- The word filter's strikes ----------
+  const fq = {
+    get: db.prepare('SELECT offences, mutes, last_at FROM filter_strikes WHERE group_id = ? AND user_id = ?'),
+    put: db.prepare(`INSERT INTO filter_strikes (group_id, user_id, offences, mutes, last_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(group_id, user_id) DO UPDATE SET offences = excluded.offences, mutes = excluded.mutes, last_at = excluded.last_at`),
+    drop: db.prepare('DELETE FROM filter_strikes WHERE group_id = ? AND user_id = ?'),
+  };
+  /// Someone's message had a blocked word (chat.mjs refuses it): a strike against them, as the server's word filter
+  /// settings say (a warning, a mute or a kick or ban). Returns what to add to the refusal, so they know. The owner and
+  /// moderators (who can manage messages, mute, kick or ban) are never punished (their message is still refused).
+  function wordFilterStrike(group, userId, channelId) {
+    const p = settingsJson(group.id).filterPunish;
+    if (!p.mute || !userId) return '';
+    const perms = powers(group, userId).perms;
+    if (['manage_messages', 'mute', 'kick', 'ban'].some(x => perms.has(x))) return '';
+    const at = now();
+    let s = fq.get.get(group.id, userId);
+    if (s && p.resetDays && at - s.last_at > p.resetDays * 864e5) s = null;
+    const offences = (s?.offences ?? 0) + 1;
+    const mutes = s?.mutes ?? 0;
+    const nextMute = forHowLong(muteMinutesFor(p, mutes + 1));
+    if (offences <= p.warnings) {
+      fq.put.run(group.id, userId, offences, mutes, at);
+      return offences < p.warnings ? `Warning ${offences} of ${p.warnings}.`
+        : `Last warning: next time you’ll be muted for ${nextMute}.`;
+    }
+    if (p.kickAfter && mutes >= p.kickAfter) {
+      const ban = p.removal === 'ban';
+      const user = q.userById.get(userId);
+      transaction(() => {
+        q.deleteMember.run(group.id, userId);
+        if (ban) q.insertBan.run(group.id, userId);
+        fq.drop.run(group.id, userId);
+      });
+      if (user) memberLeft(group, user);
+      chat.audit(group.id, userId, `was ${ban ? 'banned' : 'kicked'} by the word filter`);
+      void Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), userId)));
+      groupChanged(group.id);
+      return ban ? 'You’ve been banned from this server.' : 'You’ve been removed from this server.';
+    }
+    const minutes = muteMinutesFor(p, mutes + 1);
+    fq.put.run(group.id, userId, offences, mutes + 1, at);
+    mq.put.run(group.id, userId, at + minutes * 60e3);
+    void setVoiceMuted(group.id, userId, true);
+    chat.audit(group.id, userId, `was muted for ${forHowLong(minutes)} by the word filter`);
+    if (channelId) chat.postNotice(channelId, userId, 'mute', `${nameOf(userId)}, you’ve been muted for ${forHowLong(minutes)}.`);
+    groupChanged(group.id);
+    const removeNext = p.kickAfter && mutes + 1 >= p.kickAfter;
+    return `You’ve been muted for ${forHowLong(minutes)}.${removeNext ? ` Next time you’ll be ${p.removal === 'ban' ? 'banned' : 'removed'}.` : ''}`;
+  }
 
   app.post('/api/groups/:groupId/members/:userId/mute', auth, route(async req => {
     const group = allowedGroup(req, 'mute');
@@ -2298,6 +2354,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         rq.saveBlockedWords.run(group.id, list.join('\n'));
         // The words themselves stay out of the audit log, which more people may read.
         audit(group, req, list.length ? `changed the word filter (${list.length} blocked)` : 'turned the word filter off');
+      }
+    }
+    // What happens to someone who uses a blocked word ({ filterPunish: { mute, warnings, ... } }, any of them).
+    if ('filterPunish' in req.body) {
+      const p = tidyPunishment(req.body.filterPunish, current.filterPunish, fail);
+      if (JSON.stringify(p) !== JSON.stringify(current.filterPunish)) {
+        rq.saveFilterPunish.run(group.id, JSON.stringify(p));
+        if (p.mute !== current.filterPunish.mute) {
+          audit(group, req, p.mute ? 'turned on muting for the word filter' : 'turned off muting for the word filter');
+        } else audit(group, req, 'changed what the word filter does');
       }
     }
     // The profanity filter: on or off ({ profanityFilter }).

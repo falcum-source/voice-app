@@ -1072,6 +1072,7 @@ class _WordFilterBodyState extends State<_WordFilterBody> {
             },
           ),
         ]),
+        _FilterPunishSection(state: widget.state, group: widget.group),
         SettingsSection('Blocked words and phrases', [
           ListTile(
             leading: const Icon(Icons.block),
@@ -1115,6 +1116,155 @@ class _WordFilterBodyState extends State<_WordFilterBody> {
         ]),
       ],
     );
+  }
+}
+
+/// What happens to someone who uses a blocked word (the profanity filter or the server's own list): warnings, then
+/// mutes (the same length, longer each time or doubling), then a kick or ban; offences forgotten after a while.
+class _FilterPunishSection extends StatefulWidget {
+  const _FilterPunishSection({required this.state, required this.group});
+  final AppState state;
+  final Group group;
+
+  @override
+  State<_FilterPunishSection> createState() => _FilterPunishSectionState();
+}
+
+class _FilterPunishSectionState extends State<_FilterPunishSection> {
+  bool busy = false;
+
+  static String _time(int minutes) {
+    final (n, unit) = minutes % 1440 == 0
+        ? (minutes ~/ 1440, 'day')
+        : minutes % 60 == 0
+        ? (minutes ~/ 60, 'hour')
+        : (minutes, 'minute');
+    return '$n $unit${n == 1 ? '' : 's'}';
+  }
+
+  Future<void> _save(Map<String, dynamic> change) async {
+    setState(() => busy = true);
+    try {
+      widget.state.setGroup(await widget.state.api.saveServerSettings(widget.group.id, {'filterPunish': change}));
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  // A dropdown of [choices] (value, label), with the saved [value] in it even if it isn't one of them.
+  Widget _pick(String label, int value, List<(int, String)> choices, String key, {String Function(int)? name}) {
+    final all = [
+      ...choices,
+      if (!choices.any((c) => c.$1 == value)) (value, name?.call(value) ?? '$value'),
+    ]..sort((a, b) => a.$1.compareTo(b.$1));
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: DropdownButtonFormField<int>(
+        key: ValueKey('$key-$value'),
+        initialValue: value,
+        decoration: InputDecoration(labelText: label),
+        items: [for (final (v, text) in all) DropdownMenuItem(value: v, child: Text(text))],
+        onChanged: busy ? null : (v) => v == null || v == value ? null : _save({key: v}),
+      ),
+    );
+  }
+
+  static const _mutes = [1, 5, 10, 30, 60, 360, 1440, 10080];
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.group.settings?.filterPunish ?? const FilterPunishment();
+    final mutes = [for (final m in _mutes) (m, _time(m))];
+    return SettingsSection('When someone uses a blocked word', [
+      SwitchListTile(
+        secondary: const Icon(Icons.volume_off_outlined),
+        title: const Text('Mute them'),
+        subtitle: const Text(
+          'Off: the message is only refused. On: warnings first, then a mute each time, and a kick or ban if they '
+          'keep going. The owner and moderators are never punished.',
+        ),
+        value: p.mute,
+        onChanged: busy ? null : (on) => _save({'mute': on}),
+      ),
+      if (p.mute) ...[
+        _pick('Warnings first', p.warnings, [
+          (0, 'None: mute straight away'),
+          for (final n in [1, 2, 3, 5]) (n, '$n warning${n == 1 ? '' : 's'}'),
+        ], 'warnings'),
+        _pick('First mute', p.muteMinutes, mutes, 'muteMinutes', name: _time),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: DropdownButtonFormField<String>(
+            key: ValueKey('growth-${p.growth}'),
+            initialValue: p.growth,
+            decoration: const InputDecoration(labelText: 'Each mute after that'),
+            items: const [
+              DropdownMenuItem(value: 'same', child: Text('Same length')),
+              DropdownMenuItem(value: 'add', child: Text('Longer each time')),
+              DropdownMenuItem(value: 'double', child: Text('Twice as long each time')),
+            ],
+            onChanged: busy ? null : (v) => v == null || v == p.growth ? null : _save({'growth': v}),
+          ),
+        ),
+        if (p.growth == 'add')
+          _pick('Longer by', p.stepMinutes, mutes, 'stepMinutes', name: (m) => '+${_time(m)}'),
+        _pick('Then remove them', p.kickAfter, [
+          (0, 'Never'),
+          for (final n in [1, 2, 3, 5, 10]) (n, 'After $n mute${n == 1 ? '' : 's'}'),
+        ], 'kickAfter'),
+        if (p.kickAfter > 0)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: DropdownButtonFormField<String>(
+              key: ValueKey('removal-${p.removal}'),
+              initialValue: p.removal,
+              decoration: const InputDecoration(labelText: 'Remove by'),
+              items: const [
+                DropdownMenuItem(value: 'kick', child: Text('Kick (they can join again)')),
+                DropdownMenuItem(value: 'ban', child: Text('Ban')),
+              ],
+              onChanged: busy ? null : (v) => v == null || v == p.removal ? null : _save({'removal': v}),
+            ),
+          ),
+        _pick('Forget offences after', p.resetDays, [
+          (1, '1 day without one'),
+          (7, '7 days without one'),
+          (30, '30 days without one'),
+          (0, 'Never'),
+        ], 'resetDays', name: (d) => '$d days without one'),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Text(_summary(p), style: const TextStyle(color: mutedText, fontSize: 12.5)),
+        ),
+      ],
+    ]);
+  }
+
+  // The settings in a sentence, e.g. "2 warnings, then muted for 10 minutes, 20 minutes, 30 minutes… Kicked after
+  // 3 mutes."
+  static String _summary(FilterPunishment p) {
+    int nth(int n) => switch (p.growth) {
+      'double' => p.muteMinutes * (1 << (n - 1).clamp(0, 20)),
+      'add' => p.muteMinutes + p.stepMinutes * (n - 1),
+      _ => p.muteMinutes,
+    }.clamp(1, 28 * 1440);
+    final warned = p.warnings == 0
+        ? 'Muted straight away'
+        : '${p.warnings} warning${p.warnings == 1 ? '' : 's'}, then muted';
+    final String lengths;
+    if (p.growth == 'same') {
+      lengths = '${_time(p.muteMinutes)} each time';
+    } else {
+      final shown = p.kickAfter > 0 && p.kickAfter <= 3 ? p.kickAfter : 3;
+      lengths = [for (var n = 1; n <= shown; n++) _time(nth(n))].join(', ') + (shown == p.kickAfter ? '' : '…');
+    }
+    final removed = p.kickAfter == 0
+        ? ''
+        : ' ${p.removal == 'ban' ? 'Banned' : 'Kicked'} at the next one after ${p.kickAfter} '
+              'mute${p.kickAfter == 1 ? '' : 's'}.';
+    return '$warned for $lengths${lengths.endsWith('…') ? '' : '.'}$removed';
   }
 }
 
