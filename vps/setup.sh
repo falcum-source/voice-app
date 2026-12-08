@@ -3,6 +3,7 @@
 #   - the live site and API    destinovacall.com       (from the `deploy` branch)
 #   - the test site and API    test.destinovacall.com  (from the `deploy-test` branch)
 #   - the voice server         voice.destinovacall.com (LiveKit: voice, camera and screen sharing)
+#   - voice on strict networks turn.destinovacall.com  (voice relayed over port 443, looks like HTTPS)
 # See vps/README.md. Run it as root:
 #
 #   sudo bash setup.sh destinovacall.com
@@ -18,7 +19,7 @@ abort() { printf '\n%s\n' "$*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || abort "Run it as root: sudo bash setup.sh $DOMAIN"
 command -v apt-get >/dev/null || abort "This needs Ubuntu or Debian."
 
-LIVE="$DOMAIN"; TEST="test.$DOMAIN"; VOICE="voice.$DOMAIN"
+LIVE="$DOMAIN"; TEST="test.$DOMAIN"; VOICE="voice.$DOMAIN"; TURN="turn.$DOMAIN"
 
 echo "== Installing what's needed"
 export DEBIAN_FRONTEND=noninteractive
@@ -43,6 +44,14 @@ if ! command -v caddy >/dev/null; then
   apt-get update -q
   apt-get install -y -q caddy
 fi
+# Caddy's layer4 add-on lets voice relays for strict networks share port 443 with the sites (see TURN below).
+# apt would put back a Caddy without it, so apt leaves Caddy alone; this script updates it instead.
+if caddy list-modules 2>/dev/null | grep -q '^layer4$'; then
+  caddy upgrade >/dev/null 2>&1 || echo "Couldn't update Caddy just now; keeping the one installed."
+else
+  caddy add-package github.com/mholt/caddy-l4 >/dev/null 2>&1 || echo "Couldn't add Caddy's layer4 add-on just now."
+fi
+if caddy list-modules 2>/dev/null | grep -q '^layer4$'; then apt-mark hold caddy >/dev/null; HAVE_L4=1; else HAVE_L4=0; fi
 
 id destinova >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin destinova
 id livekit >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin livekit
@@ -50,8 +59,16 @@ mkdir -p /etc/destinova /srv/destinova /var/lib/destinova/live /var/lib/destinov
 chown destinova:destinova /var/lib/destinova/live /var/lib/destinova/test
 chmod 750 /var/lib/destinova/live /var/lib/destinova/test
 
+# Which addresses point at this server (Caddy can only get certificates for those).
+MY_IP="$(curl -fsS4 https://api.ipify.org || true)"
+points_here() { [ -n "$MY_IP" ] && [ "$(dig +short A "$1" | tail -n1)" = "$MY_IP" ]; }
+
 echo "== Voice server (LiveKit)"
 LK_CONF=/etc/livekit.yaml
+# Voice for strict networks (only port 443 open, e.g. some offices, schools and countries): a relay at
+# turn.<domain>:443 that looks like an ordinary HTTPS site. Caddy takes the encryption off and hands it to LiveKit's
+# relay on 5349 (local only, not opened in the firewall). Needs the `turn` address to point here and the layer4 add-on.
+if [ "$HAVE_L4" = 1 ] && points_here "$TURN"; then TURN_TLS=1; else TURN_TLS=0; fi
 if [ -f "$LK_CONF" ] && grep -q '^keys:' "$LK_CONF"; then
   KEY_LINE="$(sed -n '/^keys:/{n;p}' "$LK_CONF")"
   LK_KEY="$(echo "$KEY_LINE" | sed -E 's/^ *([^:]+):.*/\1/')"
@@ -60,6 +77,13 @@ else
   LK_KEY="API$(openssl rand -hex 6)"
   LK_SECRET="$(openssl rand -hex 24)"
 fi
+write_livekit_conf() {
+local turn_tls=""
+[ "$TURN_TLS" = 1 ] && turn_tls="  # Relays over port 443 for networks that allow nothing else (through Caddy, see the Caddyfile).
+  domain: $TURN
+  tls_port: 5349
+  external_tls: true
+  proxy_protocol: true"
 cat > "$LK_CONF" <<EOF
 # Destinova's voice server. Written by vps/setup.sh; running it again rewrites this (keeping the keys).
 port: 7880
@@ -74,14 +98,16 @@ rtc:
 turn:
   # Relays for people behind strict routers (UDP 3478).
   enabled: true
-  domain: $VOICE
   udp_port: 3478
+${turn_tls:-  domain: $VOICE}
 room:
   empty_timeout: 300
 keys:
   $LK_KEY: $LK_SECRET
 EOF
 chown root:livekit "$LK_CONF"; chmod 640 "$LK_CONF"
+}
+write_livekit_conf
 
 cat > /etc/systemd/system/livekit.service <<EOF
 [Unit]
@@ -242,8 +268,7 @@ chmod 755 /usr/local/bin/destinova-import
 echo "== HTTPS"
 # Only addresses that already point here are added (Caddy can't get a certificate for the others). Run this
 # script again after moving an address.
-MY_IP="$(curl -fsS4 https://api.ipify.org || true)"
-points_here() { [ -n "$MY_IP" ] && [ "$(dig +short A "$1" | tail -n1)" = "$MY_IP" ]; }
+write_caddyfile() {
 {
   echo "# Written by vps/setup.sh; running it again rewrites this."
   echo "{"
@@ -252,6 +277,30 @@ points_here() { [ -n "$MY_IP" ] && [ "$(dig +short A "$1" | tail -n1)" = "$MY_IP
   echo "      idle 5m"
   echo "    }"
   echo "  }"
+  if [ "$TURN_TLS" = 1 ]; then
+    cat <<EOF
+  servers :443 {
+    timeouts {
+      idle 5m
+    }
+    # Connections for $TURN are voice relays, not web pages: take the encryption off and pass them to
+    # LiveKit's relay (with the sender's address). Everything else goes on to the sites as usual.
+    listener_wrappers {
+      layer4 {
+        @turn tls sni $TURN
+        route @turn {
+          tls
+          proxy {
+            proxy_protocol v2
+            upstream tcp/127.0.0.1:5349
+          }
+        }
+      }
+      tls
+    }
+  }
+EOF
+  fi
   echo "}"
 } > /etc/caddy/Caddyfile
 SERVED=(); WAITING=()
@@ -264,9 +313,23 @@ add_site() { # address upstream
   fi
 }
 add_site "$VOICE" 127.0.0.1:7880
+if [ "$TURN_TLS" = 1 ]; then
+  # Gets the relay address its certificate (a browser opening it sees nothing).
+  printf '\n%s {\n  respond 404\n}\n' "$TURN" >> /etc/caddy/Caddyfile
+  SERVED+=("$TURN (voice on strict networks)")
+elif ! points_here "$TURN"; then
+  WAITING+=("$TURN")
+fi
 add_site "$TEST" 127.0.0.1:8081
 add_site "$LIVE" 127.0.0.1:8080
 if points_here "www.$LIVE"; then printf '\nwww.%s {\n  redir https://%s{uri} permanent\n}\n' "$LIVE" "$LIVE" >> /etc/caddy/Caddyfile; fi
+}
+write_caddyfile
+# If Caddy doesn't take the relay part, leave it out rather than take the sites down.
+if [ "$TURN_TLS" = 1 ] && ! caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then
+  echo "Caddy didn't accept the voice relay for strict networks; leaving it out for now."
+  TURN_TLS=0; write_livekit_conf; write_caddyfile
+fi
 
 echo "== Firewall"
 ufw allow OpenSSH >/dev/null

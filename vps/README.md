@@ -21,8 +21,8 @@ Dedicated CPUs matter for voice: shared ones make it crackle when the neighbours
 ## Setting it up
 
 1. Rent the server with **Ubuntu 24.04**, and note its IP.
-2. At your domain's DNS (Hostinger → Domains → DNS), add an A record **`voice`** → the server's IP. Leave the others
-   where they are for now.
+2. At your domain's DNS (Hostinger → Domains → DNS), add A records **`voice`** and **`turn`** → the server's IP.
+   Leave the others where they are for now.
 3. Log in (`ssh root@<IP>`) and run:
 
    ```bash
@@ -63,7 +63,8 @@ The apps don't need an update: they use the same addresses.
 - Status: `systemctl status destinova@live destinova@test livekit caddy`
 - Logs: `journalctl -u destinova@live -f` (or `destinova@test`, `livekit`, `caddy`)
 - After editing a site's settings: `systemctl restart destinova@live`
-- Updating the server's software: `apt upgrade`, and run `setup.sh` again (updates LiveKit too; keeps everything).
+- Updating the server's software: `apt upgrade`, and run `setup.sh` again (updates LiveKit and Caddy too; keeps
+  everything). apt leaves Caddy alone (it's held), because Caddy here has an add-on apt's copy doesn't.
 - Videos sent in chats are files in `/var/lib/destinova/<site>/media` (not in the database or its daily copies;
   Hetzner's backups copy them). ffmpeg makes them smaller after they're uploaded (`COMPRESS_VIDEOS=0` in a site's
   settings turns that off).
@@ -74,7 +75,10 @@ The apps don't need an update: they use the same addresses.
 
 - Ports used: TCP 80, 443, 7881; UDP 443, 3478, 50000–60000. If the server company has a firewall in its panel,
   open them there too.
-- Networks that block UDP fall back to TCP 7881. A few very strict networks only allow port 443; LiveKit Cloud
-  handled those and this setup doesn't yet.
+- Networks that block UDP fall back to TCP 7881. Very strict networks that only allow port 443 (some offices,
+  schools and countries) use a voice relay at `turn.destinovacall.com:443`, which looks like an ordinary HTTPS site.
+  It needs the `turn` A record to point at the server and `setup.sh` run again; the apps need no update. Caddy
+  passes those connections to LiveKit (Caddy's layer4 add-on, installed by `setup.sh`). If Caddy can't take it,
+  `setup.sh` leaves the relay out and the sites run as before.
 - Screen sharing is what uses the traffic: about 3.6 GB an hour per viewer at 1080p 60 fps (viewers watching small
   get a smaller copy). Voice is about 70 MB an hour per listener.
