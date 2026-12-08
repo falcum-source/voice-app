@@ -431,12 +431,44 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   function syncPlatformRoles(groupId) {
     for (const role of pq.roles.all(groupId)) pq.fill.run(role.id, role.platform, groupId);
   }
-  /// Who a message pings through the platform roles it @mentions: only when a site admin sends it.
+  // ---------- Role, @everyone and @here mentions ----------
+  // @RoleName pings everyone in that role, if the role lets anyone mention it (mentionable, on by default). @everyone
+  // pings everyone in the server and @here everyone in it who's online (not offline): both, and roles that don't let
+  // anyone mention them, only for those with the mention_everyone permission (the owner, admins, and roles given it),
+  // or everyone when the server allows it for all (Server settings, everyoneMentions, off by default). Platform roles
+  // are still pinged only by a site admin. Who can't see the channel isn't pinged (see chat.mjs).
+  const mentionQ = {
+    roles: db.prepare('SELECT id, name, platform, mentionable FROM roles WHERE group_id = ?'),
+    everyoneOn: db.prepare('SELECT everyone_mentions FROM server_settings WHERE group_id = ?'),
+  };
+  const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const mentioned = (words, name) => new RegExp(`(?<![\\w@])@${escapeRegExp(name)}(?![\\w])`, 'i').test(words);
+  /// Whether someone may use @everyone and @here, and mention roles that don't let just anyone.
+  function canMentionEveryone(group, userId) {
+    return powers(group, userId).perms.has('mention_everyone') || Boolean(mentionQ.everyoneOn.get(group.id)?.everyone_mentions);
+  }
+  /// Who a message pings through the roles it @mentions and @everyone / @here.
   function rolePings(group, sender, words) {
-    if (group.kind !== 'server' || !moderation.isAdmin(sender)) return [];
-    const named = new Set([...String(words ?? '').matchAll(/(?<![\w@])@([A-Za-z]+)/g)].map(m => m[1].toLowerCase()));
-    if (!named.size) return [];
-    return pq.roles.all(group.id).filter(r => named.has(r.name.toLowerCase())).flatMap(r => pq.inRole.all(r.id).map(x => x.user_id));
+    words = String(words ?? '');
+    if (group.kind !== 'server' || !words.includes('@')) return [];
+    const all = canMentionEveryone(group, sender.id);
+    const ids = new Set();
+    if (all && (mentioned(words, 'everyone') || mentioned(words, 'here'))) {
+      const here = !mentioned(words, 'everyone');
+      for (const m of q.members.all(group.id)) if (!here || statusOf(m.id, m.status) !== 'offline') ids.add(m.id);
+      return [...ids];
+    }
+    const admin = moderation.isAdmin(sender);
+    // Longest names first, so @Mods Team isn't also read as @Mods (when both are roles).
+    const roles = mentionQ.roles.all(group.id).sort((a, b) => b.name.length - a.name.length);
+    let rest = words;
+    for (const role of roles) {
+      if (!mentioned(rest, role.name)) continue;
+      rest = rest.replace(new RegExp(`(?<![\\w@])@${escapeRegExp(role.name)}(?![\\w])`, 'gi'), ' ');
+      if (role.platform ? !admin : !(all || role.mentionable !== 0)) continue;
+      for (const { user_id } of pq.inRole.all(role.id)) ids.add(user_id);
+    }
+    return [...ids];
   }
 
   // The text channels of servers, DMs and group chats: any of them you're in.
@@ -482,7 +514,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // role (the owner is above everyone): you can only kick, ban, disconnect or manage the roles of people below you, and
   // only make and edit roles below your own, with permissions you have yourself. Deleting the server stays the owner's.
   const PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban',
-    'disconnect', 'mute', 'move', 'manage_nicknames'];
+    'disconnect', 'mute', 'move', 'manage_nicknames', 'mention_everyone'];
   // The permissions apps from before 'mute' know about. A role saved by one of them keeps the others as they were,
   // rather than losing them (newer apps say which they know, as knownPermissions).
   const OLD_APP_PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'disconnect'];
@@ -497,6 +529,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     mute: 'You aren’t allowed to mute people here.',
     move: 'You aren’t allowed to move people between voice rooms here.',
     manage_nicknames: 'You aren’t allowed to change other people’s nicknames here.',
+    mention_everyone: 'You aren’t allowed to use @everyone, @here or mention every role here.',
   };
   const permsOf = role => (role.permissions ?? '').split(',').filter(p => PERMISSIONS.includes(p));
   const cleanPerms = value => [...new Set((Array.isArray(value) ? value : []).map(String).filter(p => PERMISSIONS.includes(p)))];
@@ -581,6 +614,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const nicknameOf = new Map(q.nicknames.all(group.id).map(r => [r.user_id, r.nickname]));
     return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.invite_code, rooms,
       permissions: [...mine.perms],
+      // Whether you can use @everyone and @here, and mention roles that don't let just anyone.
+      ...((mine.perms.has('mention_everyone') || Boolean(rq.settings.get(group.id)?.everyone_mentions)) && { canMentionEveryone: true }),
       members: members.map(m => {
         const until = mutedUntil(group.id, m.id);
         return { ...withStatus(m), roleIds: roleIdsOf.get(m.id) ?? [], ...(until != null && { mutedUntil: until }),
@@ -613,9 +648,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     role: db.prepare('SELECT * FROM roles WHERE id = ?'),
     roleCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS top FROM roles WHERE group_id = ?'),
     insertRole: db.prepare(`INSERT INTO roles (id, group_id, name, color, position, auto, created_at, permissions, color2, animated,
-      hidden, plain) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      hidden, plain, mentionable) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     updateRole: db.prepare(`UPDATE roles SET name = ?, color = ?, auto = ?, permissions = ?, color2 = ?, animated = ?, hidden = ?,
-      plain = ? WHERE id = ?`),
+      plain = ?, mentionable = ? WHERE id = ?`),
+    saveEveryoneMentions: db.prepare(`INSERT INTO server_settings (group_id, everyone_mentions) VALUES (?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET everyone_mentions = excluded.everyone_mentions`),
     take: db.prepare('DELETE FROM member_roles WHERE role_id = ? AND user_id = ?'),
     bans: db.prepare('SELECT u.id, u.username FROM bans b JOIN users u ON u.id = b.user_id WHERE b.group_id = ? ORDER BY u.username COLLATE NOCASE'),
     unban: db.prepare('DELETE FROM bans WHERE group_id = ? AND user_id = ?'),
@@ -695,6 +732,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const levelEntry = (r, rank) => ({ userId: r.user_id, username: r.username, xp: r.xp, rank, ...levelOf(r.xp) });
   const roleJson = r => ({ id: r.id, name: r.name, color: r.color, auto: r.auto === 1, permissions: permsOf(r),
     ...(r.platform && { platform: r.platform }),
+    // Only there when anyone can't @mention it (then only those who can mention everyone can).
+    ...(r.mentionable === 0 && { mentionable: false }),
     ...(r.color2 != null && { color2: r.color2, animated: r.animated === 1 }),
     // hidden: not shown on profiles; plain: doesn't colour names.
     ...(r.hidden === 1 && { hidden: true }),
@@ -717,6 +756,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       levelRoles: lq.rewards.all(groupId).map(r => ({ level: r.level, roleId: r.role_id })),
       // The word filter: words and phrases messages here may not have (see word-filter.mjs).
       blockedWords: String(s?.blocked_words ?? '').split('\n').filter(Boolean),
+      // Whether everyone here can use @everyone, @here and mention every role (off: only roles with that permission).
+      everyoneMentions: Boolean(s?.everyone_mentions),
     };
   }
   const fill = (template, user, group) => template.replaceAll('{user}', seenName(user.username)).replaceAll('{server}', group.name);
@@ -1165,9 +1206,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       q.insertMember.run(id, req.user.id, now());
       const roleIds = plan.roles.map((role, i) => {
         const roleId = randomUUID();
-        rq.insertRole.run(roleId, id, role.name, roleColor(role.color ?? 0x99aab5), i + 1, 0, now(), role.permissions.join(','), null, 0, 0, role.color ? 0 : 1);
+        rq.insertRole.run(roleId, id, role.name, roleColor(role.color ?? 0x99aab5), i + 1, 0, now(), role.permissions.join(','), null, 0, 0, role.color ? 0 : 1,
+          role.mentionable === false ? 0 : 1);
         return roleId;
       });
+      if (plan.everyoneMentions) rq.saveEveryoneMentions.run(id, 1);
       const ids = list => list && list.map(i => roleIds[i]);
       const categoryIds = plan.categories.map((name, i) => {
         const categoryId = randomUUID();
@@ -1719,7 +1762,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const roleName = text(req.body.name, { max: 32, name: 'Role name' });
     rq.insertRole.run(randomUUID(), group.id, roleName, roleColor(req.body.color), top + 1,
       req.body.auto ? 1 : 0, now(), perms.join(','), secondColor(req.body.color2), req.body.animated ? 1 : 0,
-      req.body.hidden ? 1 : 0, req.body.plain ? 1 : 0);
+      req.body.hidden ? 1 : 0, req.body.plain ? 1 : 0, req.body.mentionable === false ? 0 : 1);
     audit(group, req, `made the role ${roleName}`);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
@@ -1752,8 +1795,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       // Left out (as older apps do): kept.
       req.body.hidden == null ? role.hidden : req.body.hidden ? 1 : 0,
       req.body.plain == null ? role.plain : req.body.plain ? 1 : 0,
+      // Whether anyone can @mention it. Left out (as older apps do): kept.
+      req.body.mentionable == null ? role.mentionable : req.body.mentionable ? 1 : 0,
       role.id,
     );
+    if (req.body.mentionable != null && (req.body.mentionable ? 1 : 0) !== role.mentionable) {
+      audit(group, req, req.body.mentionable ? `let anyone @mention the role ${role.name}`
+        : `made the role ${role.name} mentionable only by those who can mention everyone`);
+    }
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -2129,7 +2178,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (n + PLATFORMS.length > MAX_ROLES) fail(400, `A server can have up to ${MAX_ROLES} roles.`);
       transaction(() => PLATFORMS.forEach(([platform, name, color], i) => {
         const id = randomUUID();
-        rq.insertRole.run(id, group.id, name, color, top + 1 + i, 0, now(), '', null, 0, 0, 0);
+        rq.insertRole.run(id, group.id, name, color, top + 1 + i, 0, now(), '', null, 0, 0, 0, 1);
         pq.setPlatform.run(platform, id);
       }));
       syncPlatformRoles(group.id);
@@ -2192,6 +2241,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
           if (levelsOn) for (const { role, level } of changed) for (const { user_id } of lq.reachedBy.all(group.id, level)) rq.give.run(role.id, group.id, user_id);
         });
         for (const { role, level } of changed) audit(group, req, `made the role ${role.name} the reward for level ${level}`);
+      }
+    }
+    // Whether everyone here can use @everyone, @here and mention every role ({ everyoneMentions }).
+    if ('everyoneMentions' in req.body) {
+      const on = req.body.everyoneMentions === true;
+      if (on !== current.everyoneMentions) {
+        rq.saveEveryoneMentions.run(group.id, on ? 1 : 0);
+        audit(group, req, on ? 'let everyone use @everyone, @here and mention every role'
+          : 'let only roles allowed to use @everyone, @here and mention every role');
       }
     }
     // The word filter: the whole list ({ blockedWords: [...] }), replacing the one before.
