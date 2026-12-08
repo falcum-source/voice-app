@@ -10,6 +10,7 @@
 - Windows: sharing a game no longer makes it feel laggy; screen sharing now runs on the graphics card.
 - Windows: the mouse pointer is left out of a shared screen while a game hides it.
 - Windows: calls play on your usual sound device.
+- Windows: push-to-talk no longer delays the mouse and keys in games.
 - A shared screen's sound no longer plays for a moment when you join before watching it.
 - The connection dots, "Connection lost" and dragging the mini player work better.
 
