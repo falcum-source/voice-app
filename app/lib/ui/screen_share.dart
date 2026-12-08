@@ -31,16 +31,18 @@ Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
     cameraId: choice.cameraId,
     label: choice.label,
     quality: choice.quality,
+    use: choice.use,
   );
 }
 
 /// What to share and how, from [GoLiveDialog].
 class ShareChoice {
-  const ShareChoice({this.sourceId, this.cameraId, required this.label, required this.quality});
+  const ShareChoice({this.sourceId, this.cameraId, required this.label, required this.quality, required this.use});
   final String? sourceId;
   final String? cameraId;
   final String label;
   final ScreenQuality quality;
+  final ScreenUse use;
 }
 
 /// Choosing what to share, right in the call: a screen or a window (with live previews; on the website the browser
@@ -57,6 +59,7 @@ enum _ShareKind { screen, window, camera }
 
 class _GoLiveDialogState extends State<GoLiveDialog> {
   late ScreenQuality _quality = widget.voice.screenQuality;
+  late ScreenUse _use = widget.voice.screenUse;
   _ShareKind _kind = _ShareKind.screen;
   final _sources = <String, DesktopCapturerSource>{};
   List<MediaDevice>? _cameras;
@@ -142,13 +145,18 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
       case _ShareKind.camera:
         final camera = _cameras?.where((c) => c.deviceId == _selected).firstOrNull;
         if (camera == null) return null;
-        return ShareChoice(cameraId: camera.deviceId, label: camera.label.isEmpty ? 'Camera' : camera.label, quality: _quality);
+        return ShareChoice(
+          cameraId: camera.deviceId,
+          label: camera.label.isEmpty ? 'Camera' : camera.label,
+          quality: _quality,
+          use: _use,
+        );
       case _ShareKind.screen:
       case _ShareKind.window:
-        if (kIsWeb) return ShareChoice(label: 'your screen', quality: _quality);
+        if (kIsWeb) return ShareChoice(label: 'your screen', quality: _quality, use: _use);
         final source = _sources[_selected];
         if (source == null) return null;
-        return ShareChoice(sourceId: source.id, label: source.name, quality: _quality);
+        return ShareChoice(sourceId: source.id, label: source.name, quality: _quality, use: _use);
     }
   }
 
@@ -216,9 +224,19 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             ),
             const SizedBox(height: 6),
             Text(
-              '${_quality.hint} Viewers with slower internet get a smaller copy.',
+              '${_quality.hint} About ${_quality.uploadMbps(_use)} Mbit/s upload. '
+              'Viewers with slower internet get a smaller copy.',
               style: const TextStyle(color: mutedText, fontSize: 12),
             ),
+            const SizedBox(height: 10),
+            SegmentedButton<ScreenUse>(
+              showSelectedIcon: false,
+              segments: [for (final u in ScreenUse.values) ButtonSegment(value: u, label: Text(u.label))],
+              selected: {_use},
+              onSelectionChanged: (picked) => setState(() => _use = picked.first),
+            ),
+            const SizedBox(height: 6),
+            Text(_use.hint, style: const TextStyle(color: mutedText, fontSize: 12)),
             if (_limitNote() case final note?) ...[
               const SizedBox(height: 6),
               Text(note, style: const TextStyle(color: mutedText, fontSize: 12)),
@@ -433,7 +451,7 @@ class SharedScreens extends StatelessWidget {
                   child: Text(
                     VoiceController.choosesWhatToShare
                         ? 'You’re live: ${voice.sharingFrom ?? 'your screen'} · '
-                              '${voice.screenLoweredTo ?? voice.screenQuality.label}'
+                              '${voice.screenLoweredTo ?? voice.screenQuality.label} · ${voice.screenUse.label}'
                         : 'You’re live: your screen',
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.w600),

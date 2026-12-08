@@ -11,7 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api.dart';
 import '../audio_mode.dart';
 import '../desktop.dart';
-import '../voice.dart' show ScreenQuality, VoiceController;
+import '../voice.dart' show ScreenQuality, ScreenUse, VoiceController;
 import '../avatars.dart';
 import '../crash_reports.dart';
 import '../banners.dart';
@@ -251,8 +251,9 @@ class VoiceSettings extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${state.voice.screenQuality.hint} Viewers with slower internet get a smaller copy. '
-                        'Changes take effect the next time you share.',
+                        '${state.voice.screenQuality.hint} '
+                        'About ${state.voice.screenQuality.uploadMbps(state.voice.screenUse)} Mbit/s upload. '
+                        'Viewers with slower internet get a smaller copy. Changes take effect the next time you share.',
                       ),
                       const SizedBox(height: 10),
                       SegmentedButton<ScreenQuality>(
@@ -263,6 +264,15 @@ class VoiceSettings extends StatelessWidget {
                         selected: {state.voice.screenQuality},
                         onSelectionChanged: (picked) => state.voice.setScreenQuality(picked.first),
                       ),
+                      const SizedBox(height: 10),
+                      SegmentedButton<ScreenUse>(
+                        showSelectedIcon: false,
+                        segments: [for (final u in ScreenUse.values) ButtonSegment(value: u, label: Text(u.label))],
+                        selected: {state.voice.screenUse},
+                        onSelectionChanged: (picked) => state.voice.setScreenUse(picked.first),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(state.voice.screenUse.hint),
                     ],
                   ),
                 ),
