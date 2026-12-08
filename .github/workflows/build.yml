@@ -647,13 +647,19 @@ jobs:
           profiles=(~/Library/Developer/Xcode/UserData/Provisioning\ Profiles/*.mobileprovision ~/Library/MobileDevice/Provisioning\ Profiles/*.mobileprovision)
           shopt -u nullglob
           if [ ${#profiles[@]} -eq 0 ]; then echo "::error::No signing profiles were saved."; exit 1; fi
+          missing=""
           for f in "${profiles[@]}"; do
-            if ! security cms -D -i "$f" | grep -q 'group.com.destinovacall.app'; then
-              echo "Missing the app group: $f"
-              echo "::error::A signing profile is missing the app group (needed for iPhone screen sharing): do step 3b in IPHONE_SETUP.md, then build again."
-              exit 1
+            security cms -D -i "$f" > "$RUNNER_TEMP/profile.plist"
+            if ! grep -q 'group.com.destinovacall.app' "$RUNNER_TEMP/profile.plist"; then
+              id=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/profile.plist" 2>/dev/null | cut -d. -f2- || true)
+              echo "Missing the app group: ${id:-$f}"
+              missing="$missing ${id:-?}"
             fi
           done
+          if [ -n "$missing" ]; then
+            echo "::error::The app group is missing on:$missing. On Apple's site, give each of these App IDs the App Group group.com.destinovacall.app (step 3b in IPHONE_SETUP.md), then build again."
+            exit 1
+          fi
           keychain add-certificates
           xcode-project use-profiles --project ios/Runner.xcodeproj
       # Faster: no code index (only Xcode's editor uses it), and test builds skip the crash symbol files (dSYM);
