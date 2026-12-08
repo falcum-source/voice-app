@@ -469,13 +469,63 @@ class GroupSummary {
   };
 }
 
-/// One of a server's own emojis, written :name: in messages and reactions.
+/// A custom emoji: one of a server's own, written :name: in messages and reactions in its server, or one of yours or
+/// of a server you're in, written <:name:id> ([token]) anywhere.
 class CustomEmoji {
-  CustomEmoji(this.id, this.name);
+  CustomEmoji(this.id, this.name, {this.savedFrom});
   final String id;
   final String name;
+
+  /// For one of yours saved from someone else's: the emoji it was saved from.
+  final String? savedFrom;
   String get code => ':$name:';
-  factory CustomEmoji.fromJson(Map<String, dynamic> json) => CustomEmoji(json['id'] as String, json['name'] as String);
+  String get token => '<:$name:$id>';
+  factory CustomEmoji.fromJson(Map<String, dynamic> json) =>
+      CustomEmoji(json['id'] as String, json['name'] as String, savedFrom: json['savedFrom'] as String?);
+
+  /// <:name:id> in words.
+  static final tokenPattern = RegExp(r'<:([A-Za-z0-9_]{2,32}):([A-Za-z0-9-]{8,64})>');
+
+  /// The emoji written [token] (<:name:id>), or null if it isn't one.
+  static CustomEmoji? fromToken(String token) {
+    final match = tokenPattern.matchAsPrefix(token);
+    return match == null || match.end != token.length ? null : CustomEmoji(match[2]!, match[1]!);
+  }
+}
+
+/// Your own emojis, and those of each server you're in: all of them work anywhere.
+class MyEmojis {
+  const MyEmojis({this.mine = const [], this.servers = const []});
+  final List<CustomEmoji> mine;
+  final List<ServerEmojis> servers;
+
+  factory MyEmojis.fromJson(Map<String, dynamic> json) => MyEmojis(
+    mine: [for (final e in json['mine'] as List? ?? []) CustomEmoji.fromJson(e as Map<String, dynamic>)],
+    servers: [for (final s in json['servers'] as List? ?? []) ServerEmojis.fromJson(s as Map<String, dynamic>)],
+  );
+
+  /// Every one of them: yours first.
+  Iterable<CustomEmoji> get all => [...mine, for (final s in servers) ...s.emojis];
+
+  /// Whether [emoji] (or the one it's a copy of) is already one of yours.
+  bool has(CustomEmoji emoji) =>
+      mine.any((e) => e.id == emoji.id || e.savedFrom == emoji.id || (emoji.savedFrom != null && e.id == emoji.savedFrom));
+}
+
+/// A server's emojis, as you can use them anywhere.
+class ServerEmojis {
+  const ServerEmojis(this.id, this.name, this.emojis, {this.icon});
+  final String id;
+  final String name;
+  final String? icon;
+  final List<CustomEmoji> emojis;
+
+  factory ServerEmojis.fromJson(Map<String, dynamic> json) => ServerEmojis(
+    json['id'] as String,
+    json['name'] as String? ?? '',
+    [for (final e in json['emojis'] as List? ?? []) CustomEmoji.fromJson(e as Map<String, dynamic>)],
+    icon: json['icon'] as String?,
+  );
 }
 
 /// One of a server's soundboard sounds: anyone in its voice rooms can play it for the room.
@@ -1714,6 +1764,30 @@ class Api {
       _groupFrom(_send('PATCH', '/api/emojis/$emojiId', {'name': name}));
   Future<Group> deleteEmoji(String emojiId) => _groupFrom(_send('DELETE', '/api/emojis/$emojiId'));
   Future<Uint8List?> emojiImage(String emojiId) => _bytes('GET', '/api/emojis/$emojiId');
+
+  /// Your own emojis, and those of the servers you're in.
+  Future<MyEmojis> myEmojis() async => MyEmojis.fromJson(await _send('GET', '/api/me/custom-emojis'));
+
+  /// Puts up an emoji of your own (PNG, JPEG, WebP or GIF, up to 1 MB).
+  Future<MyEmojis> addMyEmoji(String name, Uint8List bytes, String type) async => MyEmojis.fromJson(
+    jsonDecode(
+          utf8.decode(
+            (await _bytes('POST', '/api/me/custom-emojis?name=${Uri.encodeQueryComponent(name)}', body: bytes, type: type))!,
+          ),
+        )
+        as Map<String, dynamic>,
+  );
+
+  /// Saves a copy of [emoji] (a server's or someone's) to yours; gives your emojis and the saved one.
+  Future<(MyEmojis, CustomEmoji)> saveEmoji(CustomEmoji emoji) async {
+    final json = await _send('POST', '/api/me/custom-emojis/save', {'id': emoji.id});
+    return (MyEmojis.fromJson(json), CustomEmoji.fromJson(json['saved'] as Map<String, dynamic>));
+  }
+
+  Future<MyEmojis> renameMyEmoji(String emojiId, String name) async =>
+      MyEmojis.fromJson(await _send('PATCH', '/api/me/custom-emojis/$emojiId', {'name': name}));
+  Future<MyEmojis> deleteMyEmoji(String emojiId) async =>
+      MyEmojis.fromJson(await _send('DELETE', '/api/me/custom-emojis/$emojiId'));
 
   /// Puts up a soundboard sound (an MP3, OGG, WAV or M4A file's bytes, up to 5 seconds and 1 MB).
   Future<Group> addSound(String groupId, String name, String emoji, Uint8List bytes) => _groupFromBytes(

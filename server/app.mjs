@@ -443,7 +443,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     mutedUntil: (...a) => mutedUntil(...a),
     updateNotes,
     isAdmin: user => moderation.isAdmin(user),
-    customEmoji: (group, value) => group?.kind === 'server' && Boolean(eq.byName.get(group.id, emojiNameIn(value))),
+    customEmoji: (...a) => usableEmoji(...a),
     rolePings: (...a) => rolePings(...a),
     onServerMessage: (...a) => earnXp(...a) });
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
@@ -1848,12 +1848,111 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
-  // An emoji's picture never changes (a new picture is a new emoji), so it can be kept for long.
+  // An emoji's picture (a server's or someone's own) never changes (a new picture is a new emoji), so it can be kept
+  // for long.
   app.get('/api/emojis/:emojiId', auth, (req, res, next) => {
-    const emoji = eq.one.get(req.params.emojiId);
+    const emoji = eq.one.get(req.params.emojiId) ?? ueq.one.get(req.params.emojiId);
     if (!emoji) return next(new ApiError(404, 'No emoji.'));
     sendPicture(req, res, emoji, emoji.id);
   });
+
+  // ---------- Your own emojis ----------
+  // Up to 50 emojis of your own, on your profile: ones you put up, and ones you saved from a message or a reaction (a
+  // copy, so it stays when the original is deleted). Yours and those of every server you're in work anywhere (DMs and
+  // other servers too) as <:name:id>; apps from before show that as words.
+  const MAX_MY_EMOJIS = 50;
+  const ueq = {
+    list: db.prepare('SELECT id, name, source_id FROM user_emojis WHERE user_id = ? ORDER BY created_at, id'),
+    count: db.prepare('SELECT COUNT(*) AS n FROM user_emojis WHERE user_id = ?'),
+    byName: db.prepare('SELECT id FROM user_emojis WHERE user_id = ? AND name = ?'),
+    bySource: db.prepare('SELECT id FROM user_emojis WHERE user_id = ? AND (source_id = ? OR id = ?)'),
+    one: db.prepare('SELECT * FROM user_emojis WHERE id = ?'),
+    insert: db.prepare('INSERT INTO user_emojis (id, user_id, name, image, type, source_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+    rename: db.prepare('UPDATE user_emojis SET name = ? WHERE id = ?'),
+    drop: db.prepare('DELETE FROM user_emojis WHERE id = ?'),
+    ofServers: db.prepare(`SELECT e.id, e.name, e.group_id FROM group_emojis e JOIN members m ON m.group_id = e.group_id
+      WHERE m.user_id = ? ORDER BY e.created_at, e.id`),
+  };
+  const emojiToken = value => /^<:([A-Za-z0-9_]{2,32}):([A-Za-z0-9-]{8,64})>$/.exec(String(value));
+  /// Whether [userId] may use [value] in [group]: the server's own as :name:, or as <:name:id> one of theirs or of a
+  /// server they're in (given back as it's kept, with the emoji's current name).
+  function usableEmoji(group, value, userId) {
+    const token = emojiToken(value);
+    if (!token) return group?.kind === 'server' && Boolean(eq.byName.get(group.id, emojiNameIn(value)));
+    const id = token[2];
+    const mine = ueq.one.get(id);
+    if (mine?.user_id === userId) return `<:${mine.name}:${mine.id}>`;
+    const server = eq.one.get(id);
+    if (server && q.member.get(server.group_id, userId)) return `<:${server.name}:${server.id}>`;
+    return false;
+  }
+  function myEmojis(userId) {
+    const byServer = new Map();
+    for (const e of ueq.ofServers.all(userId)) {
+      byServer.set(e.group_id, [...byServer.get(e.group_id) ?? [], { id: e.id, name: e.name }]);
+    }
+    return {
+      mine: ueq.list.all(userId).map(e => ({ id: e.id, name: e.name, ...(e.source_id && { savedFrom: e.source_id }) })),
+      servers: q.groupsOf.all(userId).filter(g => byServer.has(g.id)).map(g => ({ id: g.id, name: g.name,
+        ...(g.icon_at && { icon: g.icon_at.toString(36) }), emojis: byServer.get(g.id) })),
+    };
+  }
+  /// [name], or name_2, name_3… if you already have one called that.
+  function freeName(userId, name) {
+    for (let n = 1; ; n++) {
+      const tail = n === 1 ? '' : `_${n}`;
+      const tried = name.slice(0, 32 - tail.length) + tail;
+      if (!ueq.byName.get(userId, tried)) return tried;
+    }
+  }
+  const roomForEmoji = userId => {
+    if (ueq.count.get(userId).n >= MAX_MY_EMOJIS) fail(400, `You can have up to ${MAX_MY_EMOJIS} emojis. Delete one first.`);
+  };
+  function ownEmoji(req) {
+    const emoji = ueq.one.get(req.params.emojiId);
+    if (!emoji || emoji.user_id !== req.user.id) fail(404, 'That emoji was not found.');
+    return emoji;
+  }
+
+  // Yours, and those of the servers you're in (by server).
+  app.get('/api/me/custom-emojis', auth, route(req => myEmojis(req.user.id)));
+  // POST the picture's bytes, with the name in ?name=.
+  app.post('/api/me/custom-emojis', auth, limiter(60, 3600e3, req => req.user.id), readServerPicture, route(async req => {
+    const name = emojiName(req.query.name);
+    const { bytes, type } = pictureIn(req);
+    roomForEmoji(req.user.id);
+    if (ueq.byName.get(req.user.id, name)) fail(400, `You already have an emoji called :${name}:.`);
+    await moderation.checkPicture(bytes, type, req.user, { where: 'an emoji' });
+    ueq.insert.run(randomUUID(), req.user.id, name, bytes, type, null, now());
+    return myEmojis(req.user.id);
+  }));
+  // Saves a copy of an emoji you saw ({ id }, a server's or someone's own) to yours, under its name (or { name }).
+  app.post('/api/me/custom-emojis/save', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
+    const id = String(req.body?.id ?? '');
+    const from = eq.one.get(id) ?? ueq.one.get(id);
+    if (!from) fail(404, 'That emoji was not found.');
+    if (ueq.bySource.get(req.user.id, from.source_id ?? from.id, from.id)
+      || (from.source_id && ueq.bySource.get(req.user.id, from.id, from.source_id))) {
+      fail(400, 'That emoji is already in your emojis.');
+    }
+    roomForEmoji(req.user.id);
+    const name = freeName(req.user.id, req.body?.name ? emojiName(req.body.name) : from.name);
+    const saved = randomUUID();
+    ueq.insert.run(saved, req.user.id, name, from.image, from.type, from.source_id ?? from.id, now());
+    return { ...myEmojis(req.user.id), saved: { id: saved, name } };
+  }));
+  app.patch('/api/me/custom-emojis/:emojiId', auth, route(req => {
+    const emoji = ownEmoji(req);
+    const name = emojiName(req.body?.name);
+    const taken = ueq.byName.get(req.user.id, name);
+    if (taken && taken.id !== emoji.id) fail(400, `You already have an emoji called :${name}:.`);
+    ueq.rename.run(name, emoji.id);
+    return myEmojis(req.user.id);
+  }));
+  app.delete('/api/me/custom-emojis/:emojiId', auth, route(req => {
+    ueq.drop.run(ownEmoji(req).id);
+    return myEmojis(req.user.id);
+  }));
 
   // The server's icon, shown in the server list instead of its initials.
   app.put('/api/groups/:groupId/icon', auth, limiter(30, 3600e3, req => req.user.id), readServerPicture, route(async req => {
@@ -2775,6 +2874,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.user_id = ? AND m.kind IS NULL ORDER BY m.seq`, userId)
         .map(m => ({ id: m.id, conversation: m.group_id, channel: m.channel_id, ...(m.enc ? { encrypted: m.text, enc: m.enc } : { text: m.text }),
           picture: m.picture_id, replyTo: m.reply_to, sentAt: at(m.created_at), editedAt: at(m.edited_at), deleted: Boolean(m.deleted) })),
+      emojis: all('SELECT id, name, created_at FROM user_emojis WHERE user_id = ? ORDER BY created_at', userId)
+        .map(e => ({ id: e.id, name: e.name, addedAt: at(e.created_at) })),
       reactions: all('SELECT message_id, emoji, created_at FROM reactions WHERE user_id = ?', userId)
         .map(r => ({ message: r.message_id, emoji: r.emoji, at: at(r.created_at) })),
       reportsMade: all('SELECT target_name, reason, created_at, resolved_at FROM reports WHERE reporter_id = ?', userId)

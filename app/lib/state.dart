@@ -179,6 +179,7 @@ class AppState extends ChangeNotifier {
       unawaited(loadBlocked().catchError((Object _) {}));
       unawaited(loadFriends().catchError((Object _) {}));
       unawaited(loadRecentEmojis().catchError((Object _) {}));
+      unawaited(loadMyEmojis().catchError((Object _) {}));
       unawaited(loadDms().catchError((Object _) {}));
       _watchCalls();
       await _restoreView().catchError((Object _) => unawaited(_retryGroups()));
@@ -254,6 +255,19 @@ class AppState extends ChangeNotifier {
   /// with the usual ones until you've used 5. Kept on the server, so every device shows the same.
   List<String> recentEmojis = defaultEmojis;
   static const defaultEmojis = ['❤️', '👍', '😂', '😮', '😢'];
+
+  /// Your own emojis and those of the servers you're in (usable anywhere, see custom_emoji.dart).
+  MyEmojis myEmojis = const MyEmojis();
+
+  Future<void> loadMyEmojis() async {
+    myEmojis = await api.myEmojis();
+    notifyListeners();
+  }
+
+  void setMyEmojis(MyEmojis emojis) {
+    myEmojis = emojis;
+    notifyListeners();
+  }
 
   Future<void> loadRecentEmojis() async {
     _setRecent(await api.recentEmojis());
@@ -405,6 +419,7 @@ class AppState extends ChangeNotifier {
       loadBlocked().catchError((Object _) {}),
       loadFriends().catchError((Object _) {}),
       loadRecentEmojis().catchError((Object _) {}),
+      loadMyEmojis().catchError((Object _) {}),
       loadDms().catchError((Object _) {}),
     ]);
     _watchCalls();

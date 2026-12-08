@@ -264,6 +264,18 @@ export function openDatabase(dataDir) {
     created_at INTEGER NOT NULL,
     UNIQUE (group_id, name)
   )`);
+  // Your own emojis (on your profile): put up by you, or saved from an emoji someone used (a copy, `source_id` the
+  // one it was saved from). Used anywhere as <:name:id>.
+  db.exec(`CREATE TABLE IF NOT EXISTS user_emojis (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    image BLOB NOT NULL,
+    type TEXT NOT NULL,
+    source_id TEXT,
+    created_at INTEGER NOT NULL,
+    UNIQUE (user_id, name)
+  )`);
   db.exec(`CREATE TABLE IF NOT EXISTS group_icons (
     group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
     image BLOB NOT NULL,

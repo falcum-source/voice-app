@@ -1,5 +1,7 @@
-// Every emoji you can react with, by category (your favourites and the server's own first), with a search, in a
-// frosted-glass panel. Opened from the + in the reactions bar and "More emoji" beside the message box.
+// Every emoji you can react with, by category (your favourites and the server's own first, then your own and those of
+// the servers you're in), with a search, in a frosted-glass panel. Opened from the + in the reactions bar and "More
+// emoji" beside the message box.
+import 'dart:async';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
@@ -122,8 +124,14 @@ class Glass extends StatelessWidget {
   }
 }
 
-/// Shows every emoji, and [group]'s own first; returns the one picked (:name: for a server's own), or null.
-Future<String?> pickEmoji(BuildContext context, {Group? group}) => showGeneralDialog<String>(
+/// Shows every emoji, and [group]'s own first; returns the one picked (:name: for [group]'s own), or null. With
+/// [custom], your own emojis and those of the servers you're in too (as <:name:id>).
+Future<String?> pickEmoji(BuildContext context, {Group? group, bool custom = false}) {
+  if (custom) unawaited(AppScope.of(context).loadMyEmojis().catchError((Object _) {}));
+  return _showPicker(context, group, custom);
+}
+
+Future<String?> _showPicker(BuildContext context, Group? group, bool custom) => showGeneralDialog<String>(
   context: context,
   barrierDismissible: true,
   barrierLabel: 'Close',
@@ -136,12 +144,13 @@ Future<String?> pickEmoji(BuildContext context, {Group? group}) => showGeneralDi
       child: child,
     ),
   ),
-  pageBuilder: (context, _, _) => _EmojiPicker(group),
+  pageBuilder: (context, _, _) => _EmojiPicker(group, custom: custom),
 );
 
-/// Emojis whose names match [query] (":fire", "thumbs up", "joy"): [group]'s own first (as [CustomEmoji]), then
-/// standard ones (as strings), names starting with it before names containing it. Each emoji once.
-List<Object> searchEmojis(String query, Group? group, {int limit = 80}) {
+/// Emojis whose names match [query] (":fire", "thumbs up", "joy"): [group]'s own first (as [CustomEmoji]), then those
+/// of [anywhere] (yours and your servers', as <:name:id> strings), then standard ones (as strings), names starting
+/// with it before names containing it. Each emoji once.
+List<Object> searchEmojis(String query, Group? group, {int limit = 80, MyEmojis? anywhere}) {
   final typed = query.trim().toLowerCase().replaceAll(':', '').replaceAll(RegExp(r'[\s-]+'), '_');
   if (typed.isEmpty) return const [];
   // The exact name first (fire: 🔥 before firefighter), then names starting with it, then words in names, then anywhere.
@@ -158,13 +167,19 @@ List<Object> searchEmojis(String query, Group? group, {int limit = 80}) {
     for (final e in group?.emojis ?? const <CustomEmoji>[])
       if (rank(e.name.toLowerCase()) < 4) e,
   ]..sort((a, b) => rank(a.name.toLowerCase()).compareTo(rank(b.name.toLowerCase())));
+  final ownIds = {for (final e in group?.emojis ?? const <CustomEmoji>[]) e.id};
+  final seen = <String>{};
+  final custom = [
+    for (final e in anywhere?.all ?? const <CustomEmoji>[])
+      if (!ownIds.contains(e.id) && rank(e.name.toLowerCase()) < 4 && seen.add(e.id)) e,
+  ]..sort((a, b) => rank(a.name.toLowerCase()).compareTo(rank(b.name.toLowerCase())));
   final standard = [
     for (final (name, emoji) in emojiNames)
       if (rank(name) < 4) (rank(name), emoji),
   ];
   // A stable sort: within a rank, the usual order (smileys first).
   final ordered = [for (var r = 0; r < 4; r++) ...standard.where((e) => e.$1 == r).map((e) => e.$2)];
-  return [...own, ...ordered.toSet()].take(limit).toList();
+  return [...own, ...custom.map((e) => e.token), ...ordered.toSet()].take(limit).toList();
 }
 
 /// Adds [code] (an emoji, or a server's own as :name:) to your favourites, or takes it off, and says which.
@@ -203,8 +218,11 @@ class EmojiCell extends StatelessWidget {
   );
 }
 
-/// [code] as it shows: a standard emoji as text, a server's own as its picture (null if [group] doesn't have it).
+/// [code] as it shows: a standard emoji as text, a custom one (<:name:id>, or :name: one of [group]'s own) as its
+/// picture (null for a :name: [group] doesn't have).
 Widget? emojiFace(String code, Group? group, {double size = 26}) {
+  final anywhere = CustomEmoji.fromToken(code);
+  if (anywhere != null) return CustomEmojiImage(anywhere, size: size + 4);
   if (code.length > 2 && code.startsWith(':') && code.endsWith(':')) {
     final own = group?.emoji(code);
     return own == null ? null : CustomEmojiImage(own, size: size + 4);
@@ -213,17 +231,20 @@ Widget? emojiFace(String code, Group? group, {double size = 26}) {
 }
 
 class _EmojiPicker extends StatefulWidget {
-  const _EmojiPicker(this.group);
+  const _EmojiPicker(this.group, {this.custom = false});
   final Group? group;
+  final bool custom;
   @override
   State<_EmojiPicker> createState() => _EmojiPickerState();
 }
 
 class _EmojiPickerState extends State<_EmojiPicker> {
-  static const _favorites = -2;
-  static const _own = -1;
+  static const _favorites = -3;
+  static const _own = -2;
+  static const _anywhere = -1;
 
-  /// Which category shows: [_favorites], [_own] (the server's emojis), or one of [_categories].
+  /// Which category shows: [_favorites], [_own] (the server's emojis), [_anywhere] (yours and your servers'), or one
+  /// of [_categories].
   int? category;
   final search = TextEditingController();
 
@@ -255,7 +276,16 @@ class _EmojiPickerState extends State<_EmojiPicker> {
                 builder: (context, _) {
                   final favorites = [
                     for (final code in state.favoriteEmojis)
-                      if (emojiFace(code, widget.group) != null) code,
+                      if (emojiFace(code, widget.group) != null &&
+                          (widget.custom || CustomEmoji.fromToken(code) == null))
+                        code,
+                  ];
+                  // Yours, then each server's (the open one has its own tab).
+                  final anywhere = widget.custom ? state.myEmojis : null;
+                  final sections = <(String, List<CustomEmoji>)>[
+                    if (anywhere != null && anywhere.mine.isNotEmpty) ('Your emojis', anywhere.mine),
+                    for (final server in anywhere?.servers ?? const <ServerEmojis>[])
+                      if (server.id != widget.group?.id && server.emojis.isNotEmpty) (server.name, server.emojis),
                   ];
                   // Favourites first when you have some, else the server's own, else smileys.
                   final showing =
@@ -264,16 +294,18 @@ class _EmojiPickerState extends State<_EmojiPicker> {
                           ? _favorites
                           : own.isNotEmpty
                           ? _own
+                          : sections.isNotEmpty
+                          ? _anywhere
                           : 0);
                   final query = search.text.trim();
                   final (String name, List<Widget> cells) = query.isNotEmpty
                       ? (
                           'Results',
                           [
-                            for (final found in searchEmojis(query, widget.group))
+                            for (final found in searchEmojis(query, widget.group, anywhere: anywhere))
                               switch (found) {
                                 CustomEmoji e => _cell(e.code, CustomEmojiImage(e, size: 30)),
-                                _ => _cell(found as String, Text(found, style: const TextStyle(fontSize: 26))),
+                                _ => _cell(found as String, emojiFace(found, widget.group)!),
                               },
                           ],
                         )
@@ -281,6 +313,8 @@ class _EmojiPickerState extends State<_EmojiPicker> {
                       ? ('Favourites', [for (final code in favorites) _cell(code, emojiFace(code, widget.group)!)])
                       : showing == _own
                       ? (widget.group!.name, [for (final e in own) _cell(e.code, CustomEmojiImage(e, size: 30))])
+                      : showing == _anywhere
+                      ? ('Custom emojis', const <Widget>[])
                       : (
                           _categories[showing].$1,
                           [
@@ -336,6 +370,14 @@ class _EmojiPickerState extends State<_EmojiPicker> {
                                 query.isEmpty && showing == _own,
                                 _own,
                               ),
+                            if (widget.custom)
+                              _tab(
+                                'Your emojis and your servers’',
+                                Icons.face_outlined,
+                                Icons.face,
+                                query.isEmpty && showing == _anywhere,
+                                _anywhere,
+                              ),
                             for (final (i, (label, icon, _)) in _categories.indexed)
                               _tab(label, icon, icon, query.isEmpty && showing == i, i),
                           ],
@@ -364,7 +406,9 @@ class _EmojiPickerState extends State<_EmojiPicker> {
                         ),
                       ),
                       Expanded(
-                        child: cells.isEmpty
+                        child: query.isEmpty && showing == _anywhere
+                            ? _anywhereList(sections)
+                            : cells.isEmpty
                             ? Center(
                                 child: Padding(
                                   padding: const EdgeInsets.all(24),
@@ -399,6 +443,45 @@ class _EmojiPickerState extends State<_EmojiPicker> {
 
   static bool get _touch =>
       defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+
+  /// Your emojis and each server's, under their names; or how to get some.
+  Widget _anywhereList(List<(String, List<CustomEmoji>)> sections) {
+    if (sections.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            _touch
+                ? 'No custom emojis yet. Add your own in Settings, or hold one in a message to save it.'
+                : 'No custom emojis yet. Add your own in Settings, or right-click one in a message to save it.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white70),
+          ),
+        ),
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+      children: [
+        for (final (i, (title, emojis)) in sections.indexed) ...[
+          Padding(
+            padding: EdgeInsets.fromLTRB(8, i == 0 ? 2 : 10, 8, 4),
+            child: Text(
+              title,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white70, fontWeight: FontWeight.w600, fontSize: 12.5),
+            ),
+          ),
+          Wrap(
+            children: [
+              for (final e in emojis)
+                SizedBox.square(dimension: 44, child: _cell(e.token, CustomEmojiImage(e, size: 30))),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
 
   Widget _cell(String code, Widget face) =>
       EmojiCell(code: code, onPick: () => Navigator.pop(context, code), child: face);

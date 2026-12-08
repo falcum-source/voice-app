@@ -446,6 +446,58 @@ test('roles can have an emoji or a picture as their icon', async () => {
   assert.equal((await fetch(`${base}/api/roles/${role.id}/icon`, { headers: { authorization: 'Bearer ' + other.token } })).status, 404);
 });
 
+test('your own emojis: put up, saved from others, and usable anywhere with servers\' ones', async () => {
+  const ana = await signup('emojiana');
+  const ben = await signup('emojiben');
+  const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
+  const upload = (token, name, body = png) => fetch(`${base}/api/me/custom-emojis?name=${encodeURIComponent(name)}`,
+    { method: 'POST', body, headers: { 'content-type': 'image/png', authorization: 'Bearer ' + token } });
+
+  let mine = await (await upload(ana.token, 'cool cat')).json();
+  assert.deepEqual(mine.mine.map(e => e.name), ['cool_cat']);
+  const cat = mine.mine[0].id;
+  assert.equal((await upload(ana.token, 'cool_cat')).status, 400, 'names are unique');
+  assert.equal((await upload(ana.token, 'bad', Buffer.from('nope'))).status, 400, 'only pictures');
+  const picture = await fetch(`${base}/api/emojis/${cat}`, { headers: { authorization: 'Bearer ' + ben.token } });
+  assert.deepEqual(Buffer.from(await picture.arrayBuffer()), png);
+
+  // A server's emoji, usable by its members anywhere.
+  const { group } = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Emoji place' } })).body;
+  const g = await (await fetch(`${base}/api/groups/${group.id}/emojis?name=wave`, { method: 'POST', body: png,
+    headers: { 'content-type': 'image/png', authorization: 'Bearer ' + ana.token } })).json();
+  const wave = g.group.emojis[0].id;
+  mine = (await api('GET', '/api/me/custom-emojis', { token: ana.token })).body;
+  assert.deepEqual(mine.servers.map(s => [s.name, s.emojis.map(e => e.name)]), [['Emoji place', ['wave']]]);
+
+  // In another server: yours and the first server's work, as <:name:id>; someone else's doesn't.
+  const other = (await api('POST', '/api/groups', { token: ben.token, body: { name: 'Elsewhere' } })).body.group;
+  await api('POST', '/api/groups/join', { token: ana.token, body: { code: other.inviteCode } });
+  const channel = (await api('GET', `/api/groups/${other.id}`, { token: ben.token })).body.group.channels[0].id;
+  const said = (await api('POST', `/api/channels/${channel}/messages`, { token: ben.token, body: { text: 'hi' } })).body.message;
+  const react = (token, emoji) => api('POST', `/api/messages/${said.id}/react`, { token, body: { emoji } });
+  assert.equal((await react(ana.token, `<:whatever:${cat}>`)).body.reacted, `<:cool_cat:${cat}>`);
+  assert.equal((await react(ana.token, `<:wave:${wave}>`)).body.reacted, `<:wave:${wave}>`);
+  assert.equal((await react(ben.token, `<:cool_cat:${cat}>`)).status, 400, 'not his');
+  assert.equal((await react(ben.token, `<:wave:${wave}>`)).status, 400, 'not his server');
+
+  // Ben saves Ana's emoji (a copy), then it's his to use; saving it again says so.
+  const saved = (await api('POST', '/api/me/custom-emojis/save', { token: ben.token, body: { id: cat } })).body;
+  assert.deepEqual(saved.mine.map(e => e.name), ['cool_cat']);
+  assert.equal((await api('POST', '/api/me/custom-emojis/save', { token: ben.token, body: { id: cat } })).status, 400);
+  assert.equal((await react(ben.token, `<:cool_cat:${saved.saved.id}>`)).body.reacted, `<:cool_cat:${saved.saved.id}>`);
+  // Another emoji of the same name gets a free one.
+  const second = (await api('POST', '/api/me/custom-emojis/save', { token: ben.token, body: { id: wave } })).body;
+  await api('PATCH', `/api/me/custom-emojis/${second.saved.id}`, { token: ben.token, body: { name: 'cool_cat_x' } });
+  assert.equal((await api('PATCH', `/api/me/custom-emojis/${second.saved.id}`, { token: ben.token, body: { name: 'cool_cat' } })).status, 400);
+  assert.equal((await api('DELETE', `/api/me/custom-emojis/${cat}`, { token: ben.token })).status, 404, 'only your own');
+
+  // The copy stays when the original goes.
+  await api('DELETE', `/api/me/custom-emojis/${cat}`, { token: ana.token });
+  assert.equal((await fetch(`${base}/api/emojis/${saved.saved.id}`, { headers: { authorization: 'Bearer ' + ana.token } })).status, 200);
+  const left = (await api('DELETE', `/api/me/custom-emojis/${saved.saved.id}`, { token: ben.token })).body;
+  assert.deepEqual(left.mine.map(e => e.name), ['cool_cat_x']);
+});
+
 test('servers can have their own emojis and an icon', async () => {
   const owner = await signup('emojiowner');
   const member = await signup('emojimember');

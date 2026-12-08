@@ -373,7 +373,7 @@ class _PinsDialogState extends State<_PinsDialog> {
                 separatorBuilder: (_, _) => const Divider(height: 1),
                 itemBuilder: (context, i) {
                   final m = list[i];
-                  final words = m.text.isNotEmpty ? m.text : m.attachmentPreview;
+                  final words = m.text.isNotEmpty ? plainMarkdown(m.text) : m.attachmentPreview;
                   return ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: Avatar(m.username, size: 32),
@@ -674,7 +674,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     setState(() {
       replyTo = null;
       editing = message;
-      input.text = message.text;
+      input.text = _namesFor(message.text);
       input.selection = TextSelection.collapsed(offset: input.text.length);
     });
     focus.requestFocus();
@@ -707,7 +707,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   Future<void> _submit() async {
-    final words = input.text.trim();
+    final words = _withTokens(input.text.trim());
     final pictures = editing == null ? [...attached] : <OutgoingPicture>[];
     final files = editing == null ? [...attachedFiles] : <OutgoingFile>[];
     if (words.isEmpty && pictures.isEmpty && files.isEmpty) return;
@@ -752,10 +752,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       unawaited(scroll.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut));
     }
     widget.state.usedEmojis(emojisIn(words));
-    // The server's own emojis used count as recent too (on this device).
+    // Custom emojis used count as recent too (on this device): the server's own, and those from elsewhere.
     widget.state.noteEmojis([
-      for (final m in RegExp(r':[A-Za-z0-9_]{2,32}:').allMatches(words))
-        if (_group?.emoji(m[0]!) != null) m[0]!,
+      for (final m in _emojiOrToken.allMatches(words))
+        if (m[1] == null || _group?.emoji(m[0]!) != null) m[0]!,
     ]);
     if (pictures.isEmpty && files.isEmpty) return chat.send(words, replyTo: answering);
     // Each picture is a message of its own; the words (and the reply) go with the first.
@@ -818,7 +818,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     );
     if (!mounted) return;
     if (choice == 'emoji') {
-      final picked = await pickEmoji(context, group: _group);
+      final picked = await pickEmoji(context, group: _group, custom: true);
       if (picked != null && mounted) _insertEmoji(picked);
       return;
     }
@@ -1124,6 +1124,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final standard = finished == null ? null : _emojiByName[finished[2]!.toLowerCase()];
     if (finished != null &&
         standard != null &&
+        !_picked.containsKey(finished[2]) &&
         !emojis.any((e) => e.name.toLowerCase() == finished[2]!.toLowerCase())) {
       final at = selection.baseOffset - finished[1]!.length;
       final text = input.text.replaceRange(at, selection.baseOffset, standard);
@@ -1159,12 +1160,17 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     // what's typed, then names with a word starting with it; then the server's own before standard ones.
     final state = widget.state;
     int rank(String name) => name.startsWith(typed) ? 0 : (name.contains('_$typed') ? 1 : 2);
+    // Yours and your servers' (from elsewhere) after the server's own.
+    final ownIds = {for (final e in emojis) e.id};
     final found = <(Object, int, int, int)>[
       for (final e in emojis)
         if (e.name.toLowerCase().contains(typed))
           (e, state.emojiRecency(e.code) ?? 1 << 20, rank(e.name.toLowerCase()), 0),
+      for (final e in state.myEmojis.all)
+        if (!ownIds.contains(e.id) && e.name.toLowerCase().contains(typed))
+          (e, state.emojiRecency(e.token) ?? 1 << 20, rank(e.name.toLowerCase()), 1),
       for (final (name, emoji) in emojiNames)
-        if (name.contains(typed)) (_NamedEmoji(name, emoji), state.emojiRecency(emoji) ?? 1 << 20, rank(name), 1),
+        if (name.contains(typed)) (_NamedEmoji(name, emoji), state.emojiRecency(emoji) ?? 1 << 20, rank(name), 2),
     ];
     // A standard emoji with several names shows once (by its best name).
     found.sort((a, b) {
@@ -1176,7 +1182,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final shown = <String>{};
     final unique = [
       for (final (item, _, _, _) in found)
-        if (shown.add(item is _NamedEmoji ? item.emoji : (item as CustomEmoji).code)) item,
+        if (shown.add(item is _NamedEmoji ? item.emoji : 'custom:${(item as CustomEmoji).id}')) item,
     ];
     suggestions = unique.take(8).toList();
     if (picked >= suggestions.length) picked = 0;
@@ -1471,6 +1477,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Puts ":name: " in place of what was typed after the :.
   void _putEmoji(CustomEmoji emoji) {
+    _remember(emoji);
     final at = _mentionAt;
     final end = input.selection.baseOffset;
     if (at == null || end < at) return;
@@ -1497,9 +1504,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Reacts (or, with your current reaction, takes it off). A new reaction counts as a recently used emoji.
   Future<void> _react(ChatMessage message, String emoji) async {
-    // A server's own emoji only works in its server, so it isn't kept with your recent ones.
-    if (message.myReaction != emoji && _group?.emoji(emoji) == null) widget.state.usedEmojis([emoji]);
-    if (message.myReaction != emoji && _group?.emoji(emoji) != null) widget.state.noteEmojis([emoji]);
+    // A custom emoji isn't kept with your recent ones on the server (apps from before would show it as words).
+    final custom = customEmojiFor(emoji, _group) != null;
+    if (message.myReaction != emoji && !custom) widget.state.usedEmojis([emoji]);
+    if (message.myReaction != emoji && custom) widget.state.noteEmojis([emoji]);
     await chat.react(message, emoji);
   }
 
@@ -1551,7 +1559,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     try {
       switch (picked) {
         case _moreEmoji:
-          final emoji = await pickEmoji(context, group: _group);
+          final emoji = await pickEmoji(context, group: _group, custom: true);
           if (emoji != null) await _react(message, emoji);
         case String emoji:
           await _react(message, emoji);
@@ -1717,7 +1725,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           children: [
             for (final r in message.reactions)
               ListTile(
-                leading: EmojiGlyph(r.emoji, size: 26, group: _group),
+                leading: EmojiGlyph(r.emoji, size: 26, group: _group, savable: true),
                 title: Text(r.users.map(_nameOf).join(', ')),
                 subtitle: r.mine ? const Text('Tap to take yours off', style: TextStyle(color: mutedText)) : null,
                 onTap: r.mine
@@ -1968,7 +1976,45 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
   }
 
-  void _insertEmoji(String emoji) {
+  /// Custom emojis from elsewhere (yours, other servers') picked in this box, by name: the box shows them as :name:,
+  /// and they go as <:name:id>.
+  final _picked = <String, CustomEmoji>{};
+
+  void _remember(CustomEmoji emoji) {
+    if (_group?.emoji(emoji.code)?.id == emoji.id) {
+      _picked.remove(emoji.name);
+    } else {
+      _picked[emoji.name] = emoji;
+    }
+  }
+
+  /// [picked] as the box shows it: a custom emoji from elsewhere (<:name:id>) as :name: (remembered), anything else as
+  /// it is.
+  String _named(String picked) {
+    final emoji = CustomEmoji.fromToken(picked);
+    if (emoji == null) return picked;
+    _remember(emoji);
+    return emoji.code;
+  }
+
+  /// A message's words for the box: its custom emojis from elsewhere as :name:.
+  String _namesFor(String text) => text.replaceAllMapped(CustomEmoji.tokenPattern, (m) => _named(m[0]!));
+
+  static final _emojiOrToken = RegExp(r'<:[A-Za-z0-9_]{2,32}:[A-Za-z0-9-]{8,64}>|:([A-Za-z0-9_]{2,32}):');
+
+  /// The box's words as they're sent: each :name: of a custom emoji from elsewhere as <:name:id>: one picked here,
+  /// else (when this server has none called that) one of yours or of your servers'.
+  String _withTokens(String text) => text.replaceAllMapped(_emojiOrToken, (m) {
+    final name = m[1];
+    if (name == null) return m[0]!;
+    final picked = _picked[name];
+    if (picked != null) return picked.token;
+    if (_group?.emoji(m[0]!) != null) return m[0]!;
+    return widget.state.myEmojis.all.where((e) => e.name == name).firstOrNull?.token ?? m[0]!;
+  });
+
+  void _insertEmoji(String picked) {
+    final emoji = _named(picked);
     final value = input.value;
     final at = value.selection.isValid ? value.selection : TextSelection.collapsed(offset: value.text.length);
     final text = value.text.replaceRange(at.start, at.end, emoji);
@@ -4246,7 +4292,7 @@ class _EmojiButtonState extends State<_EmojiButton> {
 
   Future<void> _more() async {
     menu.close();
-    final picked = await pickEmoji(context, group: widget.group);
+    final picked = await pickEmoji(context, group: widget.group, custom: true);
     if (picked != null) widget.onPick(picked);
   }
 
@@ -4339,7 +4385,10 @@ class _QuickEmojisState extends State<_QuickEmojis> {
             for (final code in state.favoriteEmojis)
               if (emojiFace(code, group, size: 22) != null) code,
           ];
-          final found = query.isEmpty ? const <Object>[] : searchEmojis(query, group, limit: 40);
+          final found = query.isEmpty
+              ? const <Object>[]
+              : searchEmojis(query, group, limit: 40, anywhere: state.myEmojis);
+          final mine = state.myEmojis.mine;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -4382,7 +4431,7 @@ class _QuickEmojisState extends State<_QuickEmojis> {
                               for (final e in found)
                                 switch (e) {
                                   CustomEmoji own => _cell(own.code, CustomEmojiImage(own, size: 26)),
-                                  _ => _cell(e as String, Text(e, style: const TextStyle(fontSize: 22))),
+                                  _ => _cell(e as String, emojiFace(e, group, size: 22)!),
                                 },
                             ],
                           ),
@@ -4407,6 +4456,16 @@ class _QuickEmojisState extends State<_QuickEmojis> {
                     constraints: const BoxConstraints(maxHeight: 120),
                     child: SingleChildScrollView(
                       child: Wrap(children: [for (final e in own) _cell(e.code, CustomEmojiImage(e, size: 26))]),
+                    ),
+                  ),
+                  const Divider(height: 12),
+                ],
+                if (mine.isNotEmpty) ...[
+                  _title('Your emojis'),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 120),
+                    child: SingleChildScrollView(
+                      child: Wrap(children: [for (final e in mine) _cell(e.token, CustomEmojiImage(e, size: 26))]),
                     ),
                   ),
                   const Divider(height: 12),

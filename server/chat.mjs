@@ -1082,18 +1082,19 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (message.deleted) fail(400, 'That message was deleted.');
       notMuted(group, req.user.id);
       const emoji = String(req.body?.emoji ?? '');
-      // A server's own emoji (:name:) works in that server only, and isn't kept in your recent ones (used elsewhere,
-      // it would be just words).
-      const custom = Boolean(emoji) && customEmoji(group, emoji);
+      // A custom emoji: the server's own (:name:, in that server only), or one of yours or of a server you're in
+      // (<:name:id>, anywhere). It isn't kept in your recent ones (apps from before show it as words).
+      const custom = Boolean(emoji) && customEmoji(group, emoji, req.user.id);
       if (emoji && !custom && !isEmoji(emoji)) fail(400, 'Choose an emoji to react with.');
       if (emoji && !custom) useEmojis(req.user.id, [emoji]);
+      const reaction = typeof custom === 'string' ? custom : emoji;
       const current = q.reactionsOn.all(JSON.stringify([message.id])).find(r => r.user_id === req.user.id)?.emoji;
-      const adding = Boolean(emoji) && current !== emoji;
+      const adding = Boolean(reaction) && current !== reaction;
       // Changing your reaction takes the old one off first, so the new one comes last even within the same millisecond.
       q.unreact.run(message.id, req.user.id);
-      if (adding) q.react.run(message.id, req.user.id, emoji, now());
+      if (adding) q.react.run(message.id, req.user.id, reaction, now());
       bump(message.channel_id);
-      return { reacted: adding ? emoji : null };
+      return { reacted: adding ? reaction : null };
     }));
 
     // Your 5 most recently used emoji (newest first), for the reactions bar. Fewer if you haven't used 5 yet.

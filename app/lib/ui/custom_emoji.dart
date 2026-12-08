@@ -1,4 +1,6 @@
-// A server's own emojis, shown as their pictures wherever :name: appears in that server, and servers' icons.
+// Custom emojis: a server's own (:name: in its server) and anyone's own or a server's anywhere (<:name:id>), shown as
+// their pictures; holding one (touch) or right-clicking it (mouse) in a message saves it to your emojis. And servers'
+// icons.
 import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:material_ui/material_ui.dart';
 
@@ -20,55 +22,135 @@ Future<Uint8List?> _cached(String key, Future<Uint8List?> Function() fetch) => _
 /// :name: in words.
 final customEmojiCode = RegExp(r':[A-Za-z0-9_]{2,32}:');
 
-/// A server emoji's picture, [size] square.
+/// A custom emoji in words: <:name:id> (anywhere) or :name: (a server's own, in its server).
+final _anyCustomEmoji = RegExp(r'<:[A-Za-z0-9_]{2,32}:[A-Za-z0-9-]{8,64}>|:[A-Za-z0-9_]{2,32}:');
+
+/// The custom emoji written [code]: <:name:id>, or :name: one of [group]'s own. Null for anything else.
+CustomEmoji? customEmojiFor(String code, Group? group) => CustomEmoji.fromToken(code) ?? group?.emoji(code);
+
+/// [text] with each <:name:id> as :name:, for where pictures can't show (previews, notifications, copying).
+String customEmojisAsNames(String text) => text.replaceAllMapped(CustomEmoji.tokenPattern, (m) => ':${m[1]}:');
+
+/// A custom emoji's picture, [size] square. With [savable], holding it or right-clicking it offers to save it.
 class CustomEmojiImage extends StatelessWidget {
-  const CustomEmojiImage(this.emoji, {super.key, this.size = 22});
+  const CustomEmojiImage(this.emoji, {super.key, this.size = 22, this.savable = false});
   final CustomEmoji emoji;
   final double size;
+  final bool savable;
 
   @override
   Widget build(BuildContext context) {
     final api = AppScope.of(context).api;
-    return Tooltip(
+    final picture = Tooltip(
       message: emoji.code,
       child: SizedBox.square(
         dimension: size,
         child: FutureBuilder(
           future: _cached('emoji:${emoji.id}', () => api.emojiImage(emoji.id)),
-          builder: (context, got) =>
-              got.data == null
-                ? const SizedBox.shrink()
-                : WhileActive(child: Image.memory(got.data!, fit: BoxFit.contain, gaplessPlayback: true)),
+          // One that was deleted shows its name.
+          builder: (context, got) => got.data != null
+              ? WhileActive(child: Image.memory(got.data!, fit: BoxFit.contain, gaplessPlayback: true))
+              : got.connectionState == ConnectionState.done
+              ? FittedBox(
+                  child: Text(emoji.code, style: const TextStyle(color: mutedText)),
+                )
+              : const SizedBox.shrink(),
         ),
       ),
+    );
+    if (!savable) return picture;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onLongPressStart: (d) => showEmojiMenu(context, emoji, d.globalPosition),
+      onSecondaryTapUp: (d) => showEmojiMenu(context, emoji, d.globalPosition),
+      child: picture,
     );
   }
 }
 
-/// An emoji: a regular one as text, or one of [group]'s own (:name:) as its picture.
+/// What you can do with a custom emoji you see: save it to your emojis (to use anywhere), or favourite it.
+Future<void> showEmojiMenu(BuildContext context, CustomEmoji emoji, Offset at) async {
+  final state = AppScope.of(context);
+  final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+  final saved = state.myEmojis.has(emoji);
+  final favourite = state.isFavoriteEmoji(emoji.token);
+  final choice = await showMenu<String>(
+    context: context,
+    position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
+    items: [
+      PopupMenuItem(
+        enabled: false,
+        child: Row(
+          children: [
+            CustomEmojiImage(emoji, size: 32),
+            const SizedBox(width: 10),
+            Flexible(
+              child: Text(
+                emoji.code,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.white),
+              ),
+            ),
+          ],
+        ),
+      ),
+      PopupMenuItem(
+        value: 'save',
+        enabled: !saved,
+        child: ListTile(
+          leading: Icon(saved ? Icons.check : Icons.add_reaction_outlined),
+          title: Text(saved ? 'In your emojis' : 'Save to my emojis'),
+        ),
+      ),
+      PopupMenuItem(
+        value: 'favourite',
+        child: ListTile(
+          leading: Icon(favourite ? Icons.star_rounded : Icons.star_border_rounded),
+          title: Text(favourite ? 'Take off favourites' : 'Add to favourites'),
+        ),
+      ),
+    ],
+  );
+  if (!context.mounted) return;
+  try {
+    if (choice == 'save') {
+      final (emojis, got) = await state.api.saveEmoji(emoji);
+      state.setMyEmojis(emojis);
+      if (context.mounted) showMessage(context, 'Saved ${got.code} to your emojis');
+    } else if (choice == 'favourite') {
+      final added = state.toggleFavoriteEmoji(emoji.token);
+      showMessage(context, added ? 'Added to your favourite emojis' : 'Taken off your favourite emojis');
+    }
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}
+
+/// An emoji: a regular one as text, or a custom one (<:name:id>, or :name: one of [group]'s own) as its picture.
 class EmojiGlyph extends StatelessWidget {
-  const EmojiGlyph(this.code, {super.key, this.size = 22, this.group});
+  const EmojiGlyph(this.code, {super.key, this.size = 22, this.group, this.savable = false});
   final String code;
   final double size;
   final Group? group;
+  final bool savable;
 
   @override
   Widget build(BuildContext context) {
-    final custom = group?.emoji(code);
-    if (custom != null) return CustomEmojiImage(custom, size: size * 1.15);
+    final custom = customEmojiFor(code, group);
+    if (custom != null) return CustomEmojiImage(custom, size: size * 1.15, savable: savable);
     return Text(code, style: TextStyle(fontSize: size));
   }
 }
 
-/// [text] with [group]'s own emojis (:name:) as their pictures, [size] high; [plain] makes the spans of the words
-/// between them.
+/// [text] with its custom emojis (<:name:id>, and [group]'s own as :name:) as their pictures, [size] high, which can
+/// be saved by holding or right-clicking them; [plain] makes the spans of the words between them.
 List<InlineSpan> withCustomEmojis(String text, Group? group, double size, {InlineSpan Function(String words)? plain}) {
   final words = plain ?? (String w) => TextSpan(text: w);
-  if (group == null || group.emojis.isEmpty) return [words(text)];
+  if ((group == null || group.emojis.isEmpty) && !text.contains('<:')) return [words(text)];
   final spans = <InlineSpan>[];
   var at = 0;
-  for (final match in customEmojiCode.allMatches(text)) {
-    final emoji = group.emoji(match[0]!);
+  for (final match in _anyCustomEmoji.allMatches(text)) {
+    final emoji = customEmojiFor(match[0]!, group);
     if (emoji == null) continue;
     if (match.start > at) spans.add(words(text.substring(at, match.start)));
     spans.add(
@@ -76,7 +158,7 @@ List<InlineSpan> withCustomEmojis(String text, Group? group, double size, {Inlin
         alignment: PlaceholderAlignment.middle,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 1),
-          child: CustomEmojiImage(emoji, size: size),
+          child: CustomEmojiImage(emoji, size: size, savable: true),
         ),
       ),
     );
@@ -86,12 +168,12 @@ List<InlineSpan> withCustomEmojis(String text, Group? group, double size, {Inlin
   return spans;
 }
 
-/// [text] without [group]'s own emojis, and how many there were.
+/// [text] without its custom emojis, and how many there were.
 (String, int) withoutCustomEmojis(String text, Group? group) {
-  if (group == null || group.emojis.isEmpty) return (text, 0);
+  if ((group == null || group.emojis.isEmpty) && !text.contains('<:')) return (text, 0);
   var count = 0;
-  final rest = text.replaceAllMapped(customEmojiCode, (m) {
-    if (group.emoji(m[0]!) == null) return m[0]!;
+  final rest = text.replaceAllMapped(_anyCustomEmoji, (m) {
+    if (customEmojiFor(m[0]!, group) == null) return m[0]!;
     count++;
     return ' ';
   });
@@ -116,7 +198,9 @@ class ServerAvatar extends StatelessWidget {
       dimension: size,
       child: Padding(
         padding: const EdgeInsets.all(2),
-        child: ClipOval(child: WhileActive(child: Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true))),
+        child: ClipOval(
+          child: WhileActive(child: Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)),
+        ),
       ),
     );
     if (picture != null) return show(picture!);

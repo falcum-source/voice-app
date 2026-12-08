@@ -210,8 +210,12 @@ List<MdSpan> parseInline(String text) {
   return walk(text, const MdSpan(''));
 }
 
-/// The words without their marks, for previews and notifications ("**hi**" → "hi").
-String plainMarkdown(String text) {
+/// The words without their marks, for previews and notifications ("**hi**" → "hi"); custom emojis (<:name:id>) as
+/// :name:.
+String plainMarkdown(String words) {
+  final text = words.contains('<:')
+      ? words.replaceAllMapped(RegExp(r'<:([A-Za-z0-9_]{2,32}):[A-Za-z0-9-]{8,64}>'), (m) => ':${m[1]}:')
+      : words;
   if (!hasMarkdown(text)) return text;
   return parseBlocks(text)
       .map(

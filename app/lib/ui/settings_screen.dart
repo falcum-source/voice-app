@@ -22,6 +22,7 @@ import '../updater.dart';
 import 'card_styles.dart';
 import 'crash_reports_view.dart';
 import 'moderation_view.dart';
+import 'my_emojis.dart';
 import 'picture_framer.dart';
 import 'notification_settings.dart';
 import 'profile_banner.dart';
@@ -95,6 +96,7 @@ class AccountSettings extends StatelessWidget {
       title: 'Your account',
       children: [
         const SettingsSection('Profile', [_Profile()]),
+        const SettingsSection('Your emojis', [MyEmojisList()]),
         SettingsSection('Sign-in', [
           ListTile(leading: const Icon(Icons.mail_outline), title: const Text('Email'), subtitle: Text(state.user?.email ?? '')),
           if (state.canChangeServer)
