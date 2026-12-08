@@ -88,6 +88,9 @@ class _TicketsViewState extends State<TicketsView> {
   /// Which kind to show (null: every kind), and whether done and closed ones show too.
   String? kind;
   bool showFinished = false;
+
+  /// How the list is ordered: 'top' (most votes, as the server sends it), 'new' or 'old'.
+  String sort = 'top';
   bool _loading = false;
   bool _again = false;
 
@@ -173,6 +176,8 @@ class _TicketsViewState extends State<TicketsView> {
         .where((t) => kind == null || t.kind == kind)
         .where((t) => showFinished || (t.status != 'done' && t.status != 'closed'))
         .toList();
+    if (sort == 'new') shown.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    if (sort == 'old') shown.sort((a, b) => a.createdAt.compareTo(b.createdAt));
     return Column(
       children: [
         Padding(
@@ -180,7 +185,14 @@ class _TicketsViewState extends State<TicketsView> {
           child: Row(
             children: [
               Expanded(
-                child: SingleChildScrollView(
+                // The chips fade out at the right edge instead of being cut off there.
+                child: ShaderMask(
+                  blendMode: BlendMode.dstIn,
+                  shaderCallback: (rect) => LinearGradient(
+                    colors: const [Colors.white, Colors.white, Colors.transparent],
+                    stops: [0, rect.width <= 40 ? 0 : 1 - 40 / rect.width, 1],
+                  ).createShader(rect),
+                  child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: [
@@ -196,9 +208,21 @@ class _TicketsViewState extends State<TicketsView> {
                             onSelected: (v) => setState(() => showFinished = v),
                           ),
                         ),
+                      const SizedBox(width: 32),
                     ],
                   ),
                 ),
+                ),
+              ),
+              PopupMenuButton<String>(
+                tooltip: 'Sort',
+                icon: const Icon(Icons.sort),
+                initialValue: sort,
+                onSelected: (v) => setState(() => sort = v),
+                itemBuilder: (_) => [
+                  for (final (value, label) in const [('top', 'Most votes'), ('new', 'Newest first'), ('old', 'Oldest first')])
+                    CheckedPopupMenuItem(value: value, checked: sort == value, child: Text(label)),
+                ],
               ),
               if (list.canOpen) ...[
                 const SizedBox(width: 8),
