@@ -138,7 +138,7 @@ List<Widget> _machine(Map<String, dynamic> m, String? voiceServer) {
   final speed = m['speed'] as Map<String, dynamic>?;
   final memory = m['memory'] as Map<String, dynamic>;
   final disk = m['disk'] as Map<String, dynamic>?;
-  final percent = (num used, num total) => total == 0 ? 0 : (used / total * 100).round();
+  int percent(num used, num total) => total == 0 ? 0 : (used / total * 100).round();
   return [
     Container(
       margin: const EdgeInsets.only(bottom: 14),
