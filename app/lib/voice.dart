@@ -1096,13 +1096,85 @@ class VoiceController extends ChangeNotifier {
   /// The limit your screen would go out under if you went live now (or are live).
   ScreenLimit get screenLimitIfLive => ScreenLimit.forStreams(screenCount + (sharingScreen ? 0 : 1));
 
-  /// The quality your live screen was shared at (the iPhone's: 1080p 30 fps).
-  ({int height, int fps, int kbps})? _sharedAt;
+  /// The quality your live screen goes out at (not on phones); changed while live by [setLiveScreenQuality].
+  ScreenQuality? _liveQuality;
+
+  /// The quality your live screen is captured at (frame rate, and size except for a Windows screen, which is always
+  /// captured whole): going above it needs a new capture (see [setLiveScreenQuality]).
+  ScreenQuality? _capturedQuality;
+
+  /// What your live screen was shared from (the Windows app's screen or window, or a camera), to share it again at a
+  /// higher quality without asking (see [setLiveScreenQuality]).
+  ({String? sourceId, String? cameraId, String? label})? _liveSource;
+
+  /// The quality your live screen goes out at (what you picked; the call's limit may lower it, see [screenLoweredTo]).
+  ScreenQuality get liveScreenQuality => _liveQuality ?? screenQuality;
+
+  /// The quality your live screen goes out at, before the call's limit (the iPhone's and Android's: 1080p 30 fps).
+  ({int height, int fps, int kbps}) get _sharedAt {
+    if (isPhone) return (height: 1080, fps: 30, kbps: 5000);
+    final q = liveScreenQuality;
+    return (height: q.height, fps: q.fps, kbps: _sharedUse.kbpsFor(q.kbps));
+  }
+
+  bool _changingLiveQuality = false;
+
+  void _forgetLiveQuality() {
+    _liveQuality = null;
+    _capturedQuality = null;
+    _liveSource = null;
+  }
+
+  /// Changes your live screen's quality (also your default), mostly without sharing it again, so viewers keep
+  /// watching: lower is only the encoder sending less; higher too where the capture already has it (a Windows
+  /// screen is captured whole, so only a higher frame rate needs more). Otherwise the website asks the browser to
+  /// capture more (it asks nobody), and the Windows app shares the same screen, window or camera again at the new
+  /// quality (viewers see it pause for a moment). Not on phones (see [choosesWhatToShare]).
+  Future<void> setLiveScreenQuality(ScreenQuality quality) async {
+    if (quality != screenQuality) await setScreenQuality(quality);
+    if (!choosesWhatToShare || !sharingScreen || _changingLiveQuality || quality == _liveQuality) return;
+    _changingLiveQuality = true;
+    try {
+      final captured = _capturedQuality ?? quality;
+      final source = _liveSource;
+      final camera = source?.cameraId != null;
+      final fitsCapture = quality.fps <= captured.fps && (quality.height <= captured.height || (!kIsWeb && !camera));
+      if (!fitsCapture && kIsWeb) {
+        // The browser can capture more of the same screen, tab or window without asking again.
+        LocalVideoTrack? track;
+        for (final p in _room?.localParticipant?.videoTrackPublications ?? const <LocalTrackPublication<LocalVideoTrack>>[]) {
+          if (p.source == TrackSource.screenShareVideo && p.track != null) track = p.track;
+        }
+        try {
+          await track?.mediaStreamTrack.applyConstraints(quality.params.toMediaConstraintsMap());
+          _capturedQuality = quality;
+        } catch (e) {
+          // It keeps sending what it captures.
+          debugPrint('Screen capture quality: $e');
+        }
+      } else if (!fitsCapture && source != null) {
+        await setScreenShare(
+          true,
+          sourceId: source.sourceId,
+          cameraId: source.cameraId,
+          label: source.label,
+          quality: quality,
+          use: _sharedUse,
+        );
+        return;
+      }
+      _liveQuality = quality;
+      notifyListeners();
+      await _applyScreenLimit();
+    } finally {
+      _changingLiveQuality = false;
+    }
+  }
 
   /// What your live screen actually goes out at, when the call's limit lowers it (see [ScreenLimit]); else null.
   String? get screenLoweredTo {
     final shared = _sharedAt;
-    if (shared == null || !sharingScreen) return null;
+    if (!sharingScreen) return null;
     final limit = screenLimit;
     if (!limit.lowers(shared.height, shared.fps)) return null;
     final height = min(shared.height, limit.height);
@@ -1167,9 +1239,7 @@ class VoiceController extends ChangeNotifier {
       // Checked every few seconds while live: the screen's real size is learned from what's sent (below).
       _limitTimer = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(_applyScreenLimit()));
     }
-    final shared = _sharedAt ??= isPhone
-        ? (height: 1080, fps: 30, kbps: 5000)
-        : (height: screenQuality.height, fps: screenQuality.fps, kbps: _sharedUse.kbpsFor(screenQuality.kbps));
+    final shared = _sharedAt;
     final base = _senderBase!;
     // The captured picture's size (a screen can be smaller than the quality chosen), read from what's being sent
     // once the last change has settled; the most seen is kept, as the encoder also sends smaller while it's short of
@@ -1196,8 +1266,12 @@ class VoiceController extends ChangeNotifier {
     // A phone's full copy also keeps its long side within 1080p's (see _phoneCopies).
     final scale = base.scale *
         max(1.0, max(source.short / base.scale / maxShort, isPhone ? source.long / base.scale / (maxShort * 16 / 9) : 0));
-    final fps = min(base.fps ?? shared.fps, limit.fps);
-    final kbps = min(base.kbps ?? shared.kbps * 1000, (isPhone ? limit.kbps : _sharedUse.kbpsFor(limit.kbps)) * 1000);
+    // The frame rate and bitrate of the quality it goes out at (see setLiveScreenQuality), within the limit.
+    final fps = min(isPhone ? base.fps ?? shared.fps : shared.fps, limit.fps);
+    final kbps = min(
+      isPhone ? base.kbps ?? shared.kbps * 1000 : shared.kbps * 1000,
+      (isPhone ? limit.kbps : _sharedUse.kbpsFor(limit.kbps)) * 1000,
+    );
     // A phone's smaller copies: 720p- and 360p-sized whatever the screen's shape (LiveKit sizes them by the short side
     // only, so a tall phone screen's "720p" copy was 720x1600).
     final smaller = <double>[
@@ -1248,7 +1322,6 @@ class VoiceController extends ChangeNotifier {
     _limitedSender = null;
     _senderBase = null;
     _sourceSize = null;
-    _sharedAt = null;
     _limitChanged = DateTime(0);
   }
 
@@ -1304,6 +1377,7 @@ class VoiceController extends ChangeNotifier {
       if (local.isScreenShareEnabled()) await local.setScreenShareEnabled(false);
       if (!on) {
         sharingFrom = null;
+        _forgetLiveQuality();
         watchingOwnScreen = false;
         if (isAndroid) await _stopScreenService();
         return;
@@ -1346,6 +1420,10 @@ class VoiceController extends ChangeNotifier {
       }
       final codec = await _screenCodec();
       final sharedFps = isAndroid ? 30 : q.fps;
+      if (!isPhone) {
+        _liveQuality = _capturedQuality = q;
+        _liveSource = (sourceId: sourceId, cameraId: cameraId, label: label);
+      }
       try {
         await local.publishVideoTrack(
           track,
@@ -1393,6 +1471,7 @@ class VoiceController extends ChangeNotifier {
         // At most what the call's limit allows (see ScreenLimit).
         unawaited(_applyScreenLimit());
       } catch (_) {
+        _forgetLiveQuality();
         await track.stop();
         await sound?.stop();
         if (isAndroid) await _stopScreenService();
@@ -1801,6 +1880,7 @@ class VoiceController extends ChangeNotifier {
     _watching.clear();
     watchingOwnScreen = false;
     sharingFrom = null;
+    _forgetLiveQuality();
     _forgetScreenLimit();
     _peerStates.clear();
     _lastLoud.clear();
