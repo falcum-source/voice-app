@@ -1721,8 +1721,11 @@ class VoiceController extends ChangeNotifier {
 
   // Android stops apps that use the microphone in the background unless they show a notification. This keeps the
   // call going while you're in a game. (iPhone keeps it going through the "audio" background mode instead.)
+  static const _androidVoice = MethodChannel('destinova/voice');
   Future<void> _keepAliveInBackground(bool on) async {
     if (!isAndroid) return;
+    // Back on the first screen then sends the app to the background instead of closing it (MainActivity.kt).
+    unawaited(_androidVoice.invokeMethod('inVoice', on).catchError((Object e) => debugPrint('Back button: $e')));
     try {
       if (!on) {
         await FlutterForegroundTask.stopService();

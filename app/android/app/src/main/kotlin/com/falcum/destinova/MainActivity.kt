@@ -16,8 +16,24 @@ import java.io.PrintWriter
 import java.io.StringWriter
 
 class MainActivity : FlutterActivity() {
+    // Whether you're in a voice room (set from lib/voice.dart).
+    private var inVoice = false
+
+    // Back on the app's first screen would close it, and closing it hangs up. While you're in voice it goes to the
+    // background instead, like Home, so the call keeps going.
+    override fun popSystemNavigator(): Boolean {
+        if (!inVoice) return super.popSystemNavigator()
+        moveTaskToBack(true)
+        return true
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/voice").setMethodCallHandler { call, result ->
+            if (call.method != "inVoice") return@setMethodCallHandler result.notImplemented()
+            inVoice = call.arguments == true
+            result.success(null)
+        }
         CrashRecorder.install(applicationContext)
         // The microphone's sound chain: boost, equaliser, automatic volume, compressor, limiter (MicChainPlugin.java).
         MicChainPlugin.start(flutterEngine.dartExecutor.binaryMessenger)
