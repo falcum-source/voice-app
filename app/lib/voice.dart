@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
-import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc show getRtpSenderCapabilities;
+import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc show RTCRtpSender, getRtpSenderCapabilities;
 import 'package:livekit_client/livekit_client.dart';
 // The iPhone's screen sharing (the system's "Start Broadcast"); not exported by the package.
 // ignore: implementation_imports
@@ -206,6 +206,34 @@ enum ScreenQuality {
     dimensions: VideoDimensions(width, height),
     encoding: VideoEncoding(maxBitrate: kbps * 1000, maxFramerate: fps),
   );
+}
+
+/// The most each shared screen in a call sends, by how many screens are shared in it, to keep the voice server's load
+/// down: one can go out at 1440p; with 2–3 they all go out at up to 1080p 60 fps, with 4–10 at up to 720p 60 fps, and
+/// with more at 720p 30 fps. A screen already live steps down (and back up) as others start and stop: see
+/// VoiceController._limitOwnScreen.
+class ScreenLimit {
+  const ScreenLimit._(this.label, this.height, this.fps, this.kbps);
+  final String label;
+  final int height;
+  final int fps;
+  final int kbps;
+
+  static const none = ScreenLimit._('1440p, 60 fps', 1440, 60, 16000);
+  static const p1080fps60 = ScreenLimit._('1080p, 60 fps', 1080, 60, 10000);
+  static const p720fps60 = ScreenLimit._('720p, 60 fps', 720, 60, 5000);
+  static const p720fps30 = ScreenLimit._('720p, 30 fps', 720, 30, 3000);
+
+  static ScreenLimit forStreams(int streams) => streams <= 1
+      ? none
+      : streams <= 3
+      ? p1080fps60
+      : streams <= 10
+      ? p720fps60
+      : p720fps30;
+
+  /// Whether a screen shared at [height] and [fps] is sent lower than that under this limit.
+  bool lowers(int height, int fps) => height > this.height || fps > this.fps;
 }
 
 class TalkKey {
@@ -867,6 +895,134 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
+  /// How many screens are shared in the call, yours included (also blocked people's: they still load the server).
+  int get screenCount {
+    final room = _room;
+    if (room == null) return 0;
+    var count = 0;
+    for (final Participant person in [?room.localParticipant, ...room.remoteParticipants.values]) {
+      count += person.videoTrackPublications.where((p) => p.source == TrackSource.screenShareVideo).length;
+    }
+    return count;
+  }
+
+  /// The most each shared screen in this call sends now (see [ScreenLimit]).
+  ScreenLimit get screenLimit => ScreenLimit.forStreams(screenCount);
+
+  /// The limit your screen would go out under if you went live now (or are live).
+  ScreenLimit get screenLimitIfLive => ScreenLimit.forStreams(screenCount + (sharingScreen ? 0 : 1));
+
+  /// The quality your live screen was shared at (the iPhone's: 1080p 30 fps).
+  ({int height, int fps, int kbps})? _sharedAt;
+
+  /// What your live screen actually goes out at, when the call's limit lowers it (see [ScreenLimit]); else null.
+  String? get screenLoweredTo {
+    final shared = _sharedAt;
+    if (shared == null || !sharingScreen) return null;
+    final limit = screenLimit;
+    if (!limit.lowers(shared.height, shared.fps)) return null;
+    final height = min(shared.height, limit.height);
+    return '${height}p, ${min(shared.fps, limit.fps)} fps';
+  }
+
+  // Keeping your live screen within the call's limit (see _limitOwnScreen).
+  bool _limiting = false;
+  bool _limitAgain = false;
+  Timer? _limitTimer;
+  rtc.RTCRtpSender? _limitedSender;
+  ({int? kbps, int? fps, double scale})? _senderBase;
+  double? _sourceHeight;
+  DateTime _limitChanged = DateTime(0);
+
+  /// Keeps your live screen within the call's [screenLimit], one run at a time (runs asked for meanwhile run after).
+  Future<void> _applyScreenLimit() async {
+    if (_limiting) {
+      _limitAgain = true;
+      return;
+    }
+    _limiting = true;
+    try {
+      do {
+        _limitAgain = false;
+        await _limitOwnScreen();
+      } while (_limitAgain);
+    } catch (e) {
+      debugPrint('Screen limit: $e');
+    } finally {
+      _limiting = false;
+    }
+  }
+
+  /// Lowers (or raises back) your live screen's sharpness, frame rate and bitrate to the call's [screenLimit], without
+  /// sharing it again: the top copy's encoder is told to scale down, so viewers keep watching. Smaller copies (720p
+  /// 30 fps, 360p) stay as they are. Changes nothing when the limit doesn't lower it.
+  Future<void> _limitOwnScreen() async {
+    final local = _room?.localParticipant;
+    LocalVideoTrack? track;
+    for (final p in local?.videoTrackPublications ?? const <LocalTrackPublication<LocalVideoTrack>>[]) {
+      if (p.source == TrackSource.screenShareVideo && p.track != null) track = p.track;
+    }
+    final sender = track?.sender;
+    if (track == null || sender == null) {
+      _forgetScreenLimit();
+      return;
+    }
+    final encodings = sender.parameters.encodings;
+    if (encodings == null || encodings.isEmpty) return;
+    // The encodings go from the smallest copy to the full one.
+    final top = encodings.last;
+    if (!identical(sender, _limitedSender)) {
+      _forgetScreenLimit();
+      _limitedSender = sender;
+      _senderBase = (kbps: top.maxBitrate, fps: top.maxFramerate, scale: top.scaleResolutionDownBy ?? 1);
+      // Checked every few seconds while live: the screen's real size is learned from what's sent (below).
+      _limitTimer = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(_applyScreenLimit()));
+    }
+    final shared = _sharedAt ??= _iPhone
+        ? (height: 1080, fps: 30, kbps: 5000)
+        : (height: screenQuality.height, fps: screenQuality.fps, kbps: screenQuality.kbps);
+    final base = _senderBase!;
+    // The captured picture's height (a screen can be smaller than the quality chosen), read from what's being sent
+    // once the last change has settled; the most seen is kept, as the encoder also sends smaller while it's short of
+    // upload or processor. Until it's known, taken as the chosen height.
+    if (DateTime.now().difference(_limitChanged) > const Duration(seconds: 3)) {
+      try {
+        final stats = await track.getSenderStats();
+        final sent = stats
+            .where((s) => s.rid == null || s.rid == top.rid)
+            .map((s) => s.frameHeight ?? 0)
+            .fold<num>(0, max);
+        if (sent > 0) _sourceHeight = max(_sourceHeight ?? 0, sent * (top.scaleResolutionDownBy ?? 1));
+      } catch (_) {}
+    }
+    final sentAtBase = (_sourceHeight ?? shared.height * base.scale) / base.scale;
+    final limit = screenLimit;
+    final scale = base.scale * max(1.0, sentAtBase / min(shared.height, limit.height));
+    final fps = min(base.fps ?? shared.fps, limit.fps);
+    final kbps = min(base.kbps ?? shared.kbps * 1000, limit.kbps * 1000);
+    if ((top.scaleResolutionDownBy ?? 1) != scale || top.maxFramerate != fps || top.maxBitrate != kbps) {
+      final params = sender.parameters;
+      final full = params.encodings!.last
+        ..scaleResolutionDownBy = scale
+        ..maxFramerate = fps
+        ..maxBitrate = kbps;
+      params.encodings = [...params.encodings!.take(params.encodings!.length - 1), full];
+      await sender.setParameters(params);
+      _limitChanged = DateTime.now();
+      notifyListeners();
+    }
+  }
+
+  void _forgetScreenLimit() {
+    _limitTimer?.cancel();
+    _limitTimer = null;
+    _limitedSender = null;
+    _senderBase = null;
+    _sourceHeight = null;
+    _sharedAt = null;
+    _limitChanged = DateTime(0);
+  }
+
   /// Whether you see your own shared screen in the call (off by default: a picture of your own screen is rarely
   /// needed, and it costs a little).
   bool watchingOwnScreen = false;
@@ -949,6 +1105,8 @@ class VoiceController extends ChangeNotifier {
           ),
         );
         sharingFrom = label;
+        // At most what the call's limit allows (see ScreenLimit).
+        unawaited(_applyScreenLimit());
       } catch (_) {
         await track.stop();
         rethrow;
@@ -1120,7 +1278,10 @@ class VoiceController extends ChangeNotifier {
         ..on<RoomReconnectingEvent>((_) => _set(() => reconnecting = true))
         ..on<RoomReconnectedEvent>((_) => _set(() => reconnecting = false))
         ..on<TrackSubscribedEvent>((_) => _applyListening())
-        ..on<TrackPublishedEvent>((_) => _applyListening())
+        ..on<TrackPublishedEvent>((_) {
+          _applyListening();
+          unawaited(_applyScreenLimit());
+        })
         // Someone else coming or going plays the same chimes as you joining or leaving.
         ..on<ParticipantConnectedEvent>((e) {
           if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherJoined();
@@ -1133,6 +1294,7 @@ class VoiceController extends ChangeNotifier {
           _peerStates.remove(e.participant.identity);
           if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherLeft();
           notifyListeners();
+          unawaited(_applyScreenLimit());
         })
         ..on<ParticipantConnectionQualityUpdatedEvent>((e) {
           if (e.participant is LocalParticipant) notifyListeners();
@@ -1147,11 +1309,18 @@ class VoiceController extends ChangeNotifier {
         ..on<TrackUnpublishedEvent>((_) {
           _forgetStoppedScreens();
           notifyListeners();
+          unawaited(_applyScreenLimit());
         })
         // Someone muted, unmuted, deafened or undeafened (see _announce).
         ..on<DataReceivedEvent>(_heard)
-        ..on<LocalTrackPublishedEvent>((_) => notifyListeners())
-        ..on<LocalTrackUnpublishedEvent>((_) => notifyListeners())
+        ..on<LocalTrackPublishedEvent>((_) {
+          notifyListeners();
+          unawaited(_applyScreenLimit());
+        })
+        ..on<LocalTrackUnpublishedEvent>((_) {
+          notifyListeners();
+          unawaited(_applyScreenLimit());
+        })
         ..on<TrackUnmutedEvent>((_) => notifyListeners())
         // Muted or unmuted by a moderator while in the room.
         ..on<ParticipantPermissionsUpdatedEvent>((e) {
@@ -1243,6 +1412,7 @@ class VoiceController extends ChangeNotifier {
     _watching.clear();
     watchingOwnScreen = false;
     sharingFrom = null;
+    _forgetScreenLimit();
     _peerStates.clear();
     _lastLoud.clear();
     _energy.clear();
