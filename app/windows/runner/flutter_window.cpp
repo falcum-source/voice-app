@@ -9,6 +9,7 @@
 
 #include "desktop.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "mic_chain_windows.h"
 #include "utils.h"
 
 namespace {
@@ -110,6 +111,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  StartMicChain(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   glass_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(

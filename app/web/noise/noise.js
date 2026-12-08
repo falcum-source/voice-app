@@ -1,6 +1,8 @@
 // Microphone clean-up for the browser version. The microphone goes through:
-//   your input volume → RNNoise (a small neural network that takes out hiss, fans and typing while keeping the voice)
-//   → a noise gate that sends real silence between words (gate-worklet.js).
+//   RNNoise (a small neural network that takes out hiss, fans and typing while keeping the voice)
+//   → a noise gate that sends real silence between words (gate-worklet.js)
+//   → the sound chain: mic boost, equaliser, automatic volume, compressor and limiter (voice-worklet.js, the same
+//     chain as the apps').
 // How strong it is: 0 off, 1 light (RNNoise once), 2 normal (RNNoise twice), 3 strong (twice, and a stricter gate).
 // The app calls window.destinovaNoise.start(track, settings) with the microphone and sends the track it gets back.
 // RNNoise and its worklet are from @sapphi-red/web-noise-suppressor 0.4.2 (MIT, see LICENSE-web-noise-suppressor).
@@ -28,20 +30,19 @@
     { processorOptions: { maxChannels: 1, wasmBinary: binary.slice(0) }, channelCount: 1, channelCountMode: 'explicit' });
 
   function wire(graph) {
-    const { context, source, volume, gate, out, strength } = graph;
-    for (const node of [source, volume, gate, ...graph.rnnoise]) node.disconnect();
-    source.connect(volume);
-    if (!strength) { volume.connect(out); return; }
+    const { context, source, gate, voice, out, strength } = graph;
+    for (const node of [source, gate, voice, ...graph.rnnoise]) node.disconnect();
+    voice.connect(out);
+    if (!strength) { source.connect(voice); return; }
     // Normal and strong run RNNoise twice: the second pass takes out most of the hiss and typing the first one leaves.
     const passes = strength >= 2 ? 2 : 1;
     while (graph.rnnoise.length < passes) graph.rnnoise.push(rnnoiseNode(context, graph.binary));
-    const chain = [volume, ...graph.rnnoise.slice(0, passes), gate, out];
+    const chain = [source, ...graph.rnnoise.slice(0, passes), gate, voice];
     for (let i = 0; i + 1 < chain.length; i++) chain[i].connect(chain[i + 1]);
     gate.port.postMessage(GATES[strength]);
   }
 
   const strengthOf = s => Math.max(0, Math.min(3, Math.round(Number(s?.strength ?? 2))));
-  const volumeOf = s => Math.max(0, Math.min(2, Number(s?.volume ?? 1)));
 
   window.destinovaNoise = {
     /** Cleans up [track] (a microphone MediaStreamTrack); resolves to the track to send instead. */
@@ -51,15 +52,16 @@
       try {
         await context.audioWorklet.addModule(new URL('rnnoise-worklet.js', here));
         await context.audioWorklet.addModule(new URL('gate-worklet.js', here));
+        await context.audioWorklet.addModule(new URL('voice-worklet.js', here));
         const source = context.createMediaStreamSource(new MediaStream([track]));
-        const volume = context.createGain();
-        volume.gain.value = volumeOf(settings);
+        const voice = new AudioWorkletNode(context, 'destinova-voice',
+          { processorOptions: settings?.chain ?? {}, channelCount: 1, channelCountMode: 'explicit' });
         const strength = strengthOf(settings);
         const gate = new AudioWorkletNode(context, 'destinova-gate',
           { processorOptions: { ...GATES[strength || 2], ...WARM }, channelCount: 1, channelCountMode: 'explicit' });
         const out = context.createMediaStreamDestination();
         out.channelCount = 1;
-        const graph = { context, binary, source, volume, rnnoise: [], gate, out, strength };
+        const graph = { context, binary, source, rnnoise: [], gate, voice, out, strength };
         wire(graph);
         // Some phone browsers won't start the sound processing (or take long): then the microphone is sent as it
         // is, rather than silence nobody can hear.
@@ -80,11 +82,11 @@
       }
     },
 
-    /** Changes the strength and input volume for a track [start] gave, without reopening anything. */
+    /** Changes the strength and the sound chain for a track [start] gave, without reopening anything. */
     set(sent, settings) {
       const graph = running.get(sent);
       if (!graph) return;
-      graph.volume.gain.setTargetAtTime(volumeOf(settings), graph.context.currentTime, 0.02);
+      graph.voice.port.postMessage(settings?.chain ?? {});
       const strength = strengthOf(settings);
       if (strength === graph.strength) return;
       graph.strength = strength;

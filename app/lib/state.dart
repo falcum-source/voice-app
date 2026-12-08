@@ -88,7 +88,18 @@ class AppState extends ChangeNotifier {
       echoCancellation: prefs.getBool('echoCancellation') ?? true,
       // Automatic mic volume used to be on for everyone; now it starts off (it made microphones hiss).
       autoGain: prefs.getBool('autoGain.v2') ?? false,
-      inputVolume: prefs.getDouble('micVolume') ?? 1,
+      // The browser's input volume went from 0% to 200%; the boost goes from 100%.
+      inputVolume: (prefs.getDouble('micVolume') ?? 1).clamp(1.0, 2.0),
+      levelTarget: prefs.getDouble('micLevelTarget') ?? -20,
+      levelMax: prefs.getDouble('micLevelMax') ?? 12,
+      gate: prefs.getDouble('micGate') ?? -55,
+      eq: prefs.getBool('micEq') ?? true,
+      eqLow: prefs.getDouble('micEqLow') ?? MicProcessing.defaultEqLow,
+      eqMid: prefs.getDouble('micEqMid') ?? MicProcessing.defaultEqMid,
+      eqHigh: prefs.getDouble('micEqHigh') ?? MicProcessing.defaultEqHigh,
+      compressor: prefs.getBool('micCompressor') ?? false,
+      compThreshold: prefs.getDouble('micCompThreshold') ?? -24,
+      compRatio: prefs.getDouble('micCompRatio') ?? 3,
     );
     state.downloadBarClosed = prefs.getBool('downloadBarClosed') ?? false;
     state.showMembers = prefs.getBool('showMembers') ?? true;
@@ -635,6 +646,16 @@ class AppState extends ChangeNotifier {
     await _prefs.setBool('echoCancellation', next.echoCancellation);
     await _prefs.setBool('autoGain.v2', next.autoGain);
     await _prefs.setDouble('micVolume', next.inputVolume);
+    await _prefs.setDouble('micLevelTarget', next.levelTarget);
+    await _prefs.setDouble('micLevelMax', next.levelMax);
+    await _prefs.setDouble('micGate', next.gate);
+    await _prefs.setBool('micEq', next.eq);
+    await _prefs.setDouble('micEqLow', next.eqLow);
+    await _prefs.setDouble('micEqMid', next.eqMid);
+    await _prefs.setDouble('micEqHigh', next.eqHigh);
+    await _prefs.setBool('micCompressor', next.compressor);
+    await _prefs.setDouble('micCompThreshold', next.compThreshold);
+    await _prefs.setDouble('micCompRatio', next.compRatio);
     await applying.timeout(const Duration(seconds: 10), onTimeout: () {});
   }
 
