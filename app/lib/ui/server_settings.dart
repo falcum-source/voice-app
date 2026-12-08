@@ -14,6 +14,7 @@ import 'custom_emoji.dart';
 import 'dialogs.dart';
 import 'emoji_picker.dart' show pickEmoji;
 import 'levels_view.dart';
+import 'my_emojis.dart' show pickEmojiPicture;
 import 'role_name.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
@@ -255,7 +256,7 @@ class _EmojiSettings extends StatelessWidget {
   }
 
   Future<void> _upload(BuildContext context, AppState state, Group group) async {
-    final picked = await _pickServerPicture(context, size: 128);
+    final picked = await pickEmojiPicture(context);
     if (picked == null || !context.mounted) return;
     final name = await askText(
       context,

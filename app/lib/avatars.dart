@@ -163,3 +163,55 @@ Future<Uint8List> squarePicture(Uint8List bytes, {int size = 256, Rect? area}) a
   if (png == null) throw ApiException(0, 'That picture couldn’t be read.');
   return png.buffer.asUint8List();
 }
+
+/// Gets a picture ready to frame as an emoji: the see-through edges around what's drawn are cut off (they make an
+/// emoji look small), and it's made square with see-through sides, so all of it shows at first. A PNG.
+Future<Uint8List> emojiPicture(Uint8List bytes) async {
+  final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+  // Decoded at most 512 across: an emoji is shown small.
+  final codec = await ui.instantiateImageCodecWithSize(
+    buffer,
+    getTargetSize: (width, height) {
+      final scale = 512 / max(width, height);
+      if (scale >= 1) return ui.TargetImageSize(width: width, height: height);
+      return ui.TargetImageSize(width: max(1, (width * scale).round()), height: max(1, (height * scale).round()));
+    },
+  );
+  final image = (await codec.getNextFrame()).image;
+  codec.dispose();
+  try {
+    final pixels = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    if (pixels == null) throw ApiException(0, 'That picture couldn’t be read.');
+    final (w, h) = (image.width, image.height);
+    var (left, top, right, bottom) = (w, h, -1, -1);
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        if (pixels.getUint8((y * w + x) * 4 + 3) > 8) {
+          if (x < left) left = x;
+          if (x > right) right = x;
+          if (y < top) top = y;
+          if (y > bottom) bottom = y;
+        }
+      }
+    }
+    // All see-through: keep it as it is.
+    final drawn = right < 0
+        ? Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble())
+        : Rect.fromLTRB(left.toDouble(), top.toDouble(), right + 1.0, bottom + 1.0);
+    final side = max(drawn.width, drawn.height);
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawImageRect(
+      image,
+      drawn,
+      Rect.fromLTWH((side - drawn.width) / 2, (side - drawn.height) / 2, drawn.width, drawn.height),
+      ui.Paint()..filterQuality = ui.FilterQuality.high,
+    );
+    final square = await recorder.endRecording().toImage(side.round(), side.round());
+    final png = await square.toByteData(format: ui.ImageByteFormat.png);
+    square.dispose();
+    if (png == null) throw ApiException(0, 'That picture couldn’t be read.');
+    return png.buffer.asUint8List();
+  } finally {
+    image.dispose();
+  }
+}

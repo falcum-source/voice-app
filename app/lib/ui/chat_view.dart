@@ -3453,7 +3453,7 @@ class _Bubble extends StatelessWidget {
       body = Padding(
         padding: const EdgeInsets.symmetric(vertical: 2),
         child: Text.rich(
-          TextSpan(children: withCustomEmojis(m.text, group, emoji == 1 ? 52 : 40)),
+          TextSpan(children: withCustomEmojis(m.text, group, emoji == 1 ? 58 : 46)),
           style: TextStyle(fontSize: emoji == 1 ? 48 : 38, height: 1.15),
         ),
       );

@@ -7,12 +7,45 @@ import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
-import '../avatars.dart' show isGif, squarePicture;
+import '../avatars.dart' show emojiPicture, isGif, squarePicture;
 import '../main.dart';
 import '../state.dart';
 import 'custom_emoji.dart';
 import 'dialogs.dart';
+import 'picture_framer.dart';
 import 'theme.dart';
+
+/// Picks a picture for an emoji and frames it, as a profile picture is (a GIF goes up as it is, so it keeps moving):
+/// (bytes, type, the file's name), or null when cancelled.
+Future<(Uint8List, String, String)?> pickEmojiPicture(BuildContext context) async {
+  XFile? file;
+  try {
+    file = await ImagePicker().pickImage(source: ImageSource.gallery);
+  } catch (_) {
+    if (context.mounted) {
+      showError(context, 'Couldn’t open your pictures. Check that the app is allowed to see them.');
+    }
+    return null;
+  }
+  if (file == null) return null;
+  final bytes = await file.readAsBytes();
+  try {
+    if (isGif(bytes)) {
+      if (bytes.length > 1024 * 1024) throw 'That GIF is too big. It can be up to 1 MB.';
+      return (bytes, 'image/gif', file.name);
+    }
+    final ready = await emojiPicture(bytes);
+    if (!context.mounted) return null;
+    final area = await framePicture(context, ready, emoji: true);
+    if (area == null) return null;
+    return (await squarePicture(ready, size: 128, area: area), 'image/png', file.name);
+  } catch (e) {
+    if (context.mounted) {
+      showError(context, e is String ? e : 'That file isn’t a picture the app can read. Try a PNG, JPEG or GIF.');
+    }
+    return null;
+  }
+}
 
 /// The list of your emojis, with Upload, Rename and Delete.
 class MyEmojisList extends StatefulWidget {
@@ -97,34 +130,15 @@ class _MyEmojisListState extends State<MyEmojisList> {
   }
 
   Future<void> _upload(BuildContext context, AppState state) async {
-    XFile? file;
-    try {
-      file = await ImagePicker().pickImage(source: ImageSource.gallery);
-    } catch (_) {
-      if (context.mounted) {
-        showError(context, 'Couldn’t open your pictures. Check that the app is allowed to see them.');
-      }
-      return;
-    }
-    if (file == null) return;
-    final bytes = await file.readAsBytes();
-    Uint8List picture;
-    String type;
-    try {
-      (picture, type) = isGif(bytes) ? (bytes, 'image/gif') : (await squarePicture(bytes, size: 128), 'image/png');
-      if (picture.length > 1024 * 1024) throw 'That GIF is too big. It can be up to 1 MB.';
-    } catch (e) {
-      if (context.mounted) {
-        showError(context, e is String ? e : 'That file isn’t a picture the app can read. Try a PNG, JPEG or GIF.');
-      }
-      return;
-    }
+    final picked = await pickEmojiPicture(context);
+    if (picked == null) return;
+    final (picture, type, file) = picked;
     if (!context.mounted) return;
     final name = await askText(
       context,
       title: 'Name the emoji',
       label: 'Name (letters, digits and _)',
-      initial: _nameFrom(file.name),
+      initial: _nameFrom(file),
       action: 'Upload',
     );
     if (name == null) return;

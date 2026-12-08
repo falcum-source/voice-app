@@ -12,7 +12,9 @@ import 'theme.dart';
 
 /// Asks how to frame [bytes]. Gives the part to keep (a square, or [aspect] times as wide as it's tall), as fractions
 /// of the picture's width and height (for squarePicture or widePicture), or null when cancelled.
-Future<Rect?> framePicture(BuildContext context, Uint8List bytes, {double aspect = 1}) async {
+///
+/// With [emoji], the frame is a square (no circle) on a checked background, so see-through parts show.
+Future<Rect?> framePicture(BuildContext context, Uint8List bytes, {double aspect = 1, bool emoji = false}) async {
   // Throws when it isn't a picture the app can read.
   final codec = await ui.instantiateImageCodec(bytes);
   final image = (await codec.getNextFrame()).image;
@@ -27,7 +29,16 @@ Future<Rect?> framePicture(BuildContext context, Uint8List bytes, {double aspect
     return await showDialog<Rect>(
       context: context,
       builder: (context) =>
-          _Framer(image, Size(width, width / aspect), title: aspect == 1 ? 'Frame your picture' : 'Frame your banner'),
+          _Framer(
+            image,
+            Size(width, width / aspect),
+            title: emoji
+                ? 'Frame your emoji'
+                : aspect == 1
+                ? 'Frame your picture'
+                : 'Frame your banner',
+            emoji: emoji,
+          ),
     );
   } finally {
     image.dispose();
@@ -35,8 +46,9 @@ Future<Rect?> framePicture(BuildContext context, Uint8List bytes, {double aspect
 }
 
 class _Framer extends StatefulWidget {
-  const _Framer(this.image, this.view, {required this.title});
+  const _Framer(this.image, this.view, {required this.title, this.emoji = false});
   final ui.Image image;
+  final bool emoji;
   final Size view; // the frame, in pixels on screen
   final String title;
 
@@ -53,7 +65,7 @@ class _FramerState extends State<_Framer> {
   double get _w => widget.image.width.toDouble();
   double get _h => widget.image.height.toDouble();
   Size get _view => widget.view;
-  bool get _round => _view.width == _view.height;
+  bool get _round => _view.width == _view.height && !widget.emoji;
   // Screen pixels per picture pixel: at zoom 1 the picture just covers the frame.
   double get _scale => max(_view.width / _w, _view.height / _h) * zoom;
 
@@ -106,6 +118,8 @@ class _FramerState extends State<_Framer> {
                 size: _view,
                 child: Stack(
                   children: [
+                    if (widget.emoji)
+                      const Positioned.fill(child: CustomPaint(painter: _Checks())),
                     Positioned(
                       left: offset.dx,
                       top: offset.dy,
@@ -170,4 +184,24 @@ class _CircleMask extends CustomPainter {
 
   @override
   bool shouldRepaint(_CircleMask oldDelegate) => false;
+}
+
+/// Grey checks behind an emoji being framed, so its see-through parts show.
+class _Checks extends CustomPainter {
+  const _Checks();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const cell = 14.0;
+    canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0xFF3A3D44));
+    final dark = Paint()..color = const Color(0xFF2C2E34);
+    for (var y = 0; y * cell < size.height; y++) {
+      for (var x = y.isEven ? 0 : 1; x * cell < size.width; x += 2) {
+        canvas.drawRect(Rect.fromLTWH(x * cell, y * cell, cell, cell), dark);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Checks old) => false;
 }
