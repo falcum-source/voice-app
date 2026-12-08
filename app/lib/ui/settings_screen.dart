@@ -324,17 +324,37 @@ class AppearanceSettings extends StatelessWidget {
             ListTile(
               leading: Icon(theme?.icon ?? Icons.block, color: theme?.accent),
               title: Text(theme?.name ?? 'None'),
-              subtitle: Text(theme?.description ?? 'The usual look and sounds.'),
+              subtitle: Text(theme?.description ?? 'The usual look.'),
               selected: look.season == theme?.id,
               trailing: look.season == theme?.id ? Icon(Icons.check, color: accent) : null,
               onTap: () {
                 look.setSeason(theme?.id);
-                Sounds.instance.joined(); // a taste of its sounds
+                if (look.seasonSounds == 'theme') Sounds.instance.joined(); // a taste of its sounds
               },
             ),
-          if (look.seasonTheme != null)
-            SwitchListTile(
-              value: look.snow,
+        ]),
+        SettingsSection('Snow and sounds', [
+          ListTile(
+            leading: const Icon(Icons.music_note_outlined),
+            title: const Text('Sounds'),
+            subtitle: const Text('The chimes for voice, messages and pings. Seasonal ones work with any look.'),
+            trailing: DropdownButton<String>(
+              value: look.seasonSounds,
+              underline: const SizedBox.shrink(),
+              items: [
+                const DropdownMenuItem(value: 'theme', child: Text('Same as the theme')),
+                const DropdownMenuItem(value: 'usual', child: Text('Usual')),
+                for (final theme in seasonalThemes) DropdownMenuItem(value: theme.id, child: Text(theme.name)),
+              ],
+              onChanged: (choice) {
+                if (choice == null) return;
+                look.setSeasonSounds(choice);
+                Sounds.instance.joined(); // a taste of them
+              },
+            ),
+          ),
+          SwitchListTile(
+              value: look.snowing,
               onChanged: (on) {
                 look.setSnow(on);
                 if (on) {
@@ -347,10 +367,11 @@ class AppearanceSettings extends StatelessWidget {
               title: const Text('Falling snow'),
               subtitle: const Text(
                 'Light snow drifting over the app. Performance hit: the app keeps redrawing the screen while it snows, '
-                'which uses more CPU, GPU and battery and can make slower devices lag.',
+                'which uses more CPU, GPU and battery and can make slower devices lag. Works with or without a '
+                'seasonal theme.',
               ),
             ),
-          if (look.seasonTheme != null && look.snow) ...[
+          if (look.snowing) ...[
             _SnowSlider(
               icon: Icons.speed,
               title: 'How fast it falls',
@@ -376,7 +397,7 @@ class AppearanceSettings extends StatelessWidget {
               onChanged: look.setSnowSize,
             ),
           ],
-          if (look.seasonTheme != null && look.snow)
+          if (look.snowing)
             SwitchListTile(
               value: look.snowPile,
               onChanged: look.setSnowPile,
@@ -387,7 +408,7 @@ class AppearanceSettings extends StatelessWidget {
                 'pictures. It never gets in the way of clicks.',
               ),
             ),
-          if (look.seasonTheme != null && look.snow && look.snowPile)
+          if (look.snowing && look.snowPile)
             SwitchListTile(
               value: look.snowSweep,
               onChanged: look.setSnowSweep,

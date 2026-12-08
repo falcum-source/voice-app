@@ -18,7 +18,7 @@ import 'package:flutter/widgets.dart';
 
 import 'theme.dart';
 
-/// [child], with snow over it while a seasonal theme with snow is on. Always the same widgets around [child], so
+/// [child], with snow over it while snow is on (with a seasonal theme or on its own). Always the same widgets around [child], so
 /// turning snow on or off doesn't rebuild the app under it.
 class SeasonalOverlay extends StatelessWidget {
   const SeasonalOverlay({super.key, required this.child});
@@ -27,7 +27,7 @@ class SeasonalOverlay extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final look = Appearance.instance;
-    final snowing = look.seasonTheme != null && look.snow && !MediaQuery.disableAnimationsOf(context);
+    final snowing = look.snowing && !MediaQuery.disableAnimationsOf(context);
     final sweeping = snowing && look.snowPile && look.snowSweep;
     // The listener only watches the pointer; it never takes it from the app.
     return NotificationListener<ScrollUpdateNotification>(
