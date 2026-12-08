@@ -1,0 +1,160 @@
+package com.falcum.destinova
+
+import android.app.ActivityManager
+import android.app.usage.UsageStatsManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.telecom.CallAudioState
+import android.telecom.Connection
+import android.telecom.ConnectionRequest
+import android.telecom.ConnectionService
+import android.telecom.DisconnectCause
+import android.telecom.PhoneAccount
+import android.telecom.PhoneAccountHandle
+import android.telecom.TelecomManager
+
+/// A voice room as a call Android knows about (a "self-managed" call, as other voice chat apps do), used when game
+/// audio mode is off (the voice chat is in phone-call mode then anyway). Android keeps a call going in the background
+/// even when the person has restricted the app's background use, which the "In voice" notification alone doesn't.
+/// With game audio mode on, no call is made: Android would turn other sound down for it, which that mode avoids.
+object VoiceCall {
+    private const val ACCOUNT_ID = "destinova-voice"
+    private const val NAME_EXTRA = "com.falcum.destinova.ROOM_NAME"
+
+    /// The call that's going, once Android has made it.
+    var connection: VoiceConnection? = null
+
+    /// Whether a call is wanted (asked for, and not ended since): a call Android makes after it was ended is dropped.
+    var wanted = false
+        private set
+
+    /// Called when the call is ended from outside the app (a headset's button, a car, Android's call screen).
+    var onEndedElsewhere: (() -> Unit)? = null
+
+    private fun handle(context: Context) =
+        PhoneAccountHandle(ComponentName(context, VoiceConnectionService::class.java), ACCOUNT_ID)
+
+    /// Asks Android to start the call; false if this phone can't (then the notification keeps voice going alone).
+    fun start(context: Context, roomName: String?): Boolean {
+        end()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CONNECTION_SERVICE)) return false
+        val telecom = context.getSystemService(TelecomManager::class.java) ?: return false
+        return try {
+            val handle = handle(context)
+            telecom.registerPhoneAccount(
+                PhoneAccount.builder(handle, "Destinova")
+                    .setCapabilities(PhoneAccount.CAPABILITY_SELF_MANAGED)
+                    .addSupportedUriScheme(PhoneAccount.SCHEME_SIP)
+                    .build()
+            )
+            // Another app's call is going and Android won't hold it for this one.
+            if (!telecom.isOutgoingCallPermitted(handle)) return false
+            wanted = true
+            telecom.placeCall(
+                Uri.fromParts(PhoneAccount.SCHEME_SIP, "destinova", null),
+                Bundle().apply {
+                    putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
+                    putBundle(TelecomManager.EXTRA_OUTGOING_CALL_EXTRAS, Bundle().apply {
+                        putString(NAME_EXTRA, roomName)
+                    })
+                }
+            )
+            true
+        } catch (e: Exception) {
+            wanted = false
+            false
+        }
+    }
+
+    /// Ends the call (you left voice).
+    fun end() {
+        wanted = false
+        val call = connection ?: return
+        connection = null
+        call.setDisconnected(DisconnectCause(DisconnectCause.LOCAL))
+        call.destroy()
+    }
+
+    fun nameOf(request: ConnectionRequest?): String? = request?.extras?.getString(NAME_EXTRA)
+
+    /// Whether Android limits the app in the background (its battery use set to "Restricted"): then voice stops soon
+    /// after you leave the app, unless it's a call (above).
+    fun restricted(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val activities = context.getSystemService(ActivityManager::class.java)
+            if (activities?.isBackgroundRestricted == true) return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val usage = context.getSystemService(UsageStatsManager::class.java)
+            if (usage?.appStandbyBucket == UsageStatsManager.STANDBY_BUCKET_RESTRICTED) return true
+        }
+        return false
+    }
+}
+
+class VoiceConnectionService : ConnectionService() {
+    override fun onCreateOutgoingConnection(account: PhoneAccountHandle?, request: ConnectionRequest?): Connection {
+        val call = VoiceConnection()
+        call.connectionProperties = Connection.PROPERTY_SELF_MANAGED
+        call.connectionCapabilities = Connection.CAPABILITY_HOLD or Connection.CAPABILITY_SUPPORT_HOLD
+        call.audioModeIsVoip = true
+        call.setAddress(request?.address, TelecomManager.PRESENTATION_ALLOWED)
+        call.setCallerDisplayName(VoiceCall.nameOf(request) ?: "Destinova", TelecomManager.PRESENTATION_ALLOWED)
+        if (!VoiceCall.wanted) {
+            // Left voice before Android got round to making the call.
+            call.setDisconnected(DisconnectCause(DisconnectCause.LOCAL))
+            call.destroy()
+            return call
+        }
+        VoiceCall.connection?.let {
+            it.setDisconnected(DisconnectCause(DisconnectCause.LOCAL))
+            it.destroy()
+        }
+        VoiceCall.connection = call
+        call.setActive()
+        return call
+    }
+
+    override fun onCreateOutgoingConnectionFailed(account: PhoneAccountHandle?, request: ConnectionRequest?) {
+        VoiceCall.connection = null
+    }
+}
+
+class VoiceConnection : Connection() {
+    private var routeSet = false
+
+    // Ended from outside the app: you leave voice too.
+    override fun onDisconnect() = endedElsewhere()
+    override fun onAbort() = endedElsewhere()
+
+    private fun endedElsewhere() {
+        if (VoiceCall.connection != this) {
+            setDisconnected(DisconnectCause(DisconnectCause.LOCAL))
+            destroy()
+            return
+        }
+        VoiceCall.end()
+        VoiceCall.onEndedElsewhere?.invoke()
+    }
+
+    // A phone call answered while you're in voice: this call waits (voice itself keeps going), then carries on.
+    override fun onHold() = setOnHold()
+    override fun onUnhold() = setActive()
+
+    // Android starts a call on the earpiece; voice chat plays on the loudspeaker, as without a call (headphones and
+    // Bluetooth still come first).
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onCallAudioStateChanged(state: CallAudioState?) {
+        if (routeSet || state == null) return
+        routeSet = true
+        if (state.route == CallAudioState.ROUTE_EARPIECE && state.supportedRouteMask and CallAudioState.ROUTE_SPEAKER != 0) {
+            @Suppress("DEPRECATION")
+            setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+        }
+    }
+}

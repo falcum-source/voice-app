@@ -1785,10 +1785,36 @@ class VoiceController extends ChangeNotifier {
   // Android stops apps that use the microphone in the background unless they show a notification. This keeps the
   // call going while you're in a game. (iPhone keeps it going through the "audio" background mode instead.)
   static const _androidVoice = MethodChannel('destinova/voice');
+
+  /// Android: whether the voice room is a call Android knows about (with game audio mode off; VoiceCall.kt). Android
+  /// keeps a call going even when the app's background use is restricted.
+  bool phoneCall = false;
+  bool _callEndedHooked = false;
+
   Future<void> _keepAliveInBackground(bool on) async {
     if (!isAndroid) return;
     // Back on the first screen then sends the app to the background instead of closing it (MainActivity.kt).
     unawaited(_androidVoice.invokeMethod('inVoice', on).catchError((Object e) => debugPrint('Back button: $e')));
+    if (!_callEndedHooked) {
+      _callEndedHooked = true;
+      // The call ended from outside the app (a headset's button, a car, Android's call screen): you leave voice.
+      _androidVoice.setMethodCallHandler((call) async {
+        if (call.method == 'callEnded' && phoneCall) {
+          phoneCall = false;
+          await leave();
+        }
+      });
+    }
+    if (on && !gameAudioAtStart) {
+      try {
+        phoneCall = await _androidVoice.invokeMethod<bool>('startCall', {'name': roomName}) ?? false;
+      } catch (e) {
+        debugPrint('Voice call: $e');
+      }
+    } else if (!on && phoneCall) {
+      phoneCall = false;
+      unawaited(_androidVoice.invokeMethod('endCall').catchError((Object e) => debugPrint('Voice call: $e')));
+    }
     try {
       if (!on) {
         await FlutterForegroundTask.stopService();
