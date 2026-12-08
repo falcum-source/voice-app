@@ -73,8 +73,9 @@ void launch(AppState state) {
   unawaited(CrashReports.check(state.prefs, state.api).then((report) {
     if (report != null) app.showCrash(report);
   }));
-  // Android: looks for a newer version in the background and offers to install it once it's downloaded.
-  unawaited(checkForAndroidUpdate(state.api.baseUrl, app.showUpdate));
+  // Android: looks for a newer version in the background and offers to install it once it's downloaded. With none, asks
+  // once (the first start) to allow Destinova to install its updates.
+  unawaited(checkForAndroidUpdate(state.api.baseUrl, state.prefs, app.showUpdate, app.askForInstallPermission));
   // destinovacall.com/download opens straight on the download page, signed in or not.
   if (kIsWeb && Uri.base.path == '/download') {
     WidgetsBinding.instance.addPostFrameCallback((_) => app.openDownloads());
@@ -222,6 +223,11 @@ class DestinovaApp extends StatelessWidget {
   void showUpdate(AvailableUpdate update, String path) => WidgetsBinding.instance.addPostFrameCallback((_) {
     final context = _navigator.currentState?.overlay?.context;
     if (context != null) unawaited(showAndroidUpdate(context, update, path));
+  });
+
+  void askForInstallPermission() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    final context = _navigator.currentState?.overlay?.context;
+    if (context != null) unawaited(askInstallPermission(context));
   });
 
   /// Opens the download page, with its own address (…/download) in the address bar while it's open, to share.
