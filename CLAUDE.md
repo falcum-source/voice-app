@@ -15,11 +15,14 @@
 - Test apps (they talk to the test server and update from it) are built with `-f 'inputs[apps]=true'` and without
   `release`, when the user asks for them. Windows only (the user can't test Android right now): add
   `-f 'inputs[android]=false'`.
-- iPhone: not built unless asked (the user says it doesn't work yet): `-f 'inputs[ios]=true'` builds it, with a
-  release the live one, without a test one (test server, TEST BUILD label). Once the App Store Connect secrets are set (APPSTORE_KEY_ID, APPSTORE_ISSUER_ID,
-  APPSTORE_PRIVATE_KEY, APPLE_TEAM_ID) each is signed and uploaded to App Store Connect (TestFlight). Sending a
-  release build (not a test one) to the App Store for review is done by the user in App Store Connect. The setup
-  steps are in IPHONE_SETUP.md.
+- iPhone: not built unless asked: `-f 'inputs[ios]=true'`. **The user wants iPhone builds to be live builds only**: when
+  they say to push or build for iPhone, build it with a release (live server), never a test one. A full release with
+  the iPhone: add `-f 'inputs[ios]=true'` to the release command. To build only the iPhone app that's live now (the
+  newest release's code, live server, no site release): `-f 'inputs[ios]=true' -F 'inputs[ios_live]=true'`. Each build
+  is signed and uploaded to App Store Connect (TestFlight) with the App Store Connect secrets (APPSTORE_KEY_ID,
+  APPSTORE_ISSUER_ID, APPSTORE_PRIVATE_KEY, APPLE_TEAM_ID); it runs on GitHub's Intel Macs (free: the repository is
+  public). Sending a build to the App Store for review is done by the user in App Store Connect. Setup and how signing
+  works: IPHONE_SETUP.md.
 - Versions: each release is the next 0.1.x (0.1.0 was the first; counted by the `v0.1.*` tags the release adds).
   Test builds show the release they lead up to (`0.1.1-test.240`). Apps update by build number (the run number), not
   by the version name; `latest.json` keeps `version: 0.1.<run>` for apps from before (up to 0.1.211). Keep that.
