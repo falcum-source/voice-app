@@ -3075,7 +3075,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }
   // Each made once, without an email code, if neither its name nor its email is taken.
   for (const account of reviewAccounts) {
-    if (q.userByName.get(account.username) || q.userByEmail.get(account.email)) continue;
+    // Already made: it takes the password given here (a changed hash is a changed password; see review-account.mjs).
+    const made = q.userByEmail.get(account.email);
+    if (made) {
+      if (made.password !== account.password) q.setPassword.run(account.password, made.id);
+      continue;
+    }
+    if (q.userByName.get(account.username)) continue;
     // It keeps its plain name (no #tag), so the name given to the store's reviewers always signs in.
     const id = randomUUID();
     q.insertUser.run(id, account.email, account.username, account.password, now(), now());

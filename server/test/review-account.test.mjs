@@ -4,7 +4,17 @@ import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
 import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
+import { scryptSync, randomBytes } from 'node:crypto';
 import { REVIEW_ACCOUNT } from '../review-account.mjs';
+
+// A stand-in for the real review account, with a password made up here: the real one is never written in this
+// (public) repository, only its hash in review-account.mjs.
+const hashOf = password => {
+  const salt = randomBytes(16);
+  return `scrypt$${salt.toString('base64url')}$${scryptSync(password, salt, 64).toString('base64url')}`;
+};
+const PASSWORD = 'test-review-password';
+const ACCOUNT = { ...REVIEW_ACCOUNT, password: hashOf(PASSWORD) };
 
 async function start(db, reviewAccount) {
   const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, reviewAccount }).listen(0);
@@ -19,12 +29,12 @@ async function start(db, reviewAccount) {
 
 test('the review account is made once and can sign in', async () => {
   const db = openDatabase(':memory:');
-  let s = await start(db, REVIEW_ACCOUNT);
-  const login = await s.api('/api/login', { login: 'applereview', password: 'W2a3m-cWkk3-Xsooy-Fp2Xb' });
+  let s = await start(db, ACCOUNT);
+  const login = await s.api('/api/login', { login: 'applereview', password: PASSWORD });
   assert.equal(login.status, 200);
   assert.equal(shownName(login.body.user.username), 'applereview');
   s.stop();
-  s = await start(db, REVIEW_ACCOUNT);
+  s = await start(db, ACCOUNT);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM users WHERE username = ?').get('applereview').n, 1);
   // Sign-up still needs a real email for everyone else.
   assert.equal((await s.api('/api/signup', { email: 'nope', username: 'other', password: 'password123' })).status, 400);
@@ -36,17 +46,17 @@ test('someone else called applereview keeps their account, and the review accoun
   let s = await start(db, null);
   const mine = (await s.api('/api/signup', { email: 'mine@example.com', username: 'applereview', password: 'password123' })).body;
   s.stop();
-  s = await start(db, REVIEW_ACCOUNT);
+  s = await start(db, ACCOUNT);
   // Theirs has a # number; the review account's plain name is the one that signs in with only the name.
   assert.equal((await s.api('/api/login', { login: mine.user.username, password: 'password123' })).status, 200);
   assert.equal((await s.api('/api/login', { login: 'mine@example.com', password: 'password123' })).status, 200);
-  assert.equal((await s.api('/api/login', { login: 'applereview', password: 'W2a3m-cWkk3-Xsooy-Fp2Xb' })).status, 200);
+  assert.equal((await s.api('/api/login', { login: 'applereview', password: PASSWORD })).status, 200);
   s.stop();
 });
 
 test('admins see when the review account signed in, and from which app', async () => {
   const db = openDatabase(':memory:');
-  const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, reviewAccount: REVIEW_ACCOUNT, adminEmails: ['boss@example.com'] }).listen(0);
+  const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, reviewAccount: ACCOUNT, adminEmails: ['boss@example.com'] }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const call = async (method, path, { token, body, platform } = {}) => {
@@ -58,7 +68,7 @@ test('admins see when the review account signed in, and from which app', async (
   const boss = (await call('POST', '/api/signup', { body: { email: 'boss@example.com', username: 'boss', password: 'password123' } })).body;
   const other = (await call('POST', '/api/signup', { body: { email: 'x@example.com', username: 'someone', password: 'password123' } })).body;
   assert.deepEqual((await call('GET', '/api/admin/review-logins', { token: boss.token })).body.logins, []);
-  await call('POST', '/api/login', { body: { login: 'applereview', password: 'W2a3m-cWkk3-Xsooy-Fp2Xb' }, platform: 'ios' });
+  await call('POST', '/api/login', { body: { login: 'applereview', password: PASSWORD }, platform: 'ios' });
   await call('POST', '/api/login', { body: { login: 'applereview', password: 'wrong-password' }, platform: 'ios' });
   await call('POST', '/api/login', { body: { login: 'someone', password: 'password123' }, platform: 'android' });
   const seen = (await call('GET', '/api/admin/review-logins', { token: boss.token })).body;
@@ -90,4 +100,14 @@ test('the Microsoft review account is its own account, separate from Apple\'s', 
   assert.notEqual(MICROSOFT_REVIEW_ACCOUNT.username, REVIEW_ACCOUNT.username);
   assert.notEqual(MICROSOFT_REVIEW_ACCOUNT.password, REVIEW_ACCOUNT.password);
   assert.match(MICROSOFT_REVIEW_ACCOUNT.email, /\.invalid$/);
+});
+
+test('a new password hash for the review account replaces the old one on the next start', async () => {
+  const db = openDatabase(':memory:');
+  let s = await start(db, ACCOUNT);
+  s.stop();
+  s = await start(db, { ...ACCOUNT, password: hashOf('a-new-password') });
+  assert.equal((await s.api('/api/login', { login: 'applereview', password: PASSWORD })).status, 401);
+  assert.equal((await s.api('/api/login', { login: 'applereview', password: 'a-new-password' })).status, 200);
+  s.stop();
 });
