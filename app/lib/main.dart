@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'android_update.dart';
 import 'audio_mode.dart';
@@ -39,7 +40,14 @@ Future<void> main() async {
   final preparing = prepare();
   final update = await findUpdate(server);
   if (update != null) {
-    runApp(UpdateScreen(key: ValueKey(update.version), update: update, onFailed: () async => launch(await preparing)));
+    // The website's download page, for when the update gets stuck.
+    final site = Uri.parse(server.endsWith('/') ? server : '$server/').resolve('/download');
+    runApp(UpdateScreen(
+      key: ValueKey(update.version),
+      update: update,
+      downloadPage: site,
+      onFailed: () async => launch(await preparing),
+    ));
     return;
   }
   launch(await preparing);
@@ -75,8 +83,11 @@ void launch(AppState state) {
 
 /// Shown while the Windows app starts: its icon, and when there's a newer version, its download (then it installs).
 class UpdateScreen extends StatefulWidget {
-  const UpdateScreen({super.key, this.update, this.onFailed});
+  const UpdateScreen({super.key, this.update, this.downloadPage, this.onFailed});
   final AvailableUpdate? update;
+
+  /// The website's download page (destinovacall.com/download), offered when the update gets stuck.
+  final Uri? downloadPage;
 
   /// The update couldn't be installed (offline, damaged download…): open this version instead.
   final Future<void> Function()? onFailed;
@@ -87,10 +98,32 @@ class UpdateScreen extends StatefulWidget {
 class _UpdateScreenState extends State<UpdateScreen> {
   double? progress;
 
+  /// The download hasn't moved for a while (or gave up): says to get the update from the website instead.
+  bool stuck = false;
+
+  /// The download gave up: the person chooses between the website and this version.
+  bool failed = false;
+  Timer? _watch;
+  double? _seen;
+
   @override
   void initState() {
     super.initState();
-    if (widget.update != null) unawaited(run(widget.update!));
+    if (widget.update != null) {
+      unawaited(run(widget.update!));
+      // Every 15 seconds: no new bytes since the last look means it's stuck (some networks stall big downloads).
+      _watch = Timer.periodic(const Duration(seconds: 15), (_) {
+        if (!mounted) return;
+        if (progress == _seen && !stuck) setState(() => stuck = true);
+        _seen = progress;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _watch?.cancel();
+    super.dispose();
   }
 
   Future<void> run(AvailableUpdate update) async {
@@ -103,8 +136,16 @@ class _UpdateScreenState extends State<UpdateScreen> {
     } catch (e) {
       debugPrint('Update failed: $e');
     }
-    await widget.onFailed?.call();
+    _watch?.cancel();
+    // Without the website to point to, opens this version as before; else lets the person choose.
+    if (widget.downloadPage == null || !mounted) {
+      await widget.onFailed?.call();
+      return;
+    }
+    setState(() => failed = stuck = true);
   }
+
+  Future<void> _openWebsite() => launchUrl(widget.downloadPage!, mode: LaunchMode.externalApplication);
 
   @override
   Widget build(BuildContext context) {
@@ -127,6 +168,38 @@ class _UpdateScreenState extends State<UpdateScreen> {
                   width: 220,
                   child: LinearProgressIndicator(value: progress, color: accent, backgroundColor: cardColor),
                 ),
+                if (stuck && widget.downloadPage != null) ...[
+                  const SizedBox(height: 22),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 380),
+                    child: Text(
+                      failed
+                          ? 'The update couldn’t be downloaded. Get it from the website instead: '
+                                '${widget.downloadPage!.host}${widget.downloadPage!.path}'
+                          : 'Update stuck? Get it from the website instead: '
+                                '${widget.downloadPage!.host}${widget.downloadPage!.path}',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: _openWebsite,
+                        icon: const Icon(Icons.open_in_new, size: 18),
+                        label: const Text('Open the download page'),
+                      ),
+                      if (failed)
+                        OutlinedButton(
+                          onPressed: () => widget.onFailed?.call(),
+                          child: const Text('Use this version for now'),
+                        ),
+                    ],
+                  ),
+                ],
               ],
             ],
           ),
