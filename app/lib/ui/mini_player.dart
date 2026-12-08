@@ -1,5 +1,6 @@
 // The stream you watch, small and floating, while you look around elsewhere (other channels, chats, settings). Drag
 // it anywhere; tap it to go back to the call; × stops watching.
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:livekit_client/livekit_client.dart' show VideoTrackRenderer, VideoViewFit;
 import 'package:material_ui/material_ui.dart';
 
@@ -23,6 +24,9 @@ class _MiniPlayerState extends State<MiniPlayer> {
   // Where it is, from the bottom right corner (so it stays there when the window is resized). Kept while the app runs.
   static Offset _fromCorner = const Offset(16, 96);
   int _shown = 0; // which of the watched screens, when there are several
+  // A drag works from where it started (the player and the pointer), not from the last frame's position: several
+  // pointer moves can come in before the next frame, and adding each to that stale position made it lag behind.
+  Offset _dragFrom = Offset.zero, _pointerFrom = Offset.zero;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -53,12 +57,20 @@ class _MiniPlayerState extends State<MiniPlayer> {
                 width: width,
                 height: height,
                 child: GestureDetector(
-                  onPanUpdate: (d) => setState(
-                    () => _fromCorner = Offset(
-                      (at.dx - d.delta.dx).clamp(margin.right, maxRight),
-                      (at.dy - d.delta.dy).clamp(margin.bottom, maxBottom),
-                    ),
-                  ),
+                  dragStartBehavior: DragStartBehavior.down, // from where the button went down, so it stays under it
+                  onPanStart: (d) {
+                    _dragFrom = at;
+                    _pointerFrom = d.globalPosition;
+                  },
+                  onPanUpdate: (d) {
+                    final moved = d.globalPosition - _pointerFrom;
+                    setState(
+                      () => _fromCorner = Offset(
+                        (_dragFrom.dx - moved.dx).clamp(margin.right, maxRight),
+                        (_dragFrom.dy - moved.dy).clamp(margin.bottom, maxBottom),
+                      ),
+                    );
+                  },
                   onTap: widget.onOpen,
                   child: MouseRegion(
                     cursor: SystemMouseCursors.move,
