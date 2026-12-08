@@ -325,7 +325,6 @@ class Appearance extends ChangeNotifier {
   /// app), so the website and phones don't overwrite it.
   Map<String, dynamic> toJson() => {
     'accent': accentColor.toARGB32(),
-    'textScale': textScale,
     'frosted': frosted,
     'glassLevel': glassLevel,
     'season': season ?? 'none',
@@ -344,9 +343,9 @@ class Appearance extends ChangeNotifier {
 
   /// Takes on a look saved on the account (see [toJson]). Missing or odd values leave that choice as it is.
   void applyJson(Map<String, dynamic> json) {
-    final accent = json['accent'], scale = json['textScale'], level = json['glassLevel'];
+    // The text size isn't taken from the account: each device keeps its own (a size picked on a PC made phones tiny).
+    final accent = json['accent'], level = json['glassLevel'];
     if (accent is int) accentColor = Color(accent);
-    if (scale is num) textScale = scale.toDouble().clamp(minTextScale, maxTextScale);
     if (json['frosted'] is bool) frosted = json['frosted'] as bool;
     if (level is num) glassLevel = level.toDouble().clamp(0, 1);
     if (json['season'] is String) season = seasonalTheme(json['season'] as String)?.id;
@@ -372,7 +371,6 @@ class Appearance extends ChangeNotifier {
     final prefs = _prefs;
     if (prefs != null) {
       unawaited(prefs.setInt('appearance.accent', accentColor.toARGB32()));
-      unawaited(prefs.setDouble('appearance.textScale', textScale));
       unawaited(prefs.setBool('appearance.frosted', frosted));
       unawaited(prefs.setDouble('appearance.glassLevel', glassLevel));
       unawaited(prefs.setDouble('appearance.glassDarkness', glassDarkness));

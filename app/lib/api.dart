@@ -1424,10 +1424,13 @@ String fileTypeOf(String name) {
 
 /// How far someone else has read in a channel.
 class ReadMark {
-  ReadMark(this.userId, this.username, this.seq);
+  ReadMark(this.userId, this.username, this.seq, [this.at]);
   final String userId;
   final String username;
   final int seq;
+
+  /// When they read up to [seq] (null from older servers).
+  final DateTime? at;
 }
 
 /// One page of a channel: its messages (oldest first), whether older ones exist, who has read how far, who is typing,
@@ -1483,7 +1486,8 @@ class ChannelPage {
     typing: [for (final t in json['typing'] as List? ?? []) t as String],
     reads: [
       for (final r in json['reads'] as List? ?? [])
-        ReadMark(r['userId'] as String, r['username'] as String, (r['seq'] as num).toInt()),
+        ReadMark(r['userId'] as String, r['username'] as String, (r['seq'] as num).toInt(),
+            r['at'] is num ? DateTime.fromMillisecondsSinceEpoch((r['at'] as num).toInt()) : null),
     ],
     members: (json['members'] as num?)?.toInt() ?? 0,
     chatId: (json['channel'] as Map<String, dynamic>)['kind'] == 'server'
