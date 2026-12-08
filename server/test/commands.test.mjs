@@ -71,6 +71,22 @@ test('a muted member can’t write or react until unmuted; only people with Mute
   assert.equal((await detail(group, ana)).members.find(m => m.id === cy.id).mutedUntil, undefined);
 });
 
+test('/mute tells them in the channel it was typed in', async () => {
+  const [ana, cy] = [await person('tana'), await person('tcy')];
+  const { group, channel } = await serverWith(ana, cy);
+  const mute = body => api('POST', `/api/groups/${group.id}/members/${cy.id}/mute`, { token: ana.token, body });
+  const notices = async () => (await api('GET', `/api/channels/${channel}/messages`, { token: cy.token })).body.messages.filter(m => m.kind === 'mute');
+
+  assert.equal((await mute({ minutes: 10 })).status, 200); // older apps send no channel: no notice
+  assert.equal((await notices()).length, 0);
+  assert.equal((await mute({ minutes: 120, channelId: 'nope' })).status, 200);
+  assert.equal((await notices()).length, 0);
+  assert.equal((await mute({ minutes: 120, channelId: channel })).status, 200);
+  const [notice] = await notices();
+  assert.equal(notice.userId, cy.id);
+  assert.match(notice.text, /tcy, you’ve been muted for 2 hours/);
+});
+
 test('/clear deletes the newest messages for everyone, only with Manage messages', async () => {
   const [ana, ben] = [await person('cana'), await person('cben')];
   const { channel } = await serverWith(ana, ben);

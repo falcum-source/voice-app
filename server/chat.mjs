@@ -1628,5 +1628,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return { mark: markOf(id), entry: liveOf(id) };
   }
 
-  return { routes, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
+  // Whether [userId] can see the channel [channelId] of the server [groupId].
+  function canView(channelId, groupId, userId) {
+    const channel = channelId && q.channel.get(channelId);
+    const group = q.group.get(groupId);
+    return Boolean(channel && group && channel.group_id === group.id && access(channel, group, userId).view);
+  }
+  return { routes, canView, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
 }

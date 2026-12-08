@@ -1338,7 +1338,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const until = now() + minutes * 60e3;
     mq.put.run(group.id, target, until);
     audit(group, req, `muted ${nameOf(target)} for ${forHowLong(minutes)}`);
-    await setVoiceMuted(group.id, target, true);
+    // LiveKit is told in the background: waiting for it (a call per voice room) made /mute slow to answer.
+    void setVoiceMuted(group.id, target, true);
+    // The channel /mute was typed in (apps from before this send none) tells them, so they know why they can't write.
+    const channelId = typeof req.body.channelId === 'string' ? req.body.channelId : null;
+    if (chat.canView(channelId, group.id, req.user.id)) chat.postNotice(channelId, target, 'mute', `${nameOf(target)}, you’ve been muted for ${forHowLong(minutes)}.`);
     groupChanged(group.id);
     return { mutedUntil: until };
   }));
@@ -1349,7 +1353,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (target !== req.user.id) mustOutrank(group, req, target, 'unmute');
     if (mq.drop.run(group.id, target).changes) {
       audit(group, req, `unmuted ${nameOf(target)}`);
-      await setVoiceMuted(group.id, target, false);
+      void setVoiceMuted(group.id, target, false);
       groupChanged(group.id);
     }
   }));
