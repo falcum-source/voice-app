@@ -173,6 +173,7 @@ class E2ee extends ChangeNotifier {
     _keyPair = null;
     _publicKey = null;
     _chatKeys.clear();
+    _opened.clear();
     unawaited(_prefs?.remove('e2ee.key'));
   }
 
@@ -318,6 +319,23 @@ class E2ee extends ChangeNotifier {
   }
 
   Future<String?> decryptText(String chatId, int version, String cipher) async {
+    // The same messages come back on every refresh (each DM's last one every few seconds): opened once and kept, as
+    // opening them again each time (in Dart, on the screen's own thread) made phones stutter.
+    final cacheKey = '$chatId:$version:$cipher';
+    final known = _opened.remove(cacheKey);
+    if (known != null) return _opened[cacheKey] = known;
+    final text = await _decryptText(chatId, version, cipher);
+    if (text != null) {
+      _opened[cacheKey] = text;
+      if (_opened.length > 2000) _opened.remove(_opened.keys.first);
+    }
+    return text;
+  }
+
+  // Opened words by chat, key version and the scrambled words, most recently used last.
+  final _opened = <String, String>{};
+
+  Future<String?> _decryptText(String chatId, int version, String cipher) async {
     final List<int> raw;
     try {
       raw = base64.decode(cipher);

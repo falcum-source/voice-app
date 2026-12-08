@@ -1701,10 +1701,12 @@ class Api {
 
   Future<void> deleteAccount(String password) => _send('DELETE', '/api/me', {'password': password});
 
-  Future<List<GroupSummary>> groups() async => [
-    for (final g in (await _send('GET', '/api/groups'))['groups'] as List)
-      GroupSummary.fromJson(g as Map<String, dynamic>),
-  ];
+  /// Your servers, and the answer as text (for the poll to tell whether anything changed).
+  Future<(List<GroupSummary>, String)> groups() async {
+    final json = await _send('GET', '/api/groups');
+    final raw = jsonEncode(json);
+    return ([for (final g in json['groups'] as List) GroupSummary.fromJson(g as Map<String, dynamic>)], raw);
+  }
   Future<Group> group(String id) async =>
       Group.fromJson((await _send('GET', '/api/groups/$id'))['group'] as Map<String, dynamic>);
 
@@ -2048,7 +2050,11 @@ class Api {
   Future<void> addToGroup(String groupId, String userId) =>
       _send('POST', '/api/groups/$groupId/members', {'userId': userId});
 
-  Future<Friends> friends() async => Friends.fromJson(await _send('GET', '/api/friends'));
+  /// Your friends and requests, and the answer as text (as for [groups]).
+  Future<(Friends, String)> friends() async {
+    final json = await _send('GET', '/api/friends');
+    return (Friends.fromJson(json), jsonEncode(json));
+  }
 
   /// Sends a friend request; returns the updated lists and what happened, to show the user.
   Future<(Friends, String)> addFriend(String username) async {
@@ -2511,9 +2517,12 @@ class Api {
   Future<Profile> profile(String userId) async => Profile.fromJson(await _send('GET', '/api/users/$userId'));
 
   // ---------- DMs and group chats ----------
-  Future<List<DmChat>> dms() async => [
-    for (final d in (await _send('GET', '/api/dms'))['dms'] as List) await _dm(d as Map<String, dynamic>),
-  ];
+  /// Your DMs and group chats, and the answer as text before it's opened (as for [groups]).
+  Future<(List<DmChat>, String)> dms() async {
+    final json = await _send('GET', '/api/dms');
+    final raw = jsonEncode(json);
+    return ([for (final d in json['dms'] as List) await _dm(d as Map<String, dynamic>)], raw);
+  }
 
   /// A DM list entry: its channel noted as encrypted-capable, and its last message opened.
   Future<DmChat> _dm(Map<String, dynamic> json) async {
