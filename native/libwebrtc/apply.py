@@ -1,9 +1,15 @@
-"""Adds Destinova's hardware H.264 encoder (src/) and lighter screen capture to a webrtc-sdk/libwebrtc checkout:
-python apply.py <libwebrtc dir>.
+"""Adds Destinova's changes (src/) to a webrtc-sdk/libwebrtc checkout: python apply.py <libwebrtc dir>.
+
+- Hardware H.264 (Media Foundation; NVIDIA first) for shared screens: wmf_h264_*.
+- Shared screens and windows through the graphics card, so a shared game stays smooth: captured with
+  Windows.Graphics.Capture where Windows has it, converted to NV12 and scaled for the smaller copies by the card's
+  video processor, and read by the hardware encoder there (d3d11_video.*, rtc_desktop_capturer_impl.*). Each step
+  falls back to the processor path when it can't be done.
 
 Only the Windows build changes, and only inside the library: its public headers (what flutter_webrtc compiles
 against) stay as they are, so the result is a drop-in libwebrtc.dll.
 """
+import hashlib
 import os
 import shutil
 import sys
@@ -11,8 +17,9 @@ import sys
 lib = sys.argv[1]
 here = os.path.dirname(os.path.abspath(__file__))
 
-for name in ('wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc'):
-    shutil.copy2(os.path.join(here, 'src', name), os.path.join(lib, 'src', 'win', name))
+
+def copy(name, dest):
+    shutil.copy2(os.path.join(here, 'src', name), os.path.join(lib, dest))
 
 
 def replace_once(path, old, new):
@@ -24,10 +31,26 @@ def replace_once(path, old, new):
         f.write(text.replace(old, new))
 
 
+def replace_file(name, sha256_start):
+    """Replaces one of the library's files with ours (a changed copy of it), if it's the one ours was made from."""
+    path = os.path.join(lib, 'src', name)
+    with open(path, 'rb') as f:
+        digest = hashlib.sha256(f.read()).hexdigest()
+    if not digest.startswith(sha256_start):
+        sys.exit(f'{path} changed in the library: make src/{name} from the new one again')
+    copy(name, os.path.join('src', name))
+
+
+for name in ('wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
+             'd3d11_video.h', 'd3d11_video.cc'):
+    copy(name, os.path.join('src', 'win', name))
+
 # Built with the Windows Media Foundation H.265 files (Windows, without the Intel Media SDK).
 replace_once(os.path.join(lib, 'BUILD.gn'),
              '      "src/win/wmf_h265_factory.h",\n',
              '      "src/win/wmf_h265_factory.h",\n'
+             '      "src/win/d3d11_video.cc",\n'
+             '      "src/win/d3d11_video.h",\n'
              '      "src/win/wmf_h264_encoder.cc",\n'
              '      "src/win/wmf_h264_encoder.h",\n'
              '      "src/win/wmf_h264_factory.cc",\n'
@@ -46,20 +69,26 @@ replace_once(factory,
              '            webrtc::CreateBuiltinVideoEncoderFactory()),\n',
              '        webrtc::CreateWmfH265EncoderFactory(webrtc::CreateWmfH264EncoderFactory(\n'
              '            webrtc::CreateBuiltinVideoEncoderFactory())),\n')
-# Shared windows and screens, lighter on games (a game felt laggy while shared, at the same frame rate):
-# - A window is captured with Windows.Graphics.Capture where Windows has it (10 1903 and newer), not with
-#   PrintWindow/BitBlt, which make the game's picture be drawn again for each captured frame. Windows 11 drops the
-#   capture border where it allows; Windows 10 shows its yellow border around the shared window.
-# - No "what changed" pass over each captured frame: it compares the whole picture on the processor 60 times a second,
-#   and nothing here uses its result (every frame is sent whole).
-capturer = os.path.join(lib, 'src', 'rtc_desktop_capturer_impl.cc')
-replace_once(capturer,
-             '  options.show_cursor = show_cursor;\n',
-             '  options.show_cursor = show_cursor;\n'
-             '  options.allow_wgc_window_capturer = true;\n'
-             '  options.wgc_border_required = false;\n')
-replace_once(capturer,
-             '  options_.set_detect_updated_region(true);\n',
-             '  options_.set_detect_updated_region(false);\n')
 
-print('Hardware H.264 and lighter screen capture added to', lib)
+# The screen capturer: our copy of the library's (made from webrtc-sdk/libwebrtc 030d6cb).
+replace_file('rtc_desktop_capturer_impl.h', '073f456308425ea7')
+replace_file('rtc_desktop_capturer_impl.cc', 'be66ca16a8bb3444')
+
+# A frame on the graphics card that the track's adapter makes smaller (to keep up) is scaled there, not read back.
+replace_once(os.path.join(lib, 'src', 'internal', 'video_capturer.cc'),
+             '    webrtc::scoped_refptr<I420Buffer> scaled_buffer =\n'
+             '        I420Buffer::Create(out_width, out_height);\n'
+             '    scaled_buffer->ScaleFrom(*frame.video_frame_buffer()->ToI420());\n',
+             '    webrtc::scoped_refptr<VideoFrameBuffer> scaled_buffer;\n'
+             '    if (frame.video_frame_buffer()->type() ==\n'
+             '        VideoFrameBuffer::Type::kNative) {\n'
+             '      // Destinova: a frame on the graphics card is scaled there.\n'
+             '      scaled_buffer = frame.video_frame_buffer()->Scale(out_width, out_height);\n'
+             '    } else {\n'
+             '      webrtc::scoped_refptr<I420Buffer> i420 =\n'
+             '          I420Buffer::Create(out_width, out_height);\n'
+             '      i420->ScaleFrom(*frame.video_frame_buffer()->ToI420());\n'
+             '      scaled_buffer = i420;\n'
+             '    }\n')
+
+print('Destinova changes added to', lib)

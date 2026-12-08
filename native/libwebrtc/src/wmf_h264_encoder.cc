@@ -44,8 +44,10 @@ constexpr size_t kMaxPendingFrameTimings = 64;
 // NVIDIA's PCI vendor id, as Media Foundation reports it for a hardware encoder.
 constexpr wchar_t kNvidiaVendor[] = L"VEN_10DE";
 
-// The hardware H.264 encoders on this computer, NVIDIA's first. The caller releases them and frees the array.
-HRESULT EnumHardwareEncoders(IMFActivate*** activate, UINT32* count) {
+// The hardware H.264 encoders on this computer, `first_vendor`'s first (NVIDIA's when none is given). The caller
+// releases them and frees the array.
+HRESULT EnumHardwareEncoders(IMFActivate*** activate, UINT32* count,
+                             const wchar_t* first_vendor = kNvidiaVendor) {
   MFT_REGISTER_TYPE_INFO output_type = {MFMediaType_Video, MFVideoFormat_H264};
   HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
                          MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
@@ -57,15 +59,28 @@ HRESULT EnumHardwareEncoders(IMFActivate*** activate, UINT32* count) {
     if (SUCCEEDED((*activate)[i]->GetAllocatedString(
             MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, &vendor, &len)) &&
         vendor) {
-      bool nvidia = _wcsicmp(vendor, kNvidiaVendor) == 0;
+      bool first = _wcsicmp(vendor, first_vendor) == 0;
       CoTaskMemFree(vendor);
-      if (nvidia) {
+      if (first) {
         std::swap((*activate)[0], (*activate)[i]);
         break;
       }
     }
   }
   return S_OK;
+}
+
+std::wstring VendorOf(IMFActivate* activate) {
+  LPWSTR vendor = nullptr;
+  UINT32 len = 0;
+  std::wstring result;
+  if (SUCCEEDED(activate->GetAllocatedString(
+          MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, &vendor, &len)) &&
+      vendor) {
+    result.assign(vendor, len);
+    CoTaskMemFree(vendor);
+  }
+  return result;
 }
 
 std::string FriendlyName(IMFActivate* activate) {
@@ -168,13 +183,26 @@ HRESULT WmfH264Encoder::InitMediaFoundation() {
   return S_OK;
 }
 
-HRESULT WmfH264Encoder::CreateEncoder() {
+HRESULT WmfH264Encoder::CreateEncoder(D3D11Video* video) {
   IMFActivate** activate = nullptr;
   UINT32 count = 0;
-  HRESULT hr = EnumHardwareEncoders(&activate, &count);
+  std::wstring device_vendor;
+  if (video) {
+    device_vendor.assign(video->vendor().begin(), video->vendor().end());
+  }
+  HRESULT hr = video ? EnumHardwareEncoders(&activate, &count,
+                                            device_vendor.c_str())
+                     : EnumHardwareEncoders(&activate, &count);
   if (FAILED(hr)) {
     RTC_LOG(LS_WARNING) << "No hardware H.264 encoder: " << HrStr(hr);
     if (activate) CoTaskMemFree(activate);
+    return E_FAIL;
+  }
+  if (video && _wcsicmp(VendorOf(activate[0]).c_str(),
+                        device_vendor.c_str()) != 0) {
+    // The frames' card has no encoder of its own.
+    for (UINT32 i = 0; i < count; i++) activate[i]->Release();
+    CoTaskMemFree(activate);
     return E_FAIL;
   }
   name_ = FriendlyName(activate[0]);
@@ -206,6 +234,23 @@ HRESULT WmfH264Encoder::CreateEncoder() {
   if (is_async_) {
     hr = encoder_.As(&event_generator_);
     if (FAILED(hr)) return hr;
+  }
+  if (video) {
+    // Frames on the graphics card: the encoder reads them on the same device.
+    UINT32 d3d11_aware = 0;
+    IMFDXGIDeviceManager* manager = video->DeviceManager();
+    if (!attributes ||
+        FAILED(attributes->GetUINT32(MF_SA_D3D11_AWARE, &d3d11_aware)) ||
+        !d3d11_aware || !manager) {
+      return E_FAIL;
+    }
+    hr = encoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
+                                  reinterpret_cast<ULONG_PTR>(manager));
+    if (FAILED(hr)) {
+      RTC_LOG(LS_WARNING) << name_ << ": no D3D11 input: " << HrStr(hr);
+      return hr;
+    }
+  } else if (is_async_) {
     // Frames come from system memory, not a D3D device.
     encoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
   }
@@ -293,12 +338,38 @@ int WmfH264Encoder::InitEncode(const VideoCodec* codec_settings,
   frame_rate_ = codec_settings->maxFramerate;
   if (frame_rate_ == 0) frame_rate_ = 30;
 
-  if (FAILED(InitMediaFoundation()) || FAILED(CreateEncoder())) {
+  if (FAILED(InitMediaFoundation())) {
+    Release();
+    return WEBRTC_VIDEO_CODEC_ERROR;
+  }
+  // Frames read on the graphics card where the shared device's card has an encoder; else from main memory.
+  D3D11Video* video = D3D11Video::Get();
+  HRESULT hr = video ? SetUp(video) : E_FAIL;
+  if (FAILED(hr)) {
+    ResetEncoder();
+    hr = SetUp(nullptr);
+  }
+  if (FAILED(hr)) {
     Release();
     return WEBRTC_VIDEO_CODEC_ERROR;
   }
 
+  initialized_ = true;
+  RTC_LOG(LS_INFO) << "Hardware H.264 (" << name_ << "): " << width_ << "x"
+                   << height_ << " @ " << frame_rate_ << " fps, "
+                   << target_bitrate_bps_ / 1000 << " kbps"
+                   << (is_async_ ? " (async)" : "")
+                   << (video_ ? ", frames on the graphics card" : "");
+  return WEBRTC_VIDEO_CODEC_OK;
+}
+
+HRESULT WmfH264Encoder::SetUp(D3D11Video* video) {
+  HRESULT hr = CreateEncoder(video);
+  if (FAILED(hr)) return hr;
+
   DWORD input_count = 0, output_count = 0;
+  input_stream_id_ = 0;
+  output_stream_id_ = 0;
   if (SUCCEEDED(encoder_->GetStreamCount(&input_count, &output_count)) &&
       input_count > 0 && output_count > 0) {
     std::vector<DWORD> input_ids(input_count), output_ids(output_count);
@@ -310,10 +381,9 @@ int WmfH264Encoder::InitEncode(const VideoCodec* codec_settings,
   }
 
   // Output type before input type, as most encoders want.
-  if (FAILED(ConfigureOutputType()) || FAILED(ConfigureInputType())) {
-    Release();
-    return WEBRTC_VIDEO_CODEC_ERROR;
-  }
+  hr = ConfigureOutputType();
+  if (SUCCEEDED(hr)) hr = ConfigureInputType();
+  if (FAILED(hr)) return hr;
   ConfigureCodecApi();
 
   pending_input_requests_ = 0;
@@ -324,43 +394,103 @@ int WmfH264Encoder::InitEncode(const VideoCodec* codec_settings,
 
   encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
   encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-  HRESULT hr = encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+  hr = encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
   if (FAILED(hr)) {
     RTC_LOG(LS_ERROR) << name_ << ": starting failed: " << HrStr(hr);
-    Release();
-    return WEBRTC_VIDEO_CODEC_ERROR;
+    return hr;
   }
-
-  initialized_ = true;
-  RTC_LOG(LS_INFO) << "Hardware H.264 (" << name_ << "): " << width_ << "x"
-                   << height_ << " @ " << frame_rate_ << " fps, "
-                   << target_bitrate_bps_ / 1000 << " kbps"
-                   << (is_async_ ? " (async)" : "");
-  return WEBRTC_VIDEO_CODEC_OK;
+  video_ = video;
+  return S_OK;
 }
 
-HRESULT WmfH264Encoder::ProcessInput(const VideoFrame& frame) {
-  scoped_refptr<I420BufferInterface> i420 = frame.video_frame_buffer()->ToI420();
-  if (!i420) return E_FAIL;
+void WmfH264Encoder::ResetEncoder() {
+  if (encoder_) {
+    encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+    encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+    encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+    // Async hardware MFTs hold a reference to themselves until shut down.
+    Microsoft::WRL::ComPtr<IMFShutdown> shutdown;
+    if (SUCCEEDED(encoder_.As(&shutdown))) shutdown->Shutdown();
+    encoder_.Reset();
+  }
+  event_generator_.Reset();
+  input_type_.Reset();
+  output_type_.Reset();
+  is_async_ = false;
+  video_ = nullptr;
+  pending_input_requests_ = 0;
+  frame_timing_.clear();
+  last_timing_ = FrameTiming();
+}
+
+scoped_refptr<D3D11NV12Buffer> WmfH264Encoder::OnCard(
+    scoped_refptr<VideoFrameBuffer> buffer) {
+  D3D11NV12Buffer* nv12 = D3D11NV12Buffer::From(buffer.get());
+  if (nv12 && nv12->video() == video_) {
+    if (nv12->width() == width_ && nv12->height() == height_) {
+      return scoped_refptr<D3D11NV12Buffer>(nv12);
+    }
+    // The smaller copies: scaled on the card from the full frame.
+    return video_->Scale(*nv12, 0, 0, nv12->width(), nv12->height(), width_,
+                         height_);
+  }
+  // A frame in main memory (a camera shared as a screen): uploaded.
+  scoped_refptr<I420BufferInterface> i420 = buffer->ToI420();
+  if (!i420) return nullptr;
   if (i420->width() != width_ || i420->height() != height_) {
     scoped_refptr<I420Buffer> scaled = I420Buffer::Create(width_, height_);
     scaled->ScaleFrom(*i420);
     i420 = scaled;
   }
+  return video_->FromI420(*i420);
+}
 
-  const DWORD size = width_ * height_ * 3 / 2;
+HRESULT WmfH264Encoder::ProcessInput(const VideoFrame& frame) {
   Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
-  HRESULT hr = MFCreateMemoryBuffer(size, &buffer);
-  if (FAILED(hr)) return hr;
-  BYTE* dst = nullptr;
-  hr = buffer->Lock(&dst, nullptr, nullptr);
-  if (FAILED(hr)) return hr;
-  // Straight into the encoder's buffer: one copy, no extra frame in between.
-  libyuv::I420ToNV12(i420->DataY(), i420->StrideY(), i420->DataU(),
-                     i420->StrideU(), i420->DataV(), i420->StrideV(), dst,
-                     width_, dst + width_ * height_, width_, width_, height_);
-  buffer->Unlock();
-  buffer->SetCurrentLength(size);
+  scoped_refptr<VideoFrameBuffer> held;
+  HRESULT hr;
+  if (video_) {
+    // On the graphics card: the encoder reads the texture where it is.
+    scoped_refptr<D3D11NV12Buffer> nv12 = OnCard(frame.video_frame_buffer());
+    if (!nv12) return E_FAIL;
+    hr = MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), nv12->texture(),
+                                   0, FALSE, &buffer);
+    if (FAILED(hr)) return hr;
+    Microsoft::WRL::ComPtr<IMF2DBuffer> buffer2d;
+    DWORD length = 0;
+    if (SUCCEEDED(buffer.As(&buffer2d)) &&
+        SUCCEEDED(buffer2d->GetContiguousLength(&length))) {
+      buffer->SetCurrentLength(length);
+    }
+    held = nv12;
+  } else {
+    scoped_refptr<VideoFrameBuffer> source = frame.video_frame_buffer();
+    if (source->type() == VideoFrameBuffer::Type::kNative &&
+        (source->width() != width_ || source->height() != height_)) {
+      // A frame on the graphics card: scaled there before it's read back.
+      source = source->Scale(width_, height_);
+    }
+    scoped_refptr<I420BufferInterface> i420 = source->ToI420();
+    if (!i420) return E_FAIL;
+    if (i420->width() != width_ || i420->height() != height_) {
+      scoped_refptr<I420Buffer> scaled = I420Buffer::Create(width_, height_);
+      scaled->ScaleFrom(*i420);
+      i420 = scaled;
+    }
+
+    const DWORD size = width_ * height_ * 3 / 2;
+    hr = MFCreateMemoryBuffer(size, &buffer);
+    if (FAILED(hr)) return hr;
+    BYTE* dst = nullptr;
+    hr = buffer->Lock(&dst, nullptr, nullptr);
+    if (FAILED(hr)) return hr;
+    // Straight into the encoder's buffer: one copy, no extra frame in between.
+    libyuv::I420ToNV12(i420->DataY(), i420->StrideY(), i420->DataU(),
+                       i420->StrideU(), i420->DataV(), i420->StrideV(), dst,
+                       width_, dst + width_ * height_, width_, width_, height_);
+    buffer->Unlock();
+    buffer->SetCurrentLength(size);
+  }
 
   Microsoft::WRL::ComPtr<IMFSample> sample;
   hr = MFCreateSample(&sample);
@@ -378,7 +508,9 @@ HRESULT WmfH264Encoder::ProcessInput(const VideoFrame& frame) {
   timing.ntp_time_ms = frame.ntp_time_ms();
   timing.rtp_timestamp = frame.rtp_timestamp();
   timing.color_space = frame.color_space();
+  timing.held = held;
   frame_timing_[sample_time] = timing;
+  timing.held = nullptr;
   last_timing_ = timing;
   while (frame_timing_.size() > kMaxPendingFrameTimings) {
     frame_timing_.erase(frame_timing_.begin());
@@ -630,29 +762,16 @@ VideoEncoder::EncoderInfo WmfH264Encoder::GetEncoderInfo() const {
   EncoderInfo info;
   info.implementation_name = "WMF_H264 (" + name_ + ")";
   info.is_hardware_accelerated = true;
-  info.supports_native_handle = false;
+  // Frames on the graphics card come as they are: this encoder scales them there to its size (and reads back any
+  // other kind).
+  info.supports_native_handle = true;
   info.supports_simulcast = false;
   info.requested_resolution_alignment = 2;  // NV12 needs even sizes
   return info;
 }
 
 int WmfH264Encoder::Release() {
-  if (encoder_) {
-    encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
-    encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-    encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
-    // Async hardware MFTs hold a reference to themselves until shut down.
-    Microsoft::WRL::ComPtr<IMFShutdown> shutdown;
-    if (SUCCEEDED(encoder_.As(&shutdown))) shutdown->Shutdown();
-    encoder_.Reset();
-  }
-  event_generator_.Reset();
-  input_type_.Reset();
-  output_type_.Reset();
-  is_async_ = false;
-  pending_input_requests_ = 0;
-  frame_timing_.clear();
-  last_timing_ = FrameTiming();
+  ResetEncoder();
   if (mf_started_) {
     MFShutdown();
     mf_started_ = false;
