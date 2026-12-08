@@ -1847,6 +1847,14 @@ class Api {
 
   Future<void> saveSettings(Map<String, dynamic> settings) => _send('PUT', '/api/me/settings', {'settings': settings});
 
+  /// This iPhone's push token, so the server sends notifications through Apple (see push.dart). Whether the server
+  /// sends them (it doesn't until it's set up with Apple's key).
+  Future<bool> savePushToken(String token, {bool sandbox = false}) async =>
+      (await _send('POST', '/api/me/push', {'token': token, 'sandbox': sandbox}))['on'] == true;
+
+  /// Push notifications turned off on this iPhone.
+  Future<void> removePushToken(String token) => _send('DELETE', '/api/me/push', {'token': token});
+
   /// A new username: [name] and, if given, the 4 numbers after the # ([tag]). Gives you as you are now: without a
   /// [tag] the #tag stays unless someone else has the new name with it.
   Future<User> setName(String name, {String? tag}) async => User.fromJson(

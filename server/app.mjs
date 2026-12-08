@@ -24,6 +24,7 @@ import { createRoomSounds } from './room-sounds.mjs';
 import { audioLength, soundName, soundType, MAX_SOUNDS, MAX_SOUND_BYTES, MAX_SOUND_MS, SOUND_COOLDOWN_MS } from './soundboard.mjs';
 import { voiceState } from './livekit.mjs';
 import { levelOf, XP_PER_MESSAGE } from './levels.mjs';
+import { createPush } from './push.mjs';
 
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
@@ -87,7 +88,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -383,6 +384,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }
 
   pieces.routes(app, { auth, route, fail });
+  // iPhone push notifications (see push.mjs); `apns` sends them to Apple (off without the APNS_ settings).
+  const push = createPush({ db, now, sender: apns, fail });
+  push.routes(app, { auth, route, limiter });
 
   // ---------- Which apps people use (platform roles) ----------
   // Each app says which it is (x-platform). Older Windows and Android apps don't; a browser is known by its user agent.
@@ -497,7 +501,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     customEmoji: (...a) => usableEmoji(...a),
     rolePings: (...a) => rolePings(...a),
     linkLimits: (...a) => linkLimits(...a),
-    onServerMessage: (...a) => earnXp(...a), media });
+    onServerMessage: (...a) => earnXp(...a), media,
+    onMessage: info => pushMessage(info) });
+
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
   // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
   const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner,
@@ -1655,6 +1661,26 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (group.kind === 'dm') return others[0] ?? 'Deleted account';
     return group.name || others.join(', ') || 'Just you';
   };
+  // A new message, to the iPhones of those it's for (see push.mjs): everyone else in a DM or group chat, or in a server
+  // whoever it @mentions or replies to (`pinged`, `tagged` the ones it @names). Encrypted words can't be read here.
+  function pushMessage({ group, channel, sender, words, enc, picture, pinged = null, tagged = new Set() }) {
+    if (!push.on) return;
+    const plain = String(words ?? '').replace(/<:([A-Za-z0-9_]{2,32}):[A-Za-z0-9-]{8,64}>/g, ':$1:')
+      .replace(/(\*\*|__|~~|\|\||`)/g, '').replace(/\s+/g, ' ').trim();
+    const body = (enc ? '' : plain.slice(0, 300)) || (picture && !enc ? 'Sent a picture' : 'New message');
+    const title = seenName(sender.username);
+    if (group.kind !== 'server') {
+      push.tell(q.members.all(group.id).filter(m => m.id !== sender.id && !blockedEither(m.id, sender.id)).map(m => ({
+        userId: m.id, kind: group.kind === 'dm' ? 'dm' : 'groupChat', title, body, target: `dm:${group.id}`, groupId: group.id,
+        ...(group.kind !== 'dm' && { subtitle: chatTitle(group, m.id) }),
+      })));
+      return;
+    }
+    push.tell((pinged ?? []).map(id => ({
+      userId: id, kind: tagged.has(id) ? 'mention' : 'reply', title, body, target: `group:${group.id}`, groupId: group.id,
+      subtitle: `${group.name} · #${channel.name}`,
+    })));
+  }
   function dmSummary(group, viewerId, encrypted = false) {
     const channelId = chat.firstChannel(group.id);
     return {

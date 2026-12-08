@@ -1,0 +1,121 @@
+// Push notifications on the iPhone, through Apple. iOS freezes the app a few seconds after you leave it, so the app
+// can't tell you about new messages itself then: instead it gives the server this iPhone's push token
+// (`POST /api/me/push`), and the server sends DMs, group chat messages, @mentions and replies through Apple, as you
+// chose in Settings → Notifications (see the server's push.mjs). Turning "Push notifications" off takes the token back.
+// The native side is in ios/Runner/AppDelegate.swift (channel `destinova/push`).
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+import 'api.dart';
+
+class Push {
+  Push(this.api) {
+    if (!available) return;
+    _channel.setMethodCallHandler(_fromIos);
+  }
+
+  final Api api;
+  static const _channel = MethodChannel('destinova/push');
+
+  /// Only the iPhone app (Android and the PC app still show their own notifications).
+  static bool get available => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
+  /// A push was tapped: opens its chat ('dm:…' or 'group:…').
+  void Function(String target)? onOpen;
+
+  /// The server has this iPhone's token and sends pushes (so the app doesn't show its own notifications as well).
+  bool get active => _active;
+  bool _active = false;
+  String? _token;
+  bool _wanted = false;
+  String? _sentFor; // the sign-in the token was last given with
+
+  /// Signed in (or notifications turned on): asks iOS for the token (and to allow notifications, the first time),
+  /// then gives it to the server. [on] false takes it back.
+  Future<void> set(bool on) async {
+    if (!available) return;
+    _wanted = on;
+    if (!on) {
+      _active = false;
+      final token = _token;
+      _sentFor = null;
+      if (token != null && api.token != null) {
+        try {
+          await api.removePushToken(token);
+        } catch (_) {}
+      }
+      return;
+    }
+    if (_token != null) {
+      await _send();
+      return;
+    }
+    try {
+      await _channel.invokeMethod<void>('register');
+    } catch (e) {
+      debugPrint('Push: $e');
+    }
+  }
+
+  /// Signed out: the server stops sending to the old sign-in by itself.
+  void signedOut() {
+    _active = false;
+    _ready = false;
+    _sentFor = null;
+  }
+
+  Future<void> _send() async {
+    final token = _token;
+    final session = api.token;
+    if (!_wanted || token == null || session == null || _sentFor == session) return;
+    try {
+      _active = await api.savePushToken(token, sandbox: kDebugMode);
+      _sentFor = session;
+    } catch (e) {
+      debugPrint('Push token not saved: $e');
+    }
+  }
+
+  // Taps wait until your chats have loaded (a push tapped while the app was closed), see [ready].
+  bool _ready = false;
+  String? _pending;
+  void _open(String target) {
+    if (_ready) {
+      onOpen?.call(target);
+    } else {
+      _pending = target;
+    }
+  }
+
+  /// Your servers and chats have loaded: a push tapped before now (or while the app was closed) opens its chat.
+  Future<void> ready() async {
+    if (!available) return;
+    _ready = true;
+    try {
+      final target = await _channel.invokeMethod<String>('takeOpened');
+      if (target != null && target.isNotEmpty) _pending = target;
+    } catch (_) {}
+    final target = _pending;
+    _pending = null;
+    if (target != null) onOpen?.call(target);
+  }
+
+  Future<Object?> _fromIos(MethodCall call) async {
+    switch (call.method) {
+      case 'token':
+        final token = call.arguments as String?;
+        if (token != null && token != _token) _sentFor = null;
+        _token = token;
+        await _send();
+      case 'error':
+        debugPrint('Push registration failed: ${call.arguments}');
+      case 'opened':
+        final target = call.arguments as String?;
+        if (target != null && target.isNotEmpty) _open(target);
+        return true;
+    }
+    return null;
+  }
+}
