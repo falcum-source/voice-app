@@ -245,9 +245,15 @@ class _AppLinkCardState extends State<AppLinkCard> {
     if (busy) return;
     setState(() => busy = true);
     try {
+      final key = _key;
       await openAppLink(context, widget.state, widget.link, known: data);
-      // Joined or asked: look again so the button says what's next ("Open", "Request sent").
-      if (mounted) await _load(fresh: true);
+      // Joined or asked: look again so the button says what's next ("Open", "Request sent"). On a phone the chat
+      // may have closed (it goes back to the server just joined): the card is then looked up again when it's next shown.
+      if (mounted) {
+        await _load(fresh: true);
+      } else {
+        _seen.remove(key);
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
