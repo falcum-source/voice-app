@@ -1838,6 +1838,14 @@ class Api {
   /// Your own emojis, and those of the servers you're in.
   Future<MyEmojis> myEmojis() async => MyEmojis.fromJson(await _send('GET', '/api/me/custom-emojis'));
 
+  /// Makes a GIPHY GIF (its link, from the picker) an emoji of yours; it stays animated.
+  Future<MyEmojis> addMyGifEmoji(String url, String name) async =>
+      MyEmojis.fromJson(await _send('POST', '/api/me/custom-emojis/gif', {'url': url, 'name': name}));
+
+  /// Makes a GIPHY GIF (its link, from the picker) one of a server's emojis (needs Manage server).
+  Future<Group> addGroupGifEmoji(String groupId, String url, String name) =>
+      _groupFrom(_send('POST', '/api/me/custom-emojis/gif', {'url': url, 'name': name, 'groupId': groupId}));
+
   /// Puts up an emoji of your own (PNG, JPEG, WebP or GIF, up to 1 MB).
   Future<MyEmojis> addMyEmoji(String name, Uint8List bytes, String type) async => MyEmojis.fromJson(
     jsonDecode(

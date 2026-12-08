@@ -52,5 +52,26 @@ export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } 
     }));
   }
 
-  return { routes, ready: Boolean(apiKey) };
+  // A GIPHY GIF (its link, as sent from the picker) as an emoji: GIPHY's small version of it (100 px tall), which is
+  // light enough for an emoji. Only GIPHY's own links, so the server fetches nothing else.
+  const MAX_EMOJI = 1024 * 1024;
+  async function emojiPicture(link) {
+    const id = /^https:\/\/(?:media\d*|i)\.giphy\.com\/media\/(?:v1\.[A-Za-z0-9_.=-]+\/)?([A-Za-z0-9]+)\/[A-Za-z0-9_]+\.(?:gif|webp)$/
+      .exec(String(link ?? '').trim())?.[1];
+    if (!id) return null;
+    for (const size of ['100.gif', '100w.gif', '200.gif']) {
+      let res;
+      try {
+        res = await fetchImpl(`https://i.giphy.com/media/${id}/${size}`, { signal: AbortSignal.timeout(8000) });
+      } catch {
+        continue;
+      }
+      if (!res.ok) continue;
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (bytes.length && bytes.length <= MAX_EMOJI && bytes.subarray(0, 4).toString('latin1') === 'GIF8') return bytes;
+    }
+    throw new Error('GIPHY had no small enough version');
+  }
+
+  return { routes, emojiPicture, ready: Boolean(apiKey) };
 }

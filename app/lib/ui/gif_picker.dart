@@ -5,26 +5,87 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
+import '../main.dart' show AppScope;
+import 'dialogs.dart' show askText;
 import 'theme.dart';
 
 /// Whether [text] is only a GIPHY GIF's link (sent from the picker): the chat shows the GIF, not the link.
 bool isGifLink(String text) => _gifLink.hasMatch(text.trim());
 final _gifLink = RegExp(r'^https://media\d*\.giphy\.com/media/[A-Za-z0-9]+/[A-Za-z0-9_]+\.(gif|webp)$');
 
-/// Opens the picker; gives the link of the GIF picked, or null.
-Future<String?> pickGif(BuildContext context, Api api) => showAppDialog<String>(
+/// Makes a GIPHY GIF ([url], as the picker sends it) an emoji: yours (usable anywhere), or [server]'s when you can
+/// manage it and choose that. It stays animated. [title] (the GIF's) suggests its name.
+Future<void> addGifAsEmoji(BuildContext context, String url, {Group? server, String? title}) async {
+  final state = AppScope.of(context);
+  String? groupId;
+  if (server != null && server.can(ServerPermission.manageServer)) {
+    final where = await showAppDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Add the GIF as an emoji'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, ''),
+            child: const Text('To my emojis (use it anywhere)'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, server.id),
+            child: Text('To ${server.name}’s emojis'),
+          ),
+        ],
+      ),
+    );
+    if (where == null) return;
+    if (where.isNotEmpty) groupId = where;
+  }
+  if (!context.mounted) return;
+  final name = await askText(
+    context,
+    title: 'Name the emoji',
+    label: 'Name (letters, digits and _)',
+    initial: _emojiName(title),
+    action: 'Add',
+  );
+  if (name == null) return;
+  try {
+    if (groupId != null) {
+      state.setGroup(await state.api.addGroupGifEmoji(groupId, url, name));
+    } else {
+      state.setMyEmojis(await state.api.addMyGifEmoji(url, name));
+    }
+    if (context.mounted) showMessage(context, 'Added :$name:');
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}
+
+// A GIF's title as an emoji name: letters, digits and _, 2 to 32 of them.
+String _emojiName(String? title) {
+  var name = (title ?? '')
+      .toLowerCase()
+      .replaceAll(RegExp(r'\s+gif\b.*$'), '') // GIPHY's titles end "GIF by Someone"
+      .replaceAll(RegExp(r'[^a-z0-9_]+'), '_')
+      .replaceAll(RegExp(r'^_+|_+$'), '');
+  if (name.length > 32) name = name.substring(0, 32).replaceAll(RegExp(r'_+$'), '');
+  return name.length < 2 ? 'gif' : name;
+}
+
+/// Opens the picker; gives the link of the GIF picked, or null. Holding (or right-clicking) a GIF makes it an emoji,
+/// yours or [server]'s.
+Future<String?> pickGif(BuildContext context, Api api, {Group? server}) => showAppDialog<String>(
   context: context,
   builder: (context) => Dialog(
     clipBehavior: Clip.antiAlias,
     insetPadding: const EdgeInsets.all(24),
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-    child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 520, maxHeight: 600), child: _GifPicker(api)),
+    child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 520, maxHeight: 600), child: _GifPicker(api, server: server)),
   ),
 );
 
 class _GifPicker extends StatefulWidget {
-  const _GifPicker(this.api);
+  const _GifPicker(this.api, {this.server});
   final Api api;
+  final Group? server;
 
   @override
   State<_GifPicker> createState() => _GifPickerState();
@@ -138,6 +199,8 @@ class _GifPickerState extends State<_GifPicker> {
                     child: InkWell(
                       borderRadius: BorderRadius.circular(8),
                       onTap: () => Navigator.pop(context, gif.url),
+                      onLongPress: () => addGifAsEmoji(context, gif.url, server: widget.server, title: gif.title),
+                      onSecondaryTap: () => addGifAsEmoji(context, gif.url, server: widget.server, title: gif.title),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(8),
                         child: ColoredBox(
@@ -156,7 +219,10 @@ class _GifPickerState extends State<_GifPicker> {
       ),
       const Padding(
         padding: EdgeInsets.only(bottom: 10),
-        child: Text('Powered by GIPHY', style: TextStyle(fontSize: 11, color: mutedText)),
+        child: Text(
+          'Hold or right-click a GIF to make it an emoji · Powered by GIPHY',
+          style: TextStyle(fontSize: 11, color: mutedText),
+        ),
       ),
     ],
   );
