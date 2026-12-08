@@ -3,6 +3,7 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../desktop.dart';
 import '../voice.dart';
@@ -195,6 +196,58 @@ class _WindowsMicLevelTileState extends State<WindowsMicLevelTile> {
             ),
         ],
       ),
+    );
+  }
+}
+
+/// Windows turns other apps' sound down (80% by default) when a call starts. The app asks it not to for its own
+/// calls, but some sound drivers and Windows versions don't listen; this changes Windows' own setting (Sound control
+/// panel, Communications tab), and turning it off puts back what was there before.
+class WindowsDuckingTile extends StatefulWidget {
+  const WindowsDuckingTile({super.key});
+
+  @override
+  State<WindowsDuckingTile> createState() => _WindowsDuckingTileState();
+}
+
+class _WindowsDuckingTileState extends State<WindowsDuckingTile> {
+  static const _before = 'windowsDuckingBefore';
+  int? _setting;
+
+  @override
+  void initState() {
+    super.initState();
+    Desktop.windowsDucking().then((s) {
+      if (mounted) setState(() => _setting = s);
+    });
+  }
+
+  Future<void> _set(bool fullVolume) async {
+    final prefs = await SharedPreferences.getInstance();
+    final int next;
+    if (fullVolume) {
+      if (_setting != null && _setting != 3) await prefs.setInt(_before, _setting!);
+      next = 3;
+    } else {
+      next = prefs.getInt(_before) ?? 1;
+    }
+    if (await Desktop.setWindowsDucking(next) && mounted) setState(() => _setting = next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final setting = _setting;
+    if (setting == null) return const SizedBox.shrink();
+    return SwitchListTile(
+      value: setting == 3,
+      onChanged: _set,
+      secondary: const Icon(Icons.volume_up_outlined),
+      title: const Text('Keep other sounds at full volume'),
+      subtitle: const Text(
+        'Stops Windows turning your game and music down when you join voice. This changes Windows’ own setting '
+        '(Sound, Communications), so it applies to other call apps too. Takes effect from your next call.',
+      ),
+      isThreeLine: true,
     );
   }
 }
