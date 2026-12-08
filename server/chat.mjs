@@ -101,7 +101,7 @@ export function viewerPlatform(req) {
 }
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {},
-  keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null,
+  keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
   rolePings = () => [], updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, media }) {
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   const q = {
@@ -332,12 +332,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   /// profanity filter on, swearing or a slur from the built-in list. It applies to
   /// everyone, moderators and the owner too: it's the server's rule, the same for all, and a moderator can still word
   /// a warning without the word itself. Encrypted messages are only in DMs and group chats, which have no filter.
-  /// The refusal doesn't repeat the word.
-  function allowedWords(group, words, enc) {
+  /// The refusal doesn't repeat the word. It may also count as a strike against them (a warning, a mute or a kick: see
+  /// the server's word filter settings), which the refusal says.
+  function allowedWords(group, words, enc, userId, channelId) {
     if (group.kind !== 'server' || enc || !words) return;
     const s = q.blockedWords.get(group.id);
     const list = String(s?.blocked_words ?? '').split('\n').filter(Boolean);
-    if (hasBlockedWord(words, list) || (s?.profanity_filter && hasProfanity(words))) fail(400, BLOCKED_TEXT);
+    if (hasBlockedWord(words, list) || (s?.profanity_filter && hasProfanity(words))) {
+      const more = onBlockedWord(group, userId, channelId);
+      fail(400, more ? `${BLOCKED_TEXT} ${more}` : BLOCKED_TEXT);
+    }
   }
 
   // ---------- Shapes sent to the app ----------
@@ -834,7 +838,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       mayWriteIn(group, req.user.id);
       notTooSoon(channel, group, req.user.id);
       const { words, enc } = messageWords(req, group);
-      allowedWords(group, words, enc);
+      allowedWords(group, words, enc, req.user.id, channel.id);
       let picture = null;
       if (req.body.pictureId) {
         picture = q.pictureInfo.get(String(req.body.pictureId));
@@ -1123,7 +1127,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const { group } = channelFor(req, message.channel_id, { send: true });
       mayWriteIn(group, req.user.id);
       const { words, enc } = messageWords(req, group);
-      if (words !== message.text) allowedWords(group, words, enc);
+      if (words !== message.text) allowedWords(group, words, enc, req.user.id, message.channel_id);
       if (!words && !message.picture_id) fail(400, 'Write something, or delete the message instead.');
       // An older app can't open an encrypted message, so it can't edit one either.
       if (message.enc && !enc) fail(400, 'Update Destinova to edit encrypted messages.');
@@ -1280,7 +1284,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (given.some(o => o.length > MAX_OPTION)) fail(400, `Options can be up to ${MAX_OPTION} characters.`);
       if (new Set(given.map(o => o.toLowerCase())).size !== given.length) fail(400, 'Each option must be different.');
       notTooSoon(channel, group, req.user.id);
-      allowedWords(group, [question, ...given].join('\n'), null);
+      allowedWords(group, [question, ...given].join('\n'), null, req.user.id, channel.id);
       const duration = req.body?.duration == null ? 0 : Number(req.body.duration);
       if (!Number.isInteger(duration) || duration < 0 || (duration > 0 && duration < 60) || duration > MAX_POLL_SECONDS) {
         fail(400, 'Choose how long the poll runs (up to 30 days).');

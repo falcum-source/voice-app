@@ -55,6 +55,64 @@ export function hasBlockedWord(text, words) {
   return patternFor(words)?.test(String(text).normalize('NFKC')) ?? false;
 }
 
+// ---------- What happens to someone who uses a blocked word (Server settings → Word filter) ----------
+// Off by default: the message is only refused. With `mute` on: the first `warnings` offences are only warned about,
+// then each one mutes them, for `muteMinutes` the first time and then the same, `stepMinutes` longer each time
+// (growth 'add') or twice as long (growth 'double'). With `kickAfter` (0: never), once they've been muted that many
+// times the next offence kicks them (or bans them, `removal` 'ban'). Offences are forgotten `resetDays` after the last
+// one (0: never).
+export const MAX_FILTER_MUTE_MINUTES = 28 * 24 * 60;
+export const DEFAULT_PUNISHMENT = Object.freeze({
+  mute: false, warnings: 1, muteMinutes: 10, growth: 'add', stepMinutes: 10, kickAfter: 0, removal: 'kick', resetDays: 7,
+});
+
+/// The settings as saved (JSON, or '' for none), with anything missing or out of range back to its default.
+export function punishmentOf(json) {
+  let saved = {};
+  try {
+    saved = json ? JSON.parse(json) : {};
+  } catch {}
+  return tidyPunishment(saved, DEFAULT_PUNISHMENT);
+}
+
+/// [value] from the app merged over [current]; throws through [fail] (when given) for a value out of range.
+export function tidyPunishment(value, current, fail = null) {
+  if (value == null || typeof value !== 'object' || Array.isArray(value)) {
+    if (fail) fail(400, 'Bad request.');
+    return { ...current };
+  }
+  const out = { ...current };
+  const whole = (key, min, max, words) => {
+    if (!(key in value)) return;
+    const n = Number(value[key]);
+    if (Number.isInteger(n) && n >= min && n <= max) out[key] = n;
+    else if (fail) fail(400, words);
+  };
+  if ('mute' in value) out.mute = value.mute === true;
+  whole('warnings', 0, 10, 'Give up to 10 warnings.');
+  whole('muteMinutes', 1, MAX_FILTER_MUTE_MINUTES, 'A mute can be from 1 minute to 28 days.');
+  whole('stepMinutes', 1, MAX_FILTER_MUTE_MINUTES, 'Each later mute can be from 1 minute to 28 days longer.');
+  whole('kickAfter', 0, 20, 'Remove someone after up to 20 mutes.');
+  whole('resetDays', 0, 365, 'Offences can be forgotten after up to 365 days.');
+  if ('growth' in value) {
+    if (['same', 'add', 'double'].includes(value.growth)) out.growth = value.growth;
+    else if (fail) fail(400, 'Bad request.');
+  }
+  if ('removal' in value) {
+    if (['kick', 'ban'].includes(value.removal)) out.removal = value.removal;
+    else if (fail) fail(400, 'Bad request.');
+  }
+  return out;
+}
+
+/// How long the [nth] mute (1 for the first) lasts, in minutes.
+export function muteMinutesFor(p, nth) {
+  const extra = nth - 1;
+  const minutes = p.growth === 'double' ? p.muteMinutes * 2 ** Math.min(extra, 20)
+    : p.growth === 'add' ? p.muteMinutes + p.stepMinutes * extra : p.muteMinutes;
+  return Math.min(minutes, MAX_FILTER_MUTE_MINUTES);
+}
+
 // ---------- The profanity filter (Server settings → Word filter → Profanity filter) ----------
 // A built-in list of common English swearing and slurs, so a server can block them with one switch instead of typing
 // them all. Same rules as the server's own list: whole words, and a * at the end also stops longer words ("fuck*"

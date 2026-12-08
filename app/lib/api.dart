@@ -335,6 +335,7 @@ class ServerSettings {
     this.levelRoles = const [],
     this.blockedWords = const [],
     this.profanityFilter = false,
+    this.filterPunish = const FilterPunishment(),
     this.everyoneMentions = false,
   });
 
@@ -360,6 +361,9 @@ class ServerSettings {
 
   /// The profanity filter: whether common swearing and slurs (a list built into the server) are blocked too.
   final bool profanityFilter;
+
+  /// What happens to someone who uses a blocked word.
+  final FilterPunishment filterPunish;
   factory ServerSettings.fromJson(Map<String, dynamic> json) => ServerSettings(
     welcomeChannelId: json['welcomeChannelId'] as String?,
     welcomeText: json['welcomeText'] as String? ?? '',
@@ -372,7 +376,46 @@ class ServerSettings {
     levelRoles: [for (final r in json['levelRoles'] as List? ?? []) LevelReward.fromJson(r as Map<String, dynamic>)],
     blockedWords: (json['blockedWords'] as List?)?.cast<String>() ?? const [],
     profanityFilter: json['profanityFilter'] == true,
+    filterPunish: json['filterPunish'] is Map<String, dynamic>
+        ? FilterPunishment.fromJson(json['filterPunish'] as Map<String, dynamic>)
+        : const FilterPunishment(),
     everyoneMentions: json['everyoneMentions'] == true,
+  );
+}
+
+/// What a server's word filter does to someone who uses a blocked word: with [mute] on, [warnings] warnings first,
+/// then a mute each time, [muteMinutes] long at first and then the same ([growth] 'same'), [stepMinutes] longer each
+/// time ('add') or twice as long ('double'). After [kickAfter] mutes (0: never) the next one kicks them, or bans them
+/// ([removal] 'ban'). Offences are forgotten [resetDays] after the last one (0: never).
+class FilterPunishment {
+  const FilterPunishment({
+    this.mute = false,
+    this.warnings = 1,
+    this.muteMinutes = 10,
+    this.growth = 'add',
+    this.stepMinutes = 10,
+    this.kickAfter = 0,
+    this.removal = 'kick',
+    this.resetDays = 7,
+  });
+  final bool mute;
+  final int warnings;
+  final int muteMinutes;
+  final String growth;
+  final int stepMinutes;
+  final int kickAfter;
+  final String removal;
+  final int resetDays;
+
+  factory FilterPunishment.fromJson(Map<String, dynamic> json) => FilterPunishment(
+    mute: json['mute'] == true,
+    warnings: (json['warnings'] as num?)?.toInt() ?? 1,
+    muteMinutes: (json['muteMinutes'] as num?)?.toInt() ?? 10,
+    growth: json['growth'] as String? ?? 'add',
+    stepMinutes: (json['stepMinutes'] as num?)?.toInt() ?? 10,
+    kickAfter: (json['kickAfter'] as num?)?.toInt() ?? 0,
+    removal: json['removal'] as String? ?? 'kick',
+    resetDays: (json['resetDays'] as num?)?.toInt() ?? 7,
   );
 }
 

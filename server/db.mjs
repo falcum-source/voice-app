@@ -629,6 +629,21 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'profanity_filter')) {
     db.exec('ALTER TABLE server_settings ADD COLUMN profanity_filter INTEGER NOT NULL DEFAULT 0');
   }
+  // What happens to someone who uses a blocked word (warnings, then mutes, then a kick or ban): JSON, see
+  // tidyPunishment in word-filter.mjs. Empty: nothing beyond the message being refused.
+  if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'filter_punish')) {
+    db.exec("ALTER TABLE server_settings ADD COLUMN filter_punish TEXT NOT NULL DEFAULT ''");
+  }
+  // Each person's strikes against a server's word filter: how many blocked messages they've tried (offences) and how
+  // many times it muted them, since the last one was forgotten.
+  db.exec(`CREATE TABLE IF NOT EXISTS filter_strikes (
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    offences INTEGER NOT NULL,
+    mutes INTEGER NOT NULL,
+    last_at INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+  )`);
   // Mentions: whether anyone may @mention a role (mentionable; those with the mention_everyone permission always can),
   // and whether everyone in a server may use @everyone, @here and @mention every role (off: only roles that allow it).
   if (!db.prepare('PRAGMA table_info(roles)').all().some(c => c.name === 'mentionable')) {

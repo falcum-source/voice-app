@@ -175,3 +175,58 @@ test('profanity filter: a switch in server settings, blocks swearing for everyon
   assert.ok(lines.some(line => line.includes('turned the profanity filter off')));
   assert.equal((await say(member, general, 'oh shit')).status, 200);
 });
+
+test('word filter punishment: warnings, then longer mutes, then a kick; owner and moderators exempt', async () => {
+  const { owner, member, mod, group, general } = await server3('punish');
+  assert.equal((await detail(group, owner)).settings.filterPunish.mute, false);
+  await api('PATCH', `/api/groups/${group.id}/settings`, { token: owner.token, body: { profanityFilter: true } });
+  // Off by default: only refused, nothing else.
+  for (let i = 0; i < 3; i++) assert.equal((await say(member, general, 'shit')).body.error, 'That message has a word this server doesn’t allow.');
+  assert.equal((await say(member, general, 'fine')).status, 200);
+
+  const bad = await api('PATCH', `/api/groups/${group.id}/settings`, { token: owner.token, body: { filterPunish: { muteMinutes: 0 } } });
+  assert.equal(bad.status, 400);
+  const saved = await api('PATCH', `/api/groups/${group.id}/settings`, { token: owner.token,
+    body: { filterPunish: { mute: true, warnings: 2, muteMinutes: 5, growth: 'add', stepMinutes: 10, kickAfter: 2 } } });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.body.group.settings.filterPunish,
+    { mute: true, warnings: 2, muteMinutes: 5, growth: 'add', stepMinutes: 10, kickAfter: 2, removal: 'kick', resetDays: 7 });
+
+  // Moderators and the owner: refused, never punished.
+  for (const who of [mod, owner]) for (let i = 0; i < 4; i++) assert.equal((await say(who, general, 'shit')).body.error, 'That message has a word this server doesn’t allow.');
+
+  const unmute = () => api('DELETE', `/api/groups/${group.id}/members/${member.id}/mute`, { token: owner.token });
+  assert.match((await say(member, general, 'shit')).body.error, /Warning 1 of 2\.$/);
+  assert.match((await say(member, general, 'shit')).body.error, /Last warning: next time you’ll be muted for 5 minutes\.$/);
+  assert.match((await say(member, general, 'shit')).body.error, /You’ve been muted for 5 minutes\.$/);
+  assert.equal((await say(member, general, 'hello')).status, 403);
+  await unmute();
+  assert.match((await say(member, general, 'shit')).body.error, /muted for 15 minutes\. Next time you’ll be removed\.$/);
+  await unmute();
+  assert.match((await say(member, general, 'shit')).body.error, /You’ve been removed from this server\.$/);
+  assert.ok(!(await detail(group, owner)).members.some(m => m.id === member.id));
+
+  // Back again: a fresh start (the strikes went with the kick).
+  await api('POST', '/api/groups/join', { token: member.token, body: { code: group.inviteCode } });
+  assert.match((await say(member, general, 'shit')).body.error, /Warning 1 of 2\.$/);
+});
+
+test('word filter punishment: doubling, ban, and forgetting old offences', async () => {
+  const { muteMinutesFor, DEFAULT_PUNISHMENT } = await import('../word-filter.mjs');
+  const p = { ...DEFAULT_PUNISHMENT, muteMinutes: 10, growth: 'double' };
+  assert.deepEqual([1, 2, 3, 4].map(n => muteMinutesFor(p, n)), [10, 20, 40, 80]);
+  assert.equal(muteMinutesFor({ ...p, growth: 'same' }, 5), 10);
+  assert.equal(muteMinutesFor(p, 30), 28 * 24 * 60);
+
+  const { owner, member, group, general } = await server3('punish2');
+  await api('PATCH', `/api/groups/${group.id}/settings`, { token: owner.token,
+    body: { profanityFilter: true, filterPunish: { mute: true, warnings: 0, muteMinutes: 1, kickAfter: 1, removal: 'ban', resetDays: 1 } } });
+  assert.match((await say(member, general, 'shit')).body.error, /muted for 1 minute\. Next time you’ll be banned\.$/);
+  await api('DELETE', `/api/groups/${group.id}/members/${member.id}/mute`, { token: owner.token });
+  // Two days on, it's forgotten: muted again rather than banned.
+  db.prepare('UPDATE filter_strikes SET last_at = last_at - 2 * 864e5').run();
+  assert.match((await say(member, general, 'shit')).body.error, /muted for 1 minute\./);
+  await api('DELETE', `/api/groups/${group.id}/members/${member.id}/mute`, { token: owner.token });
+  assert.match((await say(member, general, 'shit')).body.error, /You’ve been banned from this server\.$/);
+  assert.equal((await api('POST', '/api/groups/join', { token: member.token, body: { code: group.inviteCode } })).status, 403);
+});
