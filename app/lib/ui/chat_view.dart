@@ -44,6 +44,7 @@ import 'server_settings.dart' show showMemberMenu;
 import 'home_screen.dart' show MembersButton;
 import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
+import 'snowfall.dart';
 import 'theme.dart';
 import 'tickets_view.dart';
 import 'video_view.dart';
@@ -2325,42 +2326,45 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       const SizedBox(width: 8),
                     ],
                     Expanded(
-                      child: TextField(
-                        controller: input,
-                        focusNode: focus,
-                        minLines: 1,
-                        maxLines: 6,
-                        maxLength: 2000,
-                        buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
-                        textCapitalization: TextCapitalization.sentences,
-                        keyboardType: TextInputType.multiline,
-                        contentInsertionConfiguration: ContentInsertionConfiguration(
-                          allowedMimeTypes: const ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
-                          onContentInserted: _keyboardInserted,
-                        ),
-                        // A command isn't a message: nobody sees you "typing" it.
-                        onChanged: (value) => chat.typingChanged(
-                          value.trim().isNotEmpty && !(value.startsWith('/') && _myCommands.isNotEmpty),
-                        ),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          hintText:
-                              _mutedHint ??
-                              'Message ${switch (chat.kind) {
-                                'dm' => '@',
-                                'group' => '',
-                                _ => '#',
-                              }}${chat.channelName}',
-                          filled: true,
-                          fillColor: surfaceColor,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(22),
-                            borderSide: const BorderSide(color: _theirBorder),
+                      child: SnowLedge(
+                        radius: 22,
+                        child: TextField(
+                          controller: input,
+                          focusNode: focus,
+                          minLines: 1,
+                          maxLines: 6,
+                          maxLength: 2000,
+                          buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
+                          textCapitalization: TextCapitalization.sentences,
+                          keyboardType: TextInputType.multiline,
+                          contentInsertionConfiguration: ContentInsertionConfiguration(
+                            allowedMimeTypes: const ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
+                            onContentInserted: _keyboardInserted,
                           ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(22),
-                            borderSide: BorderSide(color: accent),
+                          // A command isn't a message: nobody sees you "typing" it.
+                          onChanged: (value) => chat.typingChanged(
+                            value.trim().isNotEmpty && !(value.startsWith('/') && _myCommands.isNotEmpty),
+                          ),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            hintText:
+                                _mutedHint ??
+                                'Message ${switch (chat.kind) {
+                                  'dm' => '@',
+                                  'group' => '',
+                                  _ => '#',
+                                }}${chat.channelName}',
+                            filled: true,
+                            fillColor: surfaceColor,
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(22),
+                              borderSide: const BorderSide(color: _theirBorder),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(22),
+                              borderSide: BorderSide(color: accent),
+                            ),
                           ),
                         ),
                       ),

@@ -354,7 +354,10 @@ class AppearanceSettings extends StatelessWidget {
               onChanged: look.setSnowPile,
               secondary: const Icon(Icons.landscape_outlined),
               title: const Text('Snow piles up'),
-              subtitle: const Text('A thin layer of snow builds up along the bottom over time. It never gets in the way of clicks.'),
+              subtitle: const Text(
+                'A thin layer of snow builds up along the bottom and on top of the bars, the message box and server '
+                'pictures. It never gets in the way of clicks.',
+              ),
             ),
           if (look.seasonTheme != null && look.snow && look.snowPile)
             SwitchListTile(
