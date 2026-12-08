@@ -10,6 +10,7 @@ import 'package:livekit_client/livekit_client.dart'
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart' show shownName;
+import '../track_volume.dart' show maxPersonVolume;
 import '../voice.dart';
 import 'theme.dart';
 
@@ -488,9 +489,24 @@ class _ScreenTile extends StatelessWidget {
           Positioned.fill(
             child: GestureDetector(
               onDoubleTap: () => openScreen(context, voice, screen),
+              onSecondaryTapUp: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
+              onLongPressStart: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
               child: VideoTrackRenderer(screen.track, fit: VideoViewFit.contain),
             ),
           ),
+          if (!screen.isYou && voice.streamMuted(screen.id))
+            Positioned(
+              left: 10,
+              top: 10,
+              child: Tooltip(
+                message: 'Stream muted (right-click to change)',
+                child: Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(6)),
+                  child: const Icon(Icons.volume_off_rounded, size: 16, color: Colors.white),
+                ),
+              ),
+            ),
           Positioned(
             left: 10,
             bottom: 10,
@@ -534,7 +550,76 @@ void openScreen(BuildContext context, VoiceController voice, SharedScreen screen
   screen.track,
   _screenTitle(screen),
   stillShown: () => voice.screens.any((s) => identical(s.track, screen.track)),
+  stream: screen.isYou ? null : screen,
 );
+
+/// Right-click (or press and hold) on someone's shared screen: mute its sound, or set how loud it plays for you
+/// (apart from their voice).
+Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedScreen screen, Offset at) async {
+  final id = screen.id;
+  final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+  final picked = await showMenu<String>(
+    context: context,
+    position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
+    items: [
+      PopupMenuItem<String>(
+        enabled: false,
+        child: ListenableBuilder(
+          listenable: voice,
+          builder: (context, _) {
+            final muted = voice.streamMuted(id);
+            final volume = voice.streamVolumeOf(id);
+            return SizedBox(
+              width: 240,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: const Text(
+                          'Stream volume',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontWeight: FontWeight.w600, color: Colors.white),
+                        ),
+                      ),
+                      Text(muted ? 'Muted' : '${(volume * 100).round()}%', style: const TextStyle(color: mutedText)),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      Icon(
+                        muted || volume == 0 ? Icons.volume_off_rounded : Icons.volume_down_rounded,
+                        size: 18,
+                        color: mutedText,
+                      ),
+                      Expanded(
+                        child: Slider(
+                          value: muted ? 0 : volume,
+                          max: maxPersonVolume,
+                          divisions: (maxPersonVolume * 20).round(),
+                          onChanged: (v) => voice.setStreamVolume(id, v),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+      PopupMenuItem(value: 'mute', child: Text(voice.streamMuted(id) ? 'Unmute stream' : 'Mute stream')),
+      const PopupMenuItem(value: 'reset', child: Text('Reset stream volume')),
+    ],
+  );
+  if (picked == 'mute') voice.setStreamMuted(id, !voice.streamMuted(id));
+  if (picked == 'reset') {
+    voice.setStreamMuted(id, false);
+    voice.setStreamVolume(id, 1);
+  }
+}
 
 /// A video from the call (a shared screen, or someone's camera) filling the window; closes with the button, Escape,
 /// or once [stillShown] says it has ended. [mirror] for your own camera, shown as in a mirror.
@@ -545,23 +630,26 @@ void openVideo(
   String title, {
   required bool Function() stillShown,
   bool mirror = false,
+  SharedScreen? stream,
 }) => unawaited(
   Navigator.push(
     context,
     MaterialPageRoute<void>(
       fullscreenDialog: true,
-      builder: (_) => _FullScreen(voice, track, title, stillShown: stillShown, mirror: mirror),
+      builder: (_) => _FullScreen(voice, track, title, stillShown: stillShown, mirror: mirror, stream: stream),
     ),
   ),
 );
 
 class _FullScreen extends StatelessWidget {
-  const _FullScreen(this.voice, this.track, this.title, {required this.stillShown, this.mirror = false});
+  const _FullScreen(this.voice, this.track, this.title, {required this.stillShown, this.mirror = false, this.stream});
   final VoiceController voice;
   final VideoTrack track;
   final String title;
   final bool Function() stillShown;
   final bool mirror;
+  /// Someone else's shared screen: right-click (or press and hold) for its sound.
+  final SharedScreen? stream;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -589,12 +677,16 @@ class _FullScreen extends StatelessWidget {
         body: Stack(
           children: [
             Positioned.fill(
-              child: InteractiveViewer(
-                maxScale: 5,
-                child: VideoTrackRenderer(
-                  track,
-                  fit: VideoViewFit.contain,
-                  mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
+              child: GestureDetector(
+                onSecondaryTapUp: stream == null ? null : (d) => showStreamMenu(context, voice, stream!, d.globalPosition),
+                onLongPressStart: stream == null ? null : (d) => showStreamMenu(context, voice, stream!, d.globalPosition),
+                child: InteractiveViewer(
+                  maxScale: 5,
+                  child: VideoTrackRenderer(
+                    track,
+                    fit: VideoViewFit.contain,
+                    mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
+                  ),
                 ),
               ),
             ),
