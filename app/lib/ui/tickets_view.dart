@@ -159,7 +159,11 @@ class _TicketsViewState extends State<TicketsView> {
   }
 
   Future<void> _show(Ticket ticket) async {
-    await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => TicketScreen(widget.state, ticket.id)));
+    _prefetch(widget.state.api, ticket.id);
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(builder: (_) => TicketScreen(widget.state, ticket.id, preview: ticket)),
+    );
     await _load();
   }
 
@@ -269,6 +273,8 @@ class _TicketsViewState extends State<TicketsView> {
                       shown[i],
                       isNew: _seenUpTo != null && shown[i].number > _seenUpTo! && shown[i].authorId != widget.chat.myId,
                       onTap: () => _show(shown[i]),
+                      // On a PC it starts loading as the mouse comes over it, so it's ready (or nearly) on the click.
+                      onHover: () => _prefetch(widget.state.api, shown[i].id),
                       onVote: list.canOpen ? () => _vote(shown[i]) : null,
                     ),
                   ),
@@ -351,10 +357,11 @@ class _Badge extends StatelessWidget {
 }
 
 class _TicketRow extends StatelessWidget {
-  const _TicketRow(this.ticket, {required this.onTap, this.onVote, this.isNew = false});
+  const _TicketRow(this.ticket, {required this.onTap, this.onHover, this.onVote, this.isNew = false});
   final Ticket ticket;
   final bool isNew;
   final VoidCallback onTap;
+  final VoidCallback? onHover;
   final VoidCallback? onVote;
 
   @override
@@ -370,6 +377,7 @@ class _TicketRow extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(12),
           onTap: onTap,
+          onHover: onHover == null ? null : (over) => over ? onHover!() : null,
           child: Padding(
             padding: const EdgeInsets.all(10),
             child: Row(
@@ -569,8 +577,27 @@ Future<Ticket?> openTicketDialog(
 }
 
 /// One ticket: its description, the replies that build on it, votes, and (for moderators) its status.
+// Tickets as last loaded, so one opened again shows at once (and is refreshed), and the loads under way, so hovering
+// over a ticket and then opening it fetches it once.
+final _tickets = <String, TicketDetail>{};
+final _ticketLoads = <String, Future<TicketDetail>>{};
+
+Future<TicketDetail> _fetchTicket(Api api, String id) => _ticketLoads[id] ??= api
+    .ticket(id)
+    .then((detail) => _tickets[id] = detail)
+    .whenComplete(() => _ticketLoads.remove(id));
+
+// Starts loading a ticket (if it isn't already); a failure shows when it's opened.
+void _prefetch(Api api, String id) => unawaited(_fetchTicket(api, id).then((_) {}, onError: (Object _) {}));
+
+// What the list already knows about a ticket, shown while the rest of it loads.
+TicketDetail _placeholder(Ticket ticket) => TicketDetail(ticket, const [], canReply: false, canManage: false, mine: false);
+
 class TicketScreen extends StatefulWidget {
-  const TicketScreen(this.state, this.ticketId, {super.key});
+  const TicketScreen(this.state, this.ticketId, {super.key, this.preview});
+
+  /// The ticket as the list shows it: its title, status and author show at once while the rest loads.
+  final Ticket? preview;
   final AppState state;
   final String ticketId;
 
@@ -588,9 +615,15 @@ class _TicketScreenState extends State<TicketScreen> {
 
   Api get api => widget.state.api;
 
+  // Whether [detail] is the whole ticket (not only what the list knew).
+  bool loaded = false;
+
   @override
   void initState() {
     super.initState();
+    final known = _tickets[widget.ticketId];
+    detail = known ?? (widget.preview == null ? null : _placeholder(widget.preview!));
+    loaded = known != null;
     _load();
     // Replies from others show while it's open.
     _poll = Timer.periodic(const Duration(seconds: 15), (_) => _load());
@@ -606,16 +639,21 @@ class _TicketScreenState extends State<TicketScreen> {
 
   Future<void> _load() async {
     try {
-      final fresh = await api.ticket(widget.ticketId);
+      final fresh = await _fetchTicket(api, widget.ticketId);
       if (mounted) {
         setState(() {
           detail = fresh;
+          loaded = true;
           error = null;
         });
       }
     } on ApiException catch (e) {
+      if (e.status == 404) {
+        _poll?.cancel();
+        _tickets.remove(widget.ticketId);
+        if (mounted) setState(() => detail = null);
+      }
       if (mounted) setState(() => error = e);
-      if (e.status == 404) _poll?.cancel();
     } catch (e) {
       if (mounted && detail == null) setState(() => error = e);
     }
@@ -727,11 +765,20 @@ class _TicketScreenState extends State<TicketScreen> {
                         children: [
                           _head(detail!, ticket),
                           const SizedBox(height: 14),
-                          SelectableText(ticket.body ?? '', style: const TextStyle(fontSize: 15, height: 1.4)),
+                          if (!loaded)
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 24),
+                              child: Center(
+                                child: SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2)),
+                              ),
+                            )
+                          else
+                            SelectableText(ticket.body ?? '', style: const TextStyle(fontSize: 15, height: 1.4)),
                           if (ticket.pictures.isNotEmpty) ...[
                             const SizedBox(height: 12),
                             TicketPictures(ticket.pictures, api: api, height: 160),
                           ],
+                          if (loaded) ...[
                           const SizedBox(height: 20),
                           Text(
                             detail.replies.where((r) => r.kind == null).isEmpty ? 'No replies yet' : 'Replies',
@@ -739,6 +786,7 @@ class _TicketScreenState extends State<TicketScreen> {
                           ),
                           const SizedBox(height: 8),
                           for (final r in detail.replies) r.kind == 'status' ? _statusLine(r) : _reply(r),
+                          ],
                         ],
                       ),
                     ),
