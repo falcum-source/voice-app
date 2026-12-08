@@ -334,6 +334,7 @@ class ServerSettings {
     this.levelText = '',
     this.levelRoles = const [],
     this.blockedWords = const [],
+    this.profanityFilter = false,
     this.everyoneMentions = false,
   });
 
@@ -356,6 +357,9 @@ class ServerSettings {
   /// The word filter: words and phrases messages in the server may not have (whole words, any case; a * at either
   /// end also matches inside longer words).
   final List<String> blockedWords;
+
+  /// The profanity filter: whether common swearing and slurs (a list built into the server) are blocked too.
+  final bool profanityFilter;
   factory ServerSettings.fromJson(Map<String, dynamic> json) => ServerSettings(
     welcomeChannelId: json['welcomeChannelId'] as String?,
     welcomeText: json['welcomeText'] as String? ?? '',
@@ -367,6 +371,7 @@ class ServerSettings {
     levelText: json['levelText'] as String? ?? '',
     levelRoles: [for (final r in json['levelRoles'] as List? ?? []) LevelReward.fromJson(r as Map<String, dynamic>)],
     blockedWords: (json['blockedWords'] as List?)?.cast<String>() ?? const [],
+    profanityFilter: json['profanityFilter'] == true,
     everyoneMentions: json['everyoneMentions'] == true,
   );
 }

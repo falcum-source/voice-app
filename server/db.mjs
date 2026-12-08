@@ -625,6 +625,10 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'blocked_words')) {
     db.exec("ALTER TABLE server_settings ADD COLUMN blocked_words TEXT NOT NULL DEFAULT ''");
   }
+  // The profanity filter: whether the built-in list of swearing and slurs is blocked too (see word-filter.mjs).
+  if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'profanity_filter')) {
+    db.exec('ALTER TABLE server_settings ADD COLUMN profanity_filter INTEGER NOT NULL DEFAULT 0');
+  }
   // Mentions: whether anyone may @mention a role (mentionable; those with the mention_everyone permission always can),
   // and whether everyone in a server may use @everyone, @here and @mention every role (off: only roles that allow it).
   if (!db.prepare('PRAGMA table_info(roles)').all().some(c => c.name === 'mentionable')) {

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
-import { hasBlockedWord, tidyBlockedWords } from '../word-filter.mjs';
+import { hasBlockedWord, hasProfanity, tidyBlockedWords } from '../word-filter.mjs';
 
 let server, base, db;
 before(async () => {
@@ -138,4 +138,40 @@ test('word filter: set in server settings, stops new and edited messages from ev
   assert.ok(lines.some(line => line.includes('turned the word filter off')));
   assert.ok(lines.every(line => !/darn/i.test(line)));
   assert.equal((await say(member, general, 'oh darn')).status, 200);
+});
+
+test('profanity filter: catches swearing and its usual disguises, not ordinary words or numbers', () => {
+  for (const text of ['fuck this', 'FUCKING hell', 'sh1t', '$hit', 'oh @ss', 'fuuuuck', 'f.u.c.k', 'sh*t', 'you bitches',
+    'what a dumbass!', 'wtf', 'motherfucker']) assert.equal(hasProfanity(text), true, text);
+  for (const text of ['assist', 'Scunthorpe', 'class', 'kung fu', 'cum laude', 'fire retardant', 'cocktail', 'Dickens',
+    'passport', 'bass', 'raccoon', 'titanic', 'assassin', 'it costs 455', '$55 total', 'spice', 'Mississippi', 'glass',
+    'pass it', 'the therapist', 'analysis', '']) assert.equal(hasProfanity(text), false, text);
+});
+
+test('profanity filter: a switch in server settings, blocks swearing for everyone when on', async () => {
+  const { owner, member, mod, group, general } = await server3('swear');
+  assert.equal((await detail(group, owner)).settings.profanityFilter, false);
+  assert.equal((await say(member, general, 'oh shit')).status, 200);
+  assert.equal((await api('PATCH', `/api/groups/${group.id}/settings`, { token: member.token, body: { profanityFilter: true } })).status, 403);
+  const saved = await api('PATCH', `/api/groups/${group.id}/settings`, { token: owner.token, body: { profanityFilter: true } });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.group.settings.profanityFilter, true);
+  // Saving the word list keeps it on, and the two work together.
+  await api('PATCH', `/api/groups/${group.id}/settings`, { token: owner.token, body: { blockedWords: ['darn'] } });
+  assert.equal((await detail(group, owner)).settings.profanityFilter, true);
+
+  const refused = await say(member, general, 'oh sh1t');
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.error, 'That message has a word this server doesn’t allow.');
+  for (const who of [mod, owner]) assert.equal((await say(who, general, 'FUCK')).status, 400);
+  assert.equal((await say(member, general, 'oh darn')).status, 400);
+  assert.equal((await say(member, general, 'a class assignment')).status, 200);
+  const sent = (await say(member, general, 'all fine')).body.message;
+  assert.equal((await api('PATCH', `/api/messages/${sent.id}`, { token: member.token, body: { text: 'all bullshit' } })).status, 400);
+
+  const audit = (await api('POST', `/api/groups/${group.id}/channels`, { token: owner.token, body: { name: 'log', kind: 'audit' } })).body.channel.id;
+  await api('PATCH', `/api/groups/${group.id}/settings`, { token: owner.token, body: { profanityFilter: false } });
+  const lines = (await api('GET', `/api/channels/${audit}/messages`, { token: owner.token })).body.messages.map(m => m.text);
+  assert.ok(lines.some(line => line.includes('turned the profanity filter off')));
+  assert.equal((await say(member, general, 'oh shit')).status, 200);
 });
