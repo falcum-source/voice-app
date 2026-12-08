@@ -31,13 +31,16 @@ Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
     cameraId: choice.cameraId,
     label: choice.label,
     quality: choice.quality,
+    withSound: choice.sound,
   );
 }
 
 /// What to share and how, from [GoLiveDialog].
 class ShareChoice {
-  const ShareChoice({this.sourceId, this.cameraId, required this.label, required this.quality});
+  const ShareChoice({this.sourceId, this.cameraId, required this.label, required this.quality, this.sound});
   final String? sourceId;
+  /// Whether the screen's sound goes too (null for a camera, which has none).
+  final bool? sound;
   final String? cameraId;
   final String label;
   final ScreenQuality quality;
@@ -57,6 +60,7 @@ enum _ShareKind { screen, window, camera }
 
 class _GoLiveDialogState extends State<GoLiveDialog> {
   late ScreenQuality _quality = widget.voice.screenQuality;
+  late bool _sound = widget.voice.shareScreenSound;
   _ShareKind _kind = _ShareKind.screen;
   final _sources = <String, DesktopCapturerSource>{};
   List<MediaDevice>? _cameras;
@@ -145,10 +149,10 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
         return ShareChoice(cameraId: camera.deviceId, label: camera.label.isEmpty ? 'Camera' : camera.label, quality: _quality);
       case _ShareKind.screen:
       case _ShareKind.window:
-        if (kIsWeb) return ShareChoice(label: 'your screen', quality: _quality);
+        if (kIsWeb) return ShareChoice(label: 'your screen', quality: _quality, sound: _sound);
         final source = _sources[_selected];
         if (source == null) return null;
-        return ShareChoice(sourceId: source.id, label: source.name, quality: _quality);
+        return ShareChoice(sourceId: source.id, label: source.name, quality: _quality, sound: _sound);
     }
   }
 
@@ -223,7 +227,26 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
               const SizedBox(height: 6),
               Text(note, style: const TextStyle(color: mutedText, fontSize: 12)),
             ],
-            const SizedBox(height: 16),
+            if (_kind != _ShareKind.camera) ...[
+              const SizedBox(height: 8),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                dense: true,
+                value: _sound,
+                onChanged: (on) => setState(() => _sound = on ?? true),
+                title: const Text('Share sound'),
+                subtitle: Text(
+                  kIsWeb
+                      ? 'Your browser may also ask whether to share the sound.'
+                      : _kind == _ShareKind.window
+                      ? "The window's own sound."
+                      : 'Everything you hear except this app.',
+                  style: const TextStyle(color: mutedText, fontSize: 12),
+                ),
+              ),
+            ] else
+              const SizedBox(height: 16),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [

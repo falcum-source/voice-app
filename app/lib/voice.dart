@@ -292,6 +292,7 @@ class VoiceController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       screenQuality = ScreenQuality.values.asNameMap()[prefs.getString('screenQuality')] ?? screenQuality;
+      shareScreenSound = prefs.getBool('screenSound') ?? true;
       pushToTalk = prefs.getBool('pttOn') ?? false;
       talkReleaseDelay = prefs.getBool('pttDelay') ?? true;
       final code = prefs.getInt('pttKey');
@@ -940,7 +941,7 @@ class VoiceController extends ChangeNotifier {
     if (!isPhone) return;
     _screenSoundChange = _screenSoundChange.then((_) async {
       final local = _room?.localParticipant;
-      final sharing = local?.getTrackPublicationBySource(TrackSource.screenShareVideo) != null;
+      final sharing = shareScreenSound && local?.getTrackPublicationBySource(TrackSource.screenShareVideo) != null;
       if (sharing == _screenSoundOn) return;
       if (sharing) {
         _screenSoundOn = await setScreenSound(true);
@@ -963,6 +964,21 @@ class VoiceController extends ChangeNotifier {
       await (await SharedPreferences.getInstance()).setString('screenQuality', quality.name);
     } catch (e) {
       debugPrint('Saving screen quality: $e');
+    }
+  }
+
+  /// Whether your shared screen's sound goes out with it (the Go live dialog, or Settings → Screen sharing);
+  /// saved on this device. Phones apply a change at once; the Windows app and the website from the next share.
+  bool shareScreenSound = true;
+
+  Future<void> setShareScreenSound(bool on) async {
+    shareScreenSound = on;
+    notifyListeners();
+    _syncScreenSound();
+    try {
+      await (await SharedPreferences.getInstance()).setBool('screenSound', on);
+    } catch (e) {
+      debugPrint('Saving screen sound: $e');
     }
   }
 
@@ -1157,7 +1173,15 @@ class VoiceController extends ChangeNotifier {
   /// Starts sharing (see [sharingFrom]), or stops. [quality] also becomes your default. Sent at that quality, with
   /// smaller copies (720p and 360p) for viewers who show it small or have slow internet, in H.264 where it can be
   /// (see [_screenCodec]); when the sender's upload can't keep up, it keeps the frame rate and lowers the sharpness. Sharing again while live switches over.
-  Future<void> setScreenShare(bool on, {String? sourceId, String? cameraId, String? label, ScreenQuality? quality}) async {
+  /// [withSound]: whether the screen's sound goes too (also becomes your default; see [shareScreenSound]).
+  Future<void> setScreenShare(
+    bool on, {
+    String? sourceId,
+    String? cameraId,
+    String? label,
+    ScreenQuality? quality,
+    bool? withSound,
+  }) async {
     final local = _room?.localParticipant;
     if (local == null) return;
     if (_iPhone) {
@@ -1186,6 +1210,7 @@ class VoiceController extends ChangeNotifier {
         return;
       }
       if (quality != null && quality != screenQuality) await setScreenQuality(quality);
+      if (withSound != null && withSound != shareScreenSound) await setShareScreenSound(withSound);
       final q = screenQuality;
       final LocalVideoTrack track;
       LocalAudioTrack? sound;
@@ -1212,6 +1237,7 @@ class VoiceController extends ChangeNotifier {
       } else {
         (track, sound) = await _captureScreen(
           ScreenShareCaptureOptions(sourceId: sourceId, maxFrameRate: q.fps.toDouble(), params: q.params),
+          withSound: shareScreenSound,
         );
       }
       final codec = await _screenCodec();
@@ -1269,21 +1295,26 @@ class VoiceController extends ChangeNotifier {
   /// everything you hear except this app (so the call's voices don't go back out), a window only its app's sound.
   /// Browsers ask in their own "choose what to share" (a tab's sound, or on Windows the whole computer's for a
   /// screen), and leave this page's own sound out where they can. Without sound (none chosen, or it can't be
-  /// captured), just the picture.
-  static Future<(LocalVideoTrack, LocalAudioTrack?)> _captureScreen(ScreenShareCaptureOptions options) async {
+  /// captured, or [withSound] off), just the picture.
+  static Future<(LocalVideoTrack, LocalAudioTrack?)> _captureScreen(
+    ScreenShareCaptureOptions options, {
+    bool withSound = true,
+  }) async {
     final constraints = <String, dynamic>{
       // Safari 17 shares at a low resolution when given one (as LiveKit does there).
       'video': kIsWeb && lkBrowser() == BrowserType.safari && lkBrowserVersion().major == 17
           ? true
           : options.toMediaConstraintsMap(),
       // Game and video sound as it is: the microphone's clean-up would take it for echo or noise.
-      'audio': {
-        'echoCancellation': false,
-        'noiseSuppression': false,
-        'autoGainControl': false,
-        if (kIsWeb) ...{'restrictOwnAudio': true, 'suppressLocalAudioPlayback': false},
-      },
-      if (kIsWeb) 'systemAudio': 'include',
+      'audio': withSound
+          ? {
+              'echoCancellation': false,
+              'noiseSuppression': false,
+              'autoGainControl': false,
+              if (kIsWeb) ...{'restrictOwnAudio': true, 'suppressLocalAudioPlayback': false},
+            }
+          : false,
+      if (kIsWeb) 'systemAudio': withSound ? 'include' : 'exclude',
     };
     final stream = await rtc.navigator.mediaDevices.getDisplayMedia(constraints);
     final video = stream.getVideoTracks();
@@ -1293,7 +1324,13 @@ class VoiceController extends ChangeNotifier {
     }
     // ignore: invalid_use_of_internal_member
     final track = LocalVideoTrack(TrackSource.screenShareVideo, stream, video.first, options);
-    final audio = stream.getAudioTracks().firstOrNull;
+    final audio = withSound ? stream.getAudioTracks().firstOrNull : null;
+    // Sound captured anyway (in case a capturer ignores 'audio': false) isn't sent.
+    if (!withSound) {
+      for (final a in stream.getAudioTracks()) {
+        await a.stop();
+      }
+    }
     // ignore: invalid_use_of_internal_member
     final sound = audio == null ? null : LocalAudioTrack(TrackSource.screenShareAudio, stream, audio, const AudioCaptureOptions());
     return (track, sound);

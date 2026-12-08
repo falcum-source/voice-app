@@ -238,11 +238,22 @@ class VoiceSettings extends StatelessWidget {
             ),
           ]),
         pushToTalkSection(context, state.voice),
-        if (VoiceController.choosesWhatToShare)
+        if (VoiceController.canShareScreen)
           ListenableBuilder(
             listenable: state.voice,
             builder: (context, _) => SettingsSection('Screen sharing', [
-              ListTile(
+              SwitchListTile(
+                secondary: const Icon(Icons.volume_up_outlined),
+                title: const Text('Share sound'),
+                subtitle: Text(
+                  isPhone
+                      ? "Your screen's sound goes out with it."
+                      : "Your screen's sound goes out with it. You can also choose this each time you go live.",
+                ),
+                value: state.voice.shareScreenSound,
+                onChanged: state.voice.setShareScreenSound,
+              ),
+              if (VoiceController.choosesWhatToShare) ListTile(
                 leading: const Icon(Icons.screen_share_outlined),
                 title: const Text('Quality'),
                 subtitle: Padding(
