@@ -15,6 +15,7 @@ import '../voice.dart' show VoiceController;
 import '../avatars.dart';
 import '../crash_reports.dart';
 import '../banners.dart';
+import '../sounds.dart';
 import '../main.dart';
 import '../state.dart';
 import '../updater.dart';
@@ -316,6 +317,57 @@ class AppearanceSettings extends StatelessWidget {
       title: 'Appearance',
       children: [
         SettingsSection('Preview', [const _Preview()]),
+        SettingsSection('Seasonal theme', [
+          for (final theme in [null, ...seasonalThemes])
+            ListTile(
+              leading: Icon(theme?.icon ?? Icons.block, color: theme?.accent),
+              title: Text(theme?.name ?? 'None'),
+              subtitle: Text(theme?.description ?? 'The usual look and sounds.'),
+              selected: look.season == theme?.id,
+              trailing: look.season == theme?.id ? Icon(Icons.check, color: accent) : null,
+              onTap: () {
+                look.setSeason(theme?.id);
+                Sounds.instance.joined(); // a taste of its sounds
+              },
+            ),
+          if (look.seasonTheme != null)
+            SwitchListTile(
+              value: look.snow,
+              onChanged: (on) {
+                look.setSnow(on);
+                if (on) {
+                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+                    content: Text('Falling snow is on. It keeps the app redrawing, so it uses more CPU, GPU and battery.'),
+                  ));
+                }
+              },
+              secondary: const Icon(Icons.ac_unit),
+              title: const Text('Falling snow'),
+              subtitle: const Text(
+                'Light snow drifting over the app. Performance hit: the app keeps redrawing the screen while it snows, '
+                'which uses more CPU, GPU and battery and can make slower devices lag.',
+              ),
+            ),
+          if (look.seasonTheme != null && look.snow)
+            SwitchListTile(
+              value: look.snowPile,
+              onChanged: look.setSnowPile,
+              secondary: const Icon(Icons.landscape_outlined),
+              title: const Text('Snow piles up'),
+              subtitle: const Text(
+                'A thin layer of snow builds up along the bottom and on top of the bars, the message box and server '
+                'pictures. It never gets in the way of clicks.',
+              ),
+            ),
+          if (look.seasonTheme != null && look.snow && look.snowPile)
+            SwitchListTile(
+              value: look.snowSweep,
+              onChanged: look.setSnowSweep,
+              secondary: const Icon(Icons.mouse_outlined),
+              title: const Text('Brush snow away'),
+              subtitle: const Text('Move the mouse (or drag a finger) over the piled-up snow to clear it.'),
+            ),
+        ]),
         SettingsSection('Accent colour', [
           Padding(
             padding: const EdgeInsets.all(16),

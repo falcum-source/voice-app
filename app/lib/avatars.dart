@@ -51,6 +51,25 @@ class Avatars {
     }
   }
 
+  /// Someone's picture as a still image (a GIF's first frame), for a notification: the one already here if it's
+  /// fresh, else fetched (waiting a few seconds at most). Null when they have none or it can't be had.
+  Future<Uint8List?> still(String username) async {
+    final key = username.toLowerCase();
+    final picture = _pictures.putIfAbsent(key, () => ValueNotifier(null));
+    final at = _fetchedAt[key];
+    if (api != null && (at == null || DateTime.now().difference(at) > _fresh) && !_loading.contains(key)) {
+      await _load(key, picture).timeout(const Duration(seconds: 5), onTimeout: () {});
+    }
+    final bytes = picture.value;
+    if (bytes == null) return null;
+    final gif = bytes.length > 3 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46;
+    try {
+      return gif ? await stillOf(bytes) : bytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Shows a new picture (or none) at once, after you changed your own.
   void put(String username, Uint8List? bytes) {
     final key = username.toLowerCase();
@@ -88,7 +107,8 @@ Future<Uint8List> stillOf(Uint8List gif) => _stilling[gif] ??= () async {
 /// GIFs up to this size are uploaded as they are, so they stay animated.
 const maxGifBytes = 5 * 1024 * 1024;
 
-bool isGif(Uint8List bytes) => bytes.length > 6 && const {'GIF87a', 'GIF89a'}.contains(String.fromCharCodes(bytes.sublist(0, 6)));
+bool isGif(Uint8List bytes) =>
+    bytes.length > 6 && const {'GIF87a', 'GIF89a'}.contains(String.fromCharCodes(bytes.sublist(0, 6)));
 
 /// Gets a chosen picture ready to upload: (bytes, type). GIFs stay as they are, so they keep moving (they're shown
 /// cropped to a circle like any picture); anything else becomes a small square PNG of [area] (see [squarePicture]).
@@ -123,7 +143,12 @@ Future<Uint8List> squarePicture(Uint8List bytes, {int size = 256, Rect? area}) a
   final side = min(image.width, image.height).toDouble();
   final from = area == null
       ? Rect.fromLTWH((image.width - side) / 2, (image.height - side) / 2, side, side)
-      : Rect.fromLTWH(area.left * image.width, area.top * image.height, area.width * image.width, area.height * image.height);
+      : Rect.fromLTWH(
+          area.left * image.width,
+          area.top * image.height,
+          area.width * image.width,
+          area.height * image.height,
+        );
   final recorder = ui.PictureRecorder();
   ui.Canvas(recorder).drawImageRect(
     image,

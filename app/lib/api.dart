@@ -418,10 +418,18 @@ class GroupSummary {
     this.tags = 0,
     this.updates = 0,
     this.icon,
+    this.latestFrom,
+    this.latestFromName,
+    this.latestText,
   });
   final String id;
   final String name;
   final bool isOwner;
+
+  /// The newest of [mentions]: who sent it (username, and the name they show) and its words, for the notification.
+  final String? latestFrom;
+  final String? latestFromName;
+  final String? latestText;
 
   /// Its icon's version, if it has one (see [Api.groupIcon]).
   final String? icon;
@@ -446,6 +454,9 @@ class GroupSummary {
     tags: (json['tags'] as num?)?.toInt() ?? 0,
     updates: (json['updates'] as num?)?.toInt() ?? 0,
     icon: json['icon'] as String?,
+    latestFrom: (json['latest'] as Map?)?['username'] as String?,
+    latestFromName: (json['latest'] as Map?)?['displayName'] as String?,
+    latestText: (json['latest'] as Map?)?['text'] as String?,
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -959,6 +970,23 @@ class ChatMessage {
 
   bool get hasPicture => picture != null || outgoing != null;
 
+  /// The rest of an album (several pictures or videos sent together): each its own message-like part with one
+  /// picture, shown in a grid after this one's own. Empty for a single picture.
+  List<ChatMessage> more = const [];
+
+  /// One more picture of this message's album, as a part of it (see [more]).
+  ChatMessage part({ChatPicture? picture, OutgoingPicture? outgoing}) => ChatMessage(
+    id: '$id/${picture?.id ?? identityHashCode(outgoing)}',
+    seq: seq,
+    userId: userId,
+    username: username,
+    mine: mine,
+    text: '',
+    at: at,
+    picture: picture,
+    outgoing: outgoing,
+  );
+
   /// What's sent with it is a video.
   bool get hasVideo => picture?.video ?? outgoing?.video ?? false;
 
@@ -977,13 +1005,31 @@ class ChatMessage {
   String get attachmentPreview {
     if (hasVoice) return '🎤 Voice message';
     if (hasFile) return '📎 ${file?.name ?? outgoingFile?.name ?? 'File'}';
+    if (more.isNotEmpty) return '📷 ${more.length + 1} photos';
     if (hasVideo) return '🎬 Video';
     return hasPicture ? '📷 Photo' : '';
   }
 
   String? get myReaction => reactions.where((r) => r.mine).firstOrNull?.emoji;
 
-  factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
+  factory ChatMessage.fromJson(Map<String, dynamic> json) {
+    final message = ChatMessage._fromJson(json);
+    final more = json['more'];
+    if (more is List) {
+      message.more = [
+        for (final m in more.whereType<Map<String, dynamic>>())
+          if (m['picture'] is Map<String, dynamic> || m['video'] is Map<String, dynamic>)
+            message.part(
+              picture: m['picture'] is Map<String, dynamic>
+                  ? ChatPicture.fromJson(m['picture'] as Map<String, dynamic>)
+                  : ChatPicture.fromJson(m['video'] as Map<String, dynamic>, video: true),
+            ),
+      ];
+    }
+    return message;
+  }
+
+  factory ChatMessage._fromJson(Map<String, dynamic> json) => ChatMessage(
     id: json['id'] as String,
     seq: (json['seq'] as num).toInt(),
     userId: json['userId'] as String,
@@ -2166,6 +2212,7 @@ class Api {
     String text, {
     String? replyTo,
     String? pictureId,
+    List<String> morePictureIds = const [],
     bool forwarded = false,
     String? fallback,
   }) async {
@@ -2185,6 +2232,7 @@ class Api {
       },
       'replyTo': ?replyTo,
       'pictureId': ?pictureId,
+      if (morePictureIds.isNotEmpty) 'morePictureIds': morePictureIds,
       if (forwarded) 'forwarded': true,
     });
     final message = json['message'] as Map<String, dynamic>;
@@ -2510,6 +2558,7 @@ class DmChat {
     required this.unread,
     this.lastText,
     this.lastFrom,
+    this.lastFromName,
     this.lastMine = false,
     this.inCall = const [],
   });
@@ -2529,6 +2578,9 @@ class DmChat {
   final int unread;
   final String? lastText;
   final String? lastFrom;
+
+  /// The name [lastFrom] shows (their display name), if they chose one.
+  final String? lastFromName;
   final bool lastMine;
 
   User? other(String myId) => members.where((m) => m.id != myId).firstOrNull;
@@ -2546,6 +2598,7 @@ class DmChat {
     unread: 0,
     lastText: lastText,
     lastFrom: lastFrom,
+    lastFromName: lastFromName,
     lastMine: lastMine,
     inCall: inCall,
   );
@@ -2564,6 +2617,7 @@ class DmChat {
       unread: (json['unread'] as num?)?.toInt() ?? 0,
       lastText: last == null ? null : (last['deleted'] == true ? 'Message deleted' : last['text'] as String?),
       lastFrom: last?['username'] as String?,
+      lastFromName: last?['displayName'] as String?,
       lastMine: last?['mine'] == true,
       inCall: [for (final u in (json['inCall'] as List? ?? [])) User.fromJson(u as Map<String, dynamic>)],
     );

@@ -1,0 +1,529 @@
+// Snow falling gently over the whole app with a seasonal theme (Settings → Appearance). It never takes taps, and it
+// stops while the app is hidden or in the background.
+//
+// It's kept cheap: the snow moves on its own ~30 a second timer instead of a ticker (a ticker makes Flutter draw a
+// frame on every screen refresh, 60-144 a second, and each one re-blurs any frosted glass), all flakes are drawn in
+// three calls (one per layer), and the pile along the bottom is only rebuilt when it changes.
+//
+// Optionally the snow piles up along the bottom edge, never more than a few pixels high so it hides nothing, and the
+// mouse (or a finger dragged over it) brushes it away. It also settles on top of things wrapped in [SnowLedge] (the
+// bar with your name, the message box, the server pictures): some of the flakes that fall onto one stay there.
+import 'dart:async';
+import 'dart:math';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter/widgets.dart';
+
+import 'theme.dart';
+
+/// [child], with snow over it while a seasonal theme with snow is on. Always the same widgets around [child], so
+/// turning snow on or off doesn't rebuild the app under it.
+class SeasonalOverlay extends StatelessWidget {
+  const SeasonalOverlay({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final look = Appearance.instance;
+    final snowing = look.seasonTheme != null && look.snow && !MediaQuery.disableAnimationsOf(context);
+    final sweeping = snowing && look.snowPile && look.snowSweep;
+    // The listener only watches the pointer; it never takes it from the app.
+    return Listener(
+      onPointerHover: sweeping ? (event) => _sweep(event.localPosition) : null,
+      onPointerMove: sweeping ? (event) => _sweep(event.localPosition) : null,
+      child: Stack(
+        children: [
+          Positioned.fill(child: child),
+          Positioned.fill(
+            child: IgnorePointer(
+              child: snowing ? RepaintBoundary(child: _Snowfall(pile: look.snowPile)) : const SizedBox.shrink(),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static void _sweep(Offset at) => _SnowfallState._active?._sweep(at);
+}
+
+/// [child], with snow settling along its top while snow piles up (Settings → Appearance). [radius] is its corners'
+/// radius (half its width for a round picture): snow only lies where the top is fairly flat.
+class SnowLedge extends StatefulWidget {
+  const SnowLedge({super.key, this.radius = 0, required this.child});
+  final double radius;
+  final Widget child;
+
+  @override
+  State<SnowLedge> createState() => _SnowLedgeState();
+}
+
+class _SnowLedgeState extends State<SnowLedge> {
+  static final all = <_SnowLedgeState>{};
+
+  ModalRoute<Object?>? _route;
+  ScrollableState? _scroll;
+
+  // Its pile, a height per column from its left edge, and the most each column holds there (less towards round
+  // corners); its outline in its own coordinates, rebuilt when it changes.
+  Float64List pile = Float64List(0), cap = Float64List(0);
+  double width = 0;
+  ui.Path? path;
+  bool piled = false;
+  // Where it is in the snow's coordinates this tick; null while it isn't shown (another page or a dialog on top,
+  // scrolled away).
+  Rect? rect;
+
+  @override
+  void initState() {
+    super.initState();
+    all.add(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+    _scroll = Scrollable.maybeOf(context);
+  }
+
+  @override
+  void dispose() {
+    all.remove(this);
+    super.dispose();
+  }
+
+  // How far below its top edge its surface is, [dx] from its left (its round corners dip).
+  double dip(double dx) {
+    final r = min(widget.radius, width / 2);
+    if (r <= 0) return 0;
+    final d = dx < r ? r - dx : (dx > width - r ? dx - (width - r) : 0.0);
+    if (d <= 0) return 0;
+    return r - sqrt(max(0.0, r * r - d * d));
+  }
+
+  /// Finds where it is now, relative to the snow's top left corner [snowOrigin] (on the screen); sets [rect] to
+  /// null if it isn't shown.
+  void locate(Offset snowOrigin) {
+    rect = null;
+    if (!mounted || !(_route?.isCurrent ?? true)) return;
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize || box.size.isEmpty) return;
+    final r = MatrixUtils.transformRect(box.getTransformTo(null), Offset.zero & box.size).shift(-snowOrigin);
+    if (r.width < 8) return;
+    final view = _scroll?.context.findRenderObject();
+    if (view is RenderBox && view.attached && view.hasSize) {
+      final v = (view.localToGlobal(Offset.zero) - snowOrigin) & view.size;
+      if (r.top < v.top || r.top > v.bottom - 4) return; // its top is scrolled out of sight
+    }
+    if (r.width != width) _resize(r.width);
+    rect = r;
+  }
+
+  void _resize(double w) {
+    width = w;
+    final n = max(1, (w / _ledgeColumn).ceil());
+    final old = pile;
+    pile = Float64List(n);
+    cap = Float64List(n);
+    for (var j = 0; j < n; j++) {
+      final x = (j + .5) * _ledgeColumn;
+      final steep = dip(x);
+      // Higher in the middle, thinning out towards the ends and gone where the corners curve away.
+      final edge = min(x, w - x) / max(1.0, min(w / 2, 24));
+      final drift = .75 + .25 * sin(j * .7 + w);
+      cap[j] = steep > 3 ? 0.0 : _ledgeMax * (.35 + .65 * edge.clamp(0.0, 1.0)) * (1 - steep / 3) * drift;
+      if (old.isNotEmpty) pile[j] = min(cap[j], old[(j * old.length / n).floor()]);
+    }
+    path = null;
+  }
+
+  // A flake settles at [x] (from its left): a small mound.
+  void land(double x, double radius) {
+    final n = pile.length;
+    final c = (x / _ledgeColumn).floor();
+    if (c < 0 || c >= n || cap[c] <= 0) return;
+    final amount = radius * .5;
+    for (var d = -2; d <= 2; d++) {
+      final j = c + d;
+      if (j < 0 || j >= n) continue;
+      pile[j] = min(cap[j], pile[j] + amount * (d == 0 ? 1 : (d.abs() == 1 ? .6 : .25)));
+    }
+    piled = true;
+    path = null;
+  }
+
+  /// The top of its snow at [x] (in the snow's coordinates), or null where no snow can lie there.
+  double? surfaceAt(double x) {
+    final r = rect;
+    if (r == null || x < r.left || x >= r.right) return null;
+    final dx = x - r.left;
+    final c = (dx / _ledgeColumn).floor();
+    if (c < 0 || c >= pile.length || cap[c] <= 0) return null;
+    return r.top + dip(dx) - pile[c];
+  }
+
+  // The pointer brushes its snow away: a circle cut out of the pile. Smaller than the one for the bottom pile, so
+  // only passing over its top edge does it, not using the buttons under it.
+  void sweep(Offset p) {
+    final r = rect;
+    if (r == null || !piled) return;
+    const radius = _ledgeSweepRadius;
+    if (p.dx < r.left - radius || p.dx > r.right + radius) return;
+    if (p.dy < r.top - _ledgeMax - radius || p.dy > r.top + radius) return;
+    var changed = false;
+    for (var j = 0; j < pile.length; j++) {
+      final dx = r.left + (j + .5) * _ledgeColumn - p.dx;
+      if (dx.abs() >= radius || pile[j] <= 0) continue;
+      final reach = sqrt(radius * radius - dx * dx);
+      final surface = r.top + dip((j + .5) * _ledgeColumn);
+      if (p.dy + reach < surface - pile[j] || p.dy - reach > surface) continue;
+      final keep = max(0.0, surface - (p.dy + reach));
+      if (pile[j] > keep) {
+        pile[j] = keep;
+        changed = true;
+      }
+    }
+    if (changed) path = null;
+  }
+
+  void clear() {
+    pile.fillRange(0, pile.length, 0);
+    piled = false;
+    path = null;
+  }
+
+  // How far its snow hangs down over the edge at column [j]: like snow on a roof, a soft scalloped lip under the
+  // top edge, with now and then a longer drip. Grows with the snow above it, so a bare edge has none.
+  double _hang(int j) {
+    final depth = pile[j];
+    if (depth <= 0) return 0;
+    final scallop = .55 + .45 * sin(j * 1.3 + width * .1).abs();
+    final drip = (j * 37 + width.round()) % 11 == 0 ? 1.8 : 1.0;
+    return min(depth * .9, 3.5) * scallop * drip;
+  }
+
+  // Its snow's outline in its own coordinates: along the top of the pile, then back along the lip hanging under the
+  // edge.
+  ui.Path outline() {
+    final p = ui.Path();
+    for (var j = 0; j < pile.length; j++) {
+      final x = (j + .5) * _ledgeColumn;
+      final y = dip(x) - pile[j];
+      if (j == 0) p.moveTo(0, dip(0));
+      p.lineTo(x, y);
+    }
+    p.lineTo(width, dip(width));
+    for (var j = pile.length - 1; j >= 0; j--) {
+      final x = (j + .5) * _ledgeColumn;
+      p.lineTo(x, dip(x) + _hang(j));
+    }
+    p.close();
+    return p;
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+class _Snowfall extends StatefulWidget {
+  const _Snowfall({required this.pile});
+  final bool pile;
+
+  @override
+  State<_Snowfall> createState() => _SnowfallState();
+}
+
+/// Flakes are in three layers, far to near: each smaller, fainter and slower than the next, drawn in one call.
+class _Layer {
+  const _Layer(this.count, this.radius, this.opacity, this.speed);
+  final int count;
+  final double radius, opacity, speed; // speed: pixels a second
+}
+
+const _layers = [_Layer(34, 1.1, .32, 18), _Layer(24, 1.7, .45, 28), _Layer(12, 2.5, .6, 40)];
+
+const _fps = 30;
+const _column = 4.0; // the pile's width per height step, in pixels
+const _pileMax = 12.0; // the pile's highest point, in pixels: low enough not to cover anything
+const _sweepRadius = 22.0;
+const _ledgeColumn = 3.0; // a ledge's pile width per height step
+const _ledgeMax = 5.0; // the most snow on a ledge, in pixels
+const _ledgeSweepRadius = 14.0;
+const _ledgeCatch = .3; // the share of flakes falling onto a ledge that stay there
+
+class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
+  static _SnowfallState? _active;
+
+  final _random = Random();
+  final _repaint = _Repaint();
+  final _clock = Stopwatch();
+  Timer? _timer;
+  double _time = 0;
+  Size _size = Size.zero;
+  bool _ready = false; // whether the flakes have places yet (after the first tick that knows the size)
+  bool _piled = false; // whether there's any snow on the pile to draw
+
+  // Per flake, for all layers in a row: across (0..1), down (0..1), sway phase and speed, and speed jitter.
+  late final int _count = _layers.fold(0, (n, l) => n + l.count);
+  late final _x = Float64List(_count), _y = Float64List(_count), _phase = Float64List(_count);
+  late final _swaySpeed = Float64List(_count), _jitter = Float64List(_count);
+  // Where each layer's flakes are drawn this frame (x, y pairs).
+  late final _points = [for (final l in _layers) Float32List(l.count * 2)];
+
+  // The pile: its height per column, the most each column holds, and its outline (rebuilt when it changes).
+  Float64List _pile = Float64List(0), _cap = Float64List(0);
+  ui.Path? _pilePath;
+
+  @override
+  void initState() {
+    super.initState();
+    for (var i = 0; i < _count; i++) {
+      _x[i] = _random.nextDouble();
+      _y[i] = _random.nextDouble();
+      _phase[i] = _random.nextDouble() * 2 * pi;
+      _swaySpeed[i] = .4 + _random.nextDouble() * .8;
+      _jitter[i] = .8 + _random.nextDouble() * .45;
+    }
+    _active = this;
+    WidgetsBinding.instance.addObserver(this);
+    _start();
+  }
+
+  @override
+  void didUpdateWidget(_Snowfall old) {
+    super.didUpdateWidget(old);
+    if (!widget.pile && _pile.isNotEmpty) {
+      _pile.fillRange(0, _pile.length, 0);
+      _pilePath = null;
+      _piled = false;
+    }
+    if (!widget.pile) {
+      for (final ledge in _SnowLedgeState.all) {
+        ledge.clear();
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Still shown while another window has focus; stopped once hidden or in the background.
+    if (state == AppLifecycleState.resumed || state == AppLifecycleState.inactive) {
+      _start();
+    } else {
+      _stop();
+    }
+  }
+
+  void _start() {
+    if (_timer != null) return;
+    _clock.start();
+    _timer = Timer.periodic(const Duration(microseconds: 1000000 ~/ _fps), (_) => _tick());
+  }
+
+  void _stop() {
+    _timer?.cancel();
+    _timer = null;
+    _clock.stop();
+  }
+
+  @override
+  void dispose() {
+    _stop();
+    WidgetsBinding.instance.removeObserver(this);
+    if (_active == this) _active = null;
+    super.dispose();
+  }
+
+  void _tick() {
+    final now = _clock.elapsedMicroseconds / 1e6;
+    final step = (now - _time).clamp(0, .1).toDouble();
+    _time = now;
+    final size = _size;
+    if (size.isEmpty) {
+      _repaint.ping(); // to learn the size
+      return;
+    }
+    final pile = widget.pile;
+    // Where the ledges are now; only those shown take snow.
+    final ledges = <_SnowLedgeState>[];
+    if (pile) {
+      final snow = context.findRenderObject();
+      if (snow is RenderBox && snow.attached && snow.hasSize) {
+        final origin = snow.localToGlobal(Offset.zero);
+        for (final ledge in _SnowLedgeState.all) {
+          ledge.locate(origin);
+          if (ledge.rect != null) ledges.add(ledge);
+        }
+      }
+    }
+    var i = 0;
+    for (var l = 0; l < _layers.length; l++) {
+      final layer = _layers[l];
+      final points = _points[l];
+      for (var k = 0; k < layer.count; k++, i++) {
+        final was = _y[i] * size.height;
+        var y = _y[i] + layer.speed * _jitter[i] * step / size.height;
+        final px = (_x[i] * size.width + sin(now * _swaySpeed[i] + _phase[i]) * 14) % size.width;
+        if (l > 0 && ledges.isNotEmpty && _onLedge(ledges, px, was, y * size.height, layer.radius)) {
+          y = -.02;
+          _x[i] = _random.nextDouble();
+        } else if (pile && l > 0 && y * size.height >= size.height - _heightAt(px)) {
+          _land(px, layer.radius);
+          y = -.02;
+          _x[i] = _random.nextDouble();
+        } else if (y > 1.02) {
+          y = -.02;
+          _x[i] = _random.nextDouble();
+        }
+        _y[i] = y;
+        points[k * 2] = px;
+        points[k * 2 + 1] = y * size.height;
+      }
+    }
+    _ready = true;
+    _repaint.ping();
+  }
+
+  // Whether a flake falling from [from] to [to] at [x] passes the top of a ledge's snow and stays there (some do).
+  bool _onLedge(List<_SnowLedgeState> ledges, double x, double from, double to, double radius) {
+    for (final ledge in ledges) {
+      final top = ledge.surfaceAt(x);
+      if (top == null || from >= top || to < top) continue;
+      if (_random.nextDouble() >= _ledgeCatch) continue;
+      ledge.land(x - ledge.rect!.left, radius);
+      return true;
+    }
+    return false;
+  }
+
+  double _heightAt(double x) {
+    if (_pile.isEmpty) return 0;
+    return _pile[(x / _column).floor().clamp(0, _pile.length - 1)];
+  }
+
+  // A flake settles on the pile: a small mound where it lands, spilling sideways where the pile is steep.
+  void _land(double x, double radius) {
+    final n = _pile.length;
+    if (n == 0) return;
+    final c = (x / _column).floor().clamp(0, n - 1);
+    final amount = radius * .45;
+    for (var d = -2; d <= 2; d++) {
+      final j = c + d;
+      if (j < 0 || j >= n) continue;
+      final add = amount * (d == 0 ? 1 : (d.abs() == 1 ? .6 : .25));
+      _pile[j] = min(_cap[j], _pile[j] + add);
+    }
+    _piled = true;
+    for (var j = max(1, c - 3); j < min(n - 1, c + 4); j++) {
+      for (final o in [j - 1, j + 1]) {
+        final diff = _pile[j] - _pile[o];
+        if (diff > 2.5) {
+          final move = (diff - 2.5) / 2;
+          _pile[j] -= move;
+          _pile[o] = min(_cap[o], _pile[o] + move);
+        }
+      }
+    }
+    _pilePath = null;
+  }
+
+  // The pointer brushes away the snow it passes through: a circle cut out of the pile.
+  void _sweep(Offset p) {
+    for (final ledge in _SnowLedgeState.all) {
+      ledge.sweep(p);
+    }
+    final size = _size;
+    if (_pile.isEmpty || p.dy < size.height - _pileMax - _sweepRadius) return;
+    final from = ((p.dx - _sweepRadius) / _column).floor().clamp(0, _pile.length - 1);
+    final to = ((p.dx + _sweepRadius) / _column).ceil().clamp(0, _pile.length - 1);
+    var changed = false;
+    for (var j = from; j <= to; j++) {
+      final dx = (j + .5) * _column - p.dx;
+      if (dx.abs() >= _sweepRadius) continue;
+      final reach = sqrt(_sweepRadius * _sweepRadius - dx * dx);
+      final left = max(0.0, size.height - p.dy - reach);
+      if (_pile[j] > left) {
+        _pile[j] = left;
+        changed = true;
+      }
+    }
+    if (changed) _pilePath = null; // drawn on the next tick
+  }
+
+  // Called while painting: keeps the pile's columns in step with the width (keeping what has piled up).
+  void _resize(Size size) {
+    if (size == _size) return;
+    _size = size;
+    final n = max(1, (size.width / _column).ceil());
+    if (n == _pile.length) return;
+    final old = _pile;
+    _pile = Float64List(n);
+    _cap = Float64List(n);
+    for (var j = 0; j < n; j++) {
+      // Drifts of different heights, the same each time for a place.
+      final wave = .5 + .3 * sin(j * .09) + .2 * sin(j * .023 + 1.3);
+      _cap[j] = _pileMax * (.55 + .45 * wave.clamp(0, 1));
+      if (old.isNotEmpty) _pile[j] = min(_cap[j], old[(j * old.length / n).floor()]);
+    }
+    _pilePath = null;
+  }
+
+  ui.Path _outline(Size size) {
+    final path = ui.Path()..moveTo(0, size.height);
+    for (var j = 0; j < _pile.length; j++) {
+      path.lineTo(j * _column + _column / 2, size.height - _pile[j]);
+    }
+    path
+      ..lineTo(size.width, size.height)
+      ..close();
+    return path;
+  }
+
+  @override
+  Widget build(BuildContext context) => CustomPaint(painter: _SnowPainter(this), size: Size.infinite);
+}
+
+class _Repaint extends ChangeNotifier {
+  void ping() => notifyListeners();
+}
+
+class _SnowPainter extends CustomPainter {
+  _SnowPainter(this.state) : super(repaint: state._repaint);
+  final _SnowfallState state;
+
+  static final _flake = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round;
+  static final _snow = Paint()..color = const Color(0xD9F4F8FF);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    state._resize(size);
+    if (state.widget.pile && state._piled) canvas.drawPath(state._pilePath ??= state._outline(size), _snow);
+    if (state.widget.pile) {
+      for (final ledge in _SnowLedgeState.all) {
+        final at = ledge.rect;
+        if (at == null || !ledge.piled) continue;
+        canvas
+          ..save()
+          ..translate(at.left, at.top)
+          ..drawPath(ledge.path ??= ledge.outline(), _snow)
+          ..restore();
+      }
+    }
+    if (!state._ready) return;
+    for (var l = 0; l < _layers.length; l++) {
+      final layer = _layers[l];
+      _flake
+        ..strokeWidth = layer.radius * 2
+        ..color = Color.fromRGBO(255, 255, 255, layer.opacity);
+      canvas.drawRawPoints(ui.PointMode.points, state._points[l], _flake);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SnowPainter old) => old.state != state;
+}

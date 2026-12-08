@@ -11,6 +11,7 @@ import 'custom_emoji.dart' show ServerAvatar;
 import 'custom_status.dart';
 import 'dialogs.dart';
 import 'theme.dart';
+import 'swipe_back.dart';
 
 const _sectionStyle = TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8);
 
@@ -205,7 +206,7 @@ class _FriendsViewState extends State<FriendsView> {
                       if (context.mounted && MediaQuery.sizeOf(context).width < 820 && state.chat != null) {
                         await Navigator.push(
                           context,
-                          MaterialPageRoute<void>(builder: (_) => ChatScreen(state, state.chat!)),
+                          SwipeBackRoute<void>(builder: (_) => ChatScreen(state, state.chat!)),
                         );
                       }
                     }),

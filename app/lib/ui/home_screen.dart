@@ -25,7 +25,9 @@ import 'role_name.dart';
 import 'server_settings.dart';
 import 'settings_screen.dart';
 import 'screen_share.dart' show LiveBadge;
+import 'snowfall.dart';
 import 'theme.dart';
+import 'swipe_back.dart';
 import 'voice_view.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -167,33 +169,44 @@ class _PhoneLayout extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final group = state.group;
+    // The colours reach under the status bar and the home indicator (no empty band above or below), and your bar at
+    // the bottom runs the whole width, under the servers too.
     return Scaffold(
       backgroundColor: railColor,
-      body: SafeArea(
-        bottom: false,
-        child: Row(
-          children: [
-            GroupRail(state),
-            Expanded(
-              child: ColoredBox(
-                color: panelColor,
-                child: Column(
-                  children: [
-                    Expanded(
-                      child: state.showFriends
-                          ? HomeSidebar(state)
-                          : group == null
-                          ? (state.starting ? const LoadingChannels() : const NoGroupView())
-                          : RoomsPanel(state, group, onMembers: () => openMembersPage(context, state)),
+      body: Column(
+        children: [
+          Expanded(
+            child: Row(
+              children: [
+                GroupRail(state),
+                Expanded(
+                  child: ColoredBox(
+                    color: panelColor,
+                    child: SafeArea(
+                      bottom: false,
+                      left: false,
+                      child: SwipeIntoChat(
+                        child: Column(
+                          children: [
+                            Expanded(
+                              child: state.showFriends
+                                  ? HomeSidebar(state)
+                                  : group == null
+                                  ? (state.starting ? const LoadingChannels() : const NoGroupView())
+                                  : RoomsPanel(state, group, onMembers: () => openMembersPage(context, state)),
+                            ),
+                            if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
+                          ],
+                        ),
+                      ),
                     ),
-                    if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
-                    SafeArea(top: false, child: UserBar(state)),
-                  ],
+                  ),
                 ),
-              ),
+              ],
             ),
-          ],
-        ),
+          ),
+          UserBar(state),
+        ],
       ),
     );
   }
@@ -225,7 +238,7 @@ class MembersButton extends StatelessWidget {
 /// On a phone: the open server's members as their own page.
 void openMembersPage(BuildContext context, AppState state) => Navigator.push(
   context,
-  MaterialPageRoute<void>(
+  SwipeBackRoute<void>(
     builder: (_) => Scaffold(
       appBar: AppBar(title: const Text('Members')),
       body: ListenableBuilder(
@@ -248,7 +261,8 @@ class GroupRail extends StatelessWidget {
       width: 72,
       color: railColor,
       child: ListView(
-        padding: const EdgeInsets.symmetric(vertical: 12),
+        // On a phone the rail's colour runs up under the status bar, and its icons start below it.
+        padding: EdgeInsets.only(top: 12 + MediaQuery.paddingOf(context).top, bottom: 12),
         children: [
           // Home: Friends and DMs. Its number: friend requests plus unread messages in DMs and group chats.
           _RailItem(
@@ -257,10 +271,13 @@ class GroupRail extends StatelessWidget {
             onTap: state.openFriends,
             child: _WithCount(
               state.friends.incoming.length + state.dmUnread,
-              child: CircleAvatar(
+              child: SnowLedge(
                 radius: 24,
-                backgroundColor: state.showFriends ? accent : cardColor,
-                child: Icon(Icons.people_alt_rounded, color: state.showFriends ? accentInk : accent),
+                child: CircleAvatar(
+                  radius: 24,
+                  backgroundColor: state.showFriends ? accent : cardColor,
+                  child: Icon(Icons.people_alt_rounded, color: state.showFriends ? accentInk : accent),
+                ),
               ),
             ),
           ),
@@ -300,7 +317,7 @@ class GroupRail extends StatelessWidget {
                       Stack(
                         clipBehavior: Clip.none,
                         children: [
-                          ServerAvatar(g.id, g.name, icon: g.icon, size: 48),
+                          SnowLedge(radius: 24, child: ServerAvatar(g.id, g.name, icon: g.icon, size: 48)),
                           if (state.alerts.isMuted(g.id))
                             Positioned(
                               left: -4,
@@ -336,11 +353,14 @@ class GroupRail extends StatelessWidget {
           Center(
             child: Tooltip(
               message: 'Create or join a server',
-              child: IconButton.filledTonal(
-                iconSize: 26,
-                style: IconButton.styleFrom(fixedSize: const Size(48, 48)),
-                onPressed: () => showAddGroup(context, state),
-                icon: Icon(Icons.add, color: accent),
+              child: SnowLedge(
+                radius: 24,
+                child: IconButton.filledTonal(
+                  iconSize: 26,
+                  style: IconButton.styleFrom(fixedSize: const Size(48, 48)),
+                  onPressed: () => showAddGroup(context, state),
+                  icon: Icon(Icons.add, color: accent),
+                ),
               ),
             ),
           ),
@@ -457,7 +477,10 @@ class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
                     selected: false,
                     tooltip: s.dm.title,
                     onTap: () => openDm(context, state, s.dm),
-                    child: _WithCount(s.dm.unread, child: DmAvatar(s.dm, myId: state.user?.id ?? '', size: 48)),
+                    child: _WithCount(
+                      s.dm.unread,
+                      child: SnowLedge(radius: 24, child: DmAvatar(s.dm, myId: state.user?.id ?? '', size: 48)),
+                    ),
                   ),
                 ),
               ),
@@ -1050,7 +1073,10 @@ class _ChannelTile extends StatelessWidget {
     final unread = open ? 0 : channel.unread;
     // Like Discord: a new message just puts a dot beside the channel; one for you (an @mention or a reply) is counted.
     final mentions = open ? 0 : channel.mentions;
-    final bright = open || unread > 0;
+    // On a phone, going back to the list closes the channel: it stays marked as the one you're in.
+    final here = open ||
+        (state.chat == null && MediaQuery.sizeOf(context).width < 820 && state.lastChannelId == channel.id);
+    final bright = here || unread > 0;
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: Stack(
@@ -1069,7 +1095,7 @@ class _ChannelTile extends StatelessWidget {
                 ),
               ),
             ),
-          _tile(context, open, unread, mentions, bright),
+          _tile(context, here, unread, mentions, bright),
         ],
       ),
     );
@@ -1138,7 +1164,12 @@ bool get _touchFirst => defaultTargetPlatform == TargetPlatform.android || defau
 void openChannel(BuildContext context, AppState state, TextChannel channel) {
   state.openChannel(channel);
   if (MediaQuery.sizeOf(context).width < 820) {
-    Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+    final groupId = state.group?.id;
+    rememberChat(
+      (c) => openChannel(c, state, channel),
+      () => !state.showFriends && state.group?.id == groupId && state.group!.channels.any((x) => x.id == channel.id),
+    );
+    Navigator.push(context, SwipeBackRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
   }
 }
 
@@ -2341,76 +2372,82 @@ class UserBar extends StatelessWidget {
     final status = state.myStatus;
     final custom = state.user == null ? null : state.customStatusOf(state.user!);
     // Your own moving picture plays while the mouse is over this bar.
+    // On a phone the bar runs down to the bottom edge, its buttons low, just clear of the home indicator (the whole
+    // safe-area gap under them would leave an empty band).
+    final inset = MediaQuery.paddingOf(context);
+    final below = inset.bottom * .4;
     return PlayGifsOnHover(
-      child: Container(
-        height: 60,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        color: railColor,
-        child: Row(
-          children: [
-            // Press your picture or name for your profile card, where you choose your status.
-            Expanded(
-              child: Tooltip(
-                message: 'Your profile and status',
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: state.user == null ? null : () => personMenu(context, state, state.user!, server: state.group),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    child: Row(
-                      children: [
-                        Avatar(name, size: 36, status: status, statusRing: railColor),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                shownName(name),
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontWeight: FontWeight.w700),
-                              ),
-                              Text(
-                                voice.connected
-                                    ? 'In voice'
-                                    : custom != null
-                                    ? custom.label
-                                    : isPhone && state.gameAudio
-                                    ? 'Game audio on'
-                                    : statusLook(status).$2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 11, color: mutedText),
-                              ),
-                            ],
+      child: SnowLedge(
+        child: Container(
+          height: 60 + below,
+          padding: EdgeInsets.fromLTRB(8 + inset.left, 0, 8 + inset.right, below),
+          color: railColor,
+          child: Row(
+            children: [
+              // Press your picture or name for your profile card, where you choose your status.
+              Expanded(
+                child: Tooltip(
+                  message: 'Your profile and status',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: state.user == null ? null : () => personMenu(context, state, state.user!, server: state.group),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        children: [
+                          Avatar(name, size: 44, status: status, statusRing: railColor),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  shownName(name),
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontWeight: FontWeight.w700),
+                                ),
+                                Text(
+                                  voice.connected
+                                      ? 'In voice'
+                                      : custom != null
+                                      ? custom.label
+                                      : isPhone && state.gameAudio
+                                      ? 'Game audio on'
+                                      : statusLook(status).$2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 11, color: mutedText),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-            IconButton(
-              tooltip: voice.serverMuted
-                  ? 'Muted by a moderator'
-                  : voice.micLive
-                  ? 'Mute'
-                  : 'Unmute',
-              onPressed: voice.toggleMic,
-              icon: Icon(voice.micLive ? Icons.mic : Icons.mic_off, color: voice.micLive ? null : danger),
-            ),
-            IconButton(
-              tooltip: voice.deafened ? 'Undeafen' : 'Deafen',
-              onPressed: voice.toggleDeafen,
-              icon: Icon(voice.deafened ? Icons.headset_off : Icons.headset, color: voice.deafened ? danger : null),
-            ),
-            IconButton(
-              tooltip: 'Settings',
-              onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
-              icon: const Icon(Icons.settings),
-            ),
-          ],
+              IconButton(
+                tooltip: voice.serverMuted
+                    ? 'Muted by a moderator'
+                    : voice.micLive
+                    ? 'Mute'
+                    : 'Unmute',
+                onPressed: voice.toggleMic,
+                icon: Icon(voice.micLive ? Icons.mic : Icons.mic_off, color: voice.micLive ? null : danger),
+              ),
+              IconButton(
+                tooltip: voice.deafened ? 'Undeafen' : 'Deafen',
+                onPressed: voice.toggleDeafen,
+                icon: Icon(voice.deafened ? Icons.headset_off : Icons.headset, color: voice.deafened ? danger : null),
+              ),
+              IconButton(
+                tooltip: 'Settings',
+                onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
+                icon: const Icon(Icons.settings),
+              ),
+            ],
+          ),
         ),
       ),
     );

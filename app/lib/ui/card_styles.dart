@@ -6,8 +6,11 @@ import 'package:material_ui/material_ui.dart';
 
 import 'theme.dart';
 
+/// Something drawn over a card, moving: snow falling, or a string of lights twinkling along the top.
+enum CardDecor { none, snow, lights }
+
 class CardStyle {
-  const CardStyle(this.id, this.name, {this.colors, this.frame, this.turning = false, this.glow = false, this.fromBanner = false});
+  const CardStyle(this.id, this.name, {this.colors, this.frame, this.turning = false, this.glow = false, this.fromBanner = false, this.decor = CardDecor.none});
   final String id;
   final String name;
 
@@ -26,7 +29,13 @@ class CardStyle {
   /// The background is made from the person's banner colour.
   final bool fromBanner;
 
-  bool get plain => colors == null && !fromBanner && frame == null;
+  /// Drawn over the card.
+  final CardDecor decor;
+
+  /// Whether anything on the card moves.
+  bool get moving => (turning && frame != null) || decor != CardDecor.none;
+
+  bool get plain => colors == null && !fromBanner && frame == null && decor == CardDecor.none;
 
   /// The background for someone whose banner is [banner]; null for the app's panel colour.
   List<Color>? background(Color banner) => fromBanner
@@ -81,7 +90,60 @@ const cardStyles = [
     turning: true,
     glow: true,
   ),
+  // Christmas.
+  CardStyle(
+    'christmas',
+    'Christmas',
+    colors: [Color(0xFF8E1B24), Color(0xFF2A0709)],
+    frame: [Color(0xFFFFD36B), Color(0xFFB8860B), Color(0xFFFFF1C4), Color(0xFFB8860B), Color(0xFFFFD36B)],
+    turning: true,
+    decor: CardDecor.lights,
+  ),
+  CardStyle(
+    'evergreen',
+    'Evergreen',
+    colors: [Color(0xFF1F5A34), Color(0xFF07160C)],
+    frame: [Color(0xFFE53935), Color(0xFFFFD36B), Color(0xFFE53935)],
+    turning: true,
+    glow: true,
+    decor: CardDecor.snow,
+  ),
+  CardStyle(
+    'candy-cane',
+    'Candy cane',
+    colors: [Color(0xFF3A1016), Color(0xFF12060A)],
+    frame: [..._candy, ..._candy, ..._candy, ..._candy, ..._candy, ..._candy, Color(0xFFE8263A)],
+    turning: true,
+  ),
+  CardStyle(
+    'gingerbread',
+    'Gingerbread',
+    colors: [Color(0xFF6B3E1E), Color(0xFF26140A)],
+    frame: [Color(0xFFFFFFFF), Color(0xFFF3E6D8), Color(0xFFFFFFFF)],
+    decor: CardDecor.lights,
+  ),
+  // Winter.
+  CardStyle('snowfall', 'Snowfall', colors: [Color(0xFF233A63), Color(0xFF0A1122)], decor: CardDecor.snow),
+  CardStyle(
+    'frost',
+    'Frost',
+    colors: [Color(0xFF3F6E8C), Color(0xFF101E2B)],
+    frame: [Color(0xFFBFEFFF), Color(0xFFFFFFFF), Color(0xFF7FCBEA), Color(0xFFFFFFFF), Color(0xFFBFEFFF)],
+    turning: true,
+    glow: true,
+    decor: CardDecor.snow,
+  ),
+  CardStyle(
+    'aurora',
+    'Aurora',
+    colors: [Color(0xFF0B2A2E), Color(0xFF060A14)],
+    frame: [Color(0xFF3DFFB0), Color(0xFF2FC4FF), Color(0xFFA66BFF), Color(0xFF2FC4FF), Color(0xFF3DFFB0)],
+    turning: true,
+    glow: true,
+  ),
 ];
+
+const _candy = [Color(0xFFE8263A), Color(0xFFE8263A), Color(0xFFFFFFFF), Color(0xFFFFFFFF)];
 
 /// The style called [id]; Plain for none or one this app doesn't know.
 CardStyle cardStyleOf(String? id) => cardStyles.firstWhere((s) => s.id == id, orElse: () => cardStyles.first);
@@ -114,7 +176,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   }
 
   void _run() {
-    if (widget.style.turning && widget.style.frame != null) {
+    if (widget.style.moving) {
       if (!_turn.isAnimating) _turn.repeat();
     } else {
       _turn.stop();
@@ -141,11 +203,18 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
       child: widget.child,
     );
     final frame = style.frame;
-    if (frame == null) return body;
+    if (frame == null && style.decor == CardDecor.none) return body;
     return AnimatedBuilder(
       animation: _turn,
       builder: (context, child) => CustomPaint(
-        foregroundPainter: _Frame(frame, _turn.value, glow: style.glow, radius: widget.radius),
+        foregroundPainter: _Frame(
+          frame,
+          style.turning ? _turn.value : 0,
+          glow: style.glow,
+          radius: widget.radius,
+          decor: style.decor,
+          time: _turn.value,
+        ),
         child: child,
       ),
       child: body,
@@ -154,15 +223,34 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
 }
 
 class _Frame extends CustomPainter {
-  _Frame(this.colors, this.turn, {required this.glow, required this.radius});
-  final List<Color> colors;
+  _Frame(this.colors, this.turn, {required this.glow, required this.radius, this.decor = CardDecor.none, this.time = 0});
+  final List<Color>? colors;
   final double turn;
   final bool glow;
   final double radius;
+  final CardDecor decor;
+
+  /// Where the card's loop is, 0 to 1 (it repeats every few seconds).
+  final double time;
+
+  static const _bulbs = [Color(0xFFFF4D4D), Color(0xFF4DFF88), Color(0xFFFFD84D), Color(0xFF4DB8FF)];
 
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
+    canvas.save();
+    canvas.clipRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)));
+    switch (decor) {
+      case CardDecor.snow:
+        _snow(canvas, size);
+      case CardDecor.lights:
+        _lights(canvas, size);
+      case CardDecor.none:
+        break;
+    }
+    canvas.restore();
+    final colors = this.colors;
+    if (colors == null) return;
     final shader = SweepGradient(
       colors: colors,
       transform: GradientRotation(turn * 2 * pi),
@@ -187,8 +275,64 @@ class _Frame extends CustomPainter {
     );
   }
 
+  /// Flakes falling, each swaying a little; they come round again where they started, so the loop doesn't jump.
+  void _snow(Canvas canvas, Size size) {
+    final scale = (size.width / 360).clamp(.35, 1.4).toDouble();
+    final count = (size.width * size.height / 2600).clamp(10, 90).round();
+    final random = Random(7);
+    final paint = Paint();
+    for (var i = 0; i < count; i++) {
+      final x0 = random.nextDouble(), y0 = random.nextDouble(), phase = random.nextDouble();
+      final speed = 1 + random.nextInt(2); // times down the card per loop
+      final r = (1 + random.nextDouble() * 1.8) * scale;
+      final y = ((y0 + time * speed) % 1) * (size.height + 10) - 5;
+      final x = x0 * size.width + sin((time * speed + phase) * 2 * pi) * 6 * scale;
+      paint.color = Colors.white.withValues(alpha: .35 + .35 * (r / (2.8 * scale)));
+      canvas.drawCircle(Offset(x, y), r, paint);
+    }
+  }
+
+  /// A string of coloured bulbs hanging along the top, twinkling.
+  void _lights(Canvas canvas, Size size) {
+    final scale = (size.width / 360).clamp(.3, 1.4).toDouble();
+    final gap = 30 * scale;
+    final count = (size.width / gap).floor() + 1;
+    final sag = 7 * scale, top = 6 * scale;
+    double wireY(double x) => top + sin((x / gap) * pi).abs() * sag;
+    final wire = Path()..moveTo(0, wireY(0));
+    for (var x = 2.0; x <= size.width; x += 2) {
+      wire.lineTo(x, wireY(x));
+    }
+    canvas.drawPath(
+      wire,
+      Paint()
+        ..color = const Color(0xFF1C2B1C)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4 * scale,
+    );
+    for (var i = 0; i < count; i++) {
+      final x = (i + .5) * gap;
+      if (x > size.width) break;
+      final at = Offset(x, wireY(x) + 5 * scale);
+      final color = _bulbs[i % _bulbs.length];
+      final bright = .55 + .45 * (.5 + .5 * sin((time * 3 + i * .37) * 2 * pi));
+      canvas.drawCircle(
+        at,
+        9 * scale,
+        Paint()
+          ..color = color.withValues(alpha: .45 * bright)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 6 * scale),
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromCenter(center: at, width: 5.5 * scale, height: 8 * scale), Radius.circular(3 * scale)),
+        Paint()..color = Color.lerp(color.withValues(alpha: 1), Colors.white, .25 * bright)!.withValues(alpha: .6 + .4 * bright),
+      );
+    }
+  }
+
   @override
-  bool shouldRepaint(_Frame old) => old.turn != turn || old.colors != colors || old.glow != glow;
+  bool shouldRepaint(_Frame old) =>
+      old.turn != turn || old.time != time || old.colors != colors || old.glow != glow || old.decor != decor;
 }
 
 /// A small sample of a style, to pick it by.

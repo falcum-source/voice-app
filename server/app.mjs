@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
-import { createChat, isEmoji, readsEncrypted } from './chat.mjs';
+import { createChat, isEmoji, readsEncrypted, viewer, viewerPlatform } from './chat.mjs';
 import { tidyBlockedWords } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
@@ -85,7 +85,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, musicDir = null }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, musicDir = null }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -93,6 +93,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Express 5 leaves req.body undefined when a request has no JSON body; the routes read fields from it, so a request
   // without one gets their usual 400 instead of crashing into a 500. (Picture uploads still get their raw bytes.)
   app.use((req, _res, next) => { req.body ??= {}; next(); });
+  // Which app is asking, for the rest of the request (update posts for other platforms' builds are left out).
+  app.use((req, _res, next) => viewer.run({ platform: viewerPlatform(req) }, next));
   // Everyone named in an answer (any object with a username) comes with the display name they chose, if they chose one,
   // so the apps show it wherever they show that person. Apps from before display names ignore it.
   app.use((_req, res, next) => {
@@ -667,8 +669,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       lq.save.run(group.id, user.id, xp, level, t);
       if (level <= (row?.level ?? 0)) return;
       giveLevelRoles(group.id, user.id, level);
-      if (s.level_announce) {
-        const where = s.level_channel_id && rq.channelOf.get(s.level_channel_id, group.id) ? s.level_channel_id : channel.id;
+      // In the level-up channel if one is chosen, else where they wrote, but only in an ordinary chat channel (not
+      // announcements, updates, rules and the like).
+      const chosen = s.level_channel_id && rq.channelOf.get(s.level_channel_id, group.id) ? s.level_channel_id : null;
+      const where = chosen ?? ((channel.kind ?? 'text') === 'text' ? channel.id : null);
+      if (s.level_announce && where) {
         chat.postNotice(where, user.id, 'level', fill(s.level_text || defaultLevelUp, user, group).replaceAll('{level}', String(level)));
       }
       groupChanged(group.id);
@@ -2769,10 +2774,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         .map(f => ({ username: f.username, since: at(f.created_at) })),
       friendRequestsSent: all(`SELECT u.username FROM friend_requests r JOIN users u ON u.id = r.to_id WHERE r.from_id = ?`, userId).map(r => r.username),
       blocked: all(`SELECT u.username FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ?`, userId).map(b => b.username),
-      messages: all(`SELECT m.id, m.channel_id, c.group_id, m.text, m.enc, m.picture_id, m.reply_to, m.created_at, m.edited_at, m.deleted
+      messages: all(`SELECT m.id, m.channel_id, c.group_id, m.text, m.enc, m.picture_id, m.more_pictures, m.reply_to, m.created_at, m.edited_at, m.deleted
         FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.user_id = ? AND m.kind IS NULL ORDER BY m.seq`, userId)
         .map(m => ({ id: m.id, conversation: m.group_id, channel: m.channel_id, ...(m.enc ? { encrypted: m.text, enc: m.enc } : { text: m.text }),
-          picture: m.picture_id, replyTo: m.reply_to, sentAt: at(m.created_at), editedAt: at(m.edited_at), deleted: Boolean(m.deleted) })),
+          picture: m.picture_id, ...(m.more_pictures && { morePictures: JSON.parse(m.more_pictures) }), replyTo: m.reply_to, sentAt: at(m.created_at), editedAt: at(m.edited_at), deleted: Boolean(m.deleted) })),
       reactions: all('SELECT message_id, emoji, created_at FROM reactions WHERE user_id = ?', userId)
         .map(r => ({ message: r.message_id, emoji: r.emoji, at: at(r.created_at) })),
       reportsMade: all('SELECT target_name, reason, created_at, resolved_at FROM reports WHERE reporter_id = ?', userId)
@@ -2848,8 +2853,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     console.error(error);
     res.status(500).json({ error: 'Something went wrong on the server.' });
   });
-  // The newest update's notes go into the updates channels that don't have them yet.
+  // The newest update's notes go into the updates channels that don't have them yet. Given as a function (server.mjs),
+  // they're read again every minute: an app build (Windows, Android, iPhone) is added by the deploy once it's out,
+  // without the server restarting, and its post goes out then.
   chat.shareUpdate();
+  if (typeof updateNotes === 'function') {
+    setInterval(() => {
+      try { chat.shareUpdate(); } catch (error) { console.error('Posting the update notes failed:', error); }
+    }, updateNotesEveryMs).unref();
+  }
 
   // ---------- Everyone in one server (for now) ----------
   // With autoJoinInvite (AUTO_JOIN_INVITE, an invite code or link), everyone is put in that server: new accounts as

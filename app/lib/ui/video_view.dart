@@ -1,5 +1,6 @@
-// A video sent in a chat: a dark box with a play button until it's tapped, then the video itself with simple controls
-// (play and pause, a bar to skip along, sound on or off, full screen). Downloaded only when played.
+// A video sent in a chat: its own player, not in a message bubble. A dark card with a play button until it's tapped,
+// then the video with a floating bar of controls (play and pause, a bar to skip along, sound on or off, full screen)
+// that fades while it plays. Downloaded only when played. It keeps playing while new messages come in.
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -30,25 +31,35 @@ import 'theme.dart';
 }
 
 class ChatVideo extends StatefulWidget {
-  const ChatVideo(this.message, {super.key, required this.api});
+  const ChatVideo(this.message, {super.key, required this.api, this.tile});
   final ChatMessage message;
   final Api api;
+
+  /// In an album: the tile it fills, instead of its own shape.
+  final Size? tile;
 
   @override
   State<ChatVideo> createState() => _ChatVideoState();
 }
 
-class _ChatVideoState extends State<ChatVideo> {
+class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixin {
   VideoPlayerController? player;
   bool loading = false;
   String? error;
 
+  // Kept while it has a player, so scrolling it out of sight doesn't stop it or lose its place.
+  @override
+  bool get wantKeepAlive => player != null;
+
   @override
   void didUpdateWidget(ChatVideo old) {
     super.didUpdateWidget(old);
-    if (old.message.picture?.id != widget.message.picture?.id && player != null) {
+    // Only a different video drops the player: the same one sent (its stand-in swapped for the sent copy) goes on.
+    final was = old.message.picture?.id, now = widget.message.picture?.id;
+    if (was != null && now != null && was != now && player != null) {
       unawaited(player!.dispose());
       player = null;
+      updateKeepAlive();
     }
   }
 
@@ -71,6 +82,7 @@ class _ChatVideoState extends State<ChatVideo> {
       await made.initialize();
       if (!mounted) return unawaited(made.dispose());
       setState(() => player = made);
+      updateKeepAlive();
       await made.play();
     } catch (e) {
       if (mounted) setState(() => error = e is ApiException ? e.message : 'That video couldn’t be played here.');
@@ -81,19 +93,25 @@ class _ChatVideoState extends State<ChatVideo> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final m = widget.message;
     final width = (m.outgoing?.width ?? m.picture?.width ?? 16).toDouble();
     final height = (m.outgoing?.height ?? m.picture?.height ?? 9).toDouble();
     final player = this.player;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final most = math.min(constraints.maxWidth, 360.0);
-        final scale = math.min(most / width, 270 / height);
-        final size = Size(math.max(width * scale, 160), math.max(height * scale, 90));
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(9),
-          child: SizedBox.fromSize(
-            size: size,
+        final most = math.min(constraints.maxWidth, 400.0);
+        final scale = math.min(most / width, 300 / height);
+        final size = widget.tile ?? Size(math.max(width * scale, 200), math.max(height * scale, 120));
+        return Container(
+          width: size.width,
+          height: size.height,
+          foregroundDecoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: Colors.white.withValues(alpha: .1)),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(14),
             child: player != null
                 ? _Playing(player, onFullScreen: () => _fullScreen(context, player))
                 : _Cover(
@@ -119,29 +137,83 @@ class _Cover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Material(
-    color: Colors.black,
-    child: InkWell(
-      onTap: onTap,
-      child: Stack(
-        children: [
-          Center(
-            child: sending || loading
-                ? const SizedBox.square(dimension: 30, child: CircularProgressIndicator(strokeWidth: 2.5))
-                : Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(color: Colors.white.withValues(alpha: .15), shape: BoxShape.circle),
-                    child: const Icon(Icons.play_arrow_rounded, size: 38, color: Colors.white),
+    color: Colors.transparent,
+    child: Ink(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color.alphaBlend(accent.withValues(alpha: .14), const Color(0xFF15171B)), const Color(0xFF0B0C0E)],
+        ),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        child: Stack(
+          children: [
+            Center(
+              child: sending || loading
+                  ? SizedBox.square(dimension: 34, child: CircularProgressIndicator(strokeWidth: 2.5, color: accent))
+                  : Container(
+                      width: 58,
+                      height: 58,
+                      decoration: BoxDecoration(
+                        color: accent,
+                        shape: BoxShape.circle,
+                        boxShadow: [BoxShadow(color: accent.withValues(alpha: .35), blurRadius: 18)],
+                      ),
+                      child: Icon(Icons.play_arrow_rounded, size: 36, color: accentInk),
+                    ),
+            ),
+            Positioned(
+              left: 10,
+              bottom: 9,
+              right: 10,
+              child: Row(
+                children: [
+                  _Chip(
+                    icon: error != null ? Icons.error_outline_rounded : Icons.movie_outlined,
+                    color: error != null ? danger : Colors.white,
+                    text:
+                        error ??
+                        (sending
+                            ? 'Sending video…'
+                            : loading
+                            ? 'Loading…'
+                            : 'Video'),
                   ),
-          ),
-          Positioned(
-            left: 10,
-            right: 10,
-            bottom: 8,
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// A small dark label on the video.
+class _Chip extends StatelessWidget {
+  const _Chip({required this.icon, required this.text, this.color = Colors.white});
+  final IconData icon;
+  final String text;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Flexible(
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(color: Colors.black.withValues(alpha: .5), borderRadius: BorderRadius.circular(20)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 5),
+          Flexible(
             child: Text(
-              error ?? (sending ? 'Sending video…' : loading ? 'Loading…' : 'Video'),
-              maxLines: 2,
+              text,
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: error != null ? danger : Colors.white70, fontSize: 12),
+              style: TextStyle(color: color.withValues(alpha: .9), fontSize: 12, fontWeight: FontWeight.w600),
             ),
           ),
         ],
@@ -150,12 +222,23 @@ class _Cover extends StatelessWidget {
   );
 }
 
-/// The video playing, with its controls along the bottom.
-class _Playing extends StatelessWidget {
+/// The video playing, with a floating bar of controls along the bottom that fades out a moment after it starts.
+class _Playing extends StatefulWidget {
   const _Playing(this.player, {this.onFullScreen, this.big = false});
   final VideoPlayerController player;
   final VoidCallback? onFullScreen;
   final bool big;
+
+  @override
+  State<_Playing> createState() => _PlayingState();
+}
+
+class _PlayingState extends State<_Playing> {
+  bool controls = true;
+  bool hovering = false;
+  Timer? hide;
+
+  VideoPlayerController get player => widget.player;
 
   static String _time(Duration d) {
     final s = d.inSeconds;
@@ -163,97 +246,204 @@ class _Playing extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => ColoredBox(
-    color: Colors.black,
-    child: ValueListenableBuilder<VideoPlayerValue>(
-      valueListenable: player,
-      builder: (context, value, _) {
-        final ended = value.duration > Duration.zero && value.position >= value.duration && !value.isPlaying;
-        void toggle() {
-          if (value.isPlaying) {
-            unawaited(player.pause());
-          } else {
-            if (ended) unawaited(player.seekTo(Duration.zero));
-            unawaited(player.play());
-          }
-        }
+  void initState() {
+    super.initState();
+    _wake();
+  }
 
-        return Stack(
-          children: [
-            Positioned.fill(
-              child: GestureDetector(
-                onTap: toggle,
-                child: Center(
-                  child: AspectRatio(
-                    aspectRatio: value.aspectRatio > 0 ? value.aspectRatio : 16 / 9,
-                    child: VideoPlayer(player),
-                  ),
-                ),
-              ),
-            ),
-            if (!value.isPlaying)
-              IgnorePointer(
-                child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(color: Colors.black.withValues(alpha: .45), shape: BoxShape.circle),
-                    child: Icon(ended ? Icons.replay_rounded : Icons.play_arrow_rounded, size: 34, color: Colors.white),
-                  ),
-                ),
-              ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: Container(
-                padding: EdgeInsets.fromLTRB(4, 10, 4, big ? 8 : 0),
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Colors.transparent, Colors.black87],
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    _ControlButton(
-                      icon: value.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                      tooltip: value.isPlaying ? 'Pause' : 'Play',
-                      onPressed: toggle,
+  @override
+  void dispose() {
+    hide?.cancel();
+    super.dispose();
+  }
+
+  /// Shows the controls, and hides them again after a moment if it's playing and the pointer isn't on it.
+  void _wake() {
+    hide?.cancel();
+    if (!controls) setState(() => controls = true);
+    hide = Timer(const Duration(milliseconds: 2500), () {
+      if (mounted && player.value.isPlaying && !hovering) setState(() => controls = false);
+    });
+  }
+
+  bool get _ended {
+    final v = player.value;
+    return v.duration > Duration.zero && v.position >= v.duration && !v.isPlaying;
+  }
+
+  void _toggle() {
+    if (player.value.isPlaying) {
+      unawaited(player.pause());
+    } else {
+      if (_ended) unawaited(player.seekTo(Duration.zero));
+      unawaited(player.play());
+    }
+    _wake();
+  }
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    onEnter: (_) {
+      hovering = true;
+      _wake();
+    },
+    onHover: (_) => _wake(),
+    onExit: (_) {
+      hovering = false;
+      _wake();
+    },
+    child: ColoredBox(
+      color: Colors.black,
+      child: ValueListenableBuilder<VideoPlayerValue>(
+        valueListenable: player,
+        builder: (context, value, _) {
+          final shown = controls || !value.isPlaying;
+          return Stack(
+            children: [
+              Positioned.fill(
+                child: GestureDetector(
+                  onTap: _toggle,
+                  child: Center(
+                    child: AspectRatio(
+                      aspectRatio: value.aspectRatio > 0 ? value.aspectRatio : 16 / 9,
+                      child: VideoPlayer(player),
                     ),
-                    Expanded(
-                      child: VideoProgressIndicator(
-                        player,
-                        allowScrubbing: true,
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                        colors: VideoProgressColors(
-                          playedColor: accent,
-                          bufferedColor: Colors.white30,
-                          backgroundColor: Colors.white12,
-                        ),
+                  ),
+                ),
+              ),
+              if (!value.isPlaying)
+                IgnorePointer(
+                  child: Center(
+                    child: Container(
+                      width: 54,
+                      height: 54,
+                      decoration: BoxDecoration(
+                        color: accent,
+                        shape: BoxShape.circle,
+                        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: .4), blurRadius: 14)],
+                      ),
+                      child: Icon(_ended ? Icons.replay_rounded : Icons.play_arrow_rounded, size: 32, color: accentInk),
+                    ),
+                  ),
+                ),
+              Positioned(
+                left: 6,
+                right: 6,
+                bottom: widget.big ? 10 : 6,
+                child: IgnorePointer(
+                  ignoring: !shown,
+                  child: AnimatedOpacity(
+                    opacity: shown ? 1 : 0,
+                    duration: const Duration(milliseconds: 220),
+                    child: Container(
+                      height: 38,
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF111215).withValues(alpha: .78),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.white.withValues(alpha: .08)),
+                      ),
+                      child: Row(
+                        children: [
+                          _ControlButton(
+                            icon: value.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                            tooltip: value.isPlaying ? 'Pause' : 'Play',
+                            onPressed: _toggle,
+                          ),
+                          Expanded(child: _Scrubber(player, value, onUsed: _wake)),
+                          Padding(
+                            padding: const EdgeInsets.only(left: 8, right: 2),
+                            child: Text(
+                              '${_time(value.position)} / ${_time(value.duration)}',
+                              style: const TextStyle(color: Colors.white70, fontSize: 11),
+                            ),
+                          ),
+                          _ControlButton(
+                            icon: value.volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                            tooltip: value.volume == 0 ? 'Sound on' : 'Sound off',
+                            onPressed: () {
+                              unawaited(player.setVolume(value.volume == 0 ? 1 : 0));
+                              _wake();
+                            },
+                          ),
+                          if (widget.onFullScreen != null)
+                            _ControlButton(
+                              icon: Icons.fullscreen_rounded,
+                              tooltip: 'Bigger',
+                              onPressed: widget.onFullScreen!,
+                            ),
+                        ],
                       ),
                     ),
-                    Padding(
-                      padding: const EdgeInsets.only(left: 6),
-                      child: Text(
-                        '${_time(value.position)} / ${_time(value.duration)}',
-                        style: const TextStyle(color: Colors.white70, fontSize: 11),
-                      ),
-                    ),
-                    _ControlButton(
-                      icon: value.volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                      tooltip: value.volume == 0 ? 'Sound on' : 'Sound off',
-                      onPressed: () => unawaited(player.setVolume(value.volume == 0 ? 1 : 0)),
-                    ),
-                    if (onFullScreen != null)
-                      _ControlButton(icon: Icons.fullscreen_rounded, tooltip: 'Bigger', onPressed: onFullScreen!),
-                  ],
+                  ),
                 ),
               ),
-            ),
-          ],
-        );
-      },
+            ],
+          );
+        },
+      ),
+    ),
+  );
+}
+
+/// The bar to skip along: a thin rounded track in the accent with a knob; tap or drag it.
+class _Scrubber extends StatelessWidget {
+  const _Scrubber(this.player, this.value, {required this.onUsed});
+  final VideoPlayerController player;
+  final VideoPlayerValue value;
+  final VoidCallback onUsed;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final total = value.duration.inMilliseconds;
+      final played = total == 0 ? 0.0 : (value.position.inMilliseconds / total).clamp(0.0, 1.0);
+      final buffered = total == 0 || value.buffered.isEmpty
+          ? 0.0
+          : (value.buffered.last.end.inMilliseconds / total).clamp(0.0, 1.0);
+      void seek(double x) {
+        if (total == 0) return;
+        final at = (x / constraints.maxWidth).clamp(0.0, 1.0);
+        unawaited(player.seekTo(Duration(milliseconds: (total * at).round())));
+        onUsed();
+      }
+
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (d) => seek(d.localPosition.dx),
+        onHorizontalDragUpdate: (d) => seek(d.localPosition.dx),
+        child: SizedBox(
+          height: 38,
+          child: Stack(
+            alignment: Alignment.centerLeft,
+            children: [
+              _track(1, Colors.white.withValues(alpha: .14)),
+              _track(buffered, Colors.white.withValues(alpha: .28)),
+              _track(played, accent),
+              Positioned(
+                left: (constraints.maxWidth * played - 6).clamp(0.0, math.max(0.0, constraints.maxWidth - 12)),
+                child: Container(
+                  width: 12,
+                  height: 12,
+                  decoration: BoxDecoration(
+                    color: accent,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.black26),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+
+  static Widget _track(double part, Color color) => FractionallySizedBox(
+    widthFactor: part,
+    child: Container(
+      height: 4,
+      decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(2)),
     ),
   );
 }
@@ -269,7 +459,9 @@ class _ControlButton extends StatelessWidget {
     tooltip: tooltip,
     onPressed: onPressed,
     visualDensity: VisualDensity.compact,
-    iconSize: 22,
+    padding: EdgeInsets.zero,
+    constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+    iconSize: 21,
     color: Colors.white,
     icon: Icon(icon),
   );
@@ -288,7 +480,7 @@ void _fullScreen(BuildContext context, VideoPlayerController player) {
             padding: const EdgeInsets.all(24),
             child: AspectRatio(
               aspectRatio: player.value.aspectRatio > 0 ? player.value.aspectRatio : 16 / 9,
-              child: ClipRRect(borderRadius: BorderRadius.circular(10), child: _Playing(player, big: true)),
+              child: ClipRRect(borderRadius: BorderRadius.circular(14), child: _Playing(player, big: true)),
             ),
           ),
         ),

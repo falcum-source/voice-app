@@ -36,6 +36,14 @@ on:
         description: Also build the iPhone app (uses macOS minutes, which count 10x), releases too (off by default while it doesn't work yet). Uploaded to App Store Connect once the Apple keys are set
         type: boolean
         default: false
+      swift_packages:
+        description: Fetch the iPhone app's add-ons with Swift Package Manager instead of CocoaPods (it hung on GitHub's Macs)
+        type: boolean
+        default: false
+      ios_live:
+        description: With "ios" (no release), build the iPhone app that's live now (the newest release's app code) for the live server
+        type: boolean
+        default: false
       apple_silicon:
         description: Build the iPhone app on GitHub's Apple Silicon Macs (faster, but often too busy to start) instead of the Intel ones
         type: boolean
@@ -100,6 +108,10 @@ jobs:
   #      that are already on the site.
   #   2. deploy-apps: once the Android and Windows builds finish, their downloads (and latest.json, which tells the
   #      Windows app to update) replace the old ones.
+  # Update posts: each platform's build gets its own post in the updates channels, only once that build is out. Each
+  # publish adds its platform to update-builds.json on the deploy branch (with the notes that build was made with, see
+  # .github/update-build.mjs): the website in deploy-site, Windows and Android in deploy-apps, the iPhone once it's
+  # uploaded to App Store Connect (ios job). The server reads that file every minute and posts what's new.
   deploy-site:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [web]
@@ -160,6 +172,8 @@ jobs:
             else
               base=""  # no branch yet
             fi
+            # The website's update post, keeping the app builds' entries already on the branch.
+            node .github/update-build.mjs site/update-builds.json web "$APP_VERSION" server/update-notes.md previous/update-builds.json
             ls -la site/web/downloads 2>/dev/null || echo "No app downloads yet: they arrive with deploy-apps."
             cd site
             git init -q -b "$DEPLOY_BRANCH"
@@ -197,6 +211,14 @@ jobs:
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
+      # The update notes these builds were made with (for their update posts) and the script that records them.
+      - uses: actions/checkout@v4
+        with:
+          path: src
+          sparse-checkout: |
+            server/update-notes.md
+            .github/update-build.mjs
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with: { name: destinova-windows-installer, path: apps }
       - uses: actions/download-artifact@v4
@@ -233,6 +255,11 @@ jobs:
             mv latest.json.new latest.json
             cat latest.json
             cd ../..
+            # Their update posts: Windows, and Android when it was built (see deploy-site).
+            node "$top/src/.github/update-build.mjs" update-builds.json windows "$APP_VERSION" "$top/src/server/update-notes.md"
+            if [ "$BUILT_ANDROID" = "true" ]; then
+              node "$top/src/.github/update-build.mjs" update-builds.json android "$APP_VERSION" "$top/src/server/update-notes.md"
+            fi
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
@@ -384,6 +411,8 @@ jobs:
     runs-on: ${{ inputs.apple_silicon && 'macos-latest' || 'macos-15-intel' }}
     # A build that hangs stops here instead of using up Mac minutes (which count 10x) for hours.
     timeout-minutes: 120
+    # To add the iPhone's update post to the deploy branch once the build is uploaded.
+    permissions: { contents: write }
     defaults: { run: { working-directory: app } }
     env:
       # The App Store Connect API key (App Store Connect → Users and Access → Integrations → App Store Connect API,
@@ -392,13 +421,29 @@ jobs:
       ASC_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
       ASC_KEY: ${{ secrets.APPSTORE_PRIVATE_KEY }}
       TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      # "ios_live": the live server and the normal app, like a release (see the Version step for the code it builds).
+      API_URL: ${{ (inputs.release || inputs.ios_live) && (vars.API_URL || 'https://destinovacall.com') || (vars.TEST_API_URL || 'https://test.destinovacall.com') }}
+      TEST_APP: ${{ (inputs.release || inputs.ios_live) && 'false' || 'true' }}
     steps:
       - uses: actions/checkout@v4
+      # "ios_live": the app code of the newest release (what's live now), with the iPhone project (app/ios) from main,
+      # which has the build fixes. Its version is that release's; the App Store build name stays the next one, so it
+      # can't clash with an earlier upload.
+      - name: Live release's app code
+        if: ${{ inputs.ios_live && !inputs.release }}
+        working-directory: .
+        run: |
+          set -euo pipefail
+          git fetch --quiet --depth=1 origin 'refs/tags/v0.1.*:refs/tags/v0.1.*'
+          tag=$(git tag -l 'v0.1.*' --sort=-v:refname | head -n 1)
+          echo "Building the app code of $tag"
+          rm -rf app && git checkout "$tag" -- app && git checkout HEAD -- app/ios
+          echo "LIVE_TAG=$tag" >> "$GITHUB_ENV"
       - name: Version
         shell: bash
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
-          if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
+          if [ "$RELEASE" = true ]; then v="0.1.$n"; elif [ -n "${LIVE_TAG:-}" ]; then v="${LIVE_TAG#v}"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
@@ -413,8 +458,16 @@ jobs:
           sudo xcodebuild -runFirstLaunch
           xcodebuild -version
           xcodebuild -showsdks | grep -i ios
+          # Swift packages: use Xcode's own git and skip the trust checks, which can wait forever for a click on CI.
+          defaults write com.apple.dt.Xcode IDEPackageSupportUseBuiltinSCM -bool YES
+          defaults write com.apple.dt.Xcode IDESkipPackagePluginFingerprintValidatation -bool YES
+          defaults write com.apple.dt.Xcode IDESkipMacroFingerprintValidation -bool YES
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+      # CocoaPods: Swift Package Manager hung for 20+ minutes resolving the add-ons on GitHub's Macs.
+      - name: Use CocoaPods for the add-ons
+        if: ${{ !inputs.swift_packages }}
+        run: flutter config --no-enable-swift-package-manager
       - name: Check that it compiles (no Apple keys yet)
         if: ${{ env.ASC_KEY_ID == '' }}
         run: flutter build ios --release --no-codesign --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
@@ -430,6 +483,7 @@ jobs:
           path: |
             ~/Library/Caches/CocoaPods
             app/ios/Pods
+            app/build/ios/SourcePackages
             ~/ios-build
           key: ios-build-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-${{ github.run_id }}
           restore-keys: |
@@ -441,42 +495,101 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s\n' "$ASC_KEY" > "$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
-          flutter build ios --release --config-only -v --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} \
+          # --no-codesign: Flutter's own check wants a certificate on the machine; Xcode signs in the next step instead,
+          # with the API key.
+          flutter build ios --release --config-only --no-codesign -v --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} \
             --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} \
             --dart-define=TEST_APP=${{ env.TEST_APP }}
+      # Signing for the App Store, without a Mac of our own: Codemagic's free command-line tools (they only talk to
+      # Apple, with the API key) make a fresh signing key, get an App Store certificate and profile for it, and set the
+      # project to use them. The certificate is revoked at the end, so they don't pile up (Apple allows only a few);
+      # builds already uploaded aren't affected. (Xcode's automatic signing wanted a development profile, which needs a
+      # registered test iPhone, and Apple wouldn't sign an unsigned build at upload.)
+      - name: Get App Store signing files
+        if: ${{ env.ASC_KEY_ID != '' }}
+        timeout-minutes: 10
+        env:
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.APPSTORE_KEY_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APPSTORE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          python3 -m venv ~/codemagic && ~/codemagic/bin/pip install --quiet codemagic-cli-tools
+          echo "$HOME/codemagic/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/codemagic/bin:$PATH"
+          ssh-keygen -t rsa -b 2048 -m PEM -f "$RUNNER_TEMP/cert_key" -q -N ""
+          keychain initialize
+          app-store-connect fetch-signing-files com.destinovacall.app --platform IOS --type IOS_APP_STORE \
+            --certificate-key "@file:$RUNNER_TEMP/cert_key" --create
+          keychain add-certificates
+          xcode-project use-profiles --project ios/Runner.xcodeproj
       # Faster: no code index (only Xcode's editor uses it), and test builds skip the crash symbol files (dSYM);
       # releases keep them so their crash reports can be read.
-      - name: Build and sign the app (the long part)
+      - name: Build the app (the long part)
         if: ${{ env.ASC_KEY_ID != '' }}
         timeout-minutes: 75
         run: |
           set -euo pipefail
-          key="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
           xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/Runner.xcarchive" archive -derivedDataPath ~/ios-build \
-            -allowProvisioningUpdates -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Development" \
+            -clonedSourcePackagesDirPath build/ios/SourcePackages -skipPackagePluginValidation -skipMacroValidation \
             COMPILER_INDEX_STORE_ENABLE=NO $([ "$TEST_APP" = true ] && echo DEBUG_INFORMATION_FORMAT=dwarf)
-      - name: Upload to App Store Connect
+      - name: Sign and upload to App Store Connect
         if: ${{ env.ASC_KEY_ID != '' }}
-        timeout-minutes: 20
+        timeout-minutes: 30
+        env:
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.APPSTORE_KEY_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APPSTORE_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          key="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
-          cat > "$RUNNER_TEMP/export.plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>method</key><string>app-store-connect</string>
-            <key>destination</key><string>upload</string>
-            <key>teamID</key><string>$TEAM_ID</string>
-            <key>signingStyle</key><string>automatic</string>
-            <key>manageAppVersionAndBuildNumber</key><false/>
-          </dict></plist>
-          PLIST
-          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Runner.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/export.plist" \
-            -exportPath "$RUNNER_TEMP/export" \
-            -allowProvisioningUpdates -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Runner.xcarchive" -exportOptionsPlist ~/export_options.plist \
+            -exportPath "$RUNNER_TEMP/export"
+          app-store-connect publish --path "$RUNNER_TEMP"/export/*.ipa
+      # The iPhone's own update post (see deploy-site), only now that its build is uploaded: on the live site for a live
+      # build, else the test site. "ios_live" builds the newest release's app code, so it posts that release's notes.
+      # A failure here doesn't fail the build, which is already uploaded.
+      - name: Post the update notes for iPhone
+        if: ${{ env.ASC_KEY_ID != '' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        working-directory: .
+        env: { IOS_DEPLOY_BRANCH: "${{ (inputs.release || inputs.ios_live) && 'deploy' || 'deploy-test' }}" }
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/update-notes.md"
+          if [ -n "${LIVE_TAG:-}" ]; then git show "$LIVE_TAG:server/update-notes.md" > "$notes" || true
+          else cp server/update-notes.md "$notes" || true; fi
+          repo="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          top="$PWD"
+          for attempt in 1 2 3 4 5; do
+            cd "$top"
+            rm -rf "$RUNNER_TEMP/deploy"
+            git clone -q --depth 1 -b "$IOS_DEPLOY_BRANCH" "$repo" "$RUNNER_TEMP/deploy"
+            node .github/update-build.mjs "$RUNNER_TEMP/deploy/update-builds.json" ios "$APP_VERSION" "$notes"
+            cd "$RUNNER_TEMP/deploy"
+            if [ -z "$(git status --porcelain)" ]; then echo "Already posted."; exit 0; fi
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add update-builds.json
+            git commit -q -m "iPhone ${APP_VERSION} is out (update post)"
+            if git push origin "$IOS_DEPLOY_BRANCH"; then exit 0; fi
+            echo "The deploy branch changed meanwhile; trying again."
+            sleep $((attempt * 5))
+          done
+          exit 1
+      - name: Revoke the build's signing certificate
+        if: ${{ always() && env.ASC_KEY_ID != '' }}
+        env:
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.APPSTORE_KEY_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APPSTORE_PRIVATE_KEY }}
+        run: |
+          [ -f "$RUNNER_TEMP/cert_key" ] && command -v app-store-connect >/dev/null || exit 0
+          for id in $(app-store-connect certificates list --certificate-key "@file:$RUNNER_TEMP/cert_key" --json 2>/dev/null \
+              | python3 -c 'import json,sys; print(" ".join(c["id"] for c in json.load(sys.stdin)))'); do
+            app-store-connect certificates delete "$id" && echo "Revoked certificate $id"
+          done
+          rm -f "$RUNNER_TEMP/cert_key"
       - name: Remove the Apple key
         if: always()
         run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8

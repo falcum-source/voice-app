@@ -123,3 +123,16 @@ test('levels: XP once a minute at most', async () => {
   for (let i = 0; i < 5; i++) await api('POST', `/api/channels/${group.channels[0].id}/messages`, { token: ben.token, body: { text: 'spam' } });
   assert.equal((await api('GET', `/api/groups/${group.id}/levels`, { token: ben.token })).body.levels.me.xp, 20);
 });
+
+test('a level-up isn\'t posted in an announcements channel', async () => {
+  const api = client(server);
+  const ana = await person(api)('nana');
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'News' } })).body.group;
+  await api('PATCH', `/api/groups/${group.id}/settings`, { token: ana.token, body: { levelsOn: true } });
+  const news = (await api('POST', `/api/groups/${group.id}/channels`, { token: ana.token, body: { name: 'news', kind: 'announcement' } })).body.channel.id;
+  for (let i = 0; i < 5; i++) await api('POST', `/api/channels/${news}/messages`, { token: ana.token, body: { text: 'hi' } });
+  const messages = (await api('GET', `/api/channels/${news}/messages`, { token: ana.token })).body.messages;
+  assert.ok(!messages.some(m => m.kind === 'level'));
+  const board = (await api('GET', `/api/groups/${group.id}/levels`, { token: ana.token })).body.levels;
+  assert.equal(board.me.level, 1); // still counted
+});

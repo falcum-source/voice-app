@@ -75,9 +75,14 @@ email).
 
 ## Step 7: Tell Claude "the iPhone keys are in"
 
-Claude then starts a test iPhone build. It takes about 15 to 25 minutes, then Apple processes it for about another
-15 minutes. If anything goes wrong (usually a typo in a secret), Claude can see why in the build and tells you what
-to fix.
+Claude then starts a test iPhone build. It runs on GitHub's Intel Macs (free for this public repository) and takes
+about 20 minutes, then Apple processes it for about another 15 minutes. If anything goes wrong (usually a typo in a
+secret), Claude can see why in the build and tells you what to fix.
+
+How a build signs the app: it makes a fresh App Store certificate and profile through the API key (with Codemagic's
+free command-line tools, which only talk to Apple), signs and uploads the app, then revokes that certificate. So you
+may get emails from Apple about a distribution certificate being created and revoked with each build; that's normal,
+and builds already uploaded aren't affected. No test iPhone needs to be registered.
 
 ## Step 8: Install it on your iPhone with TestFlight
 

@@ -5,6 +5,7 @@
 // New messages show at once without asking every few seconds: a request for a channel's messages can name the mark
 // of what it already shows, and the server holds it until something in that channel changes (a message, a reaction,
 // someone reading or typing) or 25 seconds pass. The marks are kept in memory, so this suits one running server.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { liveEntries } from './live.mjs';
 import { shownName } from './db.mjs';
@@ -26,6 +27,7 @@ export const SLOW_MODES = [0, 5, 10, 30, 60, 300, 900, 3600];
 const TYPING_MS = 6000;
 const WAIT_MS = 25000;
 export const MAX_PICTURE_BYTES = 6 * 1024 * 1024;
+export const MAX_ALBUM = 10; // the most pictures and videos sent together in one message
 export const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
 // A voice message is up to 5 minutes; even uncompressed (the website's WAV) that fits in 12 MB.
@@ -89,9 +91,19 @@ const fileType = value => {
   return /^[a-z0-9][a-z0-9!#$&^_.+-]{0,60}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,100}$/.test(type) ? type : 'application/octet-stream';
 };
 
+// Which app the person asking uses (web, windows, android, ios; null: an older app that doesn't say), for the length of
+// their request (see app.mjs). An update's post for one platform's build is only shown there.
+export const viewer = new AsyncLocalStorage();
+export function viewerPlatform(req) {
+  const said = String(req.get('x-platform') ?? '').toLowerCase();
+  if (['web', 'windows', 'android', 'ios'].includes(said)) return said;
+  return said ? null : /^Mozilla\//.test(req.get('user-agent') ?? '') ? 'web' : null;
+}
+
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {},
   keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null,
   rolePings = () => [], updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {} }) {
+  db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   const q = {
     channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles, category_id, position, slow_mode FROM channels
       WHERE group_id = ?
@@ -114,7 +126,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     deleteChannel: db.prepare('DELETE FROM channels WHERE id = ?'),
     // Messages from people you blocked, ones you deleted for yourself and ones deleted for everyone are left out.
     page: db.prepare(`SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id
-      WHERE m.channel_id = ? AND m.seq < ? AND m.deleted = 0
+      WHERE m.channel_id = ? AND m.seq < ? AND m.deleted = 0 AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform())
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
       ORDER BY m.seq DESC LIMIT ?`),
@@ -136,6 +148,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     pictureFile: db.prepare('SELECT image, type, channel_id, kind, name, enc FROM pictures WHERE id = ?'),
     attachPicture: db.prepare('UPDATE pictures SET attached = 1 WHERE id = ?'),
     dropPicture: db.prepare('DELETE FROM pictures WHERE id = ?'),
+    setMorePictures: db.prepare('UPDATE messages SET more_pictures = ? WHERE id = ?'),
     // Pictures uploaded but never sent (the app was closed in between) are cleared out after a day.
     dropUnsent: db.prepare('DELETE FROM pictures WHERE attached = 0 AND created_at < ?'),
     editMessage: db.prepare('UPDATE messages SET text = ?, enc = ?, edited_at = ? WHERE id = ?'),
@@ -159,12 +172,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // owner should see them light up too.
     unread: db.prepare(`SELECT c.id, (SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND (m.user_id != ? OR m.kind = 'update')
         AND m.deleted = 0 AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0)
+        AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform())
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id) LIMIT 100)) AS n
       FROM channels c WHERE c.group_id = ?`),
     // Unread messages that might be for you: naming @you, or replying to one of yours (checked exactly in `forMe`).
-    mentionsOf: db.prepare(`SELECT m.channel_id, m.text, r.user_id AS reply_user,
+    mentionsOf: db.prepare(`SELECT m.channel_id, m.text, r.user_id AS reply_user, u.username,
       EXISTS (SELECT 1 FROM message_pings p WHERE p.message_id = m.id AND p.user_id = ?) AS role_ping FROM messages m
-      JOIN channels c ON c.id = m.channel_id LEFT JOIN messages r ON r.id = m.reply_to
+      JOIN channels c ON c.id = m.channel_id LEFT JOIN messages r ON r.id = m.reply_to LEFT JOIN users u ON u.id = m.user_id
       WHERE c.group_id = ? AND m.user_id != ? AND m.deleted = 0
         AND m.seq > COALESCE((SELECT seq FROM channel_reads cr WHERE cr.channel_id = m.channel_id AND cr.user_id = ?), 0)
         AND (r.user_id = ? OR m.text LIKE '%@' || ? || '%' OR role_ping)
@@ -175,7 +189,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     pinCount: db.prepare('SELECT COUNT(*) AS n FROM messages WHERE channel_id = ? AND pinned_at IS NOT NULL AND deleted = 0'),
     // A channel's pinned messages, newest pin first (not from people you blocked, nor ones you deleted for yourself).
     pins: db.prepare(`SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id
-      WHERE m.channel_id = ? AND m.pinned_at IS NOT NULL AND m.deleted = 0
+      WHERE m.channel_id = ? AND m.pinned_at IS NOT NULL AND m.deleted = 0 AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform())
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
       ORDER BY m.pinned_at DESC LIMIT ?`),
@@ -185,13 +199,15 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // The updates channels you follow that have an update you haven't read.
     newUpdates: db.prepare(`SELECT c.id FROM channels c JOIN channel_follows f ON f.channel_id = c.id AND f.user_id = ? AND f.follow = 1
       WHERE c.group_id = ? AND c.kind = 'updates' AND EXISTS (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND m.kind = 'update'
-        AND m.deleted = 0 AND (m.user_id != ? OR m.kind = 'update') AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0))`),
+        AND m.deleted = 0 AND (m.user_id != ? OR m.kind = 'update') AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0)
+        AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform()))`),
     notePing: db.prepare('INSERT OR IGNORE INTO message_pings (message_id, user_id) VALUES (?, ?)'),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
     firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
     last: db.prepare(`SELECT m.text, m.enc, m.deleted, m.picture_id, m.created_at, m.user_id, u.username FROM messages m JOIN users u ON u.id = m.user_id
       WHERE m.channel_id = ? AND m.deleted = 0 AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
+        AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform())
       ORDER BY m.seq DESC LIMIT 1`),
     otherMembers: db.prepare('SELECT user_id FROM members WHERE group_id = ? AND user_id != ?'),
     blocked: db.prepare('SELECT 1 FROM blocks WHERE user_id = ? AND blocked_id = ?'),
@@ -336,6 +352,19 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   };
   // A file or voice message ('file' or 'voice'); undefined for a picture or video.
   const attachmentKind = pictureId => q.attachmentKind.get(pictureId)?.kind ?? undefined;
+  // A message's other pictures and videos, after its first (see more_pictures in db.mjs).
+  const morePictures = row => {
+    try {
+      const ids = JSON.parse(row.more_pictures ?? '[]');
+      return Array.isArray(ids) ? ids.filter(id => typeof id === 'string') : [];
+    } catch {
+      return [];
+    }
+  };
+  // Deletes a message's pictures, files and videos (all of them).
+  const dropPicturesOf = row => {
+    for (const id of [row.picture_id, ...morePictures(row)]) if (id) q.dropPicture.run(id);
+  };
   // A file as the app shows it: its name and type (in an encrypted chat the name is scrambled and the type left out:
   // the app works it out from the name), and its size. A voice message: its length (ms) and loudness bars.
   const fileShape = p => ({ id: p.id, name: p.name ?? 'file', size: p.size,
@@ -346,7 +375,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // "Voice message").
   const kindPreview = { file: '📎 File', voice: '🎤 Voice message' };
   const preview = row => row.text || (row.picture_id
-    ? kindPreview[attachmentKind(row.picture_id)] ?? (isVideo(row.picture_id) ? '🎬 Video' : '📷 Photo') : '');
+    ? (morePictures(row).length ? `📷 ${morePictures(row).length + 1} photos`
+      : kindPreview[attachmentKind(row.picture_id)] ?? (isVideo(row.picture_id) ? '🎬 Video' : '📷 Photo')) : '');
   // What apps from before files and voice messages show for one sent without words (they can't show the file).
   const durationText = ms => `${Math.floor(ms / 60e3)}:${String(Math.floor(ms / 1e3) % 60).padStart(2, '0')}`;
   const sizeText = bytes => bytes < 1024 * 1024
@@ -396,6 +426,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       ...(row.deleted && { deleted: true }),
       ...(row.reply_to && { replyTo: replyPreview(q.message.get(row.reply_to), viewerId, encrypted) }),
       ...(row.picture_id && !row.deleted && (encrypted || !row.enc) && attachment(row.picture_id)),
+      // The rest of an album, each as { picture } or { video } (apps from before albums show only the first).
+      ...(row.more_pictures && !row.deleted && (encrypted || !row.enc) && {
+        more: morePictures(row).filter(id => pictureShape(id)).map(id => ({ [isVideo(id) ? 'video' : 'picture']: pictureShape(id) })),
+      }),
       reactions: row.deleted ? [] : reactions.get(row.id) ?? [],
       ...(row.kind && { kind: row.kind }),
       ...(row.forwarded && !row.deleted && { forwarded: true }),
@@ -515,7 +549,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // ---------- What the group page shows ----------
   // In a server, a new message only lights its channel up; one that @mentions you or replies to you is counted, like
   // a notification. (In DMs and group chats every message is for you, so the unread count is shown.)
-  // With `tags`, also how many of them @name you (the rest only reply to you), for the app's notification choices.
+  // With `tags`, also how many of them @name you (the rest only reply to you), for the app's notification choices,
+  // and in `tags.latest` the newest of them (who sent it and its words, for the notification).
   function mentionCounts(groupId, userId, visible = new Set(visibleChannels(groupId, userId).map(c => c.id)), tags = null) {
     const username = shownName(q.usernameOf.get(userId)?.username);
     const counts = new Map();
@@ -524,7 +559,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     for (const row of q.mentionsOf.all(userId, groupId, userId, userId, userId, username, userId)) {
       if (!visible.has(row.channel_id)) continue;
       const tagged = named.test(row.text) || row.role_ping === 1;
-      if (row.reply_user === userId || tagged) counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
+      if (row.reply_user === userId || tagged) {
+        counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
+        if (tags && !tags.latest && row.username) tags.latest = { username: row.username, text: (row.text ?? '').slice(0, 200) };
+      }
       if (tagged && tags) tags.n++;
     }
     return counts;
@@ -562,7 +600,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (unread) for (const n of mentionCounts(groupId, userId, visible, tags).values()) mentions += n;
     // Updates you follow: one per channel however many are unread, so the next notifies only once you've read it.
     const updates = unread ? q.newUpdates.all(userId, groupId, userId, userId).filter(c => visible.has(c.id)).length : 0;
-    return { unread, mentions, tags: tags.n, ...(updates && { updates }) };
+    return { unread, mentions, tags: tags.n, ...(updates && { updates }), ...(tags.latest && { latest: tags.latest }) };
   }
   const hasUnread = (groupId, userId) => unreadOf(groupId, userId).unread;
   /// A channel made by importing a server: [name] tidied like any channel name; viewRoles / sendRoles are role ids or null.
@@ -634,7 +672,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (before != null) { where += ' AND m.created_at < ?'; params.push(before); }
     const rows = db.prepare(`SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id
       WHERE m.channel_id IN (SELECT value FROM json_each(?)) AND m.seq < ? AND m.deleted = 0 AND m.enc IS NULL
-        AND (m.kind IS NULL OR m.kind IN ('audit', 'update'))
+        AND (m.kind IS NULL OR m.kind IN ('audit', 'update')) AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform())
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)${where}
       ORDER BY m.seq DESC LIMIT ${SEARCH_PAGE + 1}`).all(...params);
@@ -786,8 +824,23 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           fail(404, 'That picture didn’t upload. Try sending it again.');
         }
       }
+      // An album: more pictures and videos with the first (not files or voice messages).
+      const more = [];
+      const moreIds = Array.isArray(req.body.morePictureIds) ? req.body.morePictureIds.map(String) : [];
+      if (moreIds.length) {
+        if (!picture || attachmentKind(picture.id)) fail(400, 'Send several pictures or videos together, not files.');
+        if (moreIds.length > MAX_ALBUM - 1) fail(400, `Send up to ${MAX_ALBUM} pictures or videos at a time.`);
+        for (const moreId of moreIds) {
+          const p = q.pictureInfo.get(moreId);
+          if (!p || p.channel_id !== channel.id || p.user_id !== req.user.id || p.attached || attachmentKind(p.id)
+            || p.id === picture.id || more.some(m => m.id === p.id)) {
+            fail(404, 'One of the pictures didn’t upload. Try sending them again.');
+          }
+          more.push(p);
+        }
+      }
       if (!words && !picture) fail(400, 'Write a message first.');
-      if (picture?.enc && !enc) fail(400, 'Send the words of an encrypted picture encrypted too.');
+      if ((picture?.enc || more.some(p => p.enc)) && !enc) fail(400, 'Send the words of an encrypted picture encrypted too.');
       let replyTo = null;
       if (req.body.replyTo) {
         const original = q.message.get(String(req.body.replyTo));
@@ -802,6 +855,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now(), picture?.id ?? null, enc, req.body.forwarded === true ? 1 : 0);
         for (const uid of roleTagged) q.notePing.run(id, uid);
         if (picture) q.attachPicture.run(picture.id);
+        if (more.length) {
+          q.setMorePictures.run(JSON.stringify(more.map(p => p.id)), id);
+          for (const p of more) q.attachPicture.run(p.id);
+        }
         const { seq } = q.message.get(id);
         q.markRead.run(channel.id, req.user.id, seq, now());
       });
@@ -1050,7 +1107,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         for (const message of gone) {
           q.eraseMessage.run(message.id);
           q.dropReactions.run(message.id);
-          if (message.picture_id) q.dropPicture.run(message.picture_id);
+          dropPicturesOf(message);
         }
       });
       bump(channel.id);
@@ -1382,43 +1439,54 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     transaction(() => {
       q.eraseMessage.run(message.id);
       q.dropReactions.run(message.id);
-      if (message.picture_id) q.dropPicture.run(message.picture_id);
+      dropPicturesOf(message);
     });
     bump(message.channel_id);
   }
 
   // A line of its own in a chat rather than a message: someone joined or left a server ('join' / 'leave'), or a call
   // started in a DM or group chat ('call'). Gives the message's id.
-  function postNotice(channelId, userId, kind, words, { picture = null, max = MAX_TEXT } = {}) {
+  function postNotice(channelId, userId, kind, words, { picture = null, max = MAX_TEXT, platform = null } = {}) {
     const channel = channelId && q.channel.get(channelId);
     if (!channel || !words) return null;
     const id = randomUUID();
-    db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, kind) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)')
-      .run(id, channel.id, userId, words.slice(0, max), now(), picture, kind);
+    db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, kind, platform) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)')
+      .run(id, channel.id, userId, words.slice(0, max), now(), picture, kind, platform);
     bump(channel.id);
     return id;
   }
   // ---------- Updates channels ----------
-  // The newest update's notes ({ id, version, text }, from update-notes.md: see server.mjs) go into every updates
-  // channel once, as a notice of kind 'update' in the server owner's name. A channel made later gets the newest.
+  // Update notes go into every updates channel once, as a notice of kind 'update' in the server owner's name; a
+  // channel made later gets the newest. `updateNotes` (see server.mjs) is { id, version, text } or a list of them, or a
+  // function giving that (read again each time). An entry with a `platform` is that platform's build (the website,
+  // Windows, Android, iPhone), listed by the deploy once that build has gone out: each platform gets its own post,
+  // "Destinova 0.1.5 for Windows", shown only on that platform (see `viewer`). A channel that already got the notes as
+  // one post (before builds were posted per platform) doesn't get them again.
+  const PLATFORM_NAMES = { web: 'on the web', windows: 'for Windows', android: 'for Android', ios: 'for iPhone' };
   const uq = {
     channels: db.prepare(`SELECT c.id, g.id AS group_id, g.owner_id FROM channels c JOIN groups g ON g.id = c.group_id
-      WHERE c.kind = 'updates' AND NOT EXISTS (SELECT 1 FROM update_posts p WHERE p.channel_id = c.id AND p.notes_id = ?)`),
+      WHERE c.kind = 'updates' AND NOT EXISTS (SELECT 1 FROM update_posts p WHERE p.channel_id = c.id AND p.notes_id IN (?, ?))`),
     posted: db.prepare('INSERT OR IGNORE INTO update_posts (channel_id, notes_id, posted_at) VALUES (?, ?, ?)'),
   };
   function shareUpdate() {
-    const notes = updateNotes;
-    if (!notes?.id || !notes.text) return 0;
-    const words = `${appTitle}${notes.version ? ` ${notes.version}` : ''}\n\n${notes.text}`;
-    const channels = uq.channels.all(notes.id);
-    for (const { id, group_id, owner_id } of channels) {
-      transaction(() => {
-        postNotice(id, owner_id, 'update', words, { max: 8000 });
-        uq.posted.run(id, notes.id, now());
-      });
-      groupChanged(group_id); // followers' apps hear of it (a notification)
+    const current = typeof updateNotes === 'function' ? updateNotes() : updateNotes;
+    const list = (Array.isArray(current) ? current : [current]).filter(notes => notes?.id && notes.text);
+    let count = 0;
+    for (const notes of list) {
+      const key = notes.platform ? `${notes.id}:${notes.platform}` : notes.id;
+      const where = PLATFORM_NAMES[notes.platform];
+      const words = `${appTitle}${notes.version ? ` ${notes.version}` : ''}${where ? ` ${where}` : ''}\n\n${notes.text}`;
+      const channels = uq.channels.all(key, notes.id);
+      for (const { id, group_id, owner_id } of channels) {
+        transaction(() => {
+          postNotice(id, owner_id, 'update', words, { max: 8000, platform: notes.platform ?? null });
+          uq.posted.run(id, key, now());
+        });
+        groupChanged(group_id); // followers' apps hear of it (a notification)
+      }
+      count += channels.length;
     }
-    return channels.length;
+    return count;
   }
 
   // Rewords a notice, e.g. a call's once it has ended.

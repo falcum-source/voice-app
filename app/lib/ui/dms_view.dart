@@ -11,6 +11,7 @@ import 'custom_status.dart';
 import 'dialogs.dart';
 import 'home_screen.dart' show openFriendsScreen;
 import 'theme.dart';
+import 'swipe_back.dart';
 
 const _section = TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8);
 bool _isWide(BuildContext context) => MediaQuery.sizeOf(context).width >= 820;
@@ -18,7 +19,10 @@ bool _isWide(BuildContext context) => MediaQuery.sizeOf(context).width >= 820;
 /// Opens a DM: beside the list on a PC or tablet, as its own page on a phone.
 void openDm(BuildContext context, AppState state, DmChat dm) {
   state.openDmChat(dm);
-  if (!_isWide(context)) Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+  if (!_isWide(context)) {
+    rememberChat((c) => openDm(c, state, dm), () => state.showFriends && state.dms.any((d) => d.id == dm.id));
+    Navigator.push(context, SwipeBackRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+  }
 }
 
 /// The middle column in Home (PC/tablet): Friends, then your conversations.
@@ -336,7 +340,7 @@ Future<void> newMessage(BuildContext context, AppState state) async {
       await state.startGroupChat(picked.toList(), name: groupName.isEmpty ? null : groupName);
     }
     if (context.mounted && !_isWide(context) && state.chat != null) {
-      await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+      await Navigator.push(context, SwipeBackRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
     }
   } catch (e) {
     if (context.mounted) showError(context, e);

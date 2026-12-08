@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api.dart' show shownName;
 import '../avatars.dart';
+import '../sounds.dart';
 import 'glass_window.dart';
 
 /// A test app (built with TEST_APP=true): it talks to the test site, has a purple icon and says "Test build" in its
@@ -47,6 +48,55 @@ const accentChoices = <(String, Color)>[
   ('Yellow', Color(0xFFFDE68A)),
 ];
 
+/// A seasonal look (Settings → Appearance → Seasonal theme): its own accent, a tint over the dark panels, the colours
+/// of the glow behind frosted glass, falling snow, and its own sounds (`assets/sounds/<id>_*.wav`, see sounds.dart).
+class SeasonalTheme {
+  const SeasonalTheme({
+    required this.id,
+    required this.name,
+    required this.description,
+    required this.icon,
+    required this.accent,
+    required this.tint,
+    required this.glows,
+  });
+  final String id;
+  final String name;
+  final String description;
+  final IconData icon;
+  final Color accent;
+  final Color tint; // mixed faintly into the panels' greys
+  final List<Color> glows; // three, for the glows behind frosted glass
+}
+
+const seasonalThemes = <SeasonalTheme>[
+  SeasonalTheme(
+    id: 'winter',
+    name: 'Winter',
+    description: 'Icy blues, falling snow and crystal chimes.',
+    icon: Icons.ac_unit,
+    accent: Color(0xFF9AD8FF),
+    tint: Color(0xFF5AA0E6),
+    glows: [Color(0xFF6FB6FF), Color(0xFFBFE6FF), Color(0xFF7C8CFF)],
+  ),
+  SeasonalTheme(
+    id: 'christmas',
+    name: 'Christmas',
+    description: 'Red, green and gold, falling snow and sleigh bells.',
+    icon: Icons.park_outlined,
+    accent: Color(0xFFFF6B6B),
+    tint: Color(0xFF2F9E5B),
+    glows: [Color(0xFFE53935), Color(0xFFFFC857), Color(0xFF2EAD5F)],
+  ),
+];
+
+SeasonalTheme? seasonalTheme(String? id) {
+  for (final theme in seasonalThemes) {
+    if (theme.id == id) return theme;
+  }
+  return null;
+}
+
 /// How the app looks: its accent colour, how big its text is, and the frosted glass look. Kept on this device.
 class Appearance extends ChangeNotifier {
   Appearance._();
@@ -60,6 +110,12 @@ class Appearance extends ChangeNotifier {
   double glassLevel = .5; // how see-through the glass is: 0 nearly solid, 1 nearly clear
   double glassTint = .5; // how dark the see-through window's tint is, from [glassLevel] (see _apply)
   double glassDarkness = 0; // extra darkness over the see-through window: 0 none, 1 nearly black (its own slider)
+  String? season; // the seasonal theme in use (see [seasonalThemes]), or null for none
+  bool snow = true; // whether snow falls with a seasonal theme
+  bool snowPile = true; // ...and piles up along the bottom
+  bool snowSweep = true; // ...where the mouse (or a finger) brushes it away
+
+  SeasonalTheme? get seasonTheme => seasonalTheme(season);
 
   /// How dark the black tint over the see-through window is: the see-through slider's tint, with the darkness slider's
   /// extra black on top (it darkens what shows through without making the panels any more solid).
@@ -84,6 +140,10 @@ class Appearance extends ChangeNotifier {
     glassStyle = _knownStyle(
       prefs.getString('appearance.glassStyle') ?? (prefs.getBool('appearance.wallpaperGlass') == true ? 'wallpaper' : null),
     );
+    season = seasonalTheme(prefs.getString('appearance.season'))?.id;
+    snow = prefs.getBool('appearance.snow') ?? true;
+    snowPile = prefs.getBool('appearance.snowPile') ?? true;
+    snowSweep = prefs.getBool('appearance.snowSweep') ?? true;
     _apply();
     if (seeThrough) unawaited(setSeeThrough(true, style: glassStyle));
   }
@@ -95,6 +155,38 @@ class Appearance extends ChangeNotifier {
   void setAccent(Color color) {
     accentColor = color;
     unawaited(_prefs?.setInt('appearance.accent', color.toARGB32()));
+    _changed(byUser: true);
+  }
+
+  /// Picks a seasonal theme ([id] null for none). It brings its own accent colour, which can still be changed after.
+  void setSeason(String? id) {
+    final theme = seasonalTheme(id);
+    season = theme?.id;
+    accentColor = theme?.accent ?? defaultAccent;
+    unawaited(_prefs?.setInt('appearance.accent', accentColor.toARGB32()));
+    if (season == null) {
+      unawaited(_prefs?.remove('appearance.season'));
+    } else {
+      unawaited(_prefs?.setString('appearance.season', season!));
+    }
+    _changed(byUser: true);
+  }
+
+  void setSnow(bool on) {
+    snow = on;
+    unawaited(_prefs?.setBool('appearance.snow', on));
+    _changed(byUser: true);
+  }
+
+  void setSnowPile(bool on) {
+    snowPile = on;
+    unawaited(_prefs?.setBool('appearance.snowPile', on));
+    _changed(byUser: true);
+  }
+
+  void setSnowSweep(bool on) {
+    snowSweep = on;
+    unawaited(_prefs?.setBool('appearance.snowSweep', on));
     _changed(byUser: true);
   }
 
@@ -155,7 +247,11 @@ class Appearance extends ChangeNotifier {
     accentColor = defaultAccent;
     textScale = 1;
     frosted = false;
-    for (final key in ['appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
+    season = null;
+    snow = true;
+    snowPile = true;
+    snowSweep = true;
+    for (final key in ['appearance.season', 'appearance.snow', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
       unawaited(_prefs?.remove(key));
     }
     _changed(byUser: byUser);
@@ -168,6 +264,10 @@ class Appearance extends ChangeNotifier {
     'textScale': textScale,
     'frosted': frosted,
     'glassLevel': glassLevel,
+    'season': season ?? 'none',
+    'snow': snow,
+    'snowPile': snowPile,
+    'snowSweep': snowSweep,
     if (canSeeThrough) 'seeThrough': seeThrough,
     if (canSeeThrough) 'glassStyle': glassStyle,
     if (canSeeThrough) 'glassDarkness': glassDarkness,
@@ -180,6 +280,10 @@ class Appearance extends ChangeNotifier {
     if (scale is num) textScale = scale.toDouble().clamp(minTextScale, maxTextScale);
     if (json['frosted'] is bool) frosted = json['frosted'] as bool;
     if (level is num) glassLevel = level.toDouble().clamp(0, 1);
+    if (json['season'] is String) season = seasonalTheme(json['season'] as String)?.id;
+    if (json['snow'] is bool) snow = json['snow'] as bool;
+    if (json['snowPile'] is bool) snowPile = json['snowPile'] as bool;
+    if (json['snowSweep'] is bool) snowSweep = json['snowSweep'] as bool;
     final darkness = json['glassDarkness'];
     if (canSeeThrough && darkness is num) glassDarkness = darkness.toDouble().clamp(0, 1);
     if (canSeeThrough) {
@@ -200,6 +304,10 @@ class Appearance extends ChangeNotifier {
       unawaited(prefs.setDouble('appearance.glassDarkness', glassDarkness));
       unawaited(prefs.setBool('appearance.seeThrough', seeThrough));
       unawaited(prefs.setString('appearance.glassStyle', glassStyle));
+      unawaited(prefs.setBool('appearance.snow', snow));
+      unawaited(prefs.setBool('appearance.snowPile', snowPile));
+      unawaited(prefs.setBool('appearance.snowSweep', snowSweep));
+      unawaited(season == null ? prefs.remove('appearance.season') : prefs.setString('appearance.season', season!));
     }
     _changed(byUser: false);
   }
@@ -213,6 +321,8 @@ class Appearance extends ChangeNotifier {
   // Sets the colour variables above from the choices.
   void _apply() {
     final glass = glassy;
+    final theme = seasonTheme;
+    Sounds.instance.soundSet = theme?.id;
     accent = accentColor;
     // Dark text on light accents, white on dark ones; tinted with the accent so it doesn't look grey.
     accentInk = accent.computeLuminance() > .35 ? Color.lerp(Colors.black, accent, .14)! : Colors.white;
@@ -234,6 +344,13 @@ class Appearance extends ChangeNotifier {
       railColor = glass ? tint(0xFF0B0C0F, see + .12) : const Color(0xFF111215);
       panelColor = glass ? tint(0xFF111216, see + .05) : const Color(0xFF151619);
       surfaceColor = glass ? tint(0xFF16181C, see) : const Color(0xFF191B20);
+      // A seasonal theme mixes its colour faintly into the solid panels (only there: the glass keeps its tints).
+      if (theme != null && !glass) {
+        Color season(Color base, double amount) => Color.alphaBlend(theme.tint.withValues(alpha: amount), base);
+        railColor = season(railColor, .05);
+        panelColor = season(panelColor, .06);
+        surfaceColor = season(surfaceColor, .07);
+      }
     }
     // Dialogs and menus stay nearly solid, so what's behind doesn't show through their words.
     dialogColor = glass ? const Color(0xF21E2026) : const Color(0xFF1E2026);
@@ -257,8 +374,11 @@ class AppBackground extends StatelessWidget {
     final clear = look.seeThrough && canSeeThrough;
     final glow0 = clear ? (look.frosted ? .25 : 0.0) : 1.0; // how strong the glows are
     final hsl = HSLColor.fromColor(accent);
-    Color hue(double shift, double alpha) =>
-        hsl.withHue((hsl.hue + shift) % 360).withSaturation(min(1, hsl.saturation * .9)).toColor().withValues(alpha: alpha);
+    final seasonGlows = look.seasonTheme?.glows;
+    // A seasonal theme glows in its own colours; otherwise the accent and the colours next to it.
+    Color hue(double shift, double alpha) => seasonGlows != null
+        ? seasonGlows[shift == 0 ? 0 : (shift > 0 ? 1 : 2)].withValues(alpha: alpha)
+        : hsl.withHue((hsl.hue + shift) % 360).withSaturation(min(1, hsl.saturation * .9)).toColor().withValues(alpha: alpha);
     Widget glow(Alignment at, Color color, double radius) => Positioned.fill(
       child: DecoratedBox(
         decoration: BoxDecoration(

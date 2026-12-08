@@ -44,16 +44,17 @@ import 'server_settings.dart' show showMemberMenu;
 import 'home_screen.dart' show MembersButton;
 import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
+import 'snowfall.dart';
 import 'theme.dart';
 import 'tickets_view.dart';
 import 'video_view.dart';
 import 'window_active.dart';
 
-// Bubbles are dark with a thin outline; yours have a green tint.
+// Bubbles are dark with a thin outline; yours have a tint of the accent colour (green by default).
 const _theirBubble = Color(0xFF232428);
 const _theirBorder = Color(0xFF2F3136);
-const _myBubble = Color(0xFF242B1B);
-const _myBorder = Color(0xFF3D4A25);
+Color get _myBubble => Color.alphaBlend(accent.withValues(alpha: .10), const Color(0xFF16171A));
+Color get _myBorder => Color.alphaBlend(accent.withValues(alpha: .18), const Color(0xFF222326));
 const _mentionBubble = Color(0xFF2C2A18);
 const _mentionBorder = Color(0xFF7A6E2A);
 const _spring = Cubic(.2, 1.25, .35, 1);
@@ -63,13 +64,61 @@ const _timeGap = Duration(minutes: 30);
 bool get _touchDevice => defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
 
 /// On a phone: the channel as its own page. Leaving it closes the channel.
-class ChatScreen extends StatelessWidget {
+class ChatScreen extends StatefulWidget {
   const ChatScreen(this.state, this.chat, {super.key});
   final AppState state;
   final ChannelChat chat;
 
   @override
+  State<ChatScreen> createState() => _ChatScreenState();
+}
+
+/// A chat page closes itself once its chat is no longer the open one (a server or a voice room opened, the chat was
+/// deleted or you were removed): a closed chat gets no new messages, so it mustn't be left on screen. A page that's
+/// under another one closes as soon as you come back to it.
+class _ChatScreenState extends State<ChatScreen> {
+  bool closing = false;
+  late ChannelChat chat = widget.chat; // the same chat opened again (encrypted messages unlocked) takes its place
+
+  @override
+  void initState() {
+    super.initState();
+    widget.state.addListener(_check);
+  }
+
+  @override
+  void dispose() {
+    widget.state.removeListener(_check);
+    super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _check(); // also when this page comes back on top
+  }
+
+  void _check() {
+    final route = ModalRoute.of(context); // and hears when this page comes back on top
+    final open = widget.state.chat;
+    if (closing || open == chat) return;
+    // After the frame: a change can come in the middle of building, or of another page closing.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final open = widget.state.chat;
+      if (!mounted || closing || open == chat) return;
+      if (open != null && open.channelId == chat.channelId) {
+        setState(() => chat = open);
+        return;
+      }
+      if (route == null || !route.isCurrent) return;
+      closing = true;
+      Navigator.of(context).pop();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final (state, chat) = (widget.state, this.chat);
     return PopScope(
       onPopInvokedWithResult: (popped, _) {
         if (popped && state.chat == chat) state.closeChannel();
@@ -83,7 +132,7 @@ class ChatScreen extends StatelessWidget {
         body: Column(
           children: [
             ReturnToCallBar(state, channelId: chat.channelId),
-            Expanded(child: ChatView(state, chat, showHeader: false)),
+            Expanded(child: ChatView(state, chat, showHeader: false, key: ObjectKey(chat))),
           ],
         ),
       ),
@@ -675,12 +724,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       }
       return;
     }
-    // Slow mode: nothing new goes until the wait is over (the Send button says how long). Each picture is a message of
-    // its own, so only one can go at a time.
+    // Slow mode: nothing new goes until the wait is over (the Send button says how long).
     if (editing == null && chat.slowModeLeft > Duration.zero) return;
-    if (editing == null && pictures.length > 1 && chat.slowMode > 0 && !chat.slowModeExempt) {
-      return showMessage(context, 'Slow mode is on here: send one picture or video at a time.');
-    }
     final editingNow = editing;
     final answering = replyTo;
     input.clear();
@@ -709,9 +754,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (_group?.emoji(m[0]!) != null) m[0]!,
     ]);
     if (pictures.isEmpty && files.isEmpty) return chat.send(words, replyTo: answering);
-    // Each picture is a message of its own; the words (and the reply) go with the first.
-    for (var i = 0; i < pictures.length; i++) {
-      await chat.send(i == 0 ? words : '', replyTo: i == 0 ? answering : null, picture: pictures[i]);
+    // All the pictures and videos go in one message, with the words (and the reply).
+    if (pictures.isNotEmpty) {
+      await chat.send(words, replyTo: answering, picture: pictures.first, morePictures: pictures.sublist(1));
     }
     // And each file, after the pictures (with the words when there are no pictures).
     for (var i = 0; i < files.length; i++) {
@@ -726,6 +771,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// The + button: pictures and videos, any file, or (in a server's channel) a poll. DMs and group chats are
   /// end-to-end encrypted, and a poll wouldn't be.
   Future<void> _attachMenu(BuildContext button) async {
+    final compact = _compact(context);
     final box = button.findRenderObject() as RenderBox?;
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (box == null || overlay == null) return _pickPictures();
@@ -738,22 +784,41 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       context: context,
       position: RelativeRect.fromRect(at, Offset.zero & overlay.size),
       items: [
-        const PopupMenuItem(
-          value: 'pictures',
-          child: ListTile(leading: Icon(Icons.photo_library_outlined), title: Text('Pictures and videos')),
-        ),
-        const PopupMenuItem(
-          value: 'file',
-          child: ListTile(leading: Icon(Icons.attach_file), title: Text('File')),
-        ),
-        if (chat.isServer)
+        if (editing == null) ...[
           const PopupMenuItem(
-            value: 'poll',
-            child: ListTile(leading: Icon(Icons.poll_outlined), title: Text('Poll')),
+            value: 'pictures',
+            child: ListTile(leading: Icon(Icons.photo_library_outlined), title: Text('Pictures and videos')),
           ),
+          const PopupMenuItem(
+            value: 'file',
+            child: ListTile(leading: Icon(Icons.attach_file), title: Text('File')),
+          ),
+          if (chat.isServer)
+            const PopupMenuItem(
+              value: 'poll',
+              child: ListTile(leading: Icon(Icons.poll_outlined), title: Text('Poll')),
+            ),
+        ],
+        if (compact) ...[
+          const PopupMenuItem(
+            value: 'emoji',
+            child: ListTile(leading: Icon(Icons.sentiment_satisfied_alt_outlined), title: Text('Emoji')),
+          ),
+          if (editing == null)
+            const PopupMenuItem(
+              value: 'gif',
+              child: ListTile(leading: Icon(Icons.gif_box_outlined), title: Text('GIF')),
+            ),
+        ],
       ],
     );
     if (!mounted) return;
+    if (choice == 'emoji') {
+      final picked = await pickEmoji(context, group: _group);
+      if (picked != null && mounted) _insertEmoji(picked);
+      return;
+    }
+    if (choice == 'gif') return _sendGif();
     if (choice == 'pictures') await _pickPictures();
     if (choice == 'file') await _pickFiles();
     if (choice == 'poll' && mounted) await showPollDialog(context, chat);
@@ -1568,19 +1633,25 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     );
     if (to == null || !mounted) return;
     final api = chat.api;
-    OutgoingPicture? picture;
-    final sent = message.picture;
-    if (sent != null) {
+    // Its pictures and videos (all of an album) are downloaded and sent up again there.
+    Future<ChatPicture> resend(ChatPicture sent) async {
       final bytes = sent.video ? await api.picture(sent) : await Pictures.instance.load(api, sent);
       if (bytes == null) throw ApiException(404, 'That ${sent.video ? 'video' : 'picture'} couldn’t be loaded.');
-      picture = OutgoingPicture(
+      final picture = OutgoingPicture(
         bytes,
         sent.video ? videoTypeOf(bytes) ?? 'video/mp4' : pictureType(bytes) ?? 'image/png',
         sent.width,
         sent.height,
       );
+      return api.uploadPicture(to.$1, picture);
     }
-    final uploaded = picture == null ? null : await api.uploadPicture(to.$1, picture);
+
+    final sent = message.picture;
+    final uploaded = sent == null ? null : await resend(sent);
+    final more = [
+      for (final part in message.more)
+        if (part.picture != null) await resend(part.picture!),
+    ];
     // A file or voice message is downloaded (and opened, if encrypted) and sent again, as it was.
     final (file, voice) = (message.file, message.voice);
     OutgoingFile? again;
@@ -1602,6 +1673,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       to.$1,
       message.text,
       pictureId: uploaded?.id ?? sentFile?.id ?? sentVoice?.id,
+      morePictureIds: uploaded == null ? const [] : [for (final p in more) p.id],
       forwarded: true,
       fallback: again?.fallback,
     );
@@ -1859,12 +1931,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       _scrolledTo = chat.focusId;
       WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToFocus());
     }
+    // Each message's row is found by its key, not its place: a new message moves every row along one, and without
+    // this each row would be built afresh (a playing video started over, a voice message stopped).
+    final at = <Key, int>{};
+    for (var i = 0; i < rows.length; i++) {
+      final key = rows[i].key;
+      if (key != null) at[key] = i + 1;
+    }
     return ListView.builder(
       controller: scroll,
       reverse: true,
       padding: const EdgeInsets.only(top: 8, bottom: 4),
       itemCount: rows.length + 1,
       itemBuilder: (context, index) => index == 0 ? _TypingRow(chat.typing, nameOf: _nameOf) : rows[index - 1],
+      findChildIndexCallback: (key) => at[key],
     );
   }
 
@@ -1872,8 +1952,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   String? _scrolledTo;
   BuildContext? _focusedRow;
 
-  Widget _focusable(ChatMessage m, Widget row) =>
-      _Focused(focused: m.id == chat.focusId, onShown: (context) => _focusedRow = context, child: row);
+  Widget _focusable(ChatMessage m, Widget row) => _Focused(
+    key: ValueKey('row:${m.id}'),
+    focused: m.id == chat.focusId,
+    onShown: (context) => _focusedRow = context,
+    child: row,
+  );
 
   /// Scrolls up a screen at a time until the focused message has been built (the list only builds what's near the
   /// view; a step of 1.2 screens stays within what it builds around the view), then brings it to the middle.
@@ -2123,7 +2207,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     ),
   );
 
+  /// A phone (or as narrow a window): the composer's emoji and GIF buttons go into its + menu.
+  bool _compact(BuildContext context) => MediaQuery.sizeOf(context).width < 600;
+
   Widget _composer() {
+    final compact = _compact(context);
     // A channel only some roles can write in: no message box, just why.
     final here = _group?.channels.where((c) => c.id == chat.channelId).firstOrNull;
     if (here != null && !here.canSend) {
@@ -2231,52 +2319,62 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     Builder(
                       builder: (button) => _RoundButton(
                         icon: Icons.add,
-                        tooltip: chat.isServer ? 'Send pictures, videos, files or a poll' : 'Send pictures, videos or files',
-                        onPressed: editing == null && !preparing ? () => unawaited(_attachMenu(button)) : null,
+                        tooltip: compact
+                            ? 'Pictures, files, emojis and GIFs'
+                            : chat.isServer
+                            ? 'Send pictures, videos, files or a poll'
+                            : 'Send pictures, videos or files',
+                        onPressed: (editing == null || compact) && !preparing ? () => unawaited(_attachMenu(button)) : null,
                       ),
                     ),
                     const SizedBox(width: 8),
-                    _EmojiButton(onPick: _insertEmoji, group: _group),
-                    const SizedBox(width: 8),
-                    _RoundButton(icon: Icons.gif_box_outlined, tooltip: 'GIFs', onPressed: editing == null ? _sendGif : null),
-                    const SizedBox(width: 8),
+                    // On a phone, the emojis and GIFs are in the + menu, to leave room for typing.
+                    if (!compact) ...[
+                      _EmojiButton(onPick: _insertEmoji, group: _group),
+                      const SizedBox(width: 8),
+                      _RoundButton(icon: Icons.gif_box_outlined, tooltip: 'GIFs', onPressed: editing == null ? _sendGif : null),
+                      const SizedBox(width: 8),
+                    ],
                     Expanded(
-                      child: TextField(
-                        controller: input,
-                        focusNode: focus,
-                        minLines: 1,
-                        maxLines: 6,
-                        maxLength: 2000,
-                        buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
-                        textCapitalization: TextCapitalization.sentences,
-                        keyboardType: TextInputType.multiline,
-                        contentInsertionConfiguration: ContentInsertionConfiguration(
-                          allowedMimeTypes: const ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
-                          onContentInserted: _keyboardInserted,
-                        ),
-                        // A command isn't a message: nobody sees you "typing" it.
-                        onChanged: (value) => chat.typingChanged(
-                          value.trim().isNotEmpty && !(value.startsWith('/') && _myCommands.isNotEmpty),
-                        ),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          hintText:
-                              _mutedHint ??
-                              'Message ${switch (chat.kind) {
-                                'dm' => '@',
-                                'group' => '',
-                                _ => '#',
-                              }}${chat.channelName}',
-                          filled: true,
-                          fillColor: surfaceColor,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(22),
-                            borderSide: const BorderSide(color: _theirBorder),
+                      child: SnowLedge(
+                        radius: 22,
+                        child: TextField(
+                          controller: input,
+                          focusNode: focus,
+                          minLines: 1,
+                          maxLines: 6,
+                          maxLength: 2000,
+                          buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
+                          textCapitalization: TextCapitalization.sentences,
+                          keyboardType: TextInputType.multiline,
+                          contentInsertionConfiguration: ContentInsertionConfiguration(
+                            allowedMimeTypes: const ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
+                            onContentInserted: _keyboardInserted,
                           ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(22),
-                            borderSide: BorderSide(color: accent),
+                          // A command isn't a message: nobody sees you "typing" it.
+                          onChanged: (value) => chat.typingChanged(
+                            value.trim().isNotEmpty && !(value.startsWith('/') && _myCommands.isNotEmpty),
+                          ),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            hintText:
+                                _mutedHint ??
+                                'Message ${switch (chat.kind) {
+                                  'dm' => '@',
+                                  'group' => '',
+                                  _ => '#',
+                                }}${chat.channelName}',
+                            filled: true,
+                            fillColor: surfaceColor,
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(22),
+                              borderSide: const BorderSide(color: _theirBorder),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(22),
+                              borderSide: BorderSide(color: accent),
+                            ),
                           ),
                         ),
                       ),
@@ -2338,7 +2436,7 @@ String _when(DateTime t) {
 
 /// A message picked in a search: lit up for a moment, and tells the chat where it is so it can scroll to it.
 class _Focused extends StatelessWidget {
-  const _Focused({required this.focused, required this.onShown, required this.child});
+  const _Focused({super.key, required this.focused, required this.onShown, required this.child});
   final bool focused;
   final void Function(BuildContext) onShown;
   final Widget child;
@@ -2493,15 +2591,69 @@ class _FollowUpdatesBar extends StatelessWidget {
 }
 
 /// Destinova's update notes, posted by the server in an updates channel: the first line is the title ("Destinova
-/// 0.1.215"), then "## " headings and "- " points.
-class _UpdatePost extends StatelessWidget {
+/// 0.1.215"), then "## " headings and "- " points. The "Fixed" section is folded into a button ("Bug fixes (12)")
+/// that shows the list when pressed, so a long list of fixes doesn't fill the channel.
+class _UpdatePost extends StatefulWidget {
   const _UpdatePost(this.message);
   final ChatMessage message;
 
   @override
+  State<_UpdatePost> createState() => _UpdatePostState();
+}
+
+class _UpdatePostState extends State<_UpdatePost> {
+  bool _showFixes = false;
+
+  static final _heading = RegExp(r'^#+\s*');
+  static final _point = RegExp(r'^\s*[-*] ');
+
+  /// A "## Fixed" (or "Fixes", "Bug fixes") heading.
+  static bool _isFixes(String heading) => RegExp(r'^(bug\s*)?fix', caseSensitive: false).hasMatch(heading.trim());
+
+  Widget _line(String line) {
+    if (line.trim().isEmpty) return const SizedBox(height: 6);
+    if (line.startsWith('#')) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 6, bottom: 2),
+        child: Text(line.replaceFirst(_heading, ''), style: TextStyle(fontWeight: FontWeight.w700, color: accent)),
+      );
+    }
+    if (_point.hasMatch(line)) {
+      return Padding(
+        padding: EdgeInsets.only(left: line.startsWith(' ') ? 22 : 6, top: 2),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('•  ', style: TextStyle(color: mutedText)),
+            Expanded(child: Text(line.replaceFirst(_point, ''))),
+          ],
+        ),
+      );
+    }
+    return Padding(padding: const EdgeInsets.only(top: 2), child: Text(line));
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final lines = message.text.split('\n');
-    final at = message.at;
+    final lines = widget.message.text.split('\n');
+    final at = widget.message.at;
+    // The lines before the fixes, the fixes, and what comes after them (the next heading on).
+    final before = <String>[], fixes = <String>[], after = <String>[];
+    var section = before;
+    for (final line in lines.skip(1)) {
+      if (line.startsWith('#')) {
+        if (_isFixes(line.replaceFirst(_heading, ''))) {
+          section = fixes;
+          continue;
+        }
+        if (section == fixes) section = after;
+      }
+      section.add(line);
+    }
+    while (fixes.isNotEmpty && fixes.last.trim().isEmpty) {
+      fixes.removeLast();
+    }
+    final fixCount = fixes.where(_point.hasMatch).length;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Align(
@@ -2530,30 +2682,26 @@ class _UpdatePost extends StatelessWidget {
                       Text('${at.day}/${at.month}/${at.year}', style: const TextStyle(fontSize: 11, color: mutedText)),
                     ],
                   ),
-                  for (final line in lines.skip(1))
-                    if (line.trim().isEmpty)
-                      const SizedBox(height: 6)
-                    else if (line.startsWith('#'))
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6, bottom: 2),
-                        child: Text(
-                          line.replaceFirst(RegExp(r'^#+\s*'), ''),
-                          style: TextStyle(fontWeight: FontWeight.w700, color: accent),
+                  for (final line in before) _line(line),
+                  if (fixes.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6, bottom: 2),
+                      child: OutlinedButton.icon(
+                        onPressed: () => setState(() => _showFixes = !_showFixes),
+                        icon: Icon(_showFixes ? Icons.expand_less_rounded : Icons.build_circle_outlined, size: 18),
+                        label: Text(
+                          _showFixes ? 'Hide bug fixes' : 'Bug fixes${fixCount > 0 ? ' ($fixCount)' : ''}',
                         ),
-                      )
-                    else if (RegExp(r'^\s*[-*] ').hasMatch(line))
-                      Padding(
-                        padding: EdgeInsets.only(left: line.startsWith(' ') ? 22 : 6, top: 2),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text('•  ', style: TextStyle(color: mutedText)),
-                            Expanded(child: Text(line.replaceFirst(RegExp(r'^\s*[-*] '), ''))),
-                          ],
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: accent,
+                          side: BorderSide(color: accent.withValues(alpha: .45)),
+                          visualDensity: VisualDensity.compact,
                         ),
-                      )
-                    else
-                      Padding(padding: const EdgeInsets.only(top: 2), child: Text(line)),
+                      ),
+                    ),
+                    if (_showFixes) for (final line in fixes) _line(line),
+                  ],
+                  for (final line in after) _line(line),
                 ],
               ),
             ),
@@ -3246,6 +3394,50 @@ class _Bubble extends StatelessWidget {
           style: TextStyle(fontSize: emoji == 1 ? 48 : 38, height: 1.15),
         ),
       );
+    } else if (m.hasVideo && !m.hasFile && !m.hasVoice && m.more.isEmpty) {
+      // A video stands on its own, in its own player, never inside a bubble: the reply it answers above it, and any
+      // words in a bubble of their own below it.
+      final words = m.text.isNotEmpty || m.editedAt != null;
+      body = Column(
+        crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (m.replyTo != null) _ReplyQuote(m.replyTo!, mine: mine, group: group),
+          ChatVideo(m, api: chat.api, key: ValueKey('video:${m.picture?.id ?? m.id}')),
+          if (words)
+            Container(
+              margin: const EdgeInsets.only(top: 4),
+              padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
+              decoration: BoxDecoration(
+                color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
+                borderRadius: const BorderRadius.all(r),
+                border: Border.all(color: mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (m.text.isNotEmpty) _LinkText(m.text, color: ink, group: group),
+                  if (m.text.isNotEmpty && !m.pending) LinkCardList(api: chat.api, text: m.text),
+                  if (m.editedAt != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text('edited', style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      );
+      if (lifted) {
+        body = DecoratedBox(
+          decoration: const BoxDecoration(
+            borderRadius: BorderRadius.all(r),
+            boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
+          ),
+          child: body,
+        );
+      }
     } else {
       // With a picture, the bubble hugs it (a few pixels around), and the words and the reply get their own padding.
       // A file or voice message sits in the bubble the way a picture does (but always with the bubble around it).
@@ -3255,8 +3447,11 @@ class _Bubble extends StatelessWidget {
       const textPad = EdgeInsets.fromLTRB(12, 7, 12, 7);
       // A picture on its own (no words, no reply) shows bare, without a bubble around it.
       final bare = picture && !attachment && !words && m.replyTo == null;
+      final pictures = m.more.isNotEmpty
+          ? _Album(m, api: chat.api)
+          : (m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api));
       body = bare
-          ? (m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api))
+          ? pictures
           : Container(
               padding: picture ? const EdgeInsets.all(3) : textPad,
               decoration: BoxDecoration(
@@ -3285,7 +3480,7 @@ class _Bubble extends StatelessWidget {
                   else if (m.hasFile)
                     ChatFileCard(m, api: chat.api)
                   else if (picture)
-                    m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api),
+                    pictures,
                   if (words)
                     Padding(
                       padding: picture ? textPad.copyWith(top: 6) : EdgeInsets.zero,
@@ -3364,7 +3559,7 @@ class _Bubble extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
         decoration: BoxDecoration(
-          color: m.reactions.any((r) => r.mine) ? const Color(0xFF3A4A22) : const Color(0xFF33363E),
+          color: m.reactions.any((r) => r.mine) ? Color.alphaBlend(accent.withValues(alpha: .22), const Color(0xFF26282B)) : const Color(0xFF33363E),
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: surfaceColor, width: 2),
         ),
@@ -4265,9 +4460,12 @@ bool _mentions(String text, String username) => RegExp(
 
 /// A picture in a message, sized from its width and height so the chat doesn't jump while it loads. Tap to see it big.
 class _PictureView extends StatefulWidget {
-  const _PictureView(this.message, {required this.api});
+  const _PictureView(this.message, {super.key, required this.api, this.tile});
   final ChatMessage message;
   final Api api;
+
+  /// In an album: the tile it fills (cropped to fit), instead of its own shape.
+  final Size? tile;
 
   @override
   State<_PictureView> createState() => _PictureViewState();
@@ -4297,9 +4495,9 @@ class _PictureViewState extends State<_PictureView> {
       builder: (context, constraints) {
         final most = math.min(constraints.maxWidth, 240.0);
         final scale = math.min(1.0, math.min(most / width, 240 / height));
-        final size = Size(math.max(width * scale, 90), math.max(height * scale, 60));
+        final size = widget.tile ?? Size(math.max(width * scale, 90), math.max(height * scale, 60));
         return ClipRRect(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(widget.tile == null ? 9 : 6),
           child: SizedBox.fromSize(
             size: size,
             child: FutureBuilder<Uint8List?>(
@@ -4330,6 +4528,41 @@ class _PictureViewState extends State<_PictureView> {
       },
     );
   }
+}
+
+/// Several pictures and videos sent in one message, in a grid: two across, with the first on a row of its own when
+/// there's an odd number. Each opens big (or plays) as it does on its own.
+class _Album extends StatelessWidget {
+  const _Album(this.message, {required this.api});
+  final ChatMessage message;
+  final Api api;
+
+  @override
+  Widget build(BuildContext context) {
+    final parts = [message, ...message.more];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const gap = 4.0;
+        final width = math.min(constraints.maxWidth, 300.0);
+        final half = (width - gap) / 2;
+        return SizedBox(
+          width: width,
+          child: Wrap(
+            spacing: gap,
+            runSpacing: gap,
+            children: [
+              for (var i = 0; i < parts.length; i++)
+                _tile(parts[i], parts.length.isOdd && i == 0 ? Size(width, half) : Size.square(half)),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _tile(ChatMessage part, Size size) => part.hasVideo
+      ? ChatVideo(part, api: api, tile: size, key: ValueKey('video:${part.picture?.id ?? part.id}'))
+      : _PictureView(part, api: api, tile: size, key: ValueKey('picture:${part.picture?.id ?? part.id}'));
 }
 
 /// The picture over everything, as big as fits; pinch or scroll to zoom. Tap outside it, or ✕, to close.
