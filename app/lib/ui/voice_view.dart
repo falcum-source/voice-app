@@ -174,6 +174,7 @@ class _VoiceViewState extends State<VoiceView> {
                                 deafened: m.deafened,
                                 sharing: m.sharing,
                                 blocked: state.isBlocked(m.id),
+                                mutedForYou: !m.isYou && voice.isMutedForMe(m.id),
                                 camera: m.camera == null
                                     ? null
                                     : CameraPicture(
@@ -264,6 +265,7 @@ class _MemberTile extends StatelessWidget {
     this.deafened = false,
     this.sharing = false,
     required this.blocked,
+    this.mutedForYou = false,
     this.camera,
     this.onTap,
     this.onMenu,
@@ -279,6 +281,9 @@ class _MemberTile extends StatelessWidget {
   final bool speaking;
   final bool muted;
   final bool blocked;
+
+  /// You muted them for yourself.
+  final bool mutedForYou;
   final VoidCallback? onTap;
 
   /// Right-click or press and hold: their volume (at the pointer).
@@ -331,6 +336,12 @@ class _MemberTile extends StatelessWidget {
               ),
             ],
             if (sharing) const Positioned(left: 10, top: 10, child: LiveBadge()),
+            if (mutedForYou)
+              const Positioned(
+                right: 10,
+                top: 10,
+                child: Tooltip(message: 'Muted for you', child: Icon(Icons.volume_off_rounded, size: 18, color: danger)),
+              ),
             if (deafened)
               const Positioned(right: 10, bottom: 10, child: Icon(Icons.headset_off, size: 18, color: danger))
             else if (muted)
@@ -805,8 +816,17 @@ class DmCallPanel extends StatelessWidget {
                       children: [
                         for (final p in people)
                           GestureDetector(
-                            onTap: cameras[p.id] == null ? null : () => openCamera(context, voice, cameras[p.id]!),
-                            // Right-click or hold someone in your call for their volume.
+                            // Someone's camera opens bigger; otherwise their profile (with mute and volume while
+                            // they're in your call).
+                            onTap: cameras[p.id] != null
+                                ? () => openCamera(context, voice, cameras[p.id]!)
+                                : () => personMenu(
+                                    context,
+                                    state,
+                                    User(p.id, p.name),
+                                    server: state.group?.id == voice.groupId ? state.group : null,
+                                  ),
+                            // Right-click or hold someone in your call to mute them for you or set their volume.
                             onSecondaryTapDown: !voice.connected || !inIt || p.id == state.user?.id
                                 ? null
                                 : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
@@ -837,6 +857,16 @@ class DmCallPanel extends StatelessWidget {
                                           ),
                                         ),
                                       if (p.sharing) const Positioned(left: -6, top: -4, child: LiveBadge(small: true)),
+                                      if (inIt && voice.isMutedForMe(p.id))
+                                        Positioned(
+                                          right: -4,
+                                          top: -4,
+                                          child: CircleAvatar(
+                                            radius: 11,
+                                            backgroundColor: railColor,
+                                            child: const Icon(Icons.volume_off_rounded, size: 14, color: danger),
+                                          ),
+                                        ),
                                     ],
                                   ),
                                   const SizedBox(height: 6),
@@ -988,7 +1018,74 @@ class GameAudioChip extends StatelessWidget {
   );
 }
 
-/// Right-click (or press and hold) on someone in your call: how loud they are for you, and their profile.
+/// Muting someone for yourself and how loud they are for you: in their right-click menu in the call and on their
+/// profile card while they're in your call.
+class PersonVoiceControls extends StatelessWidget {
+  const PersonVoiceControls(this.voice, {super.key, required this.id, required this.name, this.color = Colors.white});
+  final VoiceController voice;
+  final String id;
+  final String name;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: voice,
+    builder: (context, _) {
+      final muted = voice.isMutedForMe(id);
+      final volume = voice.volumeOf(id);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Volume for $name',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontWeight: FontWeight.w600, color: color),
+                ),
+              ),
+              Text(muted ? 'Muted' : '${(volume * 100).round()}%', style: TextStyle(color: muted ? danger : mutedText)),
+            ],
+          ),
+          Row(
+            children: [
+              IconButton(
+                tooltip: muted ? 'Unmute for me' : 'Mute for me',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => voice.setMutedForMe(id, !muted),
+                icon: Icon(
+                  muted || volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                  size: 20,
+                  color: muted ? danger : mutedText,
+                ),
+              ),
+              Expanded(
+                child: Opacity(
+                  opacity: muted ? .4 : 1,
+                  child: Slider(
+                    value: volume,
+                    max: maxPersonVolume,
+                    divisions: (maxPersonVolume * 20).round(),
+                    // Moving the volume while muted unmutes them.
+                    onChanged: (v) {
+                      if (muted) voice.setMutedForMe(id, false);
+                      voice.setVolume(id, v);
+                    },
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+    },
+  );
+}
+
+/// Right-click (or press and hold) on someone in your call: mute them for you, how loud they are for you, and their
+/// profile.
 Future<void> showVoicePersonMenu(
   BuildContext context,
   AppState state,
@@ -998,55 +1095,23 @@ Future<void> showVoicePersonMenu(
 }) async {
   final voice = state.voice;
   final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+  final muted = voice.isMutedForMe(id);
   final picked = await showMenu<String>(
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
     items: [
       PopupMenuItem<String>(
         enabled: false,
-        child: ListenableBuilder(
-          listenable: voice,
-          builder: (context, _) {
-            final volume = voice.volumeOf(id);
-            return SizedBox(
-              width: 240,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Volume for $name',
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.white),
-                        ),
-                      ),
-                      Text('${(volume * 100).round()}%', style: const TextStyle(color: mutedText)),
-                    ],
-                  ),
-                  Row(
-                    children: [
-                      Icon(
-                        volume == 0 ? Icons.volume_off_rounded : Icons.volume_down_rounded,
-                        size: 18,
-                        color: mutedText,
-                      ),
-                      Expanded(
-                        child: Slider(
-                          value: volume,
-                          max: maxPersonVolume,
-                          divisions: (maxPersonVolume * 20).round(),
-                          onChanged: (v) => voice.setVolume(id, v),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            );
-          },
+        child: SizedBox(width: 240, child: PersonVoiceControls(voice, id: id, name: name)),
+      ),
+      PopupMenuItem(
+        value: 'mute',
+        child: Row(
+          children: [
+            Icon(muted ? Icons.volume_up_rounded : Icons.volume_off_rounded, size: 18),
+            const SizedBox(width: 10),
+            Text(muted ? 'Unmute for me' : 'Mute for me'),
+          ],
         ),
       ),
       const PopupMenuItem(value: 'reset', child: Text('Reset volume')),
@@ -1054,6 +1119,7 @@ Future<void> showVoicePersonMenu(
     ],
   );
   if (!context.mounted) return;
+  if (picked == 'mute') voice.setMutedForMe(id, !voice.isMutedForMe(id));
   if (picked == 'reset') voice.setVolume(id, 1);
   if (picked == 'profile') {
     await personMenu(context, state, User(id, name), server: state.group?.id == voice.groupId ? state.group : null);
