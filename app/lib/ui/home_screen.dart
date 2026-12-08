@@ -4,6 +4,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
@@ -2449,17 +2450,121 @@ class UserBar extends StatelessWidget {
                 onPressed: voice.toggleMic,
                 icon: Icon(voice.micLive ? Icons.mic : Icons.mic_off, color: voice.micLive ? null : danger),
               ),
+              // Phones choose their microphone and speaker themselves.
+              if (!onPhone) _DeviceMenu(state, input: true),
               IconButton(
                 tooltip: voice.deafened ? 'Undeafen' : 'Deafen',
                 onPressed: voice.toggleDeafen,
                 icon: Icon(voice.deafened ? Icons.headset_off : Icons.headset, color: voice.deafened ? danger : null),
               ),
+              if (!onPhone) _DeviceMenu(state, input: false),
               IconButton(
                 tooltip: 'Settings',
                 onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
                 icon: const Icon(Icons.settings),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The small arrow beside mute (or deafen): opens a menu, upward, to choose the microphone (or the speakers or
+/// headphones), as in Settings.
+class _DeviceMenu extends StatefulWidget {
+  const _DeviceMenu(this.state, {required this.input});
+  final AppState state;
+  final bool input;
+
+  @override
+  State<_DeviceMenu> createState() => _DeviceMenuState();
+}
+
+class _DeviceMenuState extends State<_DeviceMenu> {
+  final menu = MenuController();
+
+  /// The devices, fetched each time the menu opens (one may have been plugged in since).
+  Future<List<MediaDevice>>? devices;
+
+  @override
+  Widget build(BuildContext context) {
+    final input = widget.input;
+    final voice = widget.state.voice;
+    final chosen = input ? voice.inputId : voice.outputId;
+    Widget option(MediaDevice? device, String name) {
+      final picked = device?.deviceId == chosen;
+      return MenuItemButton(
+        leadingIcon: Icon(picked ? Icons.check : null, size: 18, color: accent),
+        onPressed: picked
+            ? null
+            : () => widget.state.setAudioDevice(input: input, device: device).catchError((Object e) {
+                if (context.mounted) showError(context, e);
+              }),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 260),
+          child: Text(name, overflow: TextOverflow.ellipsis),
+        ),
+      );
+    }
+
+    return MenuAnchor(
+      controller: menu,
+      onOpen: () => setState(() => devices = voice.devices(input: input)),
+      menuChildren: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+          child: Text(
+            input ? 'Microphone' : 'Speakers or headphones',
+            style: const TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600),
+          ),
+        ),
+        FutureBuilder(
+          future: devices,
+          builder: (context, list) {
+            if (!list.hasData && !list.hasError) {
+              return const Padding(
+                padding: EdgeInsets.all(16),
+                child: SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+              );
+            }
+            final found = list.data ?? const <MediaDevice>[];
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                option(null, 'System default'),
+                for (final d in found) option(d, d.label.isEmpty ? 'Unnamed device' : d.label),
+                if (found.isEmpty && !input)
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(14, 4, 14, 8),
+                    child: Text(
+                      'This browser can’t choose where sound plays.',
+                      style: TextStyle(color: mutedText, fontSize: 12),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+        const Divider(height: 8),
+        MenuItemButton(
+          leadingIcon: const Icon(Icons.settings_outlined, size: 18),
+          onPressed: () =>
+              Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
+          child: const Text('Voice settings'),
+        ),
+      ],
+      builder: (context, controller, _) => Tooltip(
+        message: input ? 'Choose microphone' : 'Choose speakers or headphones',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: () => controller.isOpen ? controller.close() : controller.open(),
+          child: const SizedBox(
+            width: 16,
+            height: 32,
+            child: Icon(Icons.expand_more, size: 16, color: mutedText),
           ),
         ),
       ),
