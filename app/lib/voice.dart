@@ -1792,7 +1792,8 @@ class VoiceController extends ChangeNotifier {
     for (final person in room.remoteParticipants.values) {
       final listen = !deafened && !_blocked.contains(person.identity);
       for (final publication in person.audioTrackPublications) {
-        final watched = publication.source != TrackSource.screenShareAudio || _watching.contains(person.identity);
+        final stream = publication.source == TrackSource.screenShareAudio;
+        final watched = !stream || (_watching.contains(person.identity) && !streamMuted(person.identity));
         if (listen && watched) {
           publication.enable();
         } else {
@@ -1822,6 +1823,45 @@ class VoiceController extends ChangeNotifier {
     onVolumesChanged?.call(volumes);
   }
 
+  /// How loud each person's shared screen (stream) plays for you, by user id, apart from their voice (1 as it comes).
+  /// Kept on this device by [onStreamVolumesChanged].
+  Map<String, double> streamVolumes = {};
+  void Function(Map<String, double> volumes)? onStreamVolumesChanged;
+
+  double streamVolumeOf(String userId) => (streamVolumes[userId] ?? 1).clamp(0.0, maxPersonVolume);
+
+  void setStreamVolume(String userId, double volume) {
+    if ((volume - 1).abs() < .01) {
+      streamVolumes.remove(userId);
+    } else {
+      streamVolumes[userId] = volume;
+    }
+    // Turning a muted stream up unmutes it.
+    if (volume > 0) _mutedStreams.remove(userId);
+    _applyListening();
+    notifyListeners();
+    onStreamVolumesChanged?.call(streamVolumes);
+  }
+
+  /// Whose streams you muted (their voice still plays). Only while the app is open.
+  final _mutedStreams = <String>{};
+
+  bool streamMuted(String userId) => _mutedStreams.contains(userId) || streamVolumeOf(userId) == 0;
+
+  void setStreamMuted(String userId, bool muted) {
+    if (muted) {
+      _mutedStreams.add(userId);
+    } else {
+      _mutedStreams.remove(userId);
+      if (streamVolumeOf(userId) == 0) {
+        setStreamVolume(userId, 1);
+        return;
+      }
+    }
+    _applyListening();
+    notifyListeners();
+  }
+
   /// How loud everyone in voice plays, on top of each person's own volume (the apps only: a browser can't play
   /// louder than as it comes). On phones the call shares the media volume with the game, whose mixed sound is much
   /// louder than speech, so voices start turned up there.
@@ -1843,7 +1883,10 @@ class VoiceController extends ChangeNotifier {
       for (final publication in person.audioTrackPublications) {
         final track = publication.track;
         if (track == null) continue;
-        unawaited(setTrackVolume(track, volumeOf(person.identity) * all).catchError((Object e) => debugPrint('Volume: $e')));
+        final own = publication.source == TrackSource.screenShareAudio
+            ? (streamMuted(person.identity) ? 0.0 : streamVolumeOf(person.identity))
+            : volumeOf(person.identity);
+        unawaited(setTrackVolume(track, own * all).catchError((Object e) => debugPrint('Volume: $e')));
       }
     }
   }

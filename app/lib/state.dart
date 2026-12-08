@@ -121,6 +121,14 @@ class AppState extends ChangeNotifier {
       };
     } catch (_) {}
     state.voice.onVolumesChanged = (volumes) => prefs.setString('userVolumes', jsonEncode(volumes));
+    // How loud each person's shared screen plays for you.
+    try {
+      state.voice.streamVolumes = {
+        for (final e in (jsonDecode(prefs.getString('streamVolumes') ?? '{}') as Map<String, dynamic>).entries)
+          e.key: (e.value as num).toDouble(),
+      };
+    } catch (_) {}
+    state.voice.onStreamVolumesChanged = (volumes) => prefs.setString('streamVolumes', jsonEncode(volumes));
     state.voice.voiceVolume = prefs.getDouble('voiceVolume') ?? VoiceController.defaultVoiceVolume;
     state.voice.onVoiceVolumeChanged = (volume) => prefs.setDouble('voiceVolume', volume);
     state.voice.outputId = prefs.getString('speakerDevice');
