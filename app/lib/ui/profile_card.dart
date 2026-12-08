@@ -492,14 +492,17 @@ class _ProfileCardState extends State<_ProfileCard> {
           mainAxisSize: MainAxisSize.min,
           children: [
             // The banner, with the picture overlapping its bottom edge.
-            SizedBox(
-              height: 160,
+            LayoutBuilder(
+              builder: (context, box) {
+                final bannerHeight = ProfileBanner.heightFor(box.maxWidth);
+                return SizedBox(
+              height: bannerHeight + 44,
               child: Stack(
                 children: [
-                  ProfileBanner(userId: person.id, username: person.username, look: p?.look, height: 116),
+                  ProfileBanner(userId: person.id, username: person.username, look: p?.look, height: bannerHeight),
                   Positioned(
                     left: 18,
-                    top: 70,
+                    top: bannerHeight - 46,
                     child: Container(
                       padding: const EdgeInsets.all(5),
                       decoration: BoxDecoration(color: style.top(banner), shape: BoxShape.circle),
@@ -514,9 +517,11 @@ class _ProfileCardState extends State<_ProfileCard> {
                       ),
                     ),
                   ),
-                  if (!isMe && p != null) Positioned(right: 8, top: 122, child: _moreMenu(p)),
+                  if (!isMe && p != null) Positioned(right: 8, top: bannerHeight + 6, child: _moreMenu(p)),
                 ],
               ),
+            );
+              },
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),

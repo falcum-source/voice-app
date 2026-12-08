@@ -1,5 +1,6 @@
 // The banner across the top of a profile card: their banner picture if they have one, else their banner colour, else
 // a colour from their name (the same one their initials are shown on).
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
@@ -26,6 +27,9 @@ class ProfileBanner extends StatefulWidget {
   /// Shows this picture instead of fetching theirs (a preview of one being chosen).
   final Uint8List? picture;
   final double height;
+
+  /// How tall a banner [width] wide is: 16:9 (banners are 1920 x 1080), but no taller than 240 on a wide screen.
+  static double heightFor(double width) => min(width / bannerAspect, 240);
 
   /// The banner's colour without a picture.
   static Color colorOf(String username, ProfileLook? look) =>
