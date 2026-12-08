@@ -40,6 +40,10 @@ on:
         description: Fetch the iPhone app's add-ons with Swift Package Manager instead of CocoaPods (it hung on GitHub's Macs)
         type: boolean
         default: false
+      ios_live:
+        description: With "ios" (no release), build the iPhone app that's live now (the newest release's app code) for the live server
+        type: boolean
+        default: false
       apple_silicon:
         description: Build the iPhone app on GitHub's Apple Silicon Macs (faster, but often too busy to start) instead of the Intel ones
         type: boolean
@@ -396,13 +400,29 @@ jobs:
       ASC_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
       ASC_KEY: ${{ secrets.APPSTORE_PRIVATE_KEY }}
       TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      # "ios_live": the live server and the normal app, like a release (see the Version step for the code it builds).
+      API_URL: ${{ (inputs.release || inputs.ios_live) && (vars.API_URL || 'https://destinovacall.com') || (vars.TEST_API_URL || 'https://test.destinovacall.com') }}
+      TEST_APP: ${{ (inputs.release || inputs.ios_live) && 'false' || 'true' }}
     steps:
       - uses: actions/checkout@v4
+      # "ios_live": the app code of the newest release (what's live now), with the iPhone project (app/ios) from main,
+      # which has the build fixes. Its version is that release's; the App Store build name stays the next one, so it
+      # can't clash with an earlier upload.
+      - name: Live release's app code
+        if: ${{ inputs.ios_live && !inputs.release }}
+        working-directory: .
+        run: |
+          set -euo pipefail
+          git fetch --quiet --depth=1 origin 'refs/tags/v0.1.*:refs/tags/v0.1.*'
+          tag=$(git tag -l 'v0.1.*' --sort=-v:refname | head -n 1)
+          echo "Building the app code of $tag"
+          rm -rf app && git checkout "$tag" -- app && git checkout HEAD -- app/ios
+          echo "LIVE_TAG=$tag" >> "$GITHUB_ENV"
       - name: Version
         shell: bash
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
-          if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
+          if [ "$RELEASE" = true ]; then v="0.1.$n"; elif [ -n "${LIVE_TAG:-}" ]; then v="${LIVE_TAG#v}"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
