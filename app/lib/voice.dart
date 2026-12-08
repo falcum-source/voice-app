@@ -188,11 +188,12 @@ class MicProcessing {
 
 /// The key that's held to talk in push to talk: a Windows key code in the Windows app (it's heard there even while a
 /// game is in front), else a Flutter logical key id (heard only while the app or site is in front).
-/// How sharp and smooth your shared screen goes out. Higher needs a faster upload: about 3, 10 and 16 Mbit/s.
+/// How sharp and smooth your shared screen goes out. Higher needs a faster upload: about 4, 15 and 21 Mbit/s
+/// (with the smaller copies).
 enum ScreenQuality {
   p720fps30('720p, 30 fps', 'For slower internet.', 1280, 720, 30, 3000),
   p1080fps60('1080p, 60 fps', 'Smooth and sharp, for games and videos.', 1920, 1080, 60, 10000),
-  p1440fps60('1440p, 60 fps', 'The sharpest. Needs a fast upload (about 16 Mbit/s).', 2560, 1440, 60, 16000);
+  p1440fps60('1440p, 60 fps', 'The sharpest. Needs a fast upload (about 20 Mbit/s).', 2560, 1440, 60, 16000);
 
   const ScreenQuality(this.label, this.hint, this.width, this.height, this.fps, this.kbps);
   final String label;
@@ -1030,7 +1031,7 @@ class VoiceController extends ChangeNotifier {
 
   /// Lowers (or raises back) your live screen's sharpness, frame rate and bitrate to the call's [screenLimit], without
   /// sharing it again: the top copy's encoder is told to scale down, so viewers keep watching. Smaller copies (720p,
-  /// 360p) stay as they are, except on phones (see [_phoneCopies]). Changes nothing when nothing needs lowering.
+  /// 360p) keep their size, except on phones (see [_phoneCopies]), and go at the same frame rate as the top one. Changes nothing when nothing needs lowering.
   Future<void> _limitOwnScreen() async {
     final local = _room?.localParticipant;
     LocalVideoTrack? track;
@@ -1092,13 +1093,15 @@ class VoiceController extends ChangeNotifier {
     ];
     var changed = (top.scaleResolutionDownBy ?? 1) != scale || top.maxFramerate != fps || top.maxBitrate != kbps;
     for (var i = 0; i < smaller.length; i++) {
-      if ((encodings[i].scaleResolutionDownBy ?? 1) != smaller[i]) changed = true;
+      if ((encodings[i].scaleResolutionDownBy ?? 1) != smaller[i] || encodings[i].maxFramerate != fps) changed = true;
     }
     if (changed) {
       final params = sender.parameters;
       final all = params.encodings!;
       for (var i = 0; i < smaller.length; i++) {
-        all[i].scaleResolutionDownBy = smaller[i];
+        all[i]
+          ..scaleResolutionDownBy = smaller[i]
+          ..maxFramerate = fps;
       }
       all.last
         ..scaleResolutionDownBy = scale
@@ -1212,23 +1215,25 @@ class VoiceController extends ChangeNotifier {
         );
       }
       final codec = await _screenCodec();
+      final sharedFps = isAndroid ? 30 : q.fps;
       try {
         await local.publishVideoTrack(
           track,
           publishOptions: VideoPublishOptions(
             videoCodec: codec,
             screenShareEncoding: isAndroid ? _phoneScreen.encoding : q.params.encoding,
-            // The 360p copy is what most viewers get (LiveKit picks a copy by the tile's size in screen points, so a
-            // screen in a grid or on a phone counts as small): 30 fps like the rest, as at 15 it looked choppy.
+            // The smaller copies are what most viewers get (LiveKit picks a copy by the tile's size in screen
+            // points, so anything shown under about 1280 points wide gets the 720p or 360p one): at the chosen frame
+            // rate, so a 60 fps screen stays smooth for them too.
             screenShareSimulcastLayers: [
               if (isAndroid || q != ScreenQuality.p720fps30)
-                const VideoParameters(
+                VideoParameters(
                   dimensions: VideoDimensionsPresets.h720_169,
-                  encoding: VideoEncoding(maxBitrate: 2500 * 1000, maxFramerate: 30),
+                  encoding: VideoEncoding(maxBitrate: (sharedFps > 30 ? 3500 : 2500) * 1000, maxFramerate: sharedFps),
                 ),
-              const VideoParameters(
+              VideoParameters(
                 dimensions: VideoDimensionsPresets.h360_169,
-                encoding: VideoEncoding(maxBitrate: 800 * 1000, maxFramerate: 30),
+                encoding: VideoEncoding(maxBitrate: (sharedFps > 30 ? 1000 : 800) * 1000, maxFramerate: sharedFps),
               ),
             ],
             degradationPreference: DegradationPreference.maintainFramerate,
