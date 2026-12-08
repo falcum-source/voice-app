@@ -2372,13 +2372,15 @@ class UserBar extends StatelessWidget {
     final status = state.myStatus;
     final custom = state.user == null ? null : state.customStatusOf(state.user!);
     // Your own moving picture plays while the mouse is over this bar.
-    // On a phone the bar's colour runs down under the home indicator (one colour, no band), with its buttons above it.
+    // On a phone the bar runs down to the bottom edge, its buttons low, just clear of the home indicator (the whole
+    // safe-area gap under them would leave an empty band).
     final inset = MediaQuery.paddingOf(context);
+    final below = inset.bottom * .4;
     return PlayGifsOnHover(
       child: SnowLedge(
         child: Container(
-          height: 60 + inset.bottom,
-          padding: EdgeInsets.fromLTRB(8 + inset.left, 0, 8 + inset.right, inset.bottom),
+          height: 60 + below,
+          padding: EdgeInsets.fromLTRB(8 + inset.left, 0, 8 + inset.right, below),
           color: railColor,
           child: Row(
             children: [
@@ -2390,11 +2392,11 @@ class UserBar extends StatelessWidget {
                     borderRadius: BorderRadius.circular(8),
                     onTap: state.user == null ? null : () => personMenu(context, state, state.user!, server: state.group),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      padding: const EdgeInsets.symmetric(vertical: 4),
                       child: Row(
                         children: [
-                          Avatar(name, size: 36, status: status, statusRing: railColor),
-                          const SizedBox(width: 8),
+                          Avatar(name, size: 44, status: status, statusRing: railColor),
+                          const SizedBox(width: 10),
                           Expanded(
                             child: Column(
                               mainAxisAlignment: MainAxisAlignment.center,
