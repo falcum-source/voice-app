@@ -1678,7 +1678,7 @@ class _RoomTile extends StatelessWidget {
         )),
         for (final p in people)
           person(p, GestureDetector(
-            // Someone in the room you're in: right-click (or hold) for how loud they are for you.
+            // Someone in the room you're in: right-click (or hold) to mute them for you or set their volume.
             onSecondaryTapDown: !current || !voice.connected || p.id == state.user?.id
                 ? null
                 : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
@@ -1716,6 +1716,11 @@ class _RoomTile extends StatelessWidget {
                           ),
                   ),
                   if (p.sharing) ...[const LiveBadge(small: true), const SizedBox(width: 4)],
+                  // You muted them for yourself.
+                  if (current && voice.isMutedForMe(p.id)) ...[
+                    const Icon(Icons.volume_off_rounded, size: 15, color: danger),
+                    const SizedBox(width: 4),
+                  ],
                   if (p.deafened)
                     const Icon(Icons.headset_off, size: 15, color: mutedText)
                   else if (p.muted)
