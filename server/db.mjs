@@ -366,6 +366,14 @@ export function openDatabase(dataDir) {
     enc INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (report_id, n)
   )`);
+  // Pictures an admin blocked from a report (see moderation.mjs), by the SHA-256 of their bytes: the same picture is
+  // refused wherever someone puts it up again (profile picture, banner, chat, emoji, icons).
+  db.exec(`CREATE TABLE IF NOT EXISTS blocked_pictures (
+    hash TEXT PRIMARY KEY,
+    blocked_at INTEGER NOT NULL,
+    blocked_by TEXT,
+    report_id TEXT
+  )`);
   // When someone accepted the terms of use and privacy policy (null: before they were asked, or an older app).
   for (const table of ['users', 'pending_signups']) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'terms_at')) {

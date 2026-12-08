@@ -2402,15 +2402,18 @@ class Api {
   Future<Uint8List?> reportMedia(String reportId, int n) => _bytes('GET', '/api/admin/reports/$reportId/media/$n');
 
   /// An admin's decision. [suspendDays]: 0 no, -1 for good. [note]: why, told to the person suspended. [police]: a
-  /// child-safety report passed to Child Focus or the police (the account is banned for good).
+  /// child-safety report passed to Child Focus or the police (the account is banned for good). [removePicture]: take the
+  /// reported picture off their profile (when it's their profile picture) and block it from being put up again.
   Future<void> resolveReport(
     String reportId, {
     bool removeMessage = false,
+    bool removePicture = false,
     int suspendDays = 0,
     String note = '',
     bool police = false,
   }) => _send('POST', '/api/admin/reports/$reportId/resolve', {
     'removeMessage': removeMessage,
+    if (removePicture) 'removePicture': true,
     'suspendDays': suspendDays,
     'note': note,
     if (police) 'police': true,

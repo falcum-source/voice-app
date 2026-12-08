@@ -17,7 +17,7 @@
 //   bans the account for good.
 // - Pictures (and videos, from a few of their frames) are checked when they're sent (see scanner.mjs): clearly sexual
 //   ones are refused, borderline ones go through and are reported for an admin to look at.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { copyFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pictureType, MAX_PICTURE_BYTES } from './chat.mjs';
@@ -48,7 +48,8 @@ const REPORT_FIELDS = `SELECT r.id, r.source, r.category, r.reason, r.created_at
     g.kind AS group_kind, t.suspended_until, (SELECT COUNT(*) FROM reports o WHERE o.target_id = r.target_id) AS target_reports,
     (SELECT deleted = 0 FROM messages m WHERE m.id = r.message_id) AS message_there,
     (SELECT COUNT(*) FROM report_pictures p WHERE p.report_id = r.id) AS screenshots,
-    (SELECT COUNT(*) FROM report_media x WHERE x.report_id = r.id) AS media, r.held, r.target_email
+    (SELECT COUNT(*) FROM report_media x WHERE x.report_id = r.id) AS media, r.held, r.target_email,
+    (SELECT a.image = r.evidence FROM avatars a WHERE a.user_id = r.target_id) AS is_avatar
   FROM reports r LEFT JOIN users u ON u.id = r.reporter_id LEFT JOIN groups g ON g.id = r.group_id LEFT JOIN users t ON t.id = r.target_id`;
 
 export function createModeration({ db, now, fail, text, mail = { ready: false }, adminEmails = [], contactEmail = '', scanner = null,
@@ -93,7 +94,13 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     media: db.prepare('SELECT image, file, type, video, enc FROM report_media WHERE report_id = ? AND n = ?'),
     mediaList: db.prepare('SELECT n, type, video, enc FROM report_media WHERE report_id = ? ORDER BY n'),
     hold: db.prepare('UPDATE reports SET held = 1 WHERE id = ?'),
+    // Blocking a reported profile picture: taken off the account, and refused wherever it's put up again.
+    avatar: db.prepare('SELECT image FROM avatars WHERE user_id = ?'),
+    dropAvatar: db.prepare('DELETE FROM avatars WHERE user_id = ?'),
+    block: db.prepare('INSERT OR IGNORE INTO blocked_pictures (hash, blocked_at, blocked_by, report_id) VALUES (?, ?, ?, ?)'),
+    blocked: db.prepare('SELECT 1 FROM blocked_pictures WHERE hash = ?'),
   };
+  const hashOf = bytes => createHash('sha256').update(bytes).digest('hex');
 
   // The owners (ADMIN_EMAILS, set on the server) are admins and can make others admins (users.site_admin), who can do
   // everything the owners can (statistics, moderation, crash reports, updates channels) except make or remove admins.
@@ -173,6 +180,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
    * borderline ones through but reports them. Encrypted pictures can't be checked and aren't given here.
    */
   async function checkPicture(bytes, type, user, { where, groupId = null, channelId = null } = {}) {
+    // One an admin blocked (see the resolve route) is refused whether the check is on or not.
+    if (q.blocked.get(hashOf(bytes))) fail(400, 'That picture can’t be used: it was removed by Destinova’s moderators.');
     judge(await scanner?.check(bytes), bytes, type, user, { what: 'A picture', where, groupId, channelId });
   }
 
@@ -352,6 +361,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
         suspendedUntil: r.suspended_until && r.suspended_until > now() ? r.suspended_until : null },
       where: r.group_id ? { id: r.group_id, kind: r.group_kind ?? 'server', name: r.group_kind === 'server' ? r.group_name : null } : null,
       messageId: r.message_id, messageThere: r.message_there === 1, content: r.content, hasPicture: Boolean(r.has_picture),
+      // The reported picture is the person's profile picture right now: the admins can remove and block it.
+      profilePicture: r.is_avatar === 1,
       screenshots: r.screenshots, resolvedAt: r.resolved_at, action: r.action, note: r.note,
       ...(r.category === 'child' && { childSafety: { help: CHILD_SAFETY_HELP, hidden: r.held === 1, email: r.target_email ?? null,
         media: q.mediaList.all(r.id).map(m => ({ n: m.n, type: m.type, video: m.video === 1, encrypted: m.enc === 1 })) } }),
@@ -415,7 +426,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       }
     });
 
-    // Deciding on a report: { removeMessage, suspendDays (0: no, -1: for good), note (told to the person suspended),
+    // Deciding on a report: { removeMessage, removePicture (takes the reported picture off their profile if it's their
+    // profile picture, and blocks it: it's refused wherever it's put up again), suspendDays (0: no, -1: for good), note (told to the person suspended),
     // police (a child-safety report passed to Child Focus or the police: the account is banned for good) }. With none
     // of them it's dismissed.
     app.post('/api/admin/reports/:reportId/resolve', auth, admin, route(req => {
@@ -429,6 +441,15 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
           removeMessage(message);
           done.push('removed the message');
         }
+      }
+      if (req.body?.removePicture && report.evidence) {
+        const avatar = report.target_id && q.avatar.get(report.target_id);
+        if (avatar && Buffer.from(avatar.image).equals(Buffer.from(report.evidence))) {
+          q.dropAvatar.run(report.target_id);
+          done.push('removed the profile picture');
+        }
+        q.block.run(hashOf(Buffer.from(report.evidence)), now(), req.user.id, report.id);
+        done.push('blocked the picture');
       }
       const police = req.body?.police === true && report.category === 'child';
       if (police) done.push('passed to the police');
