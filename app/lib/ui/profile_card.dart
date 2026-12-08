@@ -1,7 +1,8 @@
 // Someone's profile card, opened by clicking their name or picture anywhere (a server's members, a chat, a voice room):
 // their picture on their banner (a picture or colour they chose), their name and bio, when they joined, the servers
 // and friends you share, and what you can do: message them, add them as a friend, block or report them. A server's
-// owner can also remove or ban them from that server, and a group chat's owner can remove them from it.
+// owner can also remove or ban them from that server, and a group chat's owner can remove them from it. While they're
+// in your call: mute them for you and set how loud they are for you.
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -18,6 +19,7 @@ import 'profile_banner.dart';
 import 'report_dialog.dart';
 import 'server_settings.dart' show RoleChip;
 import 'theme.dart';
+import 'voice_view.dart' show PersonVoiceControls;
 import 'swipe_back.dart';
 
 const _section = TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8);
@@ -572,6 +574,26 @@ class _ProfileCardState extends State<_ProfileCard> {
                     )
                   else ...[
                     if (!isMe) ...[_buttons(p), const SizedBox(height: 18)],
+                    // In your call: mute them for you and how loud they are for you.
+                    if (!isMe)
+                      ListenableBuilder(
+                        listenable: state.voice,
+                        builder: (context, _) => !state.voice.inCallWithMe(person.id)
+                            ? const SizedBox.shrink()
+                            : Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: _box([
+                                  const Text('IN YOUR CALL', style: _section),
+                                  const SizedBox(height: 6),
+                                  PersonVoiceControls(
+                                    state.voice,
+                                    id: person.id,
+                                    name: title,
+                                    color: Theme.of(context).colorScheme.onSurface,
+                                  ),
+                                ]),
+                              ),
+                      ),
                     if (isMe) ...[_statusPicker(), const SizedBox(height: 12)],
                     if (p.look.bio.isNotEmpty) ...[
                       _box([

@@ -1779,13 +1779,14 @@ class VoiceController extends ChangeNotifier {
   static LocalAudioTrack? _localMic(LocalParticipant? local) =>
       local?.audioTrackPublications.where((p) => p.source != TrackSource.screenShareAudio).firstOrNull?.track;
 
-  /// Turns each person's audio on or off: off for everyone while deafened, and always off for people you blocked.
+  /// Turns each person's audio on or off: off for everyone while deafened, and always off for people you blocked or
+  /// muted for yourself.
   /// A shared screen's sound only plays while you watch that screen (the voice service sends none otherwise).
   void _applyListening() {
     final room = _room;
     if (room == null) return;
     for (final person in room.remoteParticipants.values) {
-      final listen = !deafened && !_blocked.contains(person.identity);
+      final listen = !deafened && !_blocked.contains(person.identity) && !mutedForMe.contains(person.identity);
       for (final publication in person.audioTrackPublications) {
         final watched = publication.source != TrackSource.screenShareAudio || _watching.contains(person.identity);
         if (listen && watched) {
@@ -1799,6 +1800,24 @@ class VoiceController extends ChangeNotifier {
     // A new person's sound starts playing a moment after they're subscribed to; set their volume then too.
     Future.delayed(const Duration(milliseconds: 600), _applyVolumes);
   }
+
+  /// People you muted for yourself only (they still talk to everyone else), by user id. Kept on this device by
+  /// [onMutedForMeChanged]. Separate from [volumes], so unmuting brings back the volume you had.
+  Set<String> mutedForMe = {};
+  void Function(Set<String> ids)? onMutedForMeChanged;
+
+  bool isMutedForMe(String userId) => mutedForMe.contains(userId);
+
+  void setMutedForMe(String userId, bool muted) {
+    if (muted ? !mutedForMe.add(userId) : !mutedForMe.remove(userId)) return;
+    _applyListening();
+    notifyListeners();
+    onMutedForMeChanged?.call(mutedForMe);
+  }
+
+  /// Whether someone is in the call you're in (not you).
+  bool inCallWithMe(String userId) =>
+      connected && (_room?.remoteParticipants.values.any((p) => p.identity == userId) ?? false);
 
   /// How loud each person plays for you, by user id (1 as they come). Kept on this device by [onVolumesChanged].
   Map<String, double> volumes = {};
