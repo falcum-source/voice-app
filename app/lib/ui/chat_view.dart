@@ -695,7 +695,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Picks a GIF and sends it (as its link, which shows as the GIF), answering the message being replied to.
   Future<void> _sendGif() async {
-    final url = await pickGif(context, chat.api);
+    final url = await pickGif(context, chat.api, server: _group);
     if (url == null || !mounted) return;
     final answering = replyTo;
     setState(() => replyTo = null);
@@ -1522,6 +1522,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (!message.deleted) _HoldAction.reply,
         if (!message.deleted) _HoldAction.forward,
         if (message.text.isNotEmpty) _HoldAction.copy,
+        if (!message.deleted && isGifLink(message.text)) _HoldAction.gifEmoji,
         if (_canPin(message)) message.pinned ? _HoldAction.unpin : _HoldAction.pin,
         if (message.mine && !message.deleted) _HoldAction.edit,
         _HoldAction.delete,
@@ -1570,6 +1571,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         case _HoldAction.copy:
           await Clipboard.setData(ClipboardData(text: message.text));
           if (mounted) showMessage(context, 'Copied');
+        case _HoldAction.gifEmoji:
+          await addGifAsEmoji(context, message.text.trim(), server: _group);
         case _HoldAction.pin:
         case _HoldAction.unpin:
           await chat.setPinned(message, picked == _HoldAction.pin);
@@ -4048,6 +4051,7 @@ enum _HoldAction {
   reply('Reply', Icons.undo_rounded),
   forward('Forward', Icons.redo_rounded),
   copy('Copy', Icons.copy_rounded),
+  gifEmoji('Add as emoji', Icons.add_reaction_outlined),
   pin('Pin', Icons.push_pin_outlined),
   unpin('Unpin', Icons.push_pin),
   edit('Edit', Icons.edit_outlined),

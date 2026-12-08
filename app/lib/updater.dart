@@ -20,7 +20,12 @@ const appVersion = String.fromEnvironment('APP_VERSION');
 /// before release numbers (they compared [appVersion], then 0.1.(build)).
 const appBuild = int.fromEnvironment('APP_BUILD');
 
-bool get canAutoUpdate => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows && appVersion.isNotEmpty;
+/// The Microsoft Store's copy (STORE_APP, see the "store" job in build.yml): the Store updates it, so it never runs
+/// the site's installer.
+const storeApp = bool.fromEnvironment('STORE_APP');
+
+bool get canAutoUpdate =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.windows && appVersion.isNotEmpty && !storeApp;
 
 /// The Android app updates itself too, but in the background, after it has opened.
 bool get canUpdateInBackground => !kIsWeb && defaultTargetPlatform == TargetPlatform.android && appVersion.isNotEmpty;
