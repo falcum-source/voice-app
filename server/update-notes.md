@@ -1,23 +1,16 @@
-<!-- id: 2026-12-08-friends-only -->
+<!-- id: 2026-12-08-own-server -->
 ## Added
-- Only friends can message me: Settings > Privacy & safety.
-- Pick your microphone and speakers from the arrows next to mute and deafen.
-- GIFs as custom emojis; moving profile pictures, banners and emojis keep moving after cropping.
-- GIF links (GIPHY, Tenor and .gif links) show as the GIF.
-- Snow settings: how fast, how much and how big; snow and seasonal sounds work without a seasonal theme.
+- Destinova moved to its own server: faster, and room for many more people.
+- Screen sharing up to 1440p at 60 fps.
+- Go live from the call: pick a screen, window or camera and the quality.
+- Watch your own stream while you share.
 
 ## Fixed
-- Windows: being in a call no longer turns down other apps' sound.
-- iPhone: message and ping sounds no longer stop your music.
-- A ping's notification goes away once you've read it.
-- Phones: swipe a message left to reply, right to go back to the channels.
-- Phones: snow is lighter on the battery; holding a custom emoji opens its save menu.
-- Custom emoji uploads are trimmed and framed; big custom emojis match standard ones.
-- Tickets open straight away; DM start pictures match the person's colour.
+- Banners are 16:9 everywhere.
+- Moving GIFs play while you frame them.
 
 ## To test
-- Turn on Only friends can message me and have a non-friend try to DM or call you.
-- Play music on Windows and join a call: the music should stay at the same volume.
-- Switch microphone and speakers from the arrows by mute and deafen.
-- Upload a GIF as a custom emoji.
-- Change the snow settings.
+- Share your screen at 1080p or 1440p, 60 fps, and have a friend watch.
+- Go live with a window or a camera.
+- Press Watch while sharing to see your own stream.
+- Join voice and check it sounds right.
