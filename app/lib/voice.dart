@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
-import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc show Helper, RTCRtpSender, getRtpSenderCapabilities;
+import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc show Helper, RTCRtpSender, getRtpSenderCapabilities, navigator;
 import 'package:livekit_client/livekit_client.dart';
 // The iPhone's screen sharing (the system's "Start Broadcast"); not exported by the package.
 // ignore: implementation_imports
@@ -506,7 +506,7 @@ class VoiceController extends ChangeNotifier {
       if (device == null) {
         // Back to the default: reopen the microphone without a device, or let the system choose the output again.
         if (input) {
-          final track = room?.localParticipant?.audioTrackPublications.firstOrNull?.track;
+          final track = _localMic(room?.localParticipant);
           await track?.restartTrack(processing.captureOptions(filter: _filter));
         } else {
           final fallback = (await devices(input: false)).firstOrNull;
@@ -657,12 +657,17 @@ class VoiceController extends ChangeNotifier {
 
   bool isWatching(String id) => _watching.contains(id);
 
+  /// Watching someone's screen also plays its sound (see [_applyListening]).
   void watch(String id) {
-    if (_watching.add(id)) notifyListeners();
+    if (!_watching.add(id)) return;
+    _applyListening();
+    notifyListeners();
   }
 
   void stopWatching(String id) {
-    if (_watching.remove(id)) notifyListeners();
+    if (!_watching.remove(id)) return;
+    _applyListening();
+    notifyListeners();
   }
 
   /// Forgets watching people who stopped sharing, so sharing again asks again.
@@ -1083,6 +1088,7 @@ class VoiceController extends ChangeNotifier {
       if (quality != null && quality != screenQuality) await setScreenQuality(quality);
       final q = screenQuality;
       final LocalVideoTrack track;
+      LocalAudioTrack? sound;
       if (isAndroid) {
         // Android's "Start recording or casting?" prompt first; capturing may only start once the screen sharing
         // service runs (ScreenShareService.kt). Each share asks again (Android 14 and newer allow one use per yes).
@@ -1104,7 +1110,7 @@ class VoiceController extends ChangeNotifier {
         // ignore: invalid_use_of_internal_member
         track = LocalVideoTrack(TrackSource.screenShareVideo, camera.mediaStream, camera.mediaStreamTrack, camera.currentOptions);
       } else {
-        track = await LocalVideoTrack.createScreenShareTrack(
+        (track, sound) = await _captureScreen(
           ScreenShareCaptureOptions(sourceId: sourceId, maxFrameRate: q.fps.toDouble(), params: q.params),
         );
       }
@@ -1129,11 +1135,21 @@ class VoiceController extends ChangeNotifier {
             degradationPreference: DegradationPreference.maintainFramerate,
           ),
         );
+        if (sound != null) {
+          try {
+            await local.publishAudioTrack(sound, publishOptions: _screenSoundOptions);
+          } catch (e) {
+            // The picture still goes out without its sound.
+            debugPrint('Screen sound: $e');
+            await sound.stop();
+          }
+        }
         sharingFrom = label;
         // At most what the call's limit allows (see ScreenLimit).
         unawaited(_applyScreenLimit());
       } catch (_) {
         await track.stop();
+        await sound?.stop();
         if (isAndroid) await _stopScreenService();
         rethrow;
       }
@@ -1144,6 +1160,48 @@ class VoiceController extends ChangeNotifier {
       notifyListeners();
     }
   }
+
+  /// A shared screen or window with its sound (the Windows app and the website). Windows: a whole screen sends
+  /// everything you hear except this app (so the call's voices don't go back out), a window only its app's sound.
+  /// Browsers ask in their own "choose what to share" (a tab's sound, or on Windows the whole computer's for a
+  /// screen), and leave this page's own sound out where they can. Without sound (none chosen, or it can't be
+  /// captured), just the picture.
+  static Future<(LocalVideoTrack, LocalAudioTrack?)> _captureScreen(ScreenShareCaptureOptions options) async {
+    final constraints = <String, dynamic>{
+      // Safari 17 shares at a low resolution when given one (as LiveKit does there).
+      'video': kIsWeb && lkBrowser() == BrowserType.safari && lkBrowserVersion().major == 17
+          ? true
+          : options.toMediaConstraintsMap(),
+      // Game and video sound as it is: the microphone's clean-up would take it for echo or noise.
+      'audio': {
+        'echoCancellation': false,
+        'noiseSuppression': false,
+        'autoGainControl': false,
+        if (kIsWeb) ...{'restrictOwnAudio': true, 'suppressLocalAudioPlayback': false},
+      },
+      if (kIsWeb) 'systemAudio': 'include',
+    };
+    final stream = await rtc.navigator.mediaDevices.getDisplayMedia(constraints);
+    final video = stream.getVideoTracks();
+    if (video.isEmpty) {
+      await stream.dispose();
+      throw StateError('No picture shared');
+    }
+    // ignore: invalid_use_of_internal_member
+    final track = LocalVideoTrack(TrackSource.screenShareVideo, stream, video.first, options);
+    final audio = stream.getAudioTracks().firstOrNull;
+    // ignore: invalid_use_of_internal_member
+    final sound = audio == null ? null : LocalAudioTrack(TrackSource.screenShareAudio, stream, audio, const AudioCaptureOptions());
+    return (track, sound);
+  }
+
+  /// A shared screen's sound: stereo at music quality, sent all the time (DTX would cut quiet parts).
+  static const _screenSoundOptions = AudioPublishOptions(
+    name: 'screen_audio',
+    encoding: AudioEncoding.presetMusicHighQualityStereo,
+    dtx: false,
+    red: false,
+  );
 
   /// Ends Android's screen sharing service and its notification (ScreenShareService.kt).
   static Future<void> _stopScreenService() async {
@@ -1353,6 +1411,12 @@ class VoiceController extends ChangeNotifier {
           unawaited(_applyScreenLimit());
         })
         ..on<LocalTrackUnpublishedEvent>((_) {
+          // The picture ended on its own (the browser's "Stop sharing"): its sound goes too.
+          final local = room.localParticipant;
+          final sound = local?.getTrackPublicationBySource(TrackSource.screenShareAudio);
+          if (local != null && sound != null && local.getTrackPublicationBySource(TrackSource.screenShareVideo) == null) {
+            unawaited(local.removePublishedTrack(sound.sid).catchError((Object _) {}));
+          }
           notifyListeners();
           unawaited(_applyScreenLimit());
         })
@@ -1517,7 +1581,7 @@ class VoiceController extends ChangeNotifier {
     try {
       final now = DateTime.now();
       final local = room.localParticipant;
-      final mine = local?.audioTrackPublications.firstOrNull?.track;
+      final mine = _localMic(local);
       if (local != null && mine != null && sending) {
         final source = (await mine.getSenderStats())?.audioSourceStats;
         final loud = source?.totalAudioEnergy != null
@@ -1526,7 +1590,7 @@ class VoiceController extends ChangeNotifier {
         if (loud) _lastLoud[local.identity] = now;
       }
       for (final person in room.remoteParticipants.values) {
-        final track = person.audioTrackPublications.firstOrNull?.track;
+        final track = _remoteMic(person);
         if (track == null) continue;
         final stats = await track.getReceiverStats();
         if (_loud(person.identity, stats?.totalAudioEnergy, stats?.totalSamplesDuration)) _lastLoud[person.identity] = now;
@@ -1554,7 +1618,7 @@ class VoiceController extends ChangeNotifier {
     if (before.noiseSuppression != next.noiseSuppression) unawaited(setPhoneMicCleanup(next.noiseSuppression));
     // The sound chain changes live (in the apps; the browser's is part of its filter, below).
     unawaited(setMicChain(next));
-    final track = _room?.localParticipant?.audioTrackPublications.firstOrNull?.track;
+    final track = _localMic(_room?.localParticipant);
     if (track == null) return;
     // The browser's clean-up and sound chain change live; only the other settings need the microphone reopened.
     final filter = _filter;
@@ -1578,14 +1642,24 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
+  /// Someone's microphone (not their shared screen's sound).
+  static RemoteAudioTrack? _remoteMic(RemoteParticipant person) =>
+      person.audioTrackPublications.where((p) => p.source != TrackSource.screenShareAudio).firstOrNull?.track;
+
+  /// Your microphone (not your shared screen's sound).
+  static LocalAudioTrack? _localMic(LocalParticipant? local) =>
+      local?.audioTrackPublications.where((p) => p.source != TrackSource.screenShareAudio).firstOrNull?.track;
+
   /// Turns each person's audio on or off: off for everyone while deafened, and always off for people you blocked.
+  /// A shared screen's sound only plays while you watch that screen (the voice service sends none otherwise).
   void _applyListening() {
     final room = _room;
     if (room == null) return;
     for (final person in room.remoteParticipants.values) {
       final listen = !deafened && !_blocked.contains(person.identity);
       for (final publication in person.audioTrackPublications) {
-        if (listen) {
+        final watched = publication.source != TrackSource.screenShareAudio || _watching.contains(person.identity);
+        if (listen && watched) {
           publication.enable();
         } else {
           publication.disable();
