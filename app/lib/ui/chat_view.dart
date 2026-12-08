@@ -1422,7 +1422,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         case 'mute':
           final minutes = args.length > 1 ? _minutesIn(args[1]) : 10;
           if (minutes == null) throw 'Say how long, like 10m, 2h or 1d (up to 28 days).';
-          final until = await api.muteMember(group.id, who.id, minutes);
+          final until = await api.muteMember(group.id, who.id, minutes, channelId: chat.channelId);
           final today = DateUtils.isSameDay(until, DateTime.now());
           done = 'Muted ${who.name} until ${today ? '' : '${until.day}/${until.month} '}${_clock(until)}.';
         case 'unmute':
@@ -2786,7 +2786,8 @@ class _UpdatePostState extends State<_UpdatePost> {
   }
 }
 
-/// A server's notice that someone joined (green arrow in) or left (grey arrow out), or a line of the audit log.
+/// A server's notice that someone joined (green arrow in), left (grey arrow out) or was muted (red), or a line of the
+/// audit log.
 class _Notice extends StatelessWidget {
   const _Notice(this.message, {required this.api, this.group, super.key});
   final ChatMessage message;
@@ -2801,15 +2802,16 @@ class _Notice extends StatelessWidget {
     if (message.kind == 'update') return _UpdatePost(message);
     if (message.kind == 'level') return _LevelUpNotice(message);
     final joined = message.kind == 'join';
+    final muted = message.kind == 'mute';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Icon(
-            joined ? Icons.login_rounded : Icons.logout_rounded,
+            muted ? Icons.volume_off_rounded : (joined ? Icons.login_rounded : Icons.logout_rounded),
             size: 18,
-            color: joined ? speakingGreen : mutedText,
+            color: muted ? Colors.redAccent : (joined ? speakingGreen : mutedText),
           ),
           const SizedBox(width: 8),
           Flexible(
