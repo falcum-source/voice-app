@@ -54,3 +54,51 @@ export function hasBlockedWord(text, words) {
   if (!words?.length || !text) return false;
   return patternFor(words)?.test(String(text).normalize('NFKC')) ?? false;
 }
+
+// ---------- The profanity filter (Server settings → Word filter → Profanity filter) ----------
+// A built-in list of common English swearing and slurs, so a server can block them with one switch instead of typing
+// them all. Same rules as the server's own list: whole words, and a * at the end also stops longer words ("fuck*"
+// stops "fucking"). On top of that, each letter matches the usual stand-ins (sh1t, @ss, $hit), repeats (fuuuck) and a
+// dot, dash or underscore between letters (f.u.c.k), so the easy ways round it don't work. Kept to words that are
+// almost never innocent, so ordinary messages ("assist", "Scunthorpe", "class", "kung fu") get through, and so do numbers ("455").
+export const PROFANITY = [
+  'fuck*', 'fck', 'fcking', 'fuk', 'fuking', 'fuq', 'motherfuck*', 'mfer', 'stfu', 'gtfo', 'wtf',
+  'shit*', 'bullshit*', 'horseshit', 'shite', 'sh*t',
+  'cunt*', 'twat*', 'bitch*', 'biatch', 'bastard*', 'whore*', 'slut*', 'skank*',
+  'ass', 'asses', 'arse', 'arses', 'asshole*', 'arsehole*', 'dumbass*', 'jackass*', 'smartass*', 'badass',
+  'dick', 'dicks', 'dickhead*', 'cock', 'cocks', 'cocksucker*', 'prick', 'pricks', 'pussy', 'pussies',
+  'wank*', 'jerkoff', 'tits', 'titty', 'titties', 'boobs', 'dildo*', 'porn*',
+  'piss', 'pissed', 'pissing', 'bollocks', 'bugger', 'damn', 'damned', 'goddamn*', 'dammit', 'douche*',
+  'retard', 'retards', 'retarded', 'nigger*', 'nigga*', 'faggot*', 'fag', 'fags', 'dyke', 'dykes', 'tranny',
+  'trannies', 'spic', 'spics', 'kike*', 'wetback*', 'coon', 'coons', 'gook*', 'raghead*', 'towelhead*', 'beaner*',
+  'paki', 'pakis',
+];
+
+// What each letter may also be written as.
+const STAND_INS = { a: 'a4@', e: 'e3', i: 'i1!', l: 'l1', o: 'o0', s: 's5$', t: 't7', g: 'g9', b: 'b8' };
+const letter = ch => {
+  const set = STAND_INS[ch];
+  return set ? `[${set.replace(/[\]\\^-]/g, '\\$&')}]+` : `${escape(ch)}+`;
+};
+let profanityPattern;
+function profanity() {
+  if (profanityPattern) return profanityPattern;
+  const gap = '[._\\-]?';
+  const parts = PROFANITY.map(word => {
+    const end = word.endsWith('*');
+    // An inner * (sh*t) stands for one letter someone starred out.
+    const core = [...word.replace(/\*+$/, '')].map(ch => (ch === '*' ? '[*]' : letter(ch))).join(gap);
+    return `(?<![\\p{L}\\p{N}_])${core}${end ? '' : '(?![\\p{L}\\p{N}_])'}`;
+  });
+  return (profanityPattern = new RegExp(parts.join('|'), 'giu'));
+}
+
+/// Whether [text] has any swearing or slurs from [PROFANITY] in it.
+export function hasProfanity(text) {
+  if (!text) return false;
+  const pattern = profanity();
+  pattern.lastIndex = 0;
+  // Only stand-ins and no real letter ("455", "$55") is a number or a price, not a word.
+  for (const [match] of String(text).normalize('NFKC').matchAll(pattern)) if (/\p{L}/u.test(match)) return true;
+  return false;
+}

@@ -1054,10 +1054,28 @@ class _WordFilterBodyState extends State<_WordFilterBody> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        SettingsSection('Profanity', [
+          SwitchListTile(
+            secondary: const Icon(Icons.do_not_disturb_on_outlined),
+            title: const Text('Profanity filter'),
+            subtitle: const Text(
+              'Blocks common swearing and slurs, also when written with numbers or symbols (sh1t, @ss). '
+              'Works with your own list below.',
+            ),
+            value: widget.group.settings?.profanityFilter ?? false,
+            onChanged: (on) async {
+              try {
+                widget.state.setGroup(await widget.state.api.saveServerSettings(widget.group.id, {'profanityFilter': on}));
+              } catch (e) {
+                if (context.mounted) showError(context, e);
+              }
+            },
+          ),
+        ]),
         SettingsSection('Blocked words and phrases', [
           ListTile(
             leading: const Icon(Icons.block),
-            title: Text(count == 0 ? 'Off' : '$count blocked'),
+            title: Text(count > 0 ? '$count blocked' : (widget.group.settings?.profanityFilter ?? false) ? 'None of your own' : 'Off'),
             subtitle: const Text(
               'A message (new or edited) with one of these isn’t sent, and its writer is told this server doesn’t '
               'allow it. It applies to everyone here, moderators and the owner too.',

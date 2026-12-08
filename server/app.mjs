@@ -690,6 +690,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     channelOf: db.prepare('SELECT id FROM channels WHERE id = ? AND group_id = ?'),
     saveBlockedWords: db.prepare(`INSERT INTO server_settings (group_id, blocked_words) VALUES (?, ?)
       ON CONFLICT(group_id) DO UPDATE SET blocked_words = excluded.blocked_words`),
+    saveProfanityFilter: db.prepare(`INSERT INTO server_settings (group_id, profanity_filter) VALUES (?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET profanity_filter = excluded.profanity_filter`),
   };
   // ---------- Levels ----------
   // A server can turn levels on (Server settings → Levels): each message in its channels earns XP (see levels.mjs),
@@ -781,6 +783,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       levelRoles: lq.rewards.all(groupId).map(r => ({ level: r.level, roleId: r.role_id })),
       // The word filter: words and phrases messages here may not have (see word-filter.mjs).
       blockedWords: String(s?.blocked_words ?? '').split('\n').filter(Boolean),
+      // The profanity filter: common swearing and slurs blocked too, from a built-in list.
+      profanityFilter: Boolean(s?.profanity_filter),
       // Whether everyone here can use @everyone, @here and mention every role (off: only roles with that permission).
       everyoneMentions: Boolean(s?.everyone_mentions),
     };
@@ -2294,6 +2298,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         rq.saveBlockedWords.run(group.id, list.join('\n'));
         // The words themselves stay out of the audit log, which more people may read.
         audit(group, req, list.length ? `changed the word filter (${list.length} blocked)` : 'turned the word filter off');
+      }
+    }
+    // The profanity filter: on or off ({ profanityFilter }).
+    if ('profanityFilter' in req.body) {
+      const on = req.body.profanityFilter === true;
+      if (on !== current.profanityFilter) {
+        rq.saveProfanityFilter.run(group.id, on ? 1 : 0);
+        audit(group, req, `turned the profanity filter ${on ? 'on' : 'off'}`);
       }
     }
     groupChanged(group.id);
