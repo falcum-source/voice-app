@@ -2632,7 +2632,10 @@ class _FollowUpdatesBar extends StatelessWidget {
           children: [
             Icon(Icons.notifications_active_outlined, size: 18, color: accent),
             const SizedBox(width: 8),
-            const Text('Want a notification each time there\'s a new update?', style: TextStyle(fontSize: 13.5)),
+            // Flexible: on a narrow phone the question wraps instead of running off the screen.
+            const Flexible(
+              child: Text('Want a notification each time there\'s a new update?', style: TextStyle(fontSize: 13.5)),
+            ),
           ],
         ),
         TextButton(onPressed: () => _choose(context, false), child: const Text('No thanks')),
