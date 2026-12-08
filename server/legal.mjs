@@ -6,7 +6,7 @@
 //   Until it is set, the pages show it missing in red.
 // - LEGAL_NAME (optional): a business or project name; without it the pages say "Destinova".
 // - LEGAL_ADDRESS (optional): a postal address, e.g. a business address; left out when not set.
-export const LEGAL_UPDATED = '7 December 2026';
+export const LEGAL_UPDATED = '8 December 2026';
 
 const escape = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -96,11 +96,9 @@ recently opened chats); this is strictly necessary for the service, so no cookie
 <h2>3. Who else handles it</h2>
 <p>Only service providers that help us run Destinova, under data processing agreements, and only for that:</p>
 <ul>
-<li><strong>Hosting</strong> (Hostinger): runs the server and stores the database and its backups. Like any host, it may
-keep standard access logs (including IP addresses) for a short time.</li>
-<li><strong>Voice</strong> (LiveKit): carries live audio between people in a voice room or call. It sees your user id,
-username and IP address while you are connected, but does not record. LiveKit may process data outside the EU; such
-transfers are covered by the European Commission's standard contractual clauses or an adequacy decision.</li>
+<li><strong>Hosting</strong> (Hetzner, in Finland, EU): runs our server, which stores the database and its backups and
+also carries voice, video and shared screens between people in a voice room or call (with open-source LiveKit software
+on our own server). Calls are not recorded. Hetzner keeps daily copies of the server for backup.</li>
 <li><strong>Email</strong> (our mail host): sends sign-up and password reset codes to your address.</li>
 </ul>
 <p>We may disclose data when the law requires it (for example a valid order from a court or authority), and only what
