@@ -97,8 +97,9 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
 
-  // Before any voice stream opens, so joining a call doesn't turn other apps' sound down.
-  desktop::DontDuckOtherSounds();
+  // Before any voice stream opens, so joining a call doesn't turn other apps' sound down. In the background: it can
+  // take seconds, and joining sets it again anyway.
+  desktop::DontDuckOtherSoundsSoon();
 
   RECT frame = GetClientArea();
 
