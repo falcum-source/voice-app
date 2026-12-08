@@ -1020,6 +1020,23 @@ class ChatMessage {
 
   bool get hasPicture => picture != null || outgoing != null;
 
+  /// The rest of an album (several pictures or videos sent together): each its own message-like part with one
+  /// picture, shown in a grid after this one's own. Empty for a single picture.
+  List<ChatMessage> more = const [];
+
+  /// One more picture of this message's album, as a part of it (see [more]).
+  ChatMessage part({ChatPicture? picture, OutgoingPicture? outgoing}) => ChatMessage(
+    id: '$id/${picture?.id ?? identityHashCode(outgoing)}',
+    seq: seq,
+    userId: userId,
+    username: username,
+    mine: mine,
+    text: '',
+    at: at,
+    picture: picture,
+    outgoing: outgoing,
+  );
+
   /// What's sent with it is a video.
   bool get hasVideo => picture?.video ?? outgoing?.video ?? false;
 
@@ -1038,13 +1055,31 @@ class ChatMessage {
   String get attachmentPreview {
     if (hasVoice) return '🎤 Voice message';
     if (hasFile) return '📎 ${file?.name ?? outgoingFile?.name ?? 'File'}';
+    if (more.isNotEmpty) return '📷 ${more.length + 1} photos';
     if (hasVideo) return '🎬 Video';
     return hasPicture ? '📷 Photo' : '';
   }
 
   String? get myReaction => reactions.where((r) => r.mine).firstOrNull?.emoji;
 
-  factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
+  factory ChatMessage.fromJson(Map<String, dynamic> json) {
+    final message = ChatMessage._fromJson(json);
+    final more = json['more'];
+    if (more is List) {
+      message.more = [
+        for (final m in more.whereType<Map<String, dynamic>>())
+          if (m['picture'] is Map<String, dynamic> || m['video'] is Map<String, dynamic>)
+            message.part(
+              picture: m['picture'] is Map<String, dynamic>
+                  ? ChatPicture.fromJson(m['picture'] as Map<String, dynamic>)
+                  : ChatPicture.fromJson(m['video'] as Map<String, dynamic>, video: true),
+            ),
+      ];
+    }
+    return message;
+  }
+
+  factory ChatMessage._fromJson(Map<String, dynamic> json) => ChatMessage(
     id: json['id'] as String,
     seq: (json['seq'] as num).toInt(),
     userId: json['userId'] as String,
@@ -2251,6 +2286,7 @@ class Api {
     String text, {
     String? replyTo,
     String? pictureId,
+    List<String> morePictureIds = const [],
     bool forwarded = false,
     String? fallback,
   }) async {
@@ -2270,6 +2306,7 @@ class Api {
       },
       'replyTo': ?replyTo,
       'pictureId': ?pictureId,
+      if (morePictureIds.isNotEmpty) 'morePictureIds': morePictureIds,
       if (forwarded) 'forwarded': true,
     });
     final message = json['message'] as Map<String, dynamic>;

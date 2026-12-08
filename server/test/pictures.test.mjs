@@ -97,3 +97,33 @@ test('the audit log keeps a deleted picture for moderators, and lists who joins 
   assert.equal((await get(kept.id, ana)).status, 200); // the log's copy, for whoever can read the log
   assert.equal((await get(kept.id, ben)).status, 404); // ben can't see the audit log
 });
+
+test('several pictures go in one message, as an album', async () => {
+  const [ana, ben] = [await person('albana'), await person('albben')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Album' } })).body.group;
+  await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
+  const channelId = (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels[0].id;
+  const ids = [];
+  for (let i = 0; i < 3; i++) ids.push((await (await upload(channelId, ana.token)).json()).picture.id);
+
+  // Someone else's upload can't go in your album, nor the same one twice.
+  const bens = (await (await upload(channelId, ben.token)).json()).picture.id;
+  const send = morePictureIds => api('POST', `/api/channels/${channelId}/messages`,
+    { token: ana.token, body: { text: 'look', pictureId: ids[0], morePictureIds } });
+  assert.equal((await send([bens])).status, 404);
+  assert.equal((await send([ids[1], ids[1]])).status, 404);
+
+  const sent = await send([ids[1], ids[2]]);
+  assert.equal(sent.status, 200);
+  assert.equal(sent.body.message.text, 'look');
+  assert.equal(sent.body.message.picture.id, ids[0]);
+  assert.deepEqual(sent.body.message.more.map(m => m.picture.id), [ids[1], ids[2]]);
+  const page = (await api('GET', `/api/channels/${channelId}/messages`, { token: ben.token })).body;
+  assert.deepEqual(page.messages.at(-1).more.map(m => m.picture.id), [ids[1], ids[2]]);
+
+  // Deleting it deletes them all.
+  await api('DELETE', `/api/messages/${sent.body.message.id}`, { token: ana.token });
+  for (const id of ids) {
+    assert.equal((await fetch(`${base}/api/pictures/${id}`, { headers: { authorization: 'Bearer ' + ben.token } })).status, 404);
+  }
+});

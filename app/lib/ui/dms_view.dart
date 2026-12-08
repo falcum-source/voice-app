@@ -263,72 +263,114 @@ void openMessagesScreen(BuildContext context, AppState state) {
   Navigator.push(context, MaterialPageRoute<void>(builder: (_) => MessagesScreen(state)));
 }
 
-/// Pick friends: one starts (or opens) your DM with them; two or more start a group chat, which can have a name.
+/// People in a group chat, you included (the server's MAX_GROUP_CHAT).
+const maxGroupChat = 30;
+
+/// Pick friends: one starts (or opens) your DM with them; two or more start a group chat, which can have a name. The
+/// list leaves out friends you already have a DM with (that DM is in the list beside it); searching finds any friend.
 Future<void> newMessage(BuildContext context, AppState state) async {
   final friends = state.friends.friends;
   if (friends.isEmpty) {
     showMessage(context, 'Add some friends first, then message them here.');
     return;
   }
+  final me = state.user?.id;
+  final haveDm = {
+    for (final dm in state.dms)
+      if (!dm.isGroup) ...dm.members.where((m) => m.id != me).map((m) => m.id),
+  };
   final picked = <String>{};
   final name = TextEditingController();
+  final search = TextEditingController();
   final go = await showAppDialog<bool>(
     context: context,
-    builder: (context) => DisposeWith([name], child: StatefulBuilder(
-      builder: (context, setLocal) => AlertDialog(
-        title: const Text('New message'),
-        content: SizedBox(
-          width: 360,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                picked.length < 2
-                    ? 'Pick a friend to DM, or a few for a group chat.'
-                    : 'A group chat with ${picked.length} friends.',
-                style: const TextStyle(color: mutedText),
-              ),
-              const SizedBox(height: 8),
-              Flexible(
-                child: ListView(
-                  shrinkWrap: true,
-                  children: [
-                    for (final f in friends)
-                      CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        value: picked.contains(f.id),
-                        secondary: Avatar(f.username, size: 32),
-                        title: Text(f.name),
-                        onChanged: (on) => setLocal(() {
-                          if (on == true && picked.length < 9) {
-                            picked.add(f.id);
-                          } else {
-                            picked.remove(f.id);
-                          }
-                        }),
-                      ),
-                  ],
+    builder: (context) => DisposeWith([name, search], child: StatefulBuilder(
+      builder: (context, setLocal) {
+        final words = search.text.trim().toLowerCase();
+        bool matches(User f) =>
+            f.name.toLowerCase().contains(words) || f.username.toLowerCase().contains(words);
+        final shown = [
+          for (final f in friends)
+            if (picked.contains(f.id) || (words.isEmpty ? !haveDm.contains(f.id) : matches(f))) f,
+        ];
+        return AlertDialog(
+          title: const Text('New message'),
+          content: SizedBox(
+            width: 360,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  picked.length < 2
+                      ? 'Pick a friend to DM, or a few for a group chat (up to ${maxGroupChat - 1}).'
+                      : 'A group chat with ${picked.length} friends (up to ${maxGroupChat - 1}).',
+                  style: const TextStyle(color: mutedText),
                 ),
-              ),
-              if (picked.length > 1) ...[
                 const SizedBox(height: 8),
                 TextField(
-                  controller: name,
-                  decoration: const InputDecoration(labelText: 'Group chat name (optional)'),
+                  controller: search,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    prefixIcon: Icon(Icons.search, size: 20),
+                    hintText: 'Search your friends',
+                  ),
+                  onChanged: (_) => setLocal(() {}),
                 ),
+                const SizedBox(height: 4),
+                Flexible(
+                  child: shown.isEmpty
+                      ? Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                          child: Text(
+                            words.isEmpty
+                                ? 'You have a DM with all your friends already: search to find someone for a group chat.'
+                                : 'No friend by that name.',
+                            style: const TextStyle(color: mutedText),
+                          ),
+                        )
+                      : ListView(
+                          shrinkWrap: true,
+                          children: [
+                            for (final f in shown)
+                              CheckboxListTile(
+                                contentPadding: EdgeInsets.zero,
+                                value: picked.contains(f.id),
+                                secondary: Avatar(f.username, size: 32),
+                                title: Text(f.name),
+                                onChanged: (on) => setLocal(() {
+                                  if (on != true) {
+                                    picked.remove(f.id);
+                                  } else if (picked.length < maxGroupChat - 1) {
+                                    picked.add(f.id);
+                                  } else {
+                                    showMessage(context, 'A group chat can have up to $maxGroupChat people, you included.');
+                                  }
+                                }),
+                              ),
+                          ],
+                        ),
+                ),
+                if (picked.length > 1) ...[
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: name,
+                    decoration: const InputDecoration(labelText: 'Group chat name (optional)'),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: picked.isEmpty ? null : () => Navigator.pop(context, true),
-            child: Text(picked.length > 1 ? 'Create group chat' : 'Message'),
-          ),
-        ],
-      ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: picked.isEmpty ? null : () => Navigator.pop(context, true),
+              child: Text(picked.length > 1 ? 'Create group chat' : 'Message'),
+            ),
+          ],
+        );
+      },
     )),
   );
   final groupName = name.text.trim(); // read now: the controller goes with the dialog

@@ -724,12 +724,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       }
       return;
     }
-    // Slow mode: nothing new goes until the wait is over (the Send button says how long). Each picture is a message of
-    // its own, so only one can go at a time.
+    // Slow mode: nothing new goes until the wait is over (the Send button says how long).
     if (editing == null && chat.slowModeLeft > Duration.zero) return;
-    if (editing == null && pictures.length > 1 && chat.slowMode > 0 && !chat.slowModeExempt) {
-      return showMessage(context, 'Slow mode is on here: send one picture or video at a time.');
-    }
     final editingNow = editing;
     final answering = replyTo;
     input.clear();
@@ -758,9 +754,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (m[1] == null || _group?.emoji(m[0]!) != null) m[0]!,
     ]);
     if (pictures.isEmpty && files.isEmpty) return chat.send(words, replyTo: answering);
-    // Each picture is a message of its own; the words (and the reply) go with the first.
-    for (var i = 0; i < pictures.length; i++) {
-      await chat.send(i == 0 ? words : '', replyTo: i == 0 ? answering : null, picture: pictures[i]);
+    // All the pictures and videos go in one message, with the words (and the reply).
+    if (pictures.isNotEmpty) {
+      await chat.send(words, replyTo: answering, picture: pictures.first, morePictures: pictures.sublist(1));
     }
     // And each file, after the pictures (with the words when there are no pictures).
     for (var i = 0; i < files.length; i++) {
@@ -1645,19 +1641,25 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     );
     if (to == null || !mounted) return;
     final api = chat.api;
-    OutgoingPicture? picture;
-    final sent = message.picture;
-    if (sent != null) {
+    // Its pictures and videos (all of an album) are downloaded and sent up again there.
+    Future<ChatPicture> resend(ChatPicture sent) async {
       final bytes = sent.video ? await api.picture(sent) : await Pictures.instance.load(api, sent);
       if (bytes == null) throw ApiException(404, 'That ${sent.video ? 'video' : 'picture'} couldn’t be loaded.');
-      picture = OutgoingPicture(
+      final picture = OutgoingPicture(
         bytes,
         sent.video ? videoTypeOf(bytes) ?? 'video/mp4' : pictureType(bytes) ?? 'image/png',
         sent.width,
         sent.height,
       );
+      return api.uploadPicture(to.$1, picture);
     }
-    final uploaded = picture == null ? null : await api.uploadPicture(to.$1, picture);
+
+    final sent = message.picture;
+    final uploaded = sent == null ? null : await resend(sent);
+    final more = [
+      for (final part in message.more)
+        if (part.picture != null) await resend(part.picture!),
+    ];
     // A file or voice message is downloaded (and opened, if encrypted) and sent again, as it was.
     final (file, voice) = (message.file, message.voice);
     OutgoingFile? again;
@@ -1679,6 +1681,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       to.$1,
       message.text,
       pictureId: uploaded?.id ?? sentFile?.id ?? sentVoice?.id,
+      morePictureIds: uploaded == null ? const [] : [for (final p in more) p.id],
       forwarded: true,
       fallback: again?.fallback,
     );
@@ -1869,8 +1872,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       final next = i < messages.length - 1 ? messages[i + 1] : null;
       // Everything of the message below is in: the "New messages" line goes above it (and above its time).
       if (next != null && identical(next, firstUnread)) rows.add(_NewMessagesLine(key: _newLine));
+      // A notice ("Welcome sky", a call) is never part of someone's run, so their message after it shows their name.
       bool joined(ChatMessage? a, ChatMessage? b) =>
-          a != null && b != null && a.userId == b.userId && b.at.difference(a.at) <= _timeGap && _sameDay(a.at, b.at);
+          a != null &&
+          b != null &&
+          a.kind == null &&
+          b.kind == null &&
+          a.userId == b.userId &&
+          b.at.difference(a.at) <= _timeGap &&
+          _sameDay(a.at, b.at);
       final startsRun = !joined(prev, m);
       final endsRun = !joined(m, next);
       if (m.kind != null) {
@@ -2366,8 +2376,6 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     const SizedBox(width: 8),
                     // On a phone, the emojis and GIFs are in the + menu, to leave room for typing.
                     if (!compact) ...[
-                      _EmojiButton(onPick: _insertEmoji, group: _group),
-                      const SizedBox(width: 8),
                       _RoundButton(icon: Icons.gif_box_outlined, tooltip: 'GIFs', onPressed: editing == null ? _sendGif : null),
                       const SizedBox(width: 8),
                     ],
@@ -2416,6 +2424,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       ),
                     ),
                   ],
+                  // The emoji button sits by Send while the box is empty, and makes room once you start typing.
+                  if (!recording && input.text.isEmpty) ...[
+                    const SizedBox(width: 8),
+                    _EmojiButton(onPick: _insertEmoji, group: _group),
+                  ],
                   const SizedBox(width: 8),
                   if (mic)
                     MicButton(
@@ -2429,7 +2442,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     AnimatedOpacity(
                       opacity: canSend ? 1 : .8,
                       duration: const Duration(milliseconds: 150),
-                      child: SizedBox(
+                      child: SnowLedge(
+                        radius: 21,
+                        child: SizedBox(
                         height: 42,
                         child: FilledButton(
                           onPressed: canSend ? _submit : null,
@@ -2444,6 +2459,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                           ),
                           child: Text(editing != null ? 'Save' : (wait > Duration.zero ? _waitLabel(wait) : 'Send')),
                         ),
+                      ),
                       ),
                     ),
                 ],
@@ -3203,7 +3219,11 @@ class _MessageRowState extends State<_MessageRow> {
                 child: tools,
               ),
             ),
-      child: _row(context, m, mine, bubble, time),
+      child: _SwipeToReply(
+        enabled: canHold && !m.deleted && m.kind == null,
+        onReply: widget.onReply,
+        child: _row(context, m, mine, bubble, time),
+      ),
     );
   }
 
@@ -3430,7 +3450,7 @@ class _Bubble extends StatelessWidget {
           style: TextStyle(fontSize: emoji == 1 ? 48 : 38, height: 1.15),
         ),
       );
-    } else if (m.hasVideo && !m.hasFile && !m.hasVoice) {
+    } else if (m.hasVideo && !m.hasFile && !m.hasVoice && m.more.isEmpty) {
       // A video stands on its own, in its own player, never inside a bubble: the reply it answers above it, and any
       // words in a bubble of their own below it.
       final words = m.text.isNotEmpty || m.editedAt != null;
@@ -3483,8 +3503,11 @@ class _Bubble extends StatelessWidget {
       const textPad = EdgeInsets.fromLTRB(12, 7, 12, 7);
       // A picture on its own (no words, no reply) shows bare, without a bubble around it.
       final bare = picture && !attachment && !words && m.replyTo == null;
+      final pictures = m.more.isNotEmpty
+          ? _Album(m, api: chat.api)
+          : (m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api));
       body = bare
-          ? (m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api))
+          ? pictures
           : Container(
               padding: picture ? const EdgeInsets.all(3) : textPad,
               decoration: BoxDecoration(
@@ -3513,7 +3536,7 @@ class _Bubble extends StatelessWidget {
                   else if (m.hasFile)
                     ChatFileCard(m, api: chat.api)
                   else if (picture)
-                    m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api),
+                    pictures,
                   if (words)
                     Padding(
                       padding: picture ? textPad.copyWith(top: 6) : EdgeInsets.zero,
@@ -4506,9 +4529,12 @@ bool _mentions(String text, String username) => RegExp(
 
 /// A picture in a message, sized from its width and height so the chat doesn't jump while it loads. Tap to see it big.
 class _PictureView extends StatefulWidget {
-  const _PictureView(this.message, {required this.api});
+  const _PictureView(this.message, {super.key, required this.api, this.tile});
   final ChatMessage message;
   final Api api;
+
+  /// In an album: the tile it fills (cropped to fit), instead of its own shape.
+  final Size? tile;
 
   @override
   State<_PictureView> createState() => _PictureViewState();
@@ -4538,9 +4564,9 @@ class _PictureViewState extends State<_PictureView> {
       builder: (context, constraints) {
         final most = math.min(constraints.maxWidth, 240.0);
         final scale = math.min(1.0, math.min(most / width, 240 / height));
-        final size = Size(math.max(width * scale, 90), math.max(height * scale, 60));
+        final size = widget.tile ?? Size(math.max(width * scale, 90), math.max(height * scale, 60));
         return ClipRRect(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(widget.tile == null ? 9 : 6),
           child: SizedBox.fromSize(
             size: size,
             child: FutureBuilder<Uint8List?>(
@@ -4571,6 +4597,41 @@ class _PictureViewState extends State<_PictureView> {
       },
     );
   }
+}
+
+/// Several pictures and videos sent in one message, in a grid: two across, with the first on a row of its own when
+/// there's an odd number. Each opens big (or plays) as it does on its own.
+class _Album extends StatelessWidget {
+  const _Album(this.message, {required this.api});
+  final ChatMessage message;
+  final Api api;
+
+  @override
+  Widget build(BuildContext context) {
+    final parts = [message, ...message.more];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const gap = 4.0;
+        final width = math.min(constraints.maxWidth, 300.0);
+        final half = (width - gap) / 2;
+        return SizedBox(
+          width: width,
+          child: Wrap(
+            spacing: gap,
+            runSpacing: gap,
+            children: [
+              for (var i = 0; i < parts.length; i++)
+                _tile(parts[i], parts.length.isOdd && i == 0 ? Size(width, half) : Size.square(half)),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _tile(ChatMessage part, Size size) => part.hasVideo
+      ? ChatVideo(part, api: api, tile: size, key: ValueKey('video:${part.picture?.id ?? part.id}'))
+      : _PictureView(part, api: api, tile: size, key: ValueKey('picture:${part.picture?.id ?? part.id}'));
 }
 
 /// The picture over everything, as big as fits; pinch or scroll to zoom. Tap outside it, or ✕, to close.
@@ -4613,7 +4674,9 @@ class _RoundButton extends StatelessWidget {
   final VoidCallback? onPressed;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
+  Widget build(BuildContext context) => SnowLedge(
+    radius: 21,
+    child: SizedBox(
     width: 42,
     height: 42,
     child: Tooltip(
@@ -4628,6 +4691,7 @@ class _RoundButton extends StatelessWidget {
         ),
         child: Icon(icon, size: 22),
       ),
+    ),
     ),
   );
 }
@@ -4865,4 +4929,93 @@ class _DropHere extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// Swiping a message to the right (with a finger) replies to it, like in WhatsApp: the message follows the finger a
+/// little, a reply arrow shows behind it, and letting go once the arrow is full starts the reply.
+class _SwipeToReply extends StatefulWidget {
+  const _SwipeToReply({required this.enabled, required this.onReply, required this.child});
+  final bool enabled;
+  final VoidCallback onReply;
+  final Widget child;
+
+  @override
+  State<_SwipeToReply> createState() => _SwipeToReplyState();
+}
+
+class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderStateMixin {
+  static const _reach = 64.0; // how far it goes to reply
+  late final _back = AnimationController(vsync: this, duration: const Duration(milliseconds: 180));
+  double _offset = 0;
+  bool _ready = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _back.addListener(() => setState(() => _offset = _from * (1 - Curves.easeOut.transform(_back.value))));
+  }
+
+  double _from = 0;
+
+  @override
+  void dispose() {
+    _back.dispose();
+    super.dispose();
+  }
+
+  void _update(DragUpdateDetails d) {
+    _back.stop();
+    // Past the reach it moves slower, so it feels like pulling against something.
+    final raw = math.max(0.0, _offset + d.delta.dx * (_offset > _reach ? .3 : 1));
+    final ready = raw >= _reach;
+    if (ready && !_ready) HapticFeedback.selectionClick();
+    setState(() {
+      _offset = math.min(raw, _reach * 1.4);
+      _ready = ready;
+    });
+  }
+
+  void _end([DragEndDetails? _]) {
+    if (_ready) widget.onReply();
+    _ready = false;
+    _from = _offset;
+    _back.forward(from: 0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
+    final shown = (_offset / _reach).clamp(0.0, 1.0);
+    return GestureDetector(
+      // Fingers only: with a mouse, dragging across a message selects its words.
+      supportedDevices: const {PointerDeviceKind.touch, PointerDeviceKind.stylus},
+      onHorizontalDragUpdate: _update,
+      onHorizontalDragEnd: _end,
+      onHorizontalDragCancel: _end,
+      child: Stack(
+        alignment: Alignment.centerLeft,
+        children: [
+          if (_offset > 0)
+            Positioned(
+              left: 12,
+              child: Opacity(
+                opacity: shown,
+                child: Transform.scale(
+                  scale: .6 + .4 * shown,
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: _ready ? accent : Colors.white.withValues(alpha: .12),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(Icons.reply_rounded, size: 18, color: _ready ? accentInk : Colors.white),
+                  ),
+                ),
+              ),
+            ),
+          Transform.translate(offset: Offset(_offset, 0), child: widget.child),
+        ],
+      ),
+    );
+  }
 }

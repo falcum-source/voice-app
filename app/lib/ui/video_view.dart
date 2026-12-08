@@ -31,9 +31,12 @@ import 'theme.dart';
 }
 
 class ChatVideo extends StatefulWidget {
-  const ChatVideo(this.message, {super.key, required this.api});
+  const ChatVideo(this.message, {super.key, required this.api, this.tile});
   final ChatMessage message;
   final Api api;
+
+  /// In an album: the tile it fills, instead of its own shape.
+  final Size? tile;
 
   @override
   State<ChatVideo> createState() => _ChatVideoState();
@@ -99,7 +102,7 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
       builder: (context, constraints) {
         final most = math.min(constraints.maxWidth, 400.0);
         final scale = math.min(most / width, 300 / height);
-        final size = Size(math.max(width * scale, 200), math.max(height * scale, 120));
+        final size = widget.tile ?? Size(math.max(width * scale, 200), math.max(height * scale, 120));
         return Container(
           width: size.width,
           height: size.height,
