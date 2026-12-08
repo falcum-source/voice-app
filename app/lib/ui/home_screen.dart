@@ -177,7 +177,7 @@ class _PhoneLayout extends StatelessWidget {
           Expanded(
             child: Row(
               children: [
-                SafeArea(bottom: false, right: false, child: GroupRail(state)),
+                GroupRail(state),
                 Expanded(
                   child: ColoredBox(
                     color: panelColor,
@@ -204,7 +204,7 @@ class _PhoneLayout extends StatelessWidget {
               ],
             ),
           ),
-          SafeArea(top: false, child: UserBar(state)),
+          UserBar(state),
         ],
       ),
     );
@@ -260,7 +260,8 @@ class GroupRail extends StatelessWidget {
       width: 72,
       color: railColor,
       child: ListView(
-        padding: const EdgeInsets.symmetric(vertical: 12),
+        // On a phone the rail's colour runs up under the status bar, and its icons start below it.
+        padding: EdgeInsets.only(top: 12 + MediaQuery.paddingOf(context).top, bottom: 12),
         children: [
           // Home: Friends and DMs. Its number: friend requests plus unread messages in DMs and group chats.
           _RailItem(
@@ -2361,10 +2362,12 @@ class UserBar extends StatelessWidget {
     final status = state.myStatus;
     final custom = state.user == null ? null : state.customStatusOf(state.user!);
     // Your own moving picture plays while the mouse is over this bar.
+    // On a phone the bar's colour runs down under the home indicator (one colour, no band), with its buttons above it.
+    final inset = MediaQuery.paddingOf(context);
     return PlayGifsOnHover(
       child: Container(
-        height: 60,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        height: 60 + inset.bottom,
+        padding: EdgeInsets.fromLTRB(8 + inset.left, 0, 8 + inset.right, inset.bottom),
         color: railColor,
         child: Row(
           children: [
