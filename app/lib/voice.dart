@@ -628,25 +628,78 @@ class VoiceController extends ChangeNotifier {
     return rtt > 0 ? rtt : null;
   }
 
-  /// How good your connection is, 0 (lost) to 3 (great): the worse of the voice server's verdict (which counts lost
-  /// sound too) and the ping. Null while it isn't known yet.
+  /// How good your connection is, 0 (lost) to 3 (great), measured on this device: the worse of the ping and how much
+  /// sound is lost on the way (yours to the voice server, and the others' to you). Null while it isn't known yet.
+  ///
+  /// The voice server's own verdict isn't used while these are known: it rates the whole call (any one stream that
+  /// stalls, even someone else's, makes it "poor" or "lost"), so it showed red and orange beside a 30 ms ping.
   int? get connectionLevel {
     final ms = ping;
-    final byQuality = switch (_room?.localParticipant?.connectionQuality) {
-      ConnectionQuality.excellent => 3,
-      ConnectionQuality.good => 2,
-      ConnectionQuality.poor => 1,
-      // The voice server says "lost" when any one stream (one you send, or one you receive from someone else) has
-      // stopped arriving, so a stalled stream showed "Connection lost" in red beside a 45 ms ping. A connection that's
-      // really gone stops answering pings and LiveKit starts reconnecting (shown as such), so while it's connected
-      // with a ping, go by the ping.
-      ConnectionQuality.lost => ms != null && !reconnecting ? null : 0,
-      _ => null,
-    };
     final byPing = ms == null ? null : (ms < 120 ? 3 : ms < 250 ? 2 : ms < 500 ? 1 : 0);
-    if (byQuality == null) return byPing;
-    if (byPing == null) return byQuality;
-    return byQuality < byPing ? byQuality : byPing;
+    int? byLoss;
+    for (final loss in [_sendLoss, _receiveLoss]) {
+      if (loss == null) continue;
+      final level = loss <= 0.03 ? 3 : loss <= 0.08 ? 2 : 1; // the sound recovers small losses; "lost" is only for no ping
+      if (byLoss == null || level < byLoss) byLoss = level;
+    }
+    if (byPing == null && byLoss == null) {
+      return switch (_room?.localParticipant?.connectionQuality) {
+        ConnectionQuality.excellent => 3,
+        ConnectionQuality.good => 2,
+        ConnectionQuality.poor => 1,
+        ConnectionQuality.lost => 0,
+        _ => null,
+      };
+    }
+    if (byPing == null) return byLoss;
+    if (byLoss == null) return byPing;
+    return min(byPing, byLoss);
+  }
+
+  // Lost sound (see connectionLevel), counted every few seconds from WebRTC's totals.
+  Timer? _lossTimer;
+  ({num sent, num sentLost, Map<String, (num, num)> received})? _lossTotals;
+  double? _sendLoss; // share of your sound lost on its way to the voice server, lately; null while you're quiet
+  double? _receiveLoss; // the same for the others' sound on its way to you (whoever comes through best)
+  static const _lossEvery = Duration(seconds: 5);
+  static const _lossEnough = 50; // packets in a stretch needed to judge it (silence sends very few)
+
+  Future<void> _measureLoss() async {
+    final room = _room;
+    if (room == null) return;
+    final reports = await _allStats(room);
+    if (_room != room) return;
+    num sent = 0, sentLost = 0;
+    final received = <String, (num, num)>{};
+    for (final r in reports) {
+      final v = r.values;
+      if (v['kind'] != 'audio') continue;
+      final lost = max<num>(0, (v['packetsLost'] as num?) ?? 0);
+      switch (r.type) {
+        case 'outbound-rtp':
+          sent += (v['packetsSent'] as num?) ?? 0;
+        case 'remote-inbound-rtp': // what the voice server says it lost of yours
+          sentLost += lost;
+        case 'inbound-rtp':
+          received[r.id] = ((v['packetsReceived'] as num?) ?? 0, lost);
+      }
+    }
+    final before = _lossTotals;
+    _lossTotals = (sent: sent, sentLost: sentLost, received: received);
+    if (before == null) return;
+    double? share(num got, num lost) =>
+        got < 0 || lost < 0 || got + lost < _lossEnough ? null : lost / (got + lost);
+    final sentNow = sent - before.sent, lostNow = sentLost - before.sentLost;
+    _sendLoss = share(sentNow - lostNow, lostNow);
+    double? best;
+    for (final MapEntry(:key, :value) in received.entries) {
+      final was = before.received[key];
+      if (was == null) continue;
+      final loss = share(value.$1 - was.$1, value.$2 - was.$2);
+      // One person's own bad connection shows as their sound arriving broken; yours breaks everyone's.
+      if (loss != null && (best == null || loss < best)) best = loss;
+    }
+    _receiveLoss = best;
   }
 
   set blocked(Set<String> ids) {
@@ -1680,6 +1733,10 @@ class VoiceController extends ChangeNotifier {
       // Who's talking is read from WebRTC's stats. On a phone that's done half as often (each read builds the whole
       // stats report, for every person, and it kept iPhones warm), and only while the call screen is open in front.
       _levelTimer = Timer.periodic(Duration(milliseconds: isPhone ? 300 : 150), (_) => unawaited(_measureLevels()));
+      _lossTimer = Timer.periodic(
+        _lossEvery,
+        (_) => unawaited(_measureLoss().catchError((Object e) => debugPrint('Voice loss: $e'))),
+      );
       await _applyMic();
       await _keepAliveInBackground(true);
     } catch (e) {
@@ -1733,6 +1790,11 @@ class VoiceController extends ChangeNotifier {
   void _cleanUp() {
     _levelTimer?.cancel();
     _levelTimer = null;
+    _lossTimer?.cancel();
+    _lossTimer = null;
+    _lossTotals = null;
+    _sendLoss = null;
+    _receiveLoss = null;
     _talking = {};
     _micStopped = false;
     serverMuted = false;
