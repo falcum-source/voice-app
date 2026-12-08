@@ -1794,7 +1794,18 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             Expanded(
               child: Stack(
                 children: [
-                  if (!chat.loaded) const Center(child: CircularProgressIndicator()) else _messageList(),
+                  // On a phone, a tap on the chat closes the keyboard (a tap on something that does its own thing,
+                  // like a link or a picture, still does just that).
+                  if (!chat.loaded)
+                    const Center(child: CircularProgressIndicator())
+                  else if (_touchDevice)
+                    GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: () => focus.unfocus(),
+                      child: _messageList(),
+                    )
+                  else
+                    _messageList(),
                   // Unread messages when the chat opened: how many, and a way up to the first of them.
                   if (chat.loaded && !_newSeen && chat.unreadCount > 0)
                     Positioned(
