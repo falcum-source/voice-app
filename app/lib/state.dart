@@ -166,6 +166,9 @@ class AppState extends ChangeNotifier {
 
   SharedPreferences get prefs => _prefs;
 
+  /// Why you were signed out, shown once on the sign-in screen (taken by it).
+  String? signInNote;
+
   /// True while the app, opened signed in, is still loading your servers, chats and friends.
   bool starting = false;
 
@@ -181,6 +184,13 @@ class AppState extends ChangeNotifier {
       unawaited(settingsSync.start()); // your look and notification choices, from your account
       if (starting) notifyListeners();
       await unlocking;
+      // Your encryption key isn't on this device (signed in from before encryption, or the key was made on another
+      // device) and only your password opens it: sign in again once, and encryption turns on by itself.
+      if (api.e2ee.needsPassword) {
+        signInNote = 'Sign in again to turn on end-to-end encryption for your messages on this device.';
+        await signOut();
+        return;
+      }
       // On the website each page load is a new device (see _deviceId), so it has no call to clear: the app doesn't
       // wait for this (it asks the voice server about every room you're in, which can take a few seconds).
       if (kIsWeb) {

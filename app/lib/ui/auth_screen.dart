@@ -32,6 +32,16 @@ class _AuthScreenState extends State<AuthScreen> {
   final _linkTaps = <String, TapGestureRecognizer>{};
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final state = AppScope.of(context);
+    if (state.signInNote != null) {
+      notice = state.signInNote;
+      state.signInNote = null;
+    }
+  }
+
+  @override
   void dispose() {
     for (final c in [login, email, username, password, code]) {
       c.dispose();
