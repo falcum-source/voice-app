@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc show getRtpSenderCapabilities;
 import 'package:livekit_client/livekit_client.dart';
 // The iPhone's screen sharing (the system's "Start Broadcast"); not exported by the package.
 // ignore: implementation_imports
@@ -108,11 +109,11 @@ class MicProcessing {
 
 /// The key that's held to talk in push to talk: a Windows key code in the Windows app (it's heard there even while a
 /// game is in front), else a Flutter logical key id (heard only while the app or site is in front).
-/// How sharp and smooth your shared screen goes out. Higher needs a faster upload: about 3, 8 and 12 Mbit/s.
+/// How sharp and smooth your shared screen goes out. Higher needs a faster upload: about 3, 10 and 16 Mbit/s.
 enum ScreenQuality {
   p720fps30('720p, 30 fps', 'For slower internet.', 1280, 720, 30, 3000),
-  p1080fps60('1080p, 60 fps', 'Smooth and sharp, for games and videos.', 1920, 1080, 60, 8000),
-  p1440fps60('1440p, 60 fps', 'The sharpest. Needs a fast upload (about 12 Mbit/s).', 2560, 1440, 60, 12000);
+  p1080fps60('1080p, 60 fps', 'Smooth and sharp, for games and videos.', 1920, 1080, 60, 10000),
+  p1440fps60('1440p, 60 fps', 'The sharpest. Needs a fast upload (about 16 Mbit/s).', 2560, 1440, 60, 16000);
 
   const ScreenQuality(this.label, this.hint, this.width, this.height, this.fps, this.kbps);
   final String label;
@@ -803,8 +804,8 @@ class VoiceController extends ChangeNotifier {
   String? sharingFrom;
 
   /// Starts sharing (see [sharingFrom]), or stops. [quality] also becomes your default. Sent at that quality, with
-  /// smaller copies (720p and 360p) for viewers who show it small or have slow internet; when the sender's upload
-  /// can't keep up, it keeps the frame rate and lowers the sharpness. Sharing again while live switches over.
+  /// smaller copies (720p and 360p) for viewers who show it small or have slow internet, in H.264 where it can be
+  /// (see [_screenCodec]); when the sender's upload can't keep up, it keeps the frame rate and lowers the sharpness. Sharing again while live switches over.
   Future<void> setScreenShare(bool on, {String? sourceId, String? cameraId, String? label, ScreenQuality? quality}) async {
     final local = _room?.localParticipant;
     if (local == null) return;
@@ -847,10 +848,12 @@ class VoiceController extends ChangeNotifier {
           ScreenShareCaptureOptions(sourceId: sourceId, maxFrameRate: q.fps.toDouble(), params: q.params),
         );
       }
+      final codec = await _screenCodec();
       try {
         await local.publishVideoTrack(
           track,
           publishOptions: VideoPublishOptions(
+            videoCodec: codec,
             screenShareEncoding: q.params.encoding,
             screenShareSimulcastLayers: [
               if (q != ScreenQuality.p720fps30)
@@ -877,6 +880,24 @@ class VoiceController extends ChangeNotifier {
     } finally {
       notifyListeners();
     }
+  }
+
+  /// The codec a shared screen goes out in: H.264 where this device can send it, else VP8 (LiveKit's default).
+  /// VP8 is encoded on the processor, and a 1440p or 1080p 60 fps screen in VP8 (with its smaller copies) made
+  /// computers lag, and the picture got blurrier as the encoder fell behind. H.264 is encoded by the graphics card
+  /// where it can be (and is lighter than VP8 where it can't); everyone can watch it. Anyone who can't gets a VP8
+  /// copy (LiveKit's backup codec).
+  static String? _screenCodecFound;
+  static Future<String> _screenCodec() async {
+    if (_screenCodecFound != null) return _screenCodecFound!;
+    var codec = 'vp8';
+    try {
+      final caps = await rtc.getRtpSenderCapabilities('video');
+      if ((caps.codecs ?? const []).any((c) => c.mimeType.toLowerCase() == 'video/h264')) codec = 'h264';
+    } catch (e) {
+      debugPrint('Video codecs: $e');
+    }
+    return _screenCodecFound = codec;
   }
 
   /// The screens being shared in the call: yours first, then the others' (not people you blocked).
