@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Where the pasteboard plugin saves a picture being copied (straight in the app's temporary files), for the app it's
+     pasted in to read. Only the pictures put on the clipboard are handed out. -->
+<paths>
+    <cache-path name="clipboard" path="." />
+</paths>
