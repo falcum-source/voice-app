@@ -350,6 +350,32 @@ class AppearanceSettings extends StatelessWidget {
                 'which uses more CPU, GPU and battery and can make slower devices lag.',
               ),
             ),
+          if (look.seasonTheme != null && look.snow) ...[
+            _SnowSlider(
+              icon: Icons.speed,
+              title: 'How fast it falls',
+              low: 'Slow',
+              high: 'Fast',
+              value: look.snowSpeed,
+              onChanged: look.setSnowSpeed,
+            ),
+            _SnowSlider(
+              icon: Icons.grain,
+              title: 'How much falls',
+              low: 'A little',
+              high: 'A lot',
+              value: look.snowAmount,
+              onChanged: look.setSnowAmount,
+            ),
+            _SnowSlider(
+              icon: Icons.ac_unit,
+              title: 'Flake size',
+              low: 'Small',
+              high: 'Big',
+              value: look.snowSize,
+              onChanged: look.setSnowSize,
+            ),
+          ],
           if (look.seasonTheme != null && look.snow)
             SwitchListTile(
               value: look.snowPile,
@@ -1600,6 +1626,57 @@ class _BannerSwatch extends StatelessWidget {
           ),
         ),
       ),
+    ),
+  );
+}
+
+/// One of the snow's sliders (Settings → Appearance): from a quarter of the usual to three times it, 100% the usual.
+class _SnowSlider extends StatelessWidget {
+  const _SnowSlider({
+    required this.icon,
+    required this.title,
+    required this.low,
+    required this.high,
+    required this.value,
+    required this.onChanged,
+  });
+  final IconData icon;
+  final String title, low, high;
+  final double value;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(icon, size: 22),
+            const SizedBox(width: 16),
+            Expanded(child: Text(title, style: const TextStyle(fontSize: 16))),
+            Text('${(value * 100).round()}%', style: const TextStyle(color: mutedText)),
+          ],
+        ),
+        Row(
+          children: [
+            const SizedBox(width: 38),
+            Text(low, style: const TextStyle(fontSize: 12, color: mutedText)),
+            Expanded(
+              child: Slider(
+                value: value,
+                min: Appearance.snowRange.min,
+                max: Appearance.snowRange.max,
+                divisions: 11,
+                label: '${(value * 100).round()}%',
+                onChanged: onChanged,
+              ),
+            ),
+            Text(high, style: const TextStyle(fontSize: 12, color: mutedText)),
+          ],
+        ),
+      ],
     ),
   );
 }

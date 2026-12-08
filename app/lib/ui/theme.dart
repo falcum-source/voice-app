@@ -114,6 +114,13 @@ class Appearance extends ChangeNotifier {
   bool snow = true; // whether snow falls with a seasonal theme
   bool snowPile = true; // ...and piles up along the bottom
   bool snowSweep = true; // ...where the mouse (or a finger) brushes it away
+  double snowSpeed = 1; // how fast the snow falls: 1 the usual (see [snowRange])
+  double snowAmount = 1; // how much of it falls: 1 the usual
+  double snowSize = 1; // how big the flakes are: 1 the usual
+
+  /// The lowest and highest each snow slider goes, as a multiple of the usual.
+  static const snowRange = (min: .25, max: 3.0);
+  static double _snowValue(Object? v) => v is num ? v.toDouble().clamp(snowRange.min, snowRange.max) : 1.0;
 
   SeasonalTheme? get seasonTheme => seasonalTheme(season);
 
@@ -144,6 +151,9 @@ class Appearance extends ChangeNotifier {
     snow = prefs.getBool('appearance.snow') ?? true;
     snowPile = prefs.getBool('appearance.snowPile') ?? true;
     snowSweep = prefs.getBool('appearance.snowSweep') ?? true;
+    snowSpeed = _snowValue(prefs.getDouble('appearance.snowSpeed'));
+    snowAmount = _snowValue(prefs.getDouble('appearance.snowAmount'));
+    snowSize = _snowValue(prefs.getDouble('appearance.snowSize'));
     _apply();
     if (seeThrough) unawaited(setSeeThrough(true, style: glassStyle));
   }
@@ -187,6 +197,24 @@ class Appearance extends ChangeNotifier {
   void setSnowSweep(bool on) {
     snowSweep = on;
     unawaited(_prefs?.setBool('appearance.snowSweep', on));
+    _changed(byUser: true);
+  }
+
+  void setSnowSpeed(double v) {
+    snowSpeed = _snowValue(v);
+    unawaited(_prefs?.setDouble('appearance.snowSpeed', snowSpeed));
+    _changed(byUser: true);
+  }
+
+  void setSnowAmount(double v) {
+    snowAmount = _snowValue(v);
+    unawaited(_prefs?.setDouble('appearance.snowAmount', snowAmount));
+    _changed(byUser: true);
+  }
+
+  void setSnowSize(double v) {
+    snowSize = _snowValue(v);
+    unawaited(_prefs?.setDouble('appearance.snowSize', snowSize));
     _changed(byUser: true);
   }
 
@@ -251,7 +279,10 @@ class Appearance extends ChangeNotifier {
     snow = true;
     snowPile = true;
     snowSweep = true;
-    for (final key in ['appearance.season', 'appearance.snow', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
+    snowSpeed = 1;
+    snowAmount = 1;
+    snowSize = 1;
+    for (final key in ['appearance.season', 'appearance.snow', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
       unawaited(_prefs?.remove(key));
     }
     _changed(byUser: byUser);
@@ -268,6 +299,9 @@ class Appearance extends ChangeNotifier {
     'snow': snow,
     'snowPile': snowPile,
     'snowSweep': snowSweep,
+    'snowSpeed': snowSpeed,
+    'snowAmount': snowAmount,
+    'snowSize': snowSize,
     if (canSeeThrough) 'seeThrough': seeThrough,
     if (canSeeThrough) 'glassStyle': glassStyle,
     if (canSeeThrough) 'glassDarkness': glassDarkness,
@@ -284,6 +318,9 @@ class Appearance extends ChangeNotifier {
     if (json['snow'] is bool) snow = json['snow'] as bool;
     if (json['snowPile'] is bool) snowPile = json['snowPile'] as bool;
     if (json['snowSweep'] is bool) snowSweep = json['snowSweep'] as bool;
+    if (json['snowSpeed'] is num) snowSpeed = _snowValue(json['snowSpeed']);
+    if (json['snowAmount'] is num) snowAmount = _snowValue(json['snowAmount']);
+    if (json['snowSize'] is num) snowSize = _snowValue(json['snowSize']);
     final darkness = json['glassDarkness'];
     if (canSeeThrough && darkness is num) glassDarkness = darkness.toDouble().clamp(0, 1);
     if (canSeeThrough) {
@@ -307,6 +344,9 @@ class Appearance extends ChangeNotifier {
       unawaited(prefs.setBool('appearance.snow', snow));
       unawaited(prefs.setBool('appearance.snowPile', snowPile));
       unawaited(prefs.setBool('appearance.snowSweep', snowSweep));
+      unawaited(prefs.setDouble('appearance.snowSpeed', snowSpeed));
+      unawaited(prefs.setDouble('appearance.snowAmount', snowAmount));
+      unawaited(prefs.setDouble('appearance.snowSize', snowSize));
       unawaited(season == null ? prefs.remove('appearance.season') : prefs.setString('appearance.season', season!));
     }
     _changed(byUser: false);

@@ -284,12 +284,17 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
   bool _ready = false; // whether the flakes have places yet (after the first tick that knows the size)
   bool _piled = false; // whether there's any snow on the pile to draw
 
+  // Room for the most flakes the "How much falls" slider asks for; only [_shownIn] of each layer's are used.
+  static final _room = [for (final l in _layers) (l.count * Appearance.snowRange.max).ceil()];
+  static int _shownIn(int layer) =>
+      min(_room[layer], max(1, (_layers[layer].count * Appearance.instance.snowAmount).round()));
+
   // Per flake, for all layers in a row: across (0..1), down (0..1), sway phase and speed, and speed jitter.
-  late final int _count = _layers.fold(0, (n, l) => n + l.count);
+  late final int _count = _room.fold(0, (n, c) => n + c);
   late final _x = Float64List(_count), _y = Float64List(_count), _phase = Float64List(_count);
   late final _swaySpeed = Float64List(_count), _jitter = Float64List(_count);
   // Where each layer's flakes are drawn this frame (x, y pairs).
-  late final _points = [for (final l in _layers) Float32List(l.count * 2)];
+  late final _points = [for (final c in _room) Float32List(c * 2)];
 
   // The pile: its height per column, the most each column holds, and its outline (rebuilt when it changes).
   Float64List _pile = Float64List(0), _cap = Float64List(0);
@@ -389,13 +394,17 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
         }
       }
     }
-    var i = 0;
+    final speed = Appearance.instance.snowSpeed;
+    var first = 0; // the layer's first flake
     for (var l = 0; l < _layers.length; l++) {
       final layer = _layers[l];
       final points = _points[l];
-      for (var k = 0; k < layer.count; k++, i++) {
+      final shown = _shownIn(l);
+      var i = first;
+      first += _room[l];
+      for (var k = 0; k < shown; k++, i++) {
         final was = _y[i] * size.height;
-        var y = _y[i] + layer.speed * _jitter[i] * step / size.height;
+        var y = _y[i] + layer.speed * speed * _jitter[i] * step / size.height;
         final px = (_x[i] * size.width + sin(now * _swaySpeed[i] + _phase[i]) * 14) % size.width;
         if (l > 0 && ledges.isNotEmpty && _onLedge(ledges, px, was, y * size.height, layer.radius)) {
           y = -.02;
@@ -546,12 +555,14 @@ class _SnowPainter extends CustomPainter {
       }
     }
     if (!state._ready) return;
+    final scale = Appearance.instance.snowSize;
     for (var l = 0; l < _layers.length; l++) {
       final layer = _layers[l];
       _flake
-        ..strokeWidth = layer.radius * 2
+        ..strokeWidth = layer.radius * 2 * scale
         ..color = Color.fromRGBO(255, 255, 255, layer.opacity);
-      canvas.drawRawPoints(ui.PointMode.points, state._points[l], _flake);
+      final points = state._points[l];
+      canvas.drawRawPoints(ui.PointMode.points, Float32List.sublistView(points, 0, _SnowfallState._shownIn(l) * 2), _flake);
     }
   }
 
