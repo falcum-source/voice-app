@@ -100,6 +100,19 @@ class Alerts extends ChangeNotifier {
   Map<String, int>? _unread; // DM or group chat → unread messages
   int _shownCount = -1;
   bool _inFront = true;
+  // Back in the app after it was in the background (a phone's, or a hidden window): the next load of your servers
+  // and of your chats brings what came while you were away, which you're about to see, so it makes no sound. Only
+  // for a while, in case a load doesn't come.
+  bool _away = false;
+  DateTime? _catchUpUntil;
+  bool _groupsCatchUp = false, _dmsCatchUp = false;
+
+  void _cameBack() {
+    _catchUpUntil = DateTime.now().add(const Duration(seconds: 20));
+    _groupsCatchUp = _dmsCatchUp = true;
+  }
+
+  bool get _catchingUp => _catchUpUntil != null && DateTime.now().isBefore(_catchUpUntil!);
 
   // ---------- Settings ----------
 
@@ -279,7 +292,9 @@ class Alerts extends ChangeNotifier {
     _mentions = {for (final g in groups) g.id: g.mentions};
     _tags = {for (final g in groups) g.id: g.tags};
     _updateCount();
-    if (before == null) return; // just started: what was already there isn't new
+    final catchUp = _groupsCatchUp && _catchingUp;
+    _groupsCatchUp = false;
+    if (before == null || catchUp) return; // just started or back: what was already there isn't new
     for (final g in groups) {
       if (isMuted(g.id)) continue;
       // A new update in an updates channel you follow (the server counts one until you've read it, so no pile-up).
@@ -330,7 +345,9 @@ class Alerts extends ChangeNotifier {
     final before = _unread;
     _unread = now;
     _updateCount();
-    if (before == null) return;
+    final catchUp = _dmsCatchUp && _catchingUp;
+    _dmsCatchUp = false;
+    if (before == null || catchUp) return; // just started or back: what was already there isn't new
     for (final d in dms) {
       if (d.unread > (before[d.id] ?? 0)) {
         final c = choice(d.isGroup ? AlertKind.groupChat : AlertKind.dm);
@@ -489,5 +506,11 @@ class _Lifecycle extends WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     alerts._inFront = state == AppLifecycleState.resumed;
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      alerts._away = true;
+    } else if (state == AppLifecycleState.resumed && alerts._away) {
+      alerts._away = false;
+      alerts._cameBack();
+    }
   }
 }
