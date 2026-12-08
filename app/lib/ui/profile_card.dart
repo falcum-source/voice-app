@@ -80,7 +80,7 @@ class _PullToClose extends StatefulWidget {
 }
 
 class _PullToCloseState extends State<_PullToClose> with SingleTickerProviderStateMixin {
-  late final back = AnimationController(vsync: this, duration: const Duration(milliseconds: 220))
+  late final AnimationController back = AnimationController(vsync: this, duration: const Duration(milliseconds: 220))
     ..addListener(() => setState(() => pulled = from * (1 - Curves.easeOutCubic.transform(back.value))));
   double pulled = 0, from = 0;
   bool closing = false;

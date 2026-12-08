@@ -59,11 +59,20 @@ Future<void> openAppLink(BuildContext context, AppState state, AppLink link, {Ob
       final info = known is InviteInfo ? known : await state.api.inviteInfo(link.code);
       if (!context.mounted) return;
       if (info.joined || state.groups.any((g) => g.id == info.groupId)) {
+        final navigator = Navigator.of(context);
+        final phone = MediaQuery.sizeOf(context).width < 820;
         await state.openGroup(info.groupId);
+        if (phone) navigator.popUntil((r) => r.isFirst);
         return;
       }
       final go = await showAppDialog<bool>(context: context, builder: (_) => _AskDialog.invite(info));
-      if (go == true) await state.joinGroup(info.code);
+      if (go == true && context.mounted) {
+        final navigator = Navigator.of(context);
+        final phone = MediaQuery.sizeOf(context).width < 820;
+        await state.joinGroup(info.code);
+        // On a phone a chat (or another page) covers the server list: go back to it, where the server now shows.
+        if (phone) navigator.popUntil((r) => r.isFirst);
+      }
     } else {
       final (user, friend) = known is (User, String?) ? known : await state.api.friendLinkInfo(link.code);
       if (!context.mounted) return;
