@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
-import { createChat, isEmoji, readsEncrypted } from './chat.mjs';
+import { createChat, isEmoji, readsEncrypted, viewer, viewerPlatform } from './chat.mjs';
 import { tidyBlockedWords } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
@@ -93,6 +93,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Express 5 leaves req.body undefined when a request has no JSON body; the routes read fields from it, so a request
   // without one gets their usual 400 instead of crashing into a 500. (Picture uploads still get their raw bytes.)
   app.use((req, _res, next) => { req.body ??= {}; next(); });
+  // Which app is asking, for the rest of the request (update posts for other platforms' builds are left out).
+  app.use((req, _res, next) => viewer.run({ platform: viewerPlatform(req) }, next));
   // Everyone named in an answer (any object with a username) comes with the display name they chose, if they chose one,
   // so the apps show it wherever they show that person. Apps from before display names ignore it.
   app.use((_req, res, next) => {

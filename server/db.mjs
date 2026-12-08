@@ -507,6 +507,15 @@ export function openDatabase(dataDir) {
       posted_at INTEGER NOT NULL,
       PRIMARY KEY (channel_id, notes_id)
     )`);
+  // An update's post for one platform's build (web, windows, android, ios) is only shown on that platform (see
+  // chat.mjs shareUpdate). Posts from before this are told apart by their first line ("Destinova 0.1.4 for Windows").
+  if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'platform')) {
+    db.exec('ALTER TABLE messages ADD COLUMN platform TEXT');
+    for (const [platform, where] of [['web', 'on the web'], ['windows', 'for Windows'], ['android', 'for Android'], ['ios', 'for iPhone']]) {
+      db.prepare(`UPDATE messages SET platform = ? WHERE kind = 'update' AND platform IS NULL
+        AND instr(text, char(10)) > 0 AND substr(text, 1, instr(text, char(10)) - 1) LIKE ?`).run(platform, `% ${where}`);
+    }
+  }
   // Whether someone wants a notification when an update is posted in an updates channel (no row: not asked yet).
   db.exec(`CREATE TABLE IF NOT EXISTS channel_follows (
       channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
