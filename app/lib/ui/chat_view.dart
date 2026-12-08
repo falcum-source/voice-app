@@ -3167,7 +3167,11 @@ class _MessageRowState extends State<_MessageRow> {
                 child: tools,
               ),
             ),
-      child: _row(context, m, mine, bubble, time),
+      child: _SwipeToReply(
+        enabled: canHold && !m.deleted && m.kind == null,
+        onReply: widget.onReply,
+        child: _row(context, m, mine, bubble, time),
+      ),
     );
   }
 
@@ -4857,4 +4861,93 @@ class _DropHere extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// Swiping a message to the right (with a finger) replies to it, like in WhatsApp: the message follows the finger a
+/// little, a reply arrow shows behind it, and letting go once the arrow is full starts the reply.
+class _SwipeToReply extends StatefulWidget {
+  const _SwipeToReply({required this.enabled, required this.onReply, required this.child});
+  final bool enabled;
+  final VoidCallback onReply;
+  final Widget child;
+
+  @override
+  State<_SwipeToReply> createState() => _SwipeToReplyState();
+}
+
+class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderStateMixin {
+  static const _reach = 64.0; // how far it goes to reply
+  late final _back = AnimationController(vsync: this, duration: const Duration(milliseconds: 180));
+  double _offset = 0;
+  bool _ready = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _back.addListener(() => setState(() => _offset = _from * (1 - Curves.easeOut.transform(_back.value))));
+  }
+
+  double _from = 0;
+
+  @override
+  void dispose() {
+    _back.dispose();
+    super.dispose();
+  }
+
+  void _update(DragUpdateDetails d) {
+    _back.stop();
+    // Past the reach it moves slower, so it feels like pulling against something.
+    final raw = math.max(0.0, _offset + d.delta.dx * (_offset > _reach ? .3 : 1));
+    final ready = raw >= _reach;
+    if (ready && !_ready) HapticFeedback.selectionClick();
+    setState(() {
+      _offset = math.min(raw, _reach * 1.4);
+      _ready = ready;
+    });
+  }
+
+  void _end([DragEndDetails? _]) {
+    if (_ready) widget.onReply();
+    _ready = false;
+    _from = _offset;
+    _back.forward(from: 0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
+    final shown = (_offset / _reach).clamp(0.0, 1.0);
+    return GestureDetector(
+      // Fingers only: with a mouse, dragging across a message selects its words.
+      supportedDevices: const {PointerDeviceKind.touch, PointerDeviceKind.stylus},
+      onHorizontalDragUpdate: _update,
+      onHorizontalDragEnd: _end,
+      onHorizontalDragCancel: _end,
+      child: Stack(
+        alignment: Alignment.centerLeft,
+        children: [
+          if (_offset > 0)
+            Positioned(
+              left: 12,
+              child: Opacity(
+                opacity: shown,
+                child: Transform.scale(
+                  scale: .6 + .4 * shown,
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: _ready ? accent : Colors.white.withValues(alpha: .12),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(Icons.reply_rounded, size: 18, color: _ready ? accentInk : Colors.white),
+                  ),
+                ),
+              ),
+            ),
+          Transform.translate(offset: Offset(_offset, 0), child: widget.child),
+        ],
+      ),
+    );
+  }
 }
