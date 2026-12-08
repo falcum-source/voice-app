@@ -3002,8 +3002,13 @@ class _ChannelStart extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final name = chat.channelName;
+    // A DM's title is the other person's shown name; their picture (and its colour) goes by their username, as
+    // everywhere else.
+    final state = AppScope.of(context);
+    final dm = state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
+    final pictureName = dm?.other(chat.myId)?.username ?? name;
     final (Widget picture, String title, String line) = switch (chat.kind) {
-      'dm' => (Avatar(name, size: 64), name, 'This is the beginning of your direct messages with $name.'),
+      'dm' => (Avatar(pictureName, size: 64), name, 'This is the beginning of your direct messages with $name.'),
       'group' => (
         CircleAvatar(
           radius: 32,
