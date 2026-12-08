@@ -96,6 +96,9 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
 
+  // Before any voice stream opens, so joining a call doesn't turn other apps' sound down.
+  desktop::DontDuckOtherSounds();
+
   RECT frame = GetClientArea();
 
   // The size here must match the window dimensions to avoid unnecessary surface
@@ -166,6 +169,9 @@ bool FlutterWindow::OnCreate() {
           result->Success(flutter::EncodableValue(Utf8FromUtf16(name.c_str())));
         } else if (method == "micLevel") {
           result->Success(flutter::EncodableValue(desktop::MicLevel(WideArgument(args, "name"))));
+        } else if (method == "dontDuck") {
+          desktop::DontDuckOtherSounds();
+          result->Success();
         } else if (method == "setMicLevel") {
           result->Success(flutter::EncodableValue(
               desktop::SetMicLevel(WideArgument(args, "name"), DoubleArgument(args, "level"))));

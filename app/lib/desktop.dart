@@ -63,6 +63,9 @@ class Desktop {
     return level == null || level < 0 ? null : level;
   }
 
+  /// Keeps Windows from turning other apps' sound down while in a voice channel (call before joining).
+  static Future<void> dontDuckOtherSounds() => _call('dontDuck');
+
   static Future<bool> setMicLevel(String? name, double level) async =>
       await _call<bool>('setMicLevel', {'name': name ?? '', 'level': level}) ?? false;
 }

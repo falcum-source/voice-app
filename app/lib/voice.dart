@@ -906,6 +906,7 @@ class VoiceController extends ChangeNotifier {
         });
       // The microphone is switched on while connecting, rather than after.
       final micWanted = sending;
+      await Desktop.dontDuckOtherSounds();
       await room.connect(
         pass.url,
         pass.token,

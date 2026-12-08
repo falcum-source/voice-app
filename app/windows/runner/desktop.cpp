@@ -1,5 +1,7 @@
 #include "desktop.h"
 
+#include <audiopolicy.h>
+#include <cguid.h>
 #include <endpointvolume.h>
 #include <mmdeviceapi.h>
 #include <shobjidl.h>
@@ -442,6 +444,35 @@ bool SetMicLevel(const std::wstring& name, double level) {
   const bool done = SUCCEEDED(volume->SetMasterVolumeLevelScalar(static_cast<float>(std::clamp(level, 0.0, 1.0)), nullptr));
   Release(volume);
   return done;
+}
+
+void DontDuckOtherSounds() {
+  IMMDeviceEnumerator* devices = nullptr;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices)))) return;
+  IMMDeviceCollection* list = nullptr;
+  UINT count = 0;
+  if (SUCCEEDED(devices->EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE, &list)) && SUCCEEDED(list->GetCount(&count))) {
+    for (UINT i = 0; i < count; i++) {
+      IMMDevice* device = nullptr;
+      IAudioSessionManager2* sessions = nullptr;
+      IAudioSessionControl* session = nullptr;
+      IAudioSessionControl2* session2 = nullptr;
+      // The app's own (default) session on this device: the one the voice engine's streams join.
+      if (SUCCEEDED(list->Item(i, &device)) &&
+          SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
+                                     reinterpret_cast<void**>(&sessions))) &&
+          SUCCEEDED(sessions->GetAudioSessionControl(&GUID_NULL, 0, &session)) &&
+          SUCCEEDED(session->QueryInterface(IID_PPV_ARGS(&session2)))) {
+        session2->SetDuckingPreference(TRUE);
+      }
+      Release(session2);
+      Release(session);
+      Release(sessions);
+      Release(device);
+    }
+  }
+  Release(list);
+  Release(devices);
 }
 
 void Stop() {

@@ -38,6 +38,11 @@ std::wstring KeyName(int key);
 double MicLevel(const std::wstring& name);
 bool SetMicLevel(const std::wstring& name, double level);
 
+// Keeps Windows from turning other apps' sound down while the app is in a call (Windows' "Communications" setting,
+// 80% quieter by default, starts when a voice stream opens). Set on the app's sound on every sound device; called
+// at startup and again before joining a voice channel (a device may have been plugged in since).
+void DontDuckOtherSounds();
+
 // Takes the hooks away (when the window closes).
 void Stop();
 
