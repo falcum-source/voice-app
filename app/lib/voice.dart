@@ -1335,6 +1335,19 @@ class VoiceController extends ChangeNotifier {
   final _filters = Expando<NoiseFilter>();
   NoiseFilter? get _filter => _room == null ? null : _filters[_room!];
 
+  /// LiveKit gives the voice server 10 seconds to answer; slow or unsteady connections (some countries' networks,
+  /// the relay on port 443) can need longer, so joining waits up to 25 (see where it's used for the retry).
+  static const _connectOptions = ConnectOptions(
+    timeouts: Timeouts(
+      connection: Duration(seconds: 25),
+      debounce: Duration(milliseconds: 20),
+      publish: Duration(seconds: 20),
+      subscribe: Duration(seconds: 20),
+      peerConnection: Duration(seconds: 25),
+      iceRestart: Duration(seconds: 20),
+    ),
+  );
+
   Room _newRoom() {
     final filter = newNoiseFilter(strength: processing.noiseStrength, chain: processing.chain);
     final room = Room(
@@ -1490,7 +1503,15 @@ class VoiceController extends ChangeNotifier {
         });
       await Desktop.dontDuckOtherSounds();
       // The microphone is opened once in (by _applyMic, below), silent for its first moments: see _micSettle.
-      await room.connect(pass.url, pass.token);
+      try {
+        await room.connect(pass.url, pass.token, connectOptions: _connectOptions);
+      } on ConnectException catch (e) {
+        // On some networks (e.g. from Russia) the voice server's answer sometimes doesn't arrive; once more usually
+        // gets through. Not when the pass was refused or you've left meanwhile.
+        if (e.reason != ConnectionErrorReason.Timeout || this.roomId != roomId) rethrow;
+        debugPrint('Joining voice timed out; trying once more: $e');
+        await room.connect(pass.url, pass.token, connectOptions: _connectOptions);
+      }
       if (this.roomId != roomId) {
         // Left or switched rooms while this one was connecting.
         await room.disconnect();
