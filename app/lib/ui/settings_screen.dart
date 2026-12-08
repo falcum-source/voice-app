@@ -201,6 +201,8 @@ class VoiceSettings extends StatelessWidget {
               isThreeLine: true,
             ),
           ]),
+        // Windows turns other apps' sound down in calls; the PC app can stop it (WindowsDuckingTile).
+        if (Desktop.available) const SettingsSection('Other sounds', [WindowsDuckingTile()]),
         // Phones switch by themselves (headphones, Bluetooth, speaker), so only PCs and PC browsers choose.
         if (!onPhone)
           SettingsSection('Devices', [

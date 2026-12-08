@@ -175,6 +175,11 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "dontDuck") {
           desktop::DontDuckOtherSounds();
           result->Success();
+        } else if (method == "windowsDucking") {
+          result->Success(flutter::EncodableValue(desktop::WindowsDucking()));
+        } else if (method == "setWindowsDucking") {
+          result->Success(flutter::EncodableValue(
+              desktop::SetWindowsDucking(static_cast<int>(IntArgument(args, "setting")))));
         } else if (method == "setMicLevel") {
           result->Success(flutter::EncodableValue(
               desktop::SetMicLevel(WideArgument(args, "name"), DoubleArgument(args, "level"))));

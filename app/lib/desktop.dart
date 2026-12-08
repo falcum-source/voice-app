@@ -66,6 +66,13 @@ class Desktop {
   /// Keeps Windows from turning other apps' sound down while in a voice channel (call before joining).
   static Future<void> dontDuckOtherSounds() => _call('dontDuck');
 
+  /// Windows' own "Communications" setting (what it does to other sounds when a call starts): 0 mutes them, 1 makes
+  /// them 80% quieter (Windows' default), 2 50% quieter, 3 does nothing. Null where it can't be read.
+  static Future<int?> windowsDucking() => _call<int>('windowsDucking');
+
+  static Future<bool> setWindowsDucking(int setting) async =>
+      await _call<bool>('setWindowsDucking', {'setting': setting}) ?? false;
+
   static Future<bool> setMicLevel(String? name, double level) async =>
       await _call<bool>('setMicLevel', {'name': name ?? '', 'level': level}) ?? false;
 }
