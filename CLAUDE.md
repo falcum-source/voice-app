@@ -13,8 +13,9 @@
   Android and Windows apps):
   `gh api -X POST repos/falcum-source/voice-app/actions/workflows/build.yml/dispatches -f ref=main -f 'inputs[release]=true' -f 'inputs[apps]=true'`
 - Test apps (they talk to the test server and update from it) are built with `-f 'inputs[apps]=true'` and without
-  `release`, when the user asks for them. Windows only (the user can't test Android right now): add
-  `-f 'inputs[android]=false'`.
+  `release`. **Every push to `main` that changes the app also builds a Windows-only test app** (the user wants this
+  every time, without asking): right after the push, run
+  `gh api -X POST repos/falcum-source/voice-app/actions/workflows/build.yml/dispatches -f ref=main -f 'inputs[apps]=true' -f 'inputs[android]=false'`.
 - iPhone: not built unless asked: `-f 'inputs[ios]=true'`. **The user wants iPhone builds to be live builds only**: when
   they say to push or build for iPhone, build it with a release (live server), never a test one. A full release with
   the iPhone: add `-f 'inputs[ios]=true'` to the release command. To build only the iPhone app that's live now (the
