@@ -1957,8 +1957,12 @@ class Api {
   ];
 
   /// Mutes someone in a server for [minutes] (/mute): gives when it ends.
-  Future<DateTime> muteMember(String groupId, String userId, int minutes) async {
-    final json = await _send('POST', '/api/groups/$groupId/members/$userId/mute', {'minutes': minutes});
+  /// [channelId]: where /mute was typed; the server tells them there that they're muted.
+  Future<DateTime> muteMember(String groupId, String userId, int minutes, {String? channelId}) async {
+    final json = await _send('POST', '/api/groups/$groupId/members/$userId/mute', {
+      'minutes': minutes,
+      'channelId': ?channelId,
+    });
     return DateTime.fromMillisecondsSinceEpoch((json['mutedUntil'] as num).toInt());
   }
 
