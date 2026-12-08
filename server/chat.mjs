@@ -162,9 +162,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id) LIMIT 100)) AS n
       FROM channels c WHERE c.group_id = ?`),
     // Unread messages that might be for you: naming @you, or replying to one of yours (checked exactly in `forMe`).
-    mentionsOf: db.prepare(`SELECT m.channel_id, m.text, r.user_id AS reply_user,
+    mentionsOf: db.prepare(`SELECT m.channel_id, m.text, r.user_id AS reply_user, u.username,
       EXISTS (SELECT 1 FROM message_pings p WHERE p.message_id = m.id AND p.user_id = ?) AS role_ping FROM messages m
-      JOIN channels c ON c.id = m.channel_id LEFT JOIN messages r ON r.id = m.reply_to
+      JOIN channels c ON c.id = m.channel_id LEFT JOIN messages r ON r.id = m.reply_to LEFT JOIN users u ON u.id = m.user_id
       WHERE c.group_id = ? AND m.user_id != ? AND m.deleted = 0
         AND m.seq > COALESCE((SELECT seq FROM channel_reads cr WHERE cr.channel_id = m.channel_id AND cr.user_id = ?), 0)
         AND (r.user_id = ? OR m.text LIKE '%@' || ? || '%' OR role_ping)
@@ -515,7 +515,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // ---------- What the group page shows ----------
   // In a server, a new message only lights its channel up; one that @mentions you or replies to you is counted, like
   // a notification. (In DMs and group chats every message is for you, so the unread count is shown.)
-  // With `tags`, also how many of them @name you (the rest only reply to you), for the app's notification choices.
+  // With `tags`, also how many of them @name you (the rest only reply to you), for the app's notification choices,
+  // and in `tags.latest` the newest of them (who sent it and its words, for the notification).
   function mentionCounts(groupId, userId, visible = new Set(visibleChannels(groupId, userId).map(c => c.id)), tags = null) {
     const username = shownName(q.usernameOf.get(userId)?.username);
     const counts = new Map();
@@ -524,7 +525,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     for (const row of q.mentionsOf.all(userId, groupId, userId, userId, userId, username, userId)) {
       if (!visible.has(row.channel_id)) continue;
       const tagged = named.test(row.text) || row.role_ping === 1;
-      if (row.reply_user === userId || tagged) counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
+      if (row.reply_user === userId || tagged) {
+        counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
+        if (tags && !tags.latest && row.username) tags.latest = { username: row.username, text: (row.text ?? '').slice(0, 200) };
+      }
       if (tagged && tags) tags.n++;
     }
     return counts;
@@ -562,7 +566,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (unread) for (const n of mentionCounts(groupId, userId, visible, tags).values()) mentions += n;
     // Updates you follow: one per channel however many are unread, so the next notifies only once you've read it.
     const updates = unread ? q.newUpdates.all(userId, groupId, userId, userId).filter(c => visible.has(c.id)).length : 0;
-    return { unread, mentions, tags: tags.n, ...(updates && { updates }) };
+    return { unread, mentions, tags: tags.n, ...(updates && { updates }), ...(tags.latest && { latest: tags.latest }) };
   }
   const hasUnread = (groupId, userId) => unreadOf(groupId, userId).unread;
   /// A channel made by importing a server: [name] tidied like any channel name; viewRoles / sendRoles are role ids or null.

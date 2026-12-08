@@ -418,10 +418,18 @@ class GroupSummary {
     this.tags = 0,
     this.updates = 0,
     this.icon,
+    this.latestFrom,
+    this.latestFromName,
+    this.latestText,
   });
   final String id;
   final String name;
   final bool isOwner;
+
+  /// The newest of [mentions]: who sent it (username, and the name they show) and its words, for the notification.
+  final String? latestFrom;
+  final String? latestFromName;
+  final String? latestText;
 
   /// Its icon's version, if it has one (see [Api.groupIcon]).
   final String? icon;
@@ -446,6 +454,9 @@ class GroupSummary {
     tags: (json['tags'] as num?)?.toInt() ?? 0,
     updates: (json['updates'] as num?)?.toInt() ?? 0,
     icon: json['icon'] as String?,
+    latestFrom: (json['latest'] as Map?)?['username'] as String?,
+    latestFromName: (json['latest'] as Map?)?['displayName'] as String?,
+    latestText: (json['latest'] as Map?)?['text'] as String?,
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -2510,6 +2521,7 @@ class DmChat {
     required this.unread,
     this.lastText,
     this.lastFrom,
+    this.lastFromName,
     this.lastMine = false,
     this.inCall = const [],
   });
@@ -2529,6 +2541,9 @@ class DmChat {
   final int unread;
   final String? lastText;
   final String? lastFrom;
+
+  /// The name [lastFrom] shows (their display name), if they chose one.
+  final String? lastFromName;
   final bool lastMine;
 
   User? other(String myId) => members.where((m) => m.id != myId).firstOrNull;
@@ -2546,6 +2561,7 @@ class DmChat {
     unread: 0,
     lastText: lastText,
     lastFrom: lastFrom,
+    lastFromName: lastFromName,
     lastMine: lastMine,
     inCall: inCall,
   );
@@ -2564,6 +2580,7 @@ class DmChat {
       unread: (json['unread'] as num?)?.toInt() ?? 0,
       lastText: last == null ? null : (last['deleted'] == true ? 'Message deleted' : last['text'] as String?),
       lastFrom: last?['username'] as String?,
+      lastFromName: last?['displayName'] as String?,
       lastMine: last?['mine'] == true,
       inCall: [for (final u in (json['inCall'] as List? ?? [])) User.fromJson(u as Map<String, dynamic>)],
     );

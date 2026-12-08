@@ -17,7 +17,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'api.dart';
+import 'avatars.dart';
 import 'desktop.dart';
+import 'notification_picture.dart';
 import 'page_title.dart';
 import 'sounds.dart';
 import 'ui/theme.dart' show appName, isTestApp;
@@ -223,6 +225,7 @@ class Alerts extends ChangeNotifier {
       await _plugin.initialize(
         settings: InitializationSettings(
           android: const AndroidInitializationSettings('@mipmap/ic_launcher'),
+          iOS: const DarwinInitializationSettings(),
           linux: const LinuxInitializationSettings(defaultActionName: 'Open'),
           windows: WindowsInitializationSettings(
             appName: appName,
@@ -300,16 +303,22 @@ class Alerts extends ChangeNotifier {
       final reply = choice(AlertKind.reply);
       final sound = (tagged > 0 && mention.sound) || (replies > 0 && reply.sound);
       final notify = (tagged > 0 && mention.notify) || (replies > 0 && reply.notify);
+      final summary = tagged == 0
+          ? (replies == 1 ? 'Someone replied to you in ${g.name}' : '$replies new replies to you in ${g.name}')
+          : (added == 1 ? 'You were mentioned in ${g.name}' : '$added new mentions in ${g.name}');
+      // Who sent the newest one, with their name and picture, and its words (older servers only send the counts).
+      final from = g.latestFrom;
+      final words = g.latestText?.trim() ?? '';
       unawaited(
         _tell(
           ping: true,
           sound: sound,
           notify: notify,
-          title: g.name,
-          body: tagged == 0
-              ? (replies == 1 ? 'Someone replied to you in ${g.name}' : '$replies new replies to you in ${g.name}')
-              : (added == 1 ? 'You were mentioned in ${g.name}' : '$added new mentions in ${g.name}'),
+          title: from == null ? g.name : g.latestFromName ?? shownName(from),
+          body: from == null || words.isEmpty ? summary : words,
           target: 'group:${g.id}',
+          from: from,
+          conversation: from == null ? null : (added == 1 ? g.name : '${g.name} ($added new)'),
         ),
       );
     }
@@ -325,15 +334,19 @@ class Alerts extends ChangeNotifier {
     for (final d in dms) {
       if (d.unread > (before[d.id] ?? 0)) {
         final c = choice(d.isGroup ? AlertKind.groupChat : AlertKind.dm);
+        // Who sent it, with their name and picture; in a group chat, the chat's name goes with it.
+        final from = d.lastMine ? null : d.lastFrom;
         unawaited(
           _tell(
             ping: false,
             sound: c.sound,
             notify: c.notify,
-            title: d.title,
+            title: from == null ? d.title : d.lastFromName ?? shownName(from),
             body: d.lastText ?? 'New message',
             target: 'dm:${d.id}',
             dmId: d.id,
+            from: from,
+            conversation: d.isGroup ? d.title : null,
           ),
         );
       }
@@ -393,6 +406,8 @@ class Alerts extends ChangeNotifier {
     required String body,
     required String target,
     String? dmId,
+    String? from,
+    String? conversation,
   }) async {
     if (quiet() || (!sound && !notify)) return;
     final inFront = await _appInFront();
@@ -410,13 +425,29 @@ class Alerts extends ChangeNotifier {
     if (!notify || !notificationsOn) return;
     await _start();
     if (!_ready) return;
+    final text = plainMarkdown(body);
+    // On phones: the sender's profile picture (Android shows it as a conversation, the iPhone beside the words).
+    final phone =
+        !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
+    Uint8List? picture;
+    if (phone && from != null) {
+      try {
+        picture = await Avatars.instance.still(from);
+      } catch (_) {}
+    }
+    final pictureFile = picture != null && defaultTargetPlatform == TargetPlatform.iOS
+        ? await notificationPictureFile(picture)
+        : null;
+    final sender = from == null
+        ? null
+        : Person(key: from, name: title, icon: picture == null ? null : ByteArrayAndroidIcon(picture));
     try {
       await _plugin.show(
         id: _nextId++,
         title: title,
-        body: plainMarkdown(body),
+        body: text,
         payload: target,
-        notificationDetails: const NotificationDetails(
+        notificationDetails: NotificationDetails(
           android: AndroidNotificationDetails(
             'messages',
             'Messages and mentions',
@@ -424,8 +455,24 @@ class Alerts extends ChangeNotifier {
             importance: Importance.high,
             priority: Priority.high,
             playSound: false, // the app plays its own sound
+            category: sender == null ? null : AndroidNotificationCategory.message,
+            largeIcon: picture == null ? null : ByteArrayAndroidBitmap(picture),
+            styleInformation: sender == null
+                ? null
+                : MessagingStyleInformation(
+                    const Person(name: 'You'),
+                    conversationTitle: conversation,
+                    groupConversation: conversation != null,
+                    messages: [Message(text, DateTime.now(), sender)],
+                  ),
           ),
-          windows: WindowsNotificationDetails(),
+          iOS: DarwinNotificationDetails(
+            subtitle: conversation,
+            threadIdentifier: target,
+            presentSound: false, // the app plays its own sound
+            attachments: pictureFile == null ? null : [DarwinNotificationAttachment(pictureFile)],
+          ),
+          windows: const WindowsNotificationDetails(),
         ),
       );
     } catch (e) {
