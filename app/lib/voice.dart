@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
-import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc show RTCRtpSender, getRtpSenderCapabilities;
+import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc show Helper, RTCRtpSender, getRtpSenderCapabilities;
 import 'package:livekit_client/livekit_client.dart';
 // The iPhone's screen sharing (the system's "Start Broadcast"); not exported by the package.
 // ignore: implementation_imports
@@ -250,6 +250,12 @@ class SpeakersChanged extends ChangeNotifier {
 class VoiceController extends ChangeNotifier {
   VoiceController() {
     unawaited(_loadPushToTalk());
+    // Android's "Sharing your screen" notification has a Stop button (ScreenShareService.kt).
+    if (isAndroid) {
+      _screenService.setMethodCallHandler((call) async {
+        if (call.method == 'stopped' && sharingScreen) await setScreenShare(false);
+      });
+    }
   }
 
   MicProcessing processing = const MicProcessing();
@@ -860,22 +866,27 @@ class VoiceController extends ChangeNotifier {
 
   // ---------- Sharing your screen ----------
 
-  /// Whether this device can share its screen: the website on a computer, the Windows app and the iPhone app.
-  /// (Android and phone browsers can watch.)
+  /// Whether this device can share its screen: the website on a computer, the Windows, iPhone and Android apps.
+  /// (Phone browsers can watch.)
   static bool get canShareScreen {
     final phoneOs = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
-    return kIsWeb ? !phoneOs : defaultTargetPlatform == TargetPlatform.windows || _iPhone;
+    return kIsWeb ? !phoneOs : defaultTargetPlatform == TargetPlatform.windows || _iPhone || isAndroid;
   }
 
   /// The iPhone app shares through its broadcast extension (app/ios/Broadcast): the system's "Start Broadcast" sheet
   /// starts it, and LiveKit publishes the screen once it's running (and stops when it ends, also from Control Center).
   static bool get _iPhone => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
-  /// Whether you choose what to share and its quality in the app (GoLiveDialog, Settings): not on the iPhone, where
-  /// the system's sheet starts sharing the whole screen.
-  static bool get choosesWhatToShare => canShareScreen && !_iPhone;
+  /// Whether you choose what to share and its quality in the app (GoLiveDialog, Settings): not on phones, where the
+  /// system's own prompt chooses (the iPhone's "Start Broadcast" sheet; Android's "Start recording or casting?", which
+  /// on Android 14 and newer can share a single app).
+  static bool get choosesWhatToShare => canShareScreen && !isPhone;
 
-  static const _iPhoneScreen = VideoParameters(
+  /// Android's screen sharing service and its notification (ScreenShareService.kt).
+  static const _screenService = MethodChannel('destinova/screen');
+
+  /// A phone's shared screen (the iPhone and Android): 1080p at 30 fps at most.
+  static const _phoneScreen = VideoParameters(
     dimensions: VideoDimensions(1920, 1080),
     encoding: VideoEncoding(maxBitrate: 5000 * 1000, maxFramerate: 30),
   );
@@ -978,7 +989,7 @@ class VoiceController extends ChangeNotifier {
       // Checked every few seconds while live: the screen's real size is learned from what's sent (below).
       _limitTimer = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(_applyScreenLimit()));
     }
-    final shared = _sharedAt ??= _iPhone
+    final shared = _sharedAt ??= isPhone
         ? (height: 1080, fps: 30, kbps: 5000)
         : (height: screenQuality.height, fps: screenQuality.fps, kbps: screenQuality.kbps);
     final base = _senderBase!;
@@ -1066,12 +1077,26 @@ class VoiceController extends ChangeNotifier {
       if (!on) {
         sharingFrom = null;
         watchingOwnScreen = false;
+        if (isAndroid) await _stopScreenService();
         return;
       }
       if (quality != null && quality != screenQuality) await setScreenQuality(quality);
       final q = screenQuality;
       final LocalVideoTrack track;
-      if (cameraId != null) {
+      if (isAndroid) {
+        // Android's "Start recording or casting?" prompt first; capturing may only start once the screen sharing
+        // service runs (ScreenShareService.kt). Each share asks again (Android 14 and newer allow one use per yes).
+        if (!await rtc.Helper.requestCapturePermission()) return;
+        if (await _screenService.invokeMethod<bool>('start') != true) throw StateError('screen sharing service');
+        try {
+          track = await LocalVideoTrack.createScreenShareTrack(
+            const ScreenShareCaptureOptions(maxFrameRate: 30, params: _phoneScreen),
+          );
+        } catch (_) {
+          await _stopScreenService();
+          rethrow;
+        }
+      } else if (cameraId != null) {
         final camera = await LocalVideoTrack.createCameraTrack(
           CameraCaptureOptions(deviceId: cameraId, params: q.params, maxFrameRate: q.fps.toDouble()),
         );
@@ -1089,9 +1114,9 @@ class VoiceController extends ChangeNotifier {
           track,
           publishOptions: VideoPublishOptions(
             videoCodec: codec,
-            screenShareEncoding: q.params.encoding,
+            screenShareEncoding: isAndroid ? _phoneScreen.encoding : q.params.encoding,
             screenShareSimulcastLayers: [
-              if (q != ScreenQuality.p720fps30)
+              if (isAndroid || q != ScreenQuality.p720fps30)
                 const VideoParameters(
                   dimensions: VideoDimensionsPresets.h720_169,
                   encoding: VideoEncoding(maxBitrate: 2500 * 1000, maxFramerate: 30),
@@ -1109,13 +1134,23 @@ class VoiceController extends ChangeNotifier {
         unawaited(_applyScreenLimit());
       } catch (_) {
         await track.stop();
+        if (isAndroid) await _stopScreenService();
         rethrow;
       }
     } catch (e) {
-      // Cancelling the browser's "choose what to share" lands here too.
+      // Cancelling the browser's "choose what to share" (or Android's prompt) lands here too.
       debugPrint('Screen share: $e');
     } finally {
       notifyListeners();
+    }
+  }
+
+  /// Ends Android's screen sharing service and its notification (ScreenShareService.kt).
+  static Future<void> _stopScreenService() async {
+    try {
+      await _screenService.invokeMethod<void>('stop');
+    } catch (e) {
+      debugPrint('Screen sharing service: $e');
     }
   }
 
@@ -1203,9 +1238,9 @@ class VoiceController extends ChangeNotifier {
         defaultScreenShareCaptureOptions: ScreenShareCaptureOptions(
           useiOSBroadcastExtension: _iPhone,
           maxFrameRate: 30,
-          params: _iPhoneScreen,
+          params: _phoneScreen,
         ),
-        defaultVideoPublishOptions: VideoPublishOptions(screenShareEncoding: _iPhoneScreen.encoding),
+        defaultVideoPublishOptions: VideoPublishOptions(screenShareEncoding: _phoneScreen.encoding),
       ),
     );
     if (filter != null) _filters[room] = filter;
@@ -1427,6 +1462,7 @@ class VoiceController extends ChangeNotifier {
     dmCall = false;
     reconnecting = false;
     unawaited(_keepAliveInBackground(false));
+    if (isAndroid) unawaited(_stopScreenService());
     notifyListeners();
   }
 

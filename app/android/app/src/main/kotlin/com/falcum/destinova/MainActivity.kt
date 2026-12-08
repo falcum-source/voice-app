@@ -21,6 +21,8 @@ class MainActivity : FlutterActivity() {
         CrashRecorder.install(applicationContext)
         // The microphone's sound chain: boost, equaliser, automatic volume, compressor, limiter (MicChainPlugin.java).
         MicChainPlugin.start(flutterEngine.dartExecutor.binaryMessenger)
+        // Sharing your screen in a call (ScreenShareService.kt).
+        ScreenShareService.register(this, flutterEngine.dartExecutor.binaryMessenger)
         // The app asks at its start why it last closed (see lib/crash_reports.dart).
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/crashes").setMethodCallHandler { call, result ->
             if (call.method != "since") return@setMethodCallHandler result.notImplemented()
