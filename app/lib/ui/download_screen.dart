@@ -91,6 +91,10 @@ class DownloadScreen extends StatefulWidget {
 
 class _DownloadScreenState extends State<DownloadScreen> {
   String? version;
+  // Where the apps are downloaded from: GitHub for releases (it works where our server's big downloads stall, as
+  // in Russia), else this site.
+  String windowsUrl = '/downloads/DestinovaSetup.exe';
+  String androidUrl = '/downloads/Destinova.apk';
 
   @override
   void initState() {
@@ -98,13 +102,20 @@ class _DownloadScreenState extends State<DownloadScreen> {
     http
         .get(Uri.base.resolve('/downloads/latest.json'))
         .then((r) {
-          final v = (jsonDecode(r.body) as Map<String, dynamic>)['version'] as String?;
-          if (mounted && v != null) setState(() => version = v);
+          final json = jsonDecode(r.body) as Map<String, dynamic>;
+          final v = (json['name'] ?? json['version']) as String?;
+          if (!mounted) return;
+          setState(() {
+            version = v ?? version;
+            windowsUrl = (json['windows']?['url'] as String?) ?? windowsUrl;
+            androidUrl = (json['android']?['url'] as String?) ?? androidUrl;
+          });
         })
         .catchError((Object _) {});
   }
 
-  void open(String path) => launchUrl(Uri.base.resolve(path));
+  // Relative ones ("downloads/…") are from the site's root.
+  void open(String path) => launchUrl(Uri.base.resolve(path.startsWith('downloads/') ? '/$path' : path));
 
   @override
   Widget build(BuildContext context) {
@@ -142,7 +153,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
                       name: 'Windows',
                       detail: 'Windows 10 and 11. Updates itself.',
                       button: 'Download for Windows',
-                      onDownload: () => open('/downloads/DestinovaSetup.exe'),
+                      onDownload: () => open(windowsUrl),
                       steps: const [
                         'Open DestinovaSetup.exe from your downloads.',
                         'If Windows says “Windows protected your PC”, click More info, then Run anyway.',
@@ -154,7 +165,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
                       name: 'Android',
                       detail: 'Android 7 and newer. Keeps your game sound on.',
                       button: 'Download for Android',
-                      onDownload: () => open('/downloads/Destinova.apk'),
+                      onDownload: () => open(androidUrl),
                       steps: const [
                         'Open this page on your phone and tap the button.',
                         'Open Destinova.apk. If asked, allow your browser to install apps.',
