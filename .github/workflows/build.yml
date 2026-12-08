@@ -395,6 +395,10 @@ jobs:
         shell: pwsh
         env: { GH_TOKEN: '${{ github.token }}' }
         run: ../.github/use-webrtc-h264.ps1
+      # The screen's sound held back less before it's sent, so it keeps up with the picture.
+      - name: Shorter screen sound delay
+        shell: pwsh
+        run: ../.github/shorter-screen-sound-delay.ps1
       # Keeps the C++ build (Flutter's plugins, LiveKit's WebRTC download) between runs: only what changed is redone.
       - uses: actions/cache@v4
         with:
@@ -465,6 +469,10 @@ jobs:
         shell: pwsh
         env: { GH_TOKEN: '${{ github.token }}' }
         run: ../.github/use-webrtc-h264.ps1
+      # The screen's sound held back less before it's sent, so it keeps up with the picture.
+      - name: Shorter screen sound delay
+        shell: pwsh
+        run: ../.github/shorter-screen-sound-delay.ps1
       - run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=false --dart-define=STORE_APP=true
       - name: Add the C++ runtime
         shell: pwsh
