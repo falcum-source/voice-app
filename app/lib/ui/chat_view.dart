@@ -4949,8 +4949,9 @@ class _DropHere extends StatelessWidget {
   );
 }
 
-/// Swiping a message to the right (with a finger) replies to it, like in WhatsApp: the message follows the finger a
-/// little, a reply arrow shows behind it, and letting go once the arrow is full starts the reply.
+/// Swiping a message to the left (with a finger) replies to it, like in iMessage: the message follows the finger a
+/// little, a reply arrow shows behind it on the right, and letting go once the arrow is full starts the reply. A swipe
+/// to the right isn't taken, so it still goes back to the channels.
 class _SwipeToReply extends StatefulWidget {
   const _SwipeToReply({required this.enabled, required this.onReply, required this.child});
   final bool enabled;
@@ -4983,8 +4984,8 @@ class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderS
 
   void _update(DragUpdateDetails d) {
     _back.stop();
-    // Past the reach it moves slower, so it feels like pulling against something.
-    final raw = math.max(0.0, _offset + d.delta.dx * (_offset > _reach ? .3 : 1));
+    // Past the reach it moves slower, so it feels like pulling against something. (_offset is how far left it is.)
+    final raw = math.max(0.0, _offset - d.delta.dx * (_offset > _reach ? .3 : 1));
     final ready = raw >= _reach;
     if (ready && !_ready) HapticFeedback.selectionClick();
     setState(() {
@@ -5004,18 +5005,23 @@ class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderS
   Widget build(BuildContext context) {
     if (!widget.enabled) return widget.child;
     final shown = (_offset / _reach).clamp(0.0, 1.0);
-    return GestureDetector(
-      // Fingers only: with a mouse, dragging across a message selects its words.
-      supportedDevices: const {PointerDeviceKind.touch, PointerDeviceKind.stylus},
-      onHorizontalDragUpdate: _update,
-      onHorizontalDragEnd: _end,
-      onHorizontalDragCancel: _end,
+    return RawGestureDetector(
+      gestures: {
+        _LeftwardDrag: GestureRecognizerFactoryWithHandlers<_LeftwardDrag>(
+          // Fingers only: with a mouse, dragging across a message selects its words.
+          () => _LeftwardDrag(supportedDevices: const {PointerDeviceKind.touch, PointerDeviceKind.stylus}),
+          (r) => r
+            ..onUpdate = _update
+            ..onEnd = _end
+            ..onCancel = _end,
+        ),
+      },
       child: Stack(
-        alignment: Alignment.centerLeft,
+        alignment: Alignment.centerRight,
         children: [
           if (_offset > 0)
             Positioned(
-              left: 12,
+              right: 12,
               child: Opacity(
                 opacity: shown,
                 child: Transform.scale(
@@ -5031,11 +5037,57 @@ class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderS
                 ),
               ),
             ),
-          Transform.translate(offset: Offset(_offset, 0), child: widget.child),
+          Transform.translate(offset: Offset(-_offset, 0), child: widget.child),
         ],
       ),
     );
   }
+}
+
+/// A sideways drag that only starts to the left: one that starts to the right is let go at once, so the swipe back
+/// to the channels (around the whole chat) gets it.
+class _LeftwardDrag extends HorizontalDragGestureRecognizer {
+  _LeftwardDrag({super.supportedDevices});
+
+  final _moved = <int, double>{};
+  bool _accepted = false;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    _moved[event.pointer] = 0;
+    super.addAllowedPointer(event);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (!_accepted && event is PointerMoveEvent) {
+      final moved = (_moved[event.pointer] ?? 0) + event.delta.dx;
+      _moved[event.pointer] = moved;
+      if (moved > 4) {
+        _moved.remove(event.pointer);
+        resolve(GestureDisposition.rejected);
+        stopTrackingPointer(event.pointer);
+        return;
+      }
+    }
+    super.handleEvent(event);
+  }
+
+  @override
+  void acceptGesture(int pointer) {
+    _accepted = true;
+    super.acceptGesture(pointer);
+  }
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {
+    _accepted = false;
+    _moved.clear();
+    super.didStopTrackingLastPointer(pointer);
+  }
+
+  @override
+  String get debugDescription => 'leftward drag';
 }
 
 /// The sheet a message's reactions badge opens: "All" and a tab per emoji with its count, and below, everyone who
