@@ -2,7 +2,12 @@
 // the server. Uses TensorFlow's native library (@tensorflow/tfjs-node: about 0.05 s a picture) when it's installed,
 // else its plain JavaScript version (about 1 s).
 import { parentPort } from 'node:worker_threads';
+import util from 'node:util';
 import { verdictOf } from './scanner.mjs';
+
+// @tensorflow/tfjs-node still calls util.isNullOrUndefined and util.isArray, which Node 23+ removed: put them back.
+util.isNullOrUndefined ??= value => value === null || value === undefined;
+util.isArray ??= Array.isArray;
 
 let loaded = null;
 const load = async () => {
