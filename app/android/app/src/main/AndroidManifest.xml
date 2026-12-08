@@ -45,6 +45,16 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/update_paths" />
         </provider>
+        <!-- Pictures copied from a chat: the pasteboard plugin hands them to the clipboard through this authority. -->
+        <provider
+            android:name=".ClipboardFileProvider"
+            android:authorities="${applicationId}.provider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/clipboard_paths" />
+        </provider>
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -107,6 +107,9 @@ class MainActivity : FlutterActivity() {
 /// Hands a downloaded update to Android's installer (its own class, so it doesn't clash with the plugins' providers).
 class UpdateFileProvider : FileProvider()
 
+/// Hands a picture copied from a chat to the clipboard (the pasteboard plugin saves it with the app's temporary files).
+class ClipboardFileProvider : FileProvider()
+
 /// Finds out why the app closed unexpectedly: Android's own record of it (Android 11 and newer), and for a crash in
 /// the app's Java/Kotlin code, its stack trace, which the app writes down itself as it crashes.
 object CrashRecorder {

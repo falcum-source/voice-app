@@ -2,7 +2,7 @@
 // everyone else's on the left with their picture, replies, reactions as a small badge on the bubble's corner, "Seen by"
 // under your newest message, and who is typing.
 // Press and hold a message on a phone (or right-click it on a computer): the chat dims and blurs, the message lifts
-// out, the reactions spring up above it and its actions (Reply, Copy, Edit, Delete) below.
+// out, the reactions spring up above it and its actions (Reply, Copy, Copy image, Edit, Delete) below.
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
@@ -24,6 +24,7 @@ import '../browser_pictures.dart';
 import '../chat.dart';
 import '../e2ee.dart';
 import '../main.dart';
+import '../picture_clipboard.dart';
 import '../pictures.dart';
 import '../state.dart';
 import '../voice_messages.dart';
@@ -1535,7 +1536,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (!reactOnly) ...[
         if (!message.deleted) _HoldAction.reply,
         if (!message.deleted) _HoldAction.forward,
-        if (message.text.isNotEmpty) _HoldAction.copy,
+        if (message.text.isNotEmpty) isLoneGifLink(message.text) ? _HoldAction.copyGif : _HoldAction.copy,
+        if (_copyablePicture(message)) _HoldAction.copyPicture,
         if (!message.deleted && isGifLink(message.text)) _HoldAction.gifEmoji,
         if (_canPin(message)) message.pinned ? _HoldAction.unpin : _HoldAction.pin,
         if (message.mine && !message.deleted) _HoldAction.edit,
@@ -1583,7 +1585,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         case _HoldAction.forward:
           await _forward(message);
         case _HoldAction.copy:
-          await Clipboard.setData(ClipboardData(text: message.text));
+        case _HoldAction.copyGif:
+          // A GIF is copied as its link: pasted in a chat here (or Discord) it's the same GIF, still moving.
+          await Clipboard.setData(ClipboardData(text: message.text.trim()));
+          if (mounted) showMessage(context, 'Copied');
+        case _HoldAction.copyPicture:
+          final picture = message.picture;
+          final bytes = picture == null ? null : await Pictures.instance.load(chat.api, picture);
+          if (bytes == null) throw ApiException(0, 'That picture couldn’t be loaded.');
+          await copyPicture(bytes);
           if (mounted) showMessage(context, 'Copied');
         case _HoldAction.gifEmoji:
           await addGifAsEmoji(context, message.text.trim(), server: _group);
@@ -1602,6 +1612,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (mounted) showError(context, e);
     }
   }
+
+  /// One picture (not a video, nor an album: each of those is copied from its full view) that's arrived.
+  bool _copyablePicture(ChatMessage message) =>
+      !message.deleted && message.picture != null && !message.hasVideo && message.more.isEmpty;
 
   /// Reports someone's message to Destinova's admins. In an encrypted chat the server can't read it, so what this app
   /// shows (the words, and the picture) goes with the report.
@@ -4148,6 +4162,8 @@ enum _HoldAction {
   reply('Reply', Icons.undo_rounded),
   forward('Forward', Icons.redo_rounded),
   copy('Copy', Icons.copy_rounded),
+  copyGif('Copy GIF', Icons.gif_box_outlined),
+  copyPicture('Copy image', Icons.image_outlined),
   gifEmoji('Add as emoji', Icons.add_reaction_outlined),
   pin('Pin', Icons.push_pin_outlined),
   unpin('Unpin', Icons.push_pin),
@@ -4766,7 +4782,8 @@ class _Album extends StatelessWidget {
       : _PictureView(part, api: api, tile: size, key: ValueKey('picture:${part.picture?.id ?? part.id}'));
 }
 
-/// The picture over everything, as big as fits; pinch or scroll to zoom. Tap outside it, or ✕, to close.
+/// The picture over everything, as big as fits; pinch or scroll to zoom. Tap outside it, or ✕, to close; the copy
+/// button puts it on the clipboard.
 void showPictureFull(BuildContext context, Uint8List bytes) {
   showAppDialog<void>(
     context: context,
@@ -4786,10 +4803,28 @@ void showPictureFull(BuildContext context, Uint8List bytes) {
           top: 12,
           right: 12,
           child: SafeArea(
-            child: IconButton.filledTonal(
-              tooltip: 'Close',
-              onPressed: () => Navigator.pop(context),
-              icon: const Icon(Icons.close),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 8,
+              children: [
+                IconButton.filledTonal(
+                  tooltip: 'Copy image',
+                  onPressed: () async {
+                    try {
+                      await copyPicture(bytes);
+                      if (context.mounted) showMessage(context, 'Copied');
+                    } catch (e) {
+                      if (context.mounted) showError(context, e);
+                    }
+                  },
+                  icon: const Icon(Icons.copy_rounded),
+                ),
+                IconButton.filledTonal(
+                  tooltip: 'Close',
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close),
+                ),
+              ],
             ),
           ),
         ),
