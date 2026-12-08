@@ -631,14 +631,18 @@ class VoiceController extends ChangeNotifier {
   /// How good your connection is, 0 (lost) to 3 (great): the worse of the voice server's verdict (which counts lost
   /// sound too) and the ping. Null while it isn't known yet.
   int? get connectionLevel {
+    final ms = ping;
     final byQuality = switch (_room?.localParticipant?.connectionQuality) {
       ConnectionQuality.excellent => 3,
       ConnectionQuality.good => 2,
       ConnectionQuality.poor => 1,
-      ConnectionQuality.lost => 0,
+      // The voice server says "lost" when any one stream (one you send, or one you receive from someone else) has
+      // stopped arriving, so a stalled stream showed "Connection lost" in red beside a 45 ms ping. A connection that's
+      // really gone stops answering pings and LiveKit starts reconnecting (shown as such), so while it's connected
+      // with a ping, go by the ping.
+      ConnectionQuality.lost => ms != null && !reconnecting ? null : 0,
       _ => null,
     };
-    final ms = ping;
     final byPing = ms == null ? null : (ms < 120 ? 3 : ms < 250 ? 2 : ms < 500 ? 1 : 0);
     if (byQuality == null) return byPing;
     if (byPing == null) return byQuality;
