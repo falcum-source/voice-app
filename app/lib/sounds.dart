@@ -1,4 +1,5 @@
-// The short chimes for joining and leaving voice (a rising one in, a falling one out).
+// The short chimes for joining and leaving voice (a rising one in, a falling one out), and for messages. A seasonal
+// theme (Settings → Appearance) has its own set: assets/sounds/<theme>_join.wav and so on.
 import 'dart:async';
 
 import 'package:audioplayers/audioplayers.dart';
@@ -52,21 +53,28 @@ class Sounds {
   /// a sound is up to alerts.dart.
   bool voiceSounds = true;
 
-  void joined() => _play('sounds/join.wav');
-  void left() => _play('sounds/leave.wav');
+  /// The seasonal theme whose sounds play ('winter', 'christmas'), or null for the usual ones. Set by the appearance.
+  String? soundSet;
+
+  static const _soundSets = {'winter', 'christmas'};
+  String _sound(String name) =>
+      _soundSets.contains(soundSet) ? 'sounds/${soundSet}_$name.wav' : 'sounds/$name.wav';
+
+  void joined() => _play(_sound('join'));
+  void left() => _play(_sound('leave'));
   void otherJoined() {
-    if (voiceSounds) _play('sounds/join.wav');
+    if (voiceSounds) _play(_sound('join'));
   }
 
   void otherLeft() {
-    if (voiceSounds) _play('sounds/leave.wav');
+    if (voiceSounds) _play(_sound('leave'));
   }
 
   /// Someone mentioned you or replied to you in a server.
-  void pinged() => _play('sounds/ping.wav', alert: true);
+  void pinged() => _play(_sound('ping'), alert: true);
 
   /// A new message in a DM or group chat.
-  void message() => _play('sounds/message.wav', alert: true);
+  void message() => _play(_sound('message'), alert: true);
 
   /// How loud pings and messages are (Settings → Notifications), from 0.1 (soft) to 1 (as loud as they go).
   double alertVolume = 1;
