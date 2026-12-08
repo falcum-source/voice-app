@@ -927,14 +927,18 @@ class Group {
 
 /// The message a reply answers, shown small above the reply.
 class ReplyPreview {
-  ReplyPreview({this.id, this.username, this.text = '', this.deleted = false, this.mine = false});
+  ReplyPreview({this.id, this.seq, this.username, this.text = '', this.deleted = false, this.mine = false});
   final String? id;
+
+  /// Where the replied-to message sits in its channel (to load back to it); null from servers before this.
+  final int? seq;
   final String? username;
   final String text;
   final bool deleted;
   final bool mine;
   factory ReplyPreview.fromJson(Map<String, dynamic> json) => ReplyPreview(
     id: json['id'] as String?,
+    seq: (json['seq'] as num?)?.toInt(),
     username: json['username'] as String?,
     text: json['text'] as String? ?? '',
     deleted: json['deleted'] == true,

@@ -1934,9 +1934,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     } else {
       rows.add(_ChannelStart(chat));
     }
-    if (chat.focusId == null) _scrolledTo = null;
-    if (chat.focusId != null && chat.focusId != _scrolledTo) {
-      _scrolledTo = chat.focusId;
+    if (chat.focusId != null && chat.focusTurn != _scrolledTo) {
+      _scrolledTo = chat.focusTurn;
       WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToFocus());
     }
     // Each message's row is found by its key, not its place: a new message moves every row along one, and without
@@ -1957,7 +1956,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   /// The message picked in a search ([ChannelChat.focusId]): scrolled to once, and lit up while it's focused.
-  String? _scrolledTo;
+  int? _scrolledTo;
   BuildContext? _focusedRow;
 
   Widget _focusable(ChatMessage m, Widget row) => _Focused(
@@ -1971,9 +1970,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// view; a step of 1.2 screens stays within what it builds around the view), then brings it to the middle.
   Future<void> _scrollToFocus() async {
     final id = chat.focusId;
+    final turn = chat.focusTurn;
     _focusedRow = null;
     if (scroll.hasClients) scroll.jumpTo(0);
-    for (var i = 0; i < 200 && mounted && chat.focusId == id && scroll.hasClients; i++) {
+    for (var i = 0; i < 200 && mounted && chat.focusId == id && chat.focusTurn == turn && scroll.hasClients; i++) {
       await WidgetsBinding.instance.endOfFrame;
       final row = _focusedRow;
       if (row != null && row.mounted) {
@@ -3461,7 +3461,7 @@ class _Bubble extends StatelessWidget {
         crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (m.replyTo != null) _ReplyQuote(m.replyTo!, mine: mine, group: group),
+          if (m.replyTo != null) _ReplyQuote(m.replyTo!, mine: mine, group: group, chat: lifted ? null : chat),
           ChatVideo(m, api: chat.api, key: ValueKey('video:${m.picture?.id ?? m.id}')),
           if (words)
             Container(
@@ -3531,6 +3531,7 @@ class _Bubble extends StatelessWidget {
                       child: _ReplyQuote(
                         m.replyTo!,
                         mine: mine,
+                        chat: lifted ? null : chat,
                         group: chat.isServer ? AppScope.of(context).group : null,
                       ),
                     ),
@@ -3666,18 +3667,42 @@ class _Bubble extends StatelessWidget {
   }
 }
 
-/// The message a reply answers: who wrote it and its first line, inside the reply's bubble.
+/// The message a reply answers: who wrote it and its first line, inside the reply's bubble. Tapping it scrolls up to
+/// that message and lights it up.
 class _ReplyQuote extends StatelessWidget {
-  const _ReplyQuote(this.reply, {required this.mine, this.group});
+  const _ReplyQuote(this.reply, {required this.mine, this.group, this.chat});
   final ReplyPreview reply;
   final bool mine;
+
+  /// The chat to scroll in; null where it can't be tapped (a bubble lifted out by holding it).
+  final ChannelChat? chat;
 
   /// In a server: the replied-to name shows in its role's colours.
   final Group? group;
 
+  Future<void> _open(BuildContext context, ChannelChat chat, String id) async {
+    final reached = await chat.focusOn(id, reply.seq);
+    if (!reached && context.mounted) showMessage(context, 'That message is too far back to scroll to.');
+  }
+
   @override
   Widget build(BuildContext context) {
     const ink = Colors.white;
+    final chat = this.chat;
+    final id = reply.id;
+    final quote = _quote(ink);
+    if (chat == null || id == null || reply.deleted) return quote;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => unawaited(_open(context, chat, id)),
+        child: quote,
+      ),
+    );
+  }
+
+  Widget _quote(Color ink) {
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),

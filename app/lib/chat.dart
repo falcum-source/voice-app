@@ -263,9 +263,13 @@ class ChannelChat extends ChangeNotifier {
   String? focusId;
   Timer? _focusTimer;
 
+  /// Counts up each time a message is focused, so focusing the same one again scrolls to it again.
+  int focusTurn = 0;
+
   /// Loads older pages until message [id] (sent as [seq]) is in, then sets [focusId] to it. Gives up after 40 pages
   /// (2000 messages back), so a very old result doesn't load the whole channel; false when it wasn't reached.
-  Future<bool> focusOn(String id, int seq) async {
+  /// Without [seq] (a reply from an older server) it just pages back until it finds it, within the same limit.
+  Future<bool> focusOn(String id, int? seq) async {
     // A channel just opened waits for its first page.
     for (var i = 0; i < 100 && !loaded && !_closed; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -274,6 +278,7 @@ class ChannelChat extends ChangeNotifier {
     while (!_closed) {
       if (messages.any((m) => m.id == id)) {
         focusId = id;
+        focusTurn++;
         notifyListeners();
         _focusTimer?.cancel();
         _focusTimer = Timer(const Duration(seconds: 6), () {
@@ -284,7 +289,7 @@ class ChannelChat extends ChangeNotifier {
         return true;
       }
       final first = messages.where((m) => m.seq > 0).firstOrNull;
-      if (!more || first == null || first.seq < seq || pages >= 40) return false;
+      if (!more || first == null || (seq != null && first.seq < seq) || pages >= 40) return false;
       if (loadingOlder) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
         continue;
@@ -321,6 +326,7 @@ class ChannelChat extends ChangeNotifier {
           ? null
           : ReplyPreview(
               id: replyTo.id,
+              seq: replyTo.seq,
               username: replyTo.username,
               text: replyTo.text.isEmpty ? replyTo.attachmentPreview : replyTo.text,
               mine: replyTo.mine,

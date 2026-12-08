@@ -400,9 +400,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (!row) return { deleted: true };
     if (row.deleted) return { id: row.id, username: row.username, deleted: true };
     if (q.blocked.get(viewerId, row.user_id) || q.hidden.get(viewerId, row.id)) {
-      return { id: row.id, userId: row.user_id, username: row.username, text: HIDDEN_TEXT, hidden: true, mine: row.user_id === viewerId };
+      return { id: row.id, seq: row.seq, userId: row.user_id, username: row.username, text: HIDDEN_TEXT, hidden: true, mine: row.user_id === viewerId };
     }
-    return { id: row.id, userId: row.user_id, username: row.username, ...words(row, encrypted, 200), mine: row.user_id === viewerId };
+    return { id: row.id, seq: row.seq, userId: row.user_id, username: row.username, ...words(row, encrypted, 200), mine: row.user_id === viewerId };
   };
   function shape(rows, viewerId, encrypted = false) {
     const reactions = new Map();
