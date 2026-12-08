@@ -43,6 +43,9 @@ bool SetMicLevel(const std::wstring& name, double level);
 // at startup and again before joining a voice channel (a device may have been plugged in since).
 void DontDuckOtherSounds();
 
+// The same, on a thread of its own (at startup, so the window doesn't wait for the sound devices).
+void DontDuckOtherSoundsSoon();
+
 // Takes the hooks away (when the window closes).
 void Stop();
 

@@ -6,10 +6,11 @@ import express from 'express';
 import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { extname, resolve, sep } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { codeEmail } from './mail.mjs';
 import { createMedia } from './media.mjs';
+import { createPieces } from './pieces.mjs';
 import { createChat, isEmoji, readsEncrypted, viewer, viewerPlatform } from './chat.mjs';
 import { tidyBlockedWords } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
@@ -92,6 +93,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  // Pictures and uploads in small pieces, for networks that cut connections after a few KB (see pieces.mjs).
+  const pieces = createPieces(mediaDir ? { dir: join(mediaDir, '..', 'uploads') } : {});
+  app.use(pieces.replay(app));
+  app.use(pieces.ranges);
   app.use(express.json({ limit: '32kb' }));
   // Express 5 leaves req.body undefined when a request has no JSON body; the routes read fields from it, so a request
   // without one gets their usual 400 instead of crashing into a 500. (Picture uploads still get their raw bytes.)
@@ -376,6 +381,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     notePlatform(user.id, platformOf(req));
     next();
   }
+
+  pieces.routes(app, { auth, route, fail });
 
   // ---------- Which apps people use (platform roles) ----------
   // Each app says which it is (x-platform). Older Windows and Android apps don't; a browser is known by its user agent.

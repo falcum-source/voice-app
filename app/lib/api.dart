@@ -1587,6 +1587,133 @@ class Api {
     return json;
   }
 
+  // ---------- Pieces ----------
+  // Some networks cut a connection to the server after its first few KB (Russia does this to many foreign servers):
+  // small requests work there, but pictures, videos and uploads hang. On such a network they go in pieces of a few KB,
+  // each over a new connection (see the server's pieces.mjs). Found once per server by a test download.
+  static final Map<String, Future<bool>> _cutNetworks = {};
+  static const _piece = 8000;
+  static const _piecesAtOnce = 6;
+
+  String get _base => baseUrl.replaceAll(RegExp(r'/$'), '');
+
+  /// Whether pictures and uploads go in pieces on this network.
+  Future<bool> get _inPieces => kIsWeb ? Future.value(false) : _cutNetworks[_base] ??= _probe(_base);
+
+  static Future<bool> _probe(String base) async {
+    final uri = Uri.parse('$base/api/probe');
+    try {
+      await _fresh('GET', uri, const {}, null, timeout: const Duration(seconds: 10), tries: 1);
+      return false; // came whole (or a server from before, without the test download)
+    } catch (_) {}
+    try {
+      // The whole test download stalled: is it the network cutting it, or just no connection?
+      final start = await _fresh('GET', uri, const {'range': 'bytes=0-1023'}, null, tries: 1);
+      if (start.statusCode == 206) return true;
+    } catch (_) {}
+    _cutNetworks.remove(base); // no connection now: tested again next time
+    return false;
+  }
+
+  /// One request over a connection of its own (closed afterwards), tried a few times.
+  static Future<http.Response> _fresh(
+    String method,
+    Uri uri,
+    Map<String, String> headers,
+    Uint8List? body, {
+    Duration timeout = const Duration(seconds: 20),
+    int tries = 4,
+  }) async {
+    for (var attempt = 1; ; attempt++) {
+      final client = http.Client();
+      try {
+        final request = http.Request(method, uri)..headers.addAll(headers);
+        if (body != null) request.bodyBytes = body;
+        return await (() async => http.Response.fromStream(await client.send(request)))().timeout(timeout);
+      } catch (_) {
+        if (attempt >= tries) rethrow;
+      } finally {
+        client.close();
+      }
+    }
+  }
+
+  /// A request for bytes (or with bytes): as usual, or in pieces on a network that cuts connections.
+  Future<http.Response> _fetch(
+    String method,
+    Uri uri,
+    Map<String, String> headers,
+    Uint8List? body,
+    Duration timeout,
+  ) async {
+    if (await _inPieces) {
+      if (body != null && body.length > _piece) return _upInPieces(method, uri, headers, body, timeout);
+      if (method == 'GET') return _downInPieces(uri, headers);
+      return _fresh(method, uri, headers, body, timeout: timeout, tries: 1);
+    }
+    final request = http.Request(method, uri)..headers.addAll(headers);
+    if (body != null) request.bodyBytes = body;
+    return http.Response.fromStream(await request.send().timeout(timeout));
+  }
+
+  Future<http.Response> _downInPieces(Uri uri, Map<String, String> headers) async {
+    final first = await _fresh('GET', uri, {...headers, 'range': 'bytes=0-${_piece - 1}'}, null);
+    final range = first.headers['content-range'];
+    if (first.statusCode != 206 || range == null) return first; // not modified, gone, or small enough to come whole
+    final total = int.parse(range.split('/').last);
+    final whole = Uint8List(total)..setRange(0, first.bodyBytes.length, first.bodyBytes);
+    final rest = Map.of(headers)..remove('if-none-match');
+    var next = first.bodyBytes.length;
+    Future<void> fetchSome() async {
+      while (next < total) {
+        final at = next, end = math.min(at + _piece, total);
+        next = end;
+        final part = await _fresh('GET', uri, {...rest, 'range': 'bytes=$at-${end - 1}'}, null);
+        if (part.statusCode != 206 || part.bodyBytes.length != end - at) throw ApiException(0, 'Couldn’t load it all.');
+        whole.setRange(at, end, part.bodyBytes);
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < _piecesAtOnce; i++) fetchSome()]);
+    return http.Response.bytes(
+      whole,
+      200,
+      headers: {...first.headers, 'content-length': '$total'}..remove('content-range'),
+    );
+  }
+
+  Future<http.Response> _upInPieces(
+    String method,
+    Uri uri,
+    Map<String, String> headers,
+    Uint8List body,
+    Duration timeout,
+  ) async {
+    final auth = {if (token != null) 'authorization': 'Bearer $token'};
+    final start = await _fresh('POST', Uri.parse('$_base/api/uploads'), {
+      ...auth,
+      'content-type': 'application/json',
+    }, utf8.encode(jsonEncode({'size': body.length})));
+    if (start.statusCode == 404) return _fresh(method, uri, headers, body, timeout: timeout, tries: 1); // from before
+    if (start.statusCode >= 400) return start;
+    final id = (jsonDecode(start.body) as Map<String, dynamic>)['id'] as String;
+    var next = 0;
+    Future<void> sendSome() async {
+      while (next < body.length) {
+        final at = next, end = math.min(at + _piece, body.length);
+        next = end;
+        final sent = await _fresh('PUT', Uri.parse('$_base/api/uploads/$id?at=$at'), {
+          ...auth,
+          'content-type': 'application/octet-stream',
+        }, Uint8List.sublistView(body, at, end));
+        if (sent.statusCode >= 400) throw ApiException(sent.statusCode, 'Couldn’t send it all. Try again.');
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < _piecesAtOnce; i++) sendSome()]);
+    return _fresh(method, uri, {...headers, 'x-upload': id}, null, timeout: timeout, tries: 1);
+  }
+
   /// Sends raw bytes (or nothing) and gets raw bytes back; for pictures. A 404 answer gives null.
   Future<Uint8List?> _bytes(
     String method,
@@ -1596,12 +1723,10 @@ class Api {
     Duration timeout = const Duration(seconds: 30),
   }) async {
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
-    final request = http.Request(method, uri)
-      ..headers.addAll({if (token != null) 'authorization': 'Bearer $token', 'content-type': ?type, 'x-e2ee': '1'});
-    if (body != null) request.bodyBytes = body;
+    final headers = {if (token != null) 'authorization': 'Bearer $token', 'content-type': ?type, 'x-e2ee': '1'};
     late http.Response response;
     try {
-      response = await http.Response.fromStream(await request.send().timeout(timeout));
+      response = await _fetch(method, uri, headers, body, timeout);
     } catch (_) {
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
     }
@@ -1622,9 +1747,13 @@ class Api {
     final uri = Uri.parse('${baseUrl.replaceAll(RegExp(r'/$'), '')}/api/avatars/${Uri.encodeComponent(username)}');
     late http.Response response;
     try {
-      response = await http
-          .get(uri, headers: {if (token != null) 'authorization': 'Bearer $token', 'if-none-match': ?version})
-          .timeout(const Duration(seconds: 30));
+      response = await _fetch(
+        'GET',
+        uri,
+        {if (token != null) 'authorization': 'Bearer $token', 'if-none-match': ?version},
+        null,
+        const Duration(seconds: 30),
+      );
     } catch (_) {
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
     }
@@ -2482,6 +2611,7 @@ class Api {
   /// A link that plays video [id] as it loads (the server sends the part the player asks for), so it needn't be
   /// downloaded first; null where it can't be (an encrypted video, or a server from before).
   Future<String?> videoLink(String id) async {
+    if (await _inPieces) return null; // the player's own requests would hang there: downloaded in pieces instead
     try {
       final json = await _send('GET', '/api/pictures/$id/stream', null, const Duration(seconds: 20));
       final url = json['url'];

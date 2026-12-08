@@ -19,6 +19,8 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         CrashRecorder.install(applicationContext)
+        // The microphone's sound chain: boost, equaliser, automatic volume, compressor, limiter (MicChainPlugin.java).
+        MicChainPlugin.start(flutterEngine.dartExecutor.binaryMessenger)
         // The app asks at its start why it last closed (see lib/crash_reports.dart).
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/crashes").setMethodCallHandler { call, result ->
             if (call.method != "since") return@setMethodCallHandler result.notImplemented()

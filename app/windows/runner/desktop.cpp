@@ -13,6 +13,7 @@
 #include <cstring>
 #include <cwctype>
 #include <string>
+#include <thread>
 
 namespace desktop {
 namespace {
@@ -473,6 +474,16 @@ void DontDuckOtherSounds() {
   }
   Release(list);
   Release(devices);
+}
+
+void DontDuckOtherSoundsSoon() {
+  // Opening each device's sessions can take seconds (Bluetooth headsets especially): on the window's thread that held
+  // up the app's start, so it runs on a thread of its own.
+  std::thread([] {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    DontDuckOtherSounds();
+    if (SUCCEEDED(com)) CoUninitialize();
+  }).detach();
 }
 
 void Stop() {

@@ -9,6 +9,7 @@
 
 #include "desktop.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "mic_chain_windows.h"
 #include "utils.h"
 
 namespace {
@@ -96,8 +97,9 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
 
-  // Before any voice stream opens, so joining a call doesn't turn other apps' sound down.
-  desktop::DontDuckOtherSounds();
+  // Before any voice stream opens, so joining a call doesn't turn other apps' sound down. In the background: it can
+  // take seconds, and joining sets it again anyway.
+  desktop::DontDuckOtherSoundsSoon();
 
   RECT frame = GetClientArea();
 
@@ -110,6 +112,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  StartMicChain(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   glass_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(

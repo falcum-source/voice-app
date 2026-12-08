@@ -64,6 +64,37 @@ Future<bool> confirm(BuildContext context, {required String title, required Stri
   return sure ?? false;
 }
 
+/// "Join [roomName]?" before joining a voice room, with "Don't ask again" (which turns
+/// [AppState.askBeforeJoining] off; Voice & audio settings turns it back on).
+Future<bool> confirmJoinVoice(BuildContext context, AppState state, String roomName) async {
+  var dontAsk = false;
+  final sure = await showAppDialog<bool>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setLocal) => AlertDialog(
+        title: Text('Join $roomName?'),
+        content: SizedBox(
+          width: 320,
+          child: CheckboxListTile(
+            value: dontAsk,
+            onChanged: (on) => setLocal(() => dontAsk = on ?? false),
+            title: const Text('Don’t ask again'),
+            subtitle: const Text('You can turn this back on in Voice & audio settings.'),
+            controlAffinity: ListTileControlAffinity.leading,
+            contentPadding: EdgeInsets.zero,
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Join')),
+        ],
+      ),
+    ),
+  );
+  if (sure == true && dontAsk) await state.setAskBeforeJoining(false);
+  return sure ?? false;
+}
+
 /// Someone's profile card (see profile_card.dart). [server]: the server they were clicked in, whose owner can remove or
 /// ban them from it; [groupChat]: the group chat they were clicked in, whose owner can remove them.
 Future<void> personMenu(BuildContext context, AppState state, User person, {Group? server, DmChat? groupChat}) =>

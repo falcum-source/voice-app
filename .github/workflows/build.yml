@@ -509,9 +509,12 @@ jobs:
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
-      # The apps' GitHub release (deploy-apps) already made the tag.
+      # The apps' GitHub release (deploy-apps) already made the tag. Its tag is counted above too, so look for any
+      # v0.1.* tag on this commit (else this would add a second one, one number up, and skip a version).
       - run: |
           if git ls-remote --exit-code --tags origin "refs/tags/v$APP_VERSION" >/dev/null; then echo "Tag v$APP_VERSION is there already."; exit 0; fi
+          made=$(git ls-remote --tags origin 'refs/tags/v0.1.*' | grep -v '\^{}' | awk -v sha="$GITHUB_SHA" '$1 == sha { sub("refs/tags/", "", $2); print $2 }' | head -n 1)
+          if [ -n "$made" ]; then echo "This release is tagged $made already."; exit 0; fi
           git tag "v$APP_VERSION" "$GITHUB_SHA"
           git push origin "v$APP_VERSION"
 

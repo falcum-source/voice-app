@@ -25,6 +25,7 @@ import 'crash_reports_view.dart';
 import 'moderation_view.dart';
 import 'my_emojis.dart';
 import 'picture_framer.dart';
+import 'mic_sound_settings.dart';
 import 'notification_settings.dart';
 import 'profile_banner.dart';
 import 'stats_view.dart';
@@ -171,6 +172,15 @@ class VoiceSettings extends StatelessWidget {
   List<Widget> _items(BuildContext context, AppState state) {
     final processing = state.voice.processing;
     return [
+        SettingsSection('Joining', [
+          SwitchListTile(
+            value: state.askBeforeJoining,
+            onChanged: state.setAskBeforeJoining,
+            secondary: const Icon(Icons.help_outline_rounded),
+            title: const Text('Ask before joining a voice room'),
+            subtitle: const Text('Shows “Join …?” when you tap a voice room.'),
+          ),
+        ]),
         // Game audio mode only does anything in the phone apps, so the PC app and website don't show it.
         if (isPhone)
           SettingsSection('Your game', [
@@ -304,24 +314,7 @@ class VoiceSettings extends StatelessWidget {
                 'the phone). The app’s voice engine only offers it on or off; the website also has strengths.',
               ),
             ),
-          if (kIsWeb)
-            ListTile(
-              leading: const Icon(Icons.mic_none_rounded),
-              title: Text('Input volume: ${(processing.inputVolume * 100).round()}%'),
-              subtitle: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('How loud friends hear you. Lower it if you sound loud or distorted.'),
-                  Slider(
-                    value: processing.inputVolume,
-                    max: 2,
-                    divisions: 40,
-                    label: '${(processing.inputVolume * 100).round()}%',
-                    onChanged: (v) => state.setMicProcessing(processing.copyWith(inputVolume: v)),
-                  ),
-                ],
-              ),
-            ),
+          micBoostTile(state, processing),
           SwitchListTile(
             value: processing.echoCancellation,
             onChanged: (on) => state.setMicProcessing(processing.copyWith(echoCancellation: on)),
@@ -329,14 +322,10 @@ class VoiceSettings extends StatelessWidget {
             title: const Text('Echo cancellation'),
             subtitle: const Text('Stops friends hearing themselves through your speakers. Leave on unless you use headphones.'),
           ),
-          SwitchListTile(
-            value: processing.autoGain,
-            onChanged: (on) => state.setMicProcessing(processing.copyWith(autoGain: on)),
-            secondary: const Icon(Icons.tune),
-            title: const Text('Automatic mic volume'),
-            subtitle: const Text('Turns your microphone up when you’re quiet. Can make you hiss and sound flat, so it’s off by default.'),
-          ),
+          ...autoVolumeTiles(state, processing),
         ]),
+        equaliserSection(state, processing),
+        compressorSection(state, processing),
       ];
   }
 }
