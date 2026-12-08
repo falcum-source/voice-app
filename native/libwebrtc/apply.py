@@ -1,4 +1,5 @@
-"""Adds Destinova's hardware H.264 encoder (src/) to a webrtc-sdk/libwebrtc checkout: python apply.py <libwebrtc dir>.
+"""Adds Destinova's hardware H.264 encoder (src/) and lighter screen capture to a webrtc-sdk/libwebrtc checkout:
+python apply.py <libwebrtc dir>.
 
 Only the Windows build changes, and only inside the library: its public headers (what flutter_webrtc compiles
 against) stay as they are, so the result is a drop-in libwebrtc.dll.
@@ -45,4 +46,20 @@ replace_once(factory,
              '            webrtc::CreateBuiltinVideoEncoderFactory()),\n',
              '        webrtc::CreateWmfH265EncoderFactory(webrtc::CreateWmfH264EncoderFactory(\n'
              '            webrtc::CreateBuiltinVideoEncoderFactory())),\n')
-print('Hardware H.264 added to', lib)
+# Shared windows and screens, lighter on games (a game felt laggy while shared, at the same frame rate):
+# - A window is captured with Windows.Graphics.Capture where Windows has it (10 1903 and newer), not with
+#   PrintWindow/BitBlt, which make the game's picture be drawn again for each captured frame. Windows 11 drops the
+#   capture border where it allows; Windows 10 shows its yellow border around the shared window.
+# - No "what changed" pass over each captured frame: it compares the whole picture on the processor 60 times a second,
+#   and nothing here uses its result (every frame is sent whole).
+capturer = os.path.join(lib, 'src', 'rtc_desktop_capturer_impl.cc')
+replace_once(capturer,
+             '  options.show_cursor = show_cursor;\n',
+             '  options.show_cursor = show_cursor;\n'
+             '  options.allow_wgc_window_capturer = true;\n'
+             '  options.wgc_border_required = false;\n')
+replace_once(capturer,
+             '  options_.set_detect_updated_region(true);\n',
+             '  options_.set_detect_updated_region(false);\n')
+
+print('Hardware H.264 and lighter screen capture added to', lib)
