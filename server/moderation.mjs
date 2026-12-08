@@ -9,8 +9,8 @@
 //   sees what came of it (Settings → Privacy & safety); someone suspended is told why, until when, and how to appeal
 //   when they try to sign in. For each reported person the admins can open their log: every report about them and
 //   what came of it, and their recent messages in servers (DMs and group chats are encrypted, so not those).
-// - Pictures are checked when they're sent (see scanner.mjs): clearly sexual ones are refused, borderline ones go
-//   through and are reported for an admin to look at.
+// - Pictures (and videos, from a few of their frames) are checked when they're sent (see scanner.mjs): clearly sexual
+//   ones are refused, borderline ones go through and are reported for an admin to look at.
 import { randomUUID } from 'node:crypto';
 import { pictureType, MAX_PICTURE_BYTES } from './chat.mjs';
 
@@ -109,16 +109,35 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
    * borderline ones through but reports them. Encrypted pictures can't be checked and aren't given here.
    */
   async function checkPicture(bytes, type, user, { where, groupId = null, channelId = null } = {}) {
-    const result = await scanner?.check(bytes);
+    judge(await scanner?.check(bytes), bytes, type, user, { what: 'A picture', where, groupId, channelId });
+  }
+
+  /**
+   * The same for a video, from a few of its frames (`frames()`: JPEGs, see media.mjs; only taken when the check is
+   * on): its worst frame counts, and is what the admins see in a report.
+   */
+  async function checkVideo(takeFrames, user, { where, groupId = null, channelId = null } = {}) {
+    if (!scanner || scanner.enabled === false) return;
+    const frames = await takeFrames();
+    let worst = null, shown = null;
+    for (const frame of frames) {
+      const result = await scanner.check(frame);
+      if (result && (!worst || result.explicit + result.sexy / 2 > worst.explicit + worst.sexy / 2)) [worst, shown] = [result, frame];
+      if (worst?.verdict === 'block') break;
+    }
+    judge(worst, shown, 'image/jpeg', user, { what: 'A video', where, groupId, channelId });
+  }
+
+  function judge(result, bytes, type, user, { what, where, groupId, channelId }) {
     if (!result || result.verdict === 'ok') return;
     const score = `explicit ${Math.round(result.explicit * 100)}%, suggestive ${Math.round(result.sexy * 100)}%`;
     if (result.verdict === 'block') {
       // Not kept: it was never shown to anyone. The admins see that someone tried.
-      addReport({ target: user, groupId, channelId, source: 'auto', reason: `A picture for ${where} was refused as sexual content (${score}).` });
-      fail(400, 'That picture can’t be sent: it looks like sexual content, which isn’t allowed on Destinova.');
+      addReport({ target: user, groupId, channelId, source: 'auto', reason: `${what} for ${where} was refused as sexual content (${score}).` });
+      fail(400, `That ${what.slice(2).toLowerCase()} can’t be sent: it looks like sexual content, which isn’t allowed on Destinova.`);
     }
     addReport({ target: user, groupId, channelId, source: 'auto', evidence: bytes, evidenceType: type,
-      reason: `A picture for ${where} might be sexual content (${score}). It was let through: check it.` });
+      reason: `${what} for ${where} might be sexual content (${score}). It was let through: check it.` });
   }
 
   function routes(app, { auth, route, limiter, raw, removeMessage, changed = () => {} }) {
@@ -298,5 +317,5 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     }));
   }
 
-  return { routes, suspension, checkPicture, addReport, isAdmin };
+  return { routes, suspension, checkPicture, checkVideo, addReport, isAdmin };
 }

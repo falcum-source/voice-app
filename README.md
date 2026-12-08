@@ -110,11 +110,14 @@ you as a JSON file (GDPR right of access).
 - Moderation (`server/moderation.mjs`): the accounts in `ADMIN_EMAILS` get an email about each report and see them in
   Settings → Moderation, where they can remove the message, suspend the account (1, 7 or 30 days) or ban it, or dismiss
   the report. Suspended people are signed out and told why, until when and where to appeal. Reporters see the outcome.
-- Picture check (`server/scanner.mjs`): profile pictures and pictures that aren't end-to-end encrypted are checked on
-  the server with the open-source nsfwjs model (about a second each, nothing leaves the server). Clearly sexual ones
-  are refused; borderline ones go through and are reported. It needs the optional packages `npm install` adds; if they
-  can't load, pictures go through unchecked. `/api/health` shows `pictureCheck: true` once it has loaded (`"loading"` for the first seconds after a start, `false` if it couldn’t); off by default for now (it slowed the whole server down on the current hosting); `SCAN_PICTURES=1` turns it on, and `SCAN_PICTURES=0`
-  turns it off. Encrypted pictures can't be checked: those rely on reports.
+- Picture check (`server/scanner.mjs`): profile pictures, server icons, emoji, and pictures, picture files and videos
+  (a few frames each, with ffmpeg) that aren't end-to-end encrypted are checked on the server with the open-source
+  nsfwjs model (nothing leaves the server), in a thread of its own so it doesn't slow the server. With the optional
+  `@tensorflow/tfjs-node` it takes about 0.05 s a picture, else about 1 s. Clearly sexual ones are refused; borderline
+  ones go through and are reported. It needs the optional packages `npm install` adds; if they can't load, pictures
+  go through unchecked. `/api/health` shows `pictureCheck: true` once it has loaded (`"loading"` for the first
+  seconds after a start, `false` if it couldn't). `SCAN_PICTURES=1` turns it on (the default from `vps/setup.sh`),
+  `SCAN_PICTURES=0` off. Encrypted pictures and videos can't be checked: those rely on reports.
 
 ## Running it
 

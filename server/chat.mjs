@@ -101,7 +101,7 @@ export function viewerPlatform(req) {
 }
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {},
-  keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null,
+  keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null,
   rolePings = () => [], updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, media }) {
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   const q = {
@@ -912,8 +912,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
     // A video to send (MP4, MOV or WebM, up to 250 MB), like a picture: its raw bytes, with its size as ?width=&height=
     // (the app's guess when it can't tell). Sending a message with the returned id then shows it in the chat. It's
-    // written straight to a file (see media.mjs), and an unencrypted one is then made smaller there. Videos aren't
-    // checked for sexual content (the checker reads pictures only); people can report them.
+    // written straight to a file (see media.mjs), and an unencrypted one is then made smaller there. An unencrypted one
+    // is checked for sexual content from a few of its frames first (see moderation.mjs).
     app.post('/api/channels/:channelId/videos', auth, pictureLimit, route(async req => {
       const { channel, group } = channelFor(req, req.params.channelId, { send: true });
       notMuted(group, req.user.id);
@@ -924,6 +924,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       try {
         const type = enc ? (got.size > 28 ? 'application/octet-stream' : undefined) : got.size ? videoType(got.head) : undefined;
         if (!type) fail(400, 'Choose an MP4, MOV or WebM video.');
+        // Checked from a few of its frames, like a picture (an encrypted one can't be).
+        if (!enc) {
+          await checkVideo(() => media.frames(got.name), req.user, {
+            where: group.kind === 'server' ? 'a server channel' : 'a direct message', groupId: group.id, channelId: channel.id,
+          });
+        }
         const size = value => Math.min(Math.max(Math.round(Number(value) || 0), 1), 20000);
         q.dropUnsent.run(now() - 24 * 3600e3);
         q.insertVideoFile.run(id, channel.id, req.user.id, type, size(req.query.width), size(req.query.height), now(), enc, got.name, got.size);
@@ -938,11 +944,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // Any file to send (up to 25 MB), like a picture: its raw bytes, with its name as ?name= and what it is as ?type=
     // (both from the app). In an encrypted chat the bytes come scrambled and the name too (as the words are: base64);
     // the type is left out there (and a little over 25 MB let in, for the scrambling's few extra bytes). Files aren't
-    // opened or checked by the server: people can report them.
+    // opened by the server, except that an unencrypted picture is checked like one; people can report the rest.
     app.post('/api/channels/:channelId/files', auth, pictureLimit, (req, res, next) =>
       raw({ type: () => true, limit: MAX_FILE_BYTES + 1024 })(req, res, error =>
         next(error?.type === 'entity.too.large' ? tooBig('Files can be up to 25 MB.') : error)),
-    route(req => {
+    route(async req => {
       const { channel, group } = channelFor(req, req.params.channelId, { send: true });
       notMuted(group, req.user.id);
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
@@ -955,6 +961,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const id = randomUUID();
       q.dropUnsent.run(now() - 24 * 3600e3);
       const type = enc ? 'application/octet-stream' : fileType(req.query.type);
+      // A picture sent as a file is checked like any picture (an encrypted one can't be).
+      const picture = enc ? undefined : pictureType(bytes);
+      if (picture) {
+        await checkPicture(bytes, picture, req.user, {
+          where: group.kind === 'server' ? 'a server channel' : 'a direct message', groupId: group.id, channelId: channel.id,
+        });
+      }
       q.insertAttachment.run(id, channel.id, req.user.id, bytes, type, now(), enc, 'file', name, null, null);
       return { file: fileShape(q.attachmentInfo.get(id)) };
     }));

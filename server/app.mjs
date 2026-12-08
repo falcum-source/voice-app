@@ -450,6 +450,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a), onPing: ids => pinged(ids), groupChanged: id => groupChanged(id),
     keyVersion: (groupId, version) => Boolean(kq.version.get(groupId, version)),
     checkPicture: (...a) => moderation.checkPicture(...a),
+    checkVideo: (...a) => moderation.checkVideo(...a),
     mutedUntil: (...a) => mutedUntil(...a),
     updateNotes,
     isAdmin: user => moderation.isAdmin(user),
