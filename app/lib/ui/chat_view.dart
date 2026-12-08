@@ -1950,25 +1950,37 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// The message picked in a search ([ChannelChat.focusId]): scrolled to once, and lit up while it's focused.
   int? _scrolledTo;
   BuildContext? _focusedRow;
+  String? _focusedRowId;
 
   Widget _focusable(ChatMessage m, Widget row) => _Focused(
     key: ValueKey('row:${m.id}'),
     focused: m.id == chat.focusId,
-    onShown: (context) => _focusedRow = context,
+    onShown: (context) {
+      _focusedRow = context;
+      _focusedRowId = m.id;
+    },
     child: row,
   );
 
   /// Scrolls up a screen at a time until the focused message has been built (the list only builds what's near the
   /// view; a step of 1.2 screens stays within what it builds around the view), then brings it to the middle.
+  /// A row already built (a reply to a message close by) was found in the frame that lit it up: it's scrolled to
+  /// straight away, as it isn't built again while scrolling and the search below would run on to the top.
   Future<void> _scrollToFocus() async {
     final id = chat.focusId;
     final turn = chat.focusTurn;
+    final built = _focusedRow;
+    if (id != null && _focusedRowId == id && built != null && built.mounted && scroll.hasClients) {
+      await Scrollable.ensureVisible(built, alignment: .5, duration: const Duration(milliseconds: 300));
+      return;
+    }
     _focusedRow = null;
+    _focusedRowId = null;
     if (scroll.hasClients) scroll.jumpTo(0);
     for (var i = 0; i < 200 && mounted && chat.focusId == id && chat.focusTurn == turn && scroll.hasClients; i++) {
       await WidgetsBinding.instance.endOfFrame;
       final row = _focusedRow;
-      if (row != null && row.mounted) {
+      if (row != null && row.mounted && _focusedRowId == id) {
         await Scrollable.ensureVisible(row, alignment: .5, duration: const Duration(milliseconds: 300));
         return;
       }
