@@ -94,7 +94,7 @@ class _UpdateScreenState extends State<UpdateScreen> {
   }
 
   Future<void> run(AvailableUpdate update) async {
-    setState(() => progress = 0);
+    // The bar moves on its own (null) until the download's size and first bytes are known.
     try {
       final path = await downloadUpdate(update, (p) {
         if (mounted) setState(() => progress = p);

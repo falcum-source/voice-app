@@ -30,13 +30,19 @@ Future<String?> download(Uri url, String sha256Expected, void Function(double pr
     final total = response.contentLength ?? 0;
     final sink = file.openWrite();
     var received = 0;
-    final digest = await sha256.bind(response.stream.map((chunk) {
-      sink.add(chunk);
-      received += chunk.length;
-      if (total > 0) onProgress(received / total);
-      return chunk;
-    })).first.timeout(const Duration(minutes: 10));
-    await sink.close();
+    late final Digest digest;
+    try {
+      // Gives up when no data has come for 30 seconds (a stalled connection), so the app opens instead of waiting
+      // on "Downloading update" for good.
+      digest = await sha256.bind(response.stream.timeout(const Duration(seconds: 30)).map((chunk) {
+        sink.add(chunk);
+        received += chunk.length;
+        if (total > 0) onProgress(received / total);
+        return chunk;
+      })).first.timeout(const Duration(minutes: 10));
+    } finally {
+      await sink.close();
+    }
     if (digest.toString() != sha256Expected) {
       await file.delete();
       throw const FileSystemException('The downloaded update was damaged');
