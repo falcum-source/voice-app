@@ -64,7 +64,7 @@ class ChannelChat extends ChangeNotifier {
   String? error;
 
   /// Slow mode (a server's channel): the seconds between someone's messages (0: off), whether it leaves you out
-  /// (you can manage messages or channels), and until when you have to wait after your last message.
+  /// (you can manage messages or channels, or have 'Ignore slow mode'), and until when you have to wait after your last message.
   int slowMode = 0;
   bool slowModeExempt = false;
   DateTime? slowModeUntil;

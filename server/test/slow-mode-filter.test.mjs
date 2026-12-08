@@ -77,6 +77,19 @@ test('slow mode: set by channel managers, makes others wait, moderators exempt',
   assert.equal((await detail(group, member)).channels.find(c => c.id === general).slowMode, undefined);
 });
 
+test('slow mode: a role with "Ignore slow mode" doesn\u2019t wait', async () => {
+  const { owner, member, group, general } = await server3('bypass');
+  await api('PATCH', `/api/channels/${general}`, { token: owner.token, body: { slowMode: 60 } });
+  const made = (await api('POST', `/api/groups/${group.id}/roles`, { token: owner.token, body: { name: 'Regulars', permissions: ['bypass_slow_mode'] } })).body.group;
+  const regulars = made.roles.find(r => r.name === 'Regulars');
+  assert.deepEqual(regulars.permissions, ['bypass_slow_mode']);
+  assert.equal((await say(member, general, 'one')).status, 200);
+  assert.equal((await say(member, general, 'two')).status, 429);
+  await api('PUT', `/api/groups/${group.id}/members/${member.id}/roles`, { token: owner.token, body: { roleIds: [regulars.id] } });
+  assert.equal((await detail(group, member)).channels.find(c => c.id === general).slowModeExempt, true);
+  for (const text of ['two', 'three', 'four']) assert.equal((await say(member, general, text)).status, 200);
+});
+
 test('slow mode: longer waits read in minutes; only server channels have it', async () => {
   const { owner, member, general } = await server3('slow2');
   await api('PATCH', `/api/channels/${general}`, { token: owner.token, body: { slowMode: 900 } });
