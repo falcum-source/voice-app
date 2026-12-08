@@ -82,3 +82,36 @@ test('a GIF from the picker can be made into an emoji, yours or the server\'s, f
     assert.ok(theirs.body.group.emojis.some(e => e.name === 'dance'));
   } finally { server.close(); }
 });
+
+test('GIFs shown, clicked and sent are pinged to GIPHY with a random id per user', async () => {
+  const asked = [];
+  const fetchImpl = async url => {
+    asked.push(String(url));
+    if (String(url).includes('/randomid')) return { ok: true, json: async () => ({ data: { random_id: 'r1' } }) };
+    if (String(url).includes('pingback')) return { ok: true };
+    return { ok: true, json: async () => ({
+      data: [{ id: 'abc', title: 'Cat', images: {
+        downsized_medium: { url: 'https://media1.giphy.com/media/abc/giphy.gif', width: '480', height: '270' },
+        fixed_width: { url: 'https://media1.giphy.com/media/abc/200w.gif', width: '200', height: '113' } },
+        analytics: { onload: { url: 'https://giphy-analytics.giphy.com/v2/pingback_simple?analytics_response_payload=x&action_type=SEEN' },
+          onclick: { url: 'https://giphy-analytics.giphy.com/v2/pingback_simple?analytics_response_payload=x&action_type=CLICK' },
+          onsent: { url: 'https://giphy-analytics.giphy.com/v2/pingback_simple?analytics_response_payload=x&action_type=SENT' } } }],
+      pagination: { total_count: 1 },
+    }) };
+  };
+  const gifs = createGifs({ apiKey: 'k3y', fetchImpl, now: () => 1234 });
+  const { server, api, token } = await start(gifs);
+  try {
+    await api('GET', '/api/gifs?q=cat', { token });
+    assert.equal((await api('POST', '/api/gifs/events', { token, body: { event: 'seen', ids: ['abc', 'unknown'] } })).status, 200);
+    assert.equal((await api('POST', '/api/gifs/events', { token, body: { event: 'nope', ids: ['abc'] } })).status, 400);
+    // "sent" may name the link sent instead of the id.
+    assert.equal(await gifs.report(1, 'sent', ['https://media1.giphy.com/media/abc/giphy.gif']), 1);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const pinged = asked.filter(u => u.includes('pingback'));
+    assert.equal(pinged.length, 2);
+    assert.match(pinged[0], /action_type=SEEN.*ts=1234.*random_id=r1/);
+    assert.match(pinged[1], /action_type=SENT/);
+    assert.equal(asked.filter(u => u.includes('/randomid')).length, 2); // the test's user, and user 1
+  } finally { server.close(); }
+});
