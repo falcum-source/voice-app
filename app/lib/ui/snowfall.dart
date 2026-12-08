@@ -51,8 +51,12 @@ class SeasonalOverlay extends StatelessWidget {
 /// [child], with snow settling along its top while snow piles up (Settings → Appearance). [radius] is its corners'
 /// radius (half its width for a round picture): snow only lies where the top is fairly flat.
 class SnowLedge extends StatefulWidget {
-  const SnowLedge({super.key, this.radius = 0, required this.child});
+  const SnowLedge({super.key, this.radius = 0, this.inset = 0, required this.child});
   final double radius;
+
+  /// How far in from its box the shape under the snow starts (a picture drawn with a ring of space around it), so
+  /// the snow sits right on it rather than floating above.
+  final double inset;
   final Widget child;
 
   @override
@@ -110,7 +114,9 @@ class _SnowLedgeState extends State<SnowLedge> {
     if (!mounted || !(_route?.isCurrent ?? true)) return;
     final box = context.findRenderObject();
     if (box is! RenderBox || !box.attached || !box.hasSize || box.size.isEmpty) return;
-    final r = MatrixUtils.transformRect(box.getTransformTo(null), Offset.zero & box.size).shift(-snowOrigin);
+    final r = MatrixUtils.transformRect(box.getTransformTo(null), Offset.zero & box.size)
+        .shift(-snowOrigin)
+        .deflate(widget.inset);
     if (r.width < 8) return;
     final view = _scroll?.context.findRenderObject();
     if (view is RenderBox && view.attached && view.hasSize) {
@@ -249,9 +255,9 @@ const _column = 4.0; // the pile's width per height step, in pixels
 const _pileMax = 12.0; // the pile's highest point, in pixels: low enough not to cover anything
 const _sweepRadius = 22.0;
 const _ledgeColumn = 3.0; // a ledge's pile width per height step
-const _ledgeMax = 5.0; // the most snow on a ledge, in pixels
+const _ledgeMax = 6.5; // the most snow on a ledge, in pixels
 const _ledgeSweepRadius = 14.0;
-const _ledgeCatch = .3; // the share of flakes falling onto a ledge that stay there
+const _ledgeCatch = .55; // the share of flakes falling onto a ledge that stay there
 
 class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
   static _SnowfallState? _active;

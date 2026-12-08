@@ -317,7 +317,12 @@ class GroupRail extends StatelessWidget {
                       Stack(
                         clipBehavior: Clip.none,
                         children: [
-                          SnowLedge(radius: 24, child: ServerAvatar(g.id, g.name, icon: g.icon, size: 48)),
+                          SnowLedge(
+                            radius: 24,
+                            // Initials are drawn 4.5 in (their ring), a picture 2.
+                            inset: g.icon == null ? 4.5 : 2,
+                            child: ServerAvatar(g.id, g.name, icon: g.icon, size: 48),
+                          ),
                           if (state.alerts.isMuted(g.id))
                             Positioned(
                               left: -4,
@@ -479,7 +484,11 @@ class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
                     onTap: () => openDm(context, state, s.dm),
                     child: _WithCount(
                       s.dm.unread,
-                      child: SnowLedge(radius: 24, child: DmAvatar(s.dm, myId: state.user?.id ?? '', size: 48)),
+                      child: SnowLedge(
+                        radius: 24,
+                        inset: s.dm.isGroup ? 0 : 4.5,
+                        child: DmAvatar(s.dm, myId: state.user?.id ?? '', size: 48),
+                      ),
                     ),
                   ),
                 ),
@@ -2281,7 +2290,11 @@ class MembersView extends StatelessWidget {
             child: PlayGifsOnHover(
               child: ListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                leading: Avatar(m.username, status: m.status, statusRing: surfaceColor),
+                leading: SnowLedge(
+                  radius: 18,
+                  inset: 4.5,
+                  child: Avatar(m.username, status: m.status, statusRing: surfaceColor),
+                ),
                 title: Row(
                   children: [
                     Flexible(

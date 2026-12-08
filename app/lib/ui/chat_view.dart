@@ -2396,7 +2396,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     AnimatedOpacity(
                       opacity: canSend ? 1 : .8,
                       duration: const Duration(milliseconds: 150),
-                      child: SizedBox(
+                      child: SnowLedge(
+                        radius: 21,
+                        child: SizedBox(
                         height: 42,
                         child: FilledButton(
                           onPressed: canSend ? _submit : null,
@@ -2411,6 +2413,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                           ),
                           child: Text(editing != null ? 'Save' : (wait > Duration.zero ? _waitLabel(wait) : 'Send')),
                         ),
+                      ),
                       ),
                     ),
                 ],
@@ -4608,7 +4611,9 @@ class _RoundButton extends StatelessWidget {
   final VoidCallback? onPressed;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
+  Widget build(BuildContext context) => SnowLedge(
+    radius: 21,
+    child: SizedBox(
     width: 42,
     height: 42,
     child: Tooltip(
@@ -4623,6 +4628,7 @@ class _RoundButton extends StatelessWidget {
         ),
         child: Icon(icon, size: 22),
       ),
+    ),
     ),
   );
 }

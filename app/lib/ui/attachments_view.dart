@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../file_saver.dart';
 import '../voice_messages.dart';
+import 'snowfall.dart';
 import 'theme.dart';
 
 /// A phone or tablet: hold the mic to record there; on a computer it's click to start, click to send.
@@ -328,7 +329,9 @@ class _MicButtonState extends State<MicButton> {
 
   @override
   Widget build(BuildContext context) {
-    final button = SizedBox(
+    final button = SnowLedge(
+      radius: 21,
+      child: SizedBox(
       height: 42,
       width: 42,
       child: IconButton.filled(
@@ -339,6 +342,7 @@ class _MicButtonState extends State<MicButton> {
             ? () => showMessage(context, 'Hold the mic to record, and let go to send.')
             : widget.onStart,
       ),
+    ),
     );
     if (!_touchDevice) return button;
     return GestureDetector(
