@@ -46,10 +46,41 @@ if ! command -v caddy >/dev/null; then
 fi
 # Caddy's layer4 add-on lets voice relays for strict networks share port 443 with the sites (see TURN below).
 # apt would put back a Caddy without it, so apt leaves Caddy alone; this script updates it instead.
+# Caddy's build server is slow at times (a build can take minutes) and `caddy add-package` gives up early, so a direct
+# download with retries is tried too. The new Caddy is only put in place if it really has layer4.
+add_caddy_l4() {
+  local out tmp bin arch
+  if out="$(caddy add-package github.com/mholt/caddy-l4 2>&1)" && caddy list-modules 2>/dev/null | grep -q '^layer4$'; then return 0; fi
+  echo "caddy add-package didn't work (${out##*$'\n'}); downloading Caddy with layer4 directly (can take a few minutes)..."
+  bin="$(command -v caddy)"; arch="$(dpkg --print-architecture)"; tmp="$(mktemp)"
+  if curl -fL --retry 4 --retry-delay 10 --retry-all-errors --connect-timeout 30 --max-time 900 -sS \
+       "https://caddyserver.com/api/download?os=linux&arch=$arch&p=github.com/mholt/caddy-l4" -o "$tmp" \
+     && chmod 755 "$tmp" && "$tmp" list-modules 2>/dev/null | grep -q '^layer4$'; then
+    install -m 755 "$tmp" "$bin"; rm -f "$tmp"
+    systemctl restart caddy 2>/dev/null || true
+    return 0
+  fi
+  rm -f "$tmp"
+  # Caddy's build server can't always build it at all; then build it here with Go (a few minutes, then removed).
+  echo "Caddy's download server couldn't build it; building Caddy with layer4 on this server (a few minutes)..."
+  local work go_ver
+  work="$(mktemp -d)"
+  go_ver="$(curl -fsSL 'https://go.dev/dl/?mode=json' | grep -o '"version": *"go[0-9.]*"' | head -1 | grep -o 'go[0-9.]*')"
+  if [ -n "$go_ver" ] && curl -fsSL "https://dl.google.com/go/$go_ver.linux-$arch.tar.gz" | tar -xz -C "$work" \
+     && (export PATH="$work/go/bin:$PATH" GOPATH="$work/gopath" GOCACHE="$work/cache" GOBIN="$work/bin" HOME="$work"
+         go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest \
+         && cd "$work" && "$work/bin/xcaddy" build --with github.com/mholt/caddy-l4 --output "$work/caddy") \
+     && "$work/caddy" list-modules 2>/dev/null | grep -q '^layer4$'; then
+    install -m 755 "$work/caddy" "$bin"; rm -rf "$work"
+    systemctl restart caddy 2>/dev/null || true
+    return 0
+  fi
+  rm -rf "$work"; return 1
+}
 if caddy list-modules 2>/dev/null | grep -q '^layer4$'; then
   caddy upgrade >/dev/null 2>&1 || echo "Couldn't update Caddy just now; keeping the one installed."
 else
-  caddy add-package github.com/mholt/caddy-l4 >/dev/null 2>&1 || echo "Couldn't add Caddy's layer4 add-on just now."
+  add_caddy_l4 || echo "Couldn't add Caddy's layer4 add-on just now (Caddy's build server may be down); run this script again later."
 fi
 if caddy list-modules 2>/dev/null | grep -q '^layer4$'; then apt-mark hold caddy >/dev/null; HAVE_L4=1; else HAVE_L4=0; fi
 
