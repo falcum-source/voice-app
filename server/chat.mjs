@@ -10,6 +10,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { liveEntries } from './live.mjs';
 import { shownName } from './db.mjs';
 import { BLOCKED_TEXT, hasBlockedWord, hasProfanity } from './word-filter.mjs';
+import { hasLink } from './links.mjs';
 
 export const reactionEmojis = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
 // One emoji, as people see it: a picture character with its skin tone, variation and joined parts (👍🏽, ❤️, 👨‍👩‍👧),
@@ -102,7 +103,7 @@ export function viewerPlatform(req) {
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {},
   keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null,
-  rolePings = () => [], updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, media }) {
+  rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, media }) {
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   const q = {
     channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles, category_id, position, slow_mode FROM channels
@@ -153,6 +154,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     setMorePictures: db.prepare('UPDATE messages SET more_pictures = ? WHERE id = ?'),
     // Pictures uploaded but never sent (the app was closed in between) are cleared out after a day.
     dropUnsent: db.prepare('DELETE FROM pictures WHERE attached = 0 AND created_at < ?'),
+    setNoEmbeds: db.prepare('UPDATE messages SET no_embeds = ? WHERE id = ?'),
     editMessage: db.prepare('UPDATE messages SET text = ?, enc = ?, edited_at = ? WHERE id = ?'),
     eraseMessage: db.prepare("UPDATE messages SET text = '', enc = NULL, deleted = 1, edited_at = NULL WHERE id = ?"),
     hidden: db.prepare('SELECT 1 FROM hidden_messages WHERE user_id = ? AND message_id = ?'),
@@ -340,6 +342,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const list = String(s?.blocked_words ?? '').split('\n').filter(Boolean);
     if (hasBlockedWord(words, list) || (s?.profanity_filter && hasProfanity(words))) fail(400, BLOCKED_TEXT);
   }
+  /// Refuses a message with a link from someone whose role can't send links (Server settings → Roles). Returns whether
+  /// their links show no card (a role with "No link previews"), to keep with the message.
+  function allowedLinks(group, userId, words, enc) {
+    if (group.kind !== 'server' || enc) return false;
+    const limits = linkLimits(group, userId);
+    if (limits.noLinks && hasLink(words)) fail(403, 'Your role doesn’t let you send links in this server.');
+    return limits.noEmbeds;
+  }
 
   // ---------- Shapes sent to the app ----------
   const pictureShape = id => {
@@ -451,6 +461,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       reactions: row.deleted ? [] : reactions.get(row.id) ?? [],
       ...(row.kind && { kind: row.kind }),
       ...(row.forwarded && !row.deleted && { forwarded: true }),
+      // Sent by someone whose role has "No link previews": apps show its links without cards.
+      ...(row.no_embeds && !row.deleted && { noEmbeds: true }),
       ...(row.pinned_at && !row.deleted && { pinned: true }),
       ...(polls.has(row.id) && { poll: polls.get(row.id) }),
       ...(pinged.has(row.id) && !row.deleted && { pingedMe: true }),
@@ -836,6 +848,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       notTooSoon(channel, group, req.user.id);
       const { words, enc } = messageWords(req, group);
       allowedWords(group, words, enc);
+      const noEmbeds = allowedLinks(group, req.user.id, words, enc);
       let picture = null;
       if (req.body.pictureId) {
         picture = q.pictureInfo.get(String(req.body.pictureId));
@@ -872,6 +885,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         : rolePings(group, req.user, words).filter(uid => uid !== req.user.id && access(channel, group, uid).view);
       transaction(() => {
         q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now(), picture?.id ?? null, enc, req.body.forwarded === true ? 1 : 0);
+        if (noEmbeds) q.setNoEmbeds.run(1, id);
         for (const uid of roleTagged) q.notePing.run(id, uid);
         if (picture) q.attachPicture.run(picture.id);
         if (more.length) {
@@ -1125,6 +1139,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       mayWriteIn(group, req.user.id);
       const { words, enc } = messageWords(req, group);
       if (words !== message.text) allowedWords(group, words, enc);
+      const noEmbeds = words !== message.text ? allowedLinks(group, req.user.id, words, enc) : message.no_embeds === 1;
+      if (noEmbeds !== (message.no_embeds === 1)) q.setNoEmbeds.run(noEmbeds ? 1 : 0, message.id);
       if (!words && !message.picture_id) fail(400, 'Write something, or delete the message instead.');
       // An older app can't open an encrypted message, so it can't edit one either.
       if (message.enc && !enc) fail(400, 'Update Destinova to edit encrypted messages.');
@@ -1282,6 +1298,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (new Set(given.map(o => o.toLowerCase())).size !== given.length) fail(400, 'Each option must be different.');
       notTooSoon(channel, group, req.user.id);
       allowedWords(group, [question, ...given].join('\n'), null);
+      allowedLinks(group, req.user.id, [question, ...given].join('\n'), null);
       const duration = req.body?.duration == null ? 0 : Number(req.body.duration);
       if (!Number.isInteger(duration) || duration < 0 || (duration > 0 && duration < 60) || duration > MAX_POLL_SECONDS) {
         fail(400, 'Choose how long the poll runs (up to 30 days).');

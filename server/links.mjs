@@ -65,6 +65,25 @@ export function gifPage(raw) {
   return null;
 }
 
+/// Whether [text] is only a GIF's link (the GIF picker's, an address ending in .gif, or a GIPHY or Tenor page): the
+/// apps show it as the GIF, so a role that can't send links can still send GIFs.
+export function isLoneGifLink(text) {
+  const t = String(text ?? '').trim();
+  return /^https:\/\/media\d*\.giphy\.com\/media\/[A-Za-z0-9]+\/[A-Za-z0-9_]+\.(?:gif|webp)$/.test(t)
+    || /^https?:\/\/(?:[^\s/]+\/[^\s?#]*\.gif(?:[?#]\S*)?|(?:www\.)?giphy\.com\/(?:gifs|stickers)\/\S+|(?:www\.)?tenor\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?view\/\S+)$/i.test(t);
+}
+
+// Bare addresses (example.com, discord.gg/abc) count as links too, for the usual endings: not every word with a dot
+// ("e.g.", "v1.2", "file.txt") is a web address.
+const LINK_ENDINGS = 'com|net|org|io|gg|co|me|tv|app|dev|xyz|info|biz|ly|to|be|us|uk|de|fr|nl|ru|ca|au|eu|es|it|pl|br|in|' +
+  'site|online|store|shop|live|link|club|fun|top|art|ai|so|sh|cc|ws|vip|pro|page|blog|news|zip|mov';
+const LINK_RE = new RegExp(`https?://\\S|\\bwww\\.[a-z0-9-]+\\.[a-z]|(?<![\\w@.-])(?:[a-z0-9-]+\\.)+(?:${LINK_ENDINGS})(?![\\w-])`, 'i');
+/// Whether [text] has a web address in it (a lone GIF link doesn't count: see [isLoneGifLink]).
+export function hasLink(text) {
+  const t = String(text ?? '');
+  return !isLoneGifLink(t) && LINK_RE.test(t);
+}
+
 export function youTubeId(url) {
   const u = new URL(url);
   const host = u.hostname.replace(/^(www|m|music)\./, '');

@@ -637,6 +637,15 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'everyone_mentions')) {
     db.exec('ALTER TABLE server_settings ADD COLUMN everyone_mentions INTEGER NOT NULL DEFAULT 0');
   }
+  // Roles that limit links: no_links (its members can't send messages with web addresses in servers) and no_embeds
+  // (their links show no card). A message sent with no_embeds keeps it (messages.no_embeds), so apps leave out the cards.
+  if (!db.prepare('PRAGMA table_info(roles)').all().some(c => c.name === 'no_links')) {
+    db.exec('ALTER TABLE roles ADD COLUMN no_links INTEGER NOT NULL DEFAULT 0');
+    db.exec('ALTER TABLE roles ADD COLUMN no_embeds INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'no_embeds')) {
+    db.exec('ALTER TABLE messages ADD COLUMN no_embeds INTEGER NOT NULL DEFAULT 0');
+  }
   // Everyone's name ends in # and 4 digits (ana#4821): the name is what people see, and the whole thing is how they're
   // added as a friend, so names don't have to be unique. Accounts from before get theirs here. The two accounts with
   // an .invalid email (Deleted user, the app review account) keep a plain name.
