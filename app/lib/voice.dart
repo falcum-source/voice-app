@@ -105,6 +105,26 @@ class MicProcessing {
 
 /// The key that's held to talk in push to talk: a Windows key code in the Windows app (it's heard there even while a
 /// game is in front), else a Flutter logical key id (heard only while the app or site is in front).
+/// How sharp and smooth your shared screen goes out. Higher needs a faster upload: about 3, 8 and 12 Mbit/s.
+enum ScreenQuality {
+  p720fps30('720p, 30 fps', 'For slower internet.', 1280, 720, 30, 3000),
+  p1080fps60('1080p, 60 fps', 'Smooth and sharp, for games and videos.', 1920, 1080, 60, 8000),
+  p1440fps60('1440p, 60 fps', 'The sharpest. Needs a fast upload (about 12 Mbit/s).', 2560, 1440, 60, 12000);
+
+  const ScreenQuality(this.label, this.hint, this.width, this.height, this.fps, this.kbps);
+  final String label;
+  final String hint;
+  final int width;
+  final int height;
+  final int fps;
+  final int kbps;
+
+  VideoParameters get params => VideoParameters(
+    dimensions: VideoDimensions(width, height),
+    encoding: VideoEncoding(maxBitrate: kbps * 1000, maxFramerate: fps),
+  );
+}
+
 class TalkKey {
   const TalkKey(this.code, this.name);
   final int code;
@@ -153,6 +173,7 @@ class VoiceController extends ChangeNotifier {
   Future<void> _loadPushToTalk() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      screenQuality = ScreenQuality.values.asNameMap()[prefs.getString('screenQuality')] ?? screenQuality;
       pushToTalk = prefs.getBool('pttOn') ?? false;
       talkReleaseDelay = prefs.getBool('pttDelay') ?? true;
       final code = prefs.getInt('pttKey');
@@ -707,21 +728,59 @@ class VoiceController extends ChangeNotifier {
 
   bool get sharingScreen => _room?.localParticipant?.isScreenShareEnabled() ?? false;
 
+  /// How your shared screen goes out (Settings → Voice & audio); saved on this device. Used from the next share.
+  ScreenQuality screenQuality = ScreenQuality.p1080fps60;
+
+  Future<void> setScreenQuality(ScreenQuality quality) async {
+    screenQuality = quality;
+    notifyListeners();
+    try {
+      await (await SharedPreferences.getInstance()).setString('screenQuality', quality.name);
+    } catch (e) {
+      debugPrint('Saving screen quality: $e');
+    }
+  }
+
   /// Starts sharing your screen (on Windows, the screen or window [sourceId] chosen in the app; on the website, the
-  /// browser asks), or stops.
+  /// browser asks), or stops. Sent at [screenQuality], with smaller copies (720p and 360p) for viewers who show it
+  /// small or have slow internet; when the sender's upload can't keep up, it keeps the frame rate and lowers the
+  /// sharpness.
   Future<void> setScreenShare(bool on, {String? sourceId}) async {
     final local = _room?.localParticipant;
     if (local == null) return;
     try {
-      await local.setScreenShareEnabled(
-        on,
-        captureScreenAudio: false,
-        screenShareCaptureOptions: ScreenShareCaptureOptions(
-          sourceId: sourceId,
-          maxFrameRate: 15,
-          params: VideoParametersPresets.screenShareH1080FPS15,
-        ),
+      if (!on) {
+        await local.setScreenShareEnabled(false);
+        return;
+      }
+      if (local.isScreenShareEnabled()) return;
+      final quality = screenQuality;
+      final track = await LocalVideoTrack.createScreenShareTrack(
+        ScreenShareCaptureOptions(sourceId: sourceId, maxFrameRate: quality.fps.toDouble(), params: quality.params),
       );
+      try {
+        await local.publishVideoTrack(
+          track,
+          publishOptions: VideoPublishOptions(
+            screenShareEncoding: quality.params.encoding,
+            screenShareSimulcastLayers: [
+              if (quality != ScreenQuality.p720fps30)
+                const VideoParameters(
+                  dimensions: VideoDimensionsPresets.h720_169,
+                  encoding: VideoEncoding(maxBitrate: 2500 * 1000, maxFramerate: 30),
+                ),
+              const VideoParameters(
+                dimensions: VideoDimensionsPresets.h360_169,
+                encoding: VideoEncoding(maxBitrate: 600 * 1000, maxFramerate: 15),
+              ),
+            ],
+            degradationPreference: DegradationPreference.maintainFramerate,
+          ),
+        );
+      } catch (_) {
+        await track.stop();
+        rethrow;
+      }
     } catch (e) {
       // Cancelling the browser's "choose what to share" lands here too.
       debugPrint('Screen share: $e');

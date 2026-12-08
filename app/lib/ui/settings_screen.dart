@@ -11,7 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api.dart';
 import '../audio_mode.dart';
 import '../desktop.dart';
-import '../voice.dart' show VoiceController;
+import '../voice.dart' show ScreenQuality, VoiceController;
 import '../avatars.dart';
 import '../crash_reports.dart';
 import '../banners.dart';
@@ -224,6 +224,37 @@ class VoiceSettings extends StatelessWidget {
             ),
           ]),
         pushToTalkSection(context, state.voice),
+        if (VoiceController.canShareScreen)
+          ListenableBuilder(
+            listenable: state.voice,
+            builder: (context, _) => SettingsSection('Screen sharing', [
+              ListTile(
+                leading: const Icon(Icons.screen_share_outlined),
+                title: const Text('Quality'),
+                subtitle: Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${state.voice.screenQuality.hint} Viewers with slower internet get a smaller copy. '
+                        'Changes take effect the next time you share.',
+                      ),
+                      const SizedBox(height: 10),
+                      SegmentedButton<ScreenQuality>(
+                        showSelectedIcon: false,
+                        segments: [
+                          for (final q in ScreenQuality.values) ButtonSegment(value: q, label: Text(q.label)),
+                        ],
+                        selected: {state.voice.screenQuality},
+                        onSelectionChanged: (picked) => state.voice.setScreenQuality(picked.first),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ]),
+          ),
         SettingsSection('Microphone', [
           // The Windows app sets the microphone's own level in Windows (the browser has its own input volume below).
           if (Desktop.available) WindowsMicLevelTile(deviceName: state.audioDeviceName(input: true)),
