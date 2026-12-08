@@ -1432,8 +1432,8 @@ class _SlowModeDialog extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const Text(
-              'Everyone waits this long between their messages here. People who can manage messages or channels '
-              'don’t have to.',
+              'Everyone waits this long between their messages here. People who can manage messages or channels, '
+              'and roles with “Ignore slow mode”, don’t have to.',
               style: TextStyle(color: mutedText, fontSize: 13),
             ),
             const SizedBox(height: 8),

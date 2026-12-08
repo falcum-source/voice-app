@@ -523,7 +523,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // role (the owner is above everyone): you can only kick, ban, disconnect or manage the roles of people below you, and
   // only make and edit roles below your own, with permissions you have yourself. Deleting the server stays the owner's.
   const PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban',
-    'disconnect', 'mute', 'move', 'manage_nicknames', 'mention_everyone'];
+    'disconnect', 'mute', 'move', 'manage_nicknames', 'mention_everyone', 'bypass_slow_mode'];
   // The permissions apps from before 'mute' know about. A role saved by one of them keeps the others as they were,
   // rather than losing them (newer apps say which they know, as knownPermissions).
   const OLD_APP_PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'disconnect'];
