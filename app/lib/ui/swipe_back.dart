@@ -1,5 +1,7 @@
 // Swiping in and out of chats on a phone from anywhere on the screen, not just from its very edge.
 
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -39,14 +41,26 @@ class SwipeBackRoute<T> extends MaterialPageRoute<T> {
     );
     if (!Appearance.instance.glassy) return page;
     // With the glass look the page is see-through: the page under it would show through it as it slides. So the
-    // app's own background fades in over that page as this one comes in (and out again as you swipe it away).
+    // page under it is blurred and covered by the app's own background as this one comes in, and only clears near
+    // the end as you swipe it away (it stays mostly hidden for the first half of the swipe, so it doesn't look cheap).
+    final cover = CurvedAnimation(parent: animation, curve: const Interval(0, .55, curve: Curves.easeOut));
     return Stack(
       children: [
         Positioned.fill(
           child: IgnorePointer(
-            child: FadeTransition(
-              opacity: animation,
-              child: const AppBackground(child: SizedBox.expand()),
+            child: AnimatedBuilder(
+              animation: animation,
+              builder: (context, _) {
+                final shown = cover.value;
+                if (shown <= .001) return const SizedBox.shrink();
+                final background = Opacity(opacity: shown, child: const AppBackground(child: SizedBox.expand()));
+                // Fully in: the background covers it all, no blur needed (and none to pay for).
+                if (animation.value >= .999) return background;
+                final sigma = 18 * Curves.easeOut.transform(animation.value.clamp(0, 1).toDouble());
+                return ClipRect(
+                  child: BackdropFilter(filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma), child: background),
+                );
+              },
             ),
           ),
         ),
