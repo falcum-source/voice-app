@@ -602,16 +602,30 @@ class ChannelChat extends ChangeNotifier {
   String? receiptFor(ChatMessage message) {
     if (message.pending) return 'Sending…';
     if (message.failed) return null;
-    final seen = [
+    final readers = [
       for (final r in reads)
-        if (r.seq >= message.seq) shownName(r.username),
+        if (r.seq >= message.seq) r,
     ];
+    final seen = [for (final r in readers) shownName(r.username)];
     if (seen.isEmpty) return 'Sent';
     if (members > 2 && seen.length >= members - 1) return 'Seen by everyone';
-    if (members == 2) return 'Seen';
+    // A DM: "Read" and when.
+    if (members == 2) return _readAt(readers.first.at);
     // More than a few names don't fit under a message: a count instead.
     if (seen.length > 3) return 'Seen by ${seen.length} people';
     return 'Seen by ${seen.join(', ')}';
+  }
+
+  static String _readAt(DateTime? at) {
+    if (at == null) return 'Read';
+    String two(int n) => n.toString().padLeft(2, '0');
+    final clock = '${two(at.hour)}:${two(at.minute)}';
+    final now = DateTime.now();
+    bool sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
+    if (sameDay(at, now)) return 'Read $clock';
+    if (sameDay(at, now.subtract(const Duration(days: 1)))) return 'Read yesterday $clock';
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return 'Read ${at.day} ${months[at.month - 1]}${at.year == now.year ? '' : ' ${at.year}'}, $clock';
   }
 
   // Sending, reacting and loading older messages finish after an await: the chat may have been closed (another one
