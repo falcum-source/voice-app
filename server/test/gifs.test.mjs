@@ -56,3 +56,29 @@ test('searches GIPHY with the key and gives small previews and links to send', a
     assert.equal((await api('GET', '/api/gifs')).status, 401);
   } finally { server.close(); }
 });
+
+test('a GIF from the picker can be made into an emoji, yours or the server\'s, from GIPHY only', async () => {
+  const asked = [];
+  const gif = Buffer.concat([Buffer.from('GIF89a', 'latin1'), Buffer.alloc(100)]);
+  const fetchImpl = async url => {
+    asked.push(String(url));
+    return { ok: true, arrayBuffer: async () => gif };
+  };
+  const { server, api, token } = await start(createGifs({ apiKey: 'k3y', fetchImpl }));
+  try {
+    const url = 'https://media1.giphy.com/media/abc123/giphy.gif';
+    const mine = await api('POST', '/api/me/custom-emojis/gif', { token, body: { url, name: 'dance' } });
+    assert.equal(mine.status, 200, JSON.stringify(mine.body));
+    assert.equal(asked[0], 'https://i.giphy.com/media/abc123/100.gif');
+    // Anything that isn't a GIPHY link is turned down, without fetching it.
+    const other = await api('POST', '/api/me/custom-emojis/gif', { token, body: { url: 'https://example.com/x.gif', name: 'nope' } });
+    assert.equal(other.status, 400);
+    assert.equal(asked.length, 1);
+    // A server's, with Manage server (the owner here).
+    const group = (await api('POST', '/api/groups', { token, body: { name: 'Gifs' } })).body;
+    const groupId = group.group?.id ?? group.id;
+    const theirs = await api('POST', '/api/me/custom-emojis/gif', { token, body: { url, name: 'dance', groupId } });
+    assert.equal(theirs.status, 200, JSON.stringify(theirs.body));
+    assert.ok(theirs.body.group.emojis.some(e => e.name === 'dance'));
+  } finally { server.close(); }
+});

@@ -1929,6 +1929,38 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     ueq.insert.run(randomUUID(), req.user.id, name, bytes, type, null, now());
     return myEmojis(req.user.id);
   }));
+  // A GIPHY GIF (its link, { url }) as an emoji, { name }: yours (usable anywhere), or the server's with { groupId }
+  // (needs Manage server). It stays animated.
+  const gifEmoji = async url => {
+    let bytes;
+    try {
+      bytes = await gifs.emojiPicture?.(url);
+    } catch {
+      fail(502, 'Couldn’t get that GIF from GIPHY. Try again in a moment.');
+    }
+    if (!bytes) fail(400, 'Only GIFs from the GIF picker can be made into emojis.');
+    return { bytes, type: 'image/gif' };
+  };
+  app.post('/api/me/custom-emojis/gif', auth, limiter(60, 3600e3, req => req.user.id), route(async req => {
+    const name = emojiName(req.body?.name);
+    const groupId = req.body?.groupId;
+    if (groupId) {
+      const group = allowedGroup(req, 'manage_server', String(groupId));
+      if (eq.count.get(group.id).n >= MAX_EMOJIS) fail(400, `A server can have up to ${MAX_EMOJIS} emojis.`);
+      if (eq.byName.get(group.id, name)) fail(400, `This server already has an emoji called :${name}:.`);
+      const { bytes, type } = await gifEmoji(req.body?.url);
+      await moderation.checkPicture(bytes, type, req.user, { where: 'a server emoji', groupId: group.id });
+      eq.insert.run(randomUUID(), group.id, name, bytes, type, req.user.id, now());
+      groupChanged(group.id);
+      return { group: await groupDetail(group, req.user.id) };
+    }
+    roomForEmoji(req.user.id);
+    if (ueq.byName.get(req.user.id, name)) fail(400, `You already have an emoji called :${name}:.`);
+    const { bytes, type } = await gifEmoji(req.body?.url);
+    await moderation.checkPicture(bytes, type, req.user, { where: 'an emoji' });
+    ueq.insert.run(randomUUID(), req.user.id, name, bytes, type, null, now());
+    return myEmojis(req.user.id);
+  }));
   // Saves a copy of an emoji you saw ({ id }, a server's or someone's own) to yours, under its name (or { name }).
   app.post('/api/me/custom-emojis/save', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
     const id = String(req.body?.id ?? '');
