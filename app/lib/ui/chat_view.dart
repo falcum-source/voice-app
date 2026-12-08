@@ -49,11 +49,11 @@ import 'tickets_view.dart';
 import 'video_view.dart';
 import 'window_active.dart';
 
-// Bubbles are dark with a thin outline; yours have a green tint.
+// Bubbles are dark with a thin outline; yours have a tint of the accent colour (green by default).
 const _theirBubble = Color(0xFF232428);
 const _theirBorder = Color(0xFF2F3136);
-const _myBubble = Color(0xFF242B1B);
-const _myBorder = Color(0xFF3D4A25);
+Color get _myBubble => Color.alphaBlend(accent.withValues(alpha: .10), const Color(0xFF16171A));
+Color get _myBorder => Color.alphaBlend(accent.withValues(alpha: .18), const Color(0xFF222326));
 const _mentionBubble = Color(0xFF2C2A18);
 const _mentionBorder = Color(0xFF7A6E2A);
 const _spring = Cubic(.2, 1.25, .35, 1);
@@ -3388,7 +3388,7 @@ class _Bubble extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
         decoration: BoxDecoration(
-          color: m.reactions.any((r) => r.mine) ? const Color(0xFF3A4A22) : const Color(0xFF33363E),
+          color: m.reactions.any((r) => r.mine) ? Color.alphaBlend(accent.withValues(alpha: .22), const Color(0xFF26282B)) : const Color(0xFF33363E),
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: surfaceColor, width: 2),
         ),
