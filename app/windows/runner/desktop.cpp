@@ -12,8 +12,10 @@
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace desktop {
 namespace {
@@ -447,9 +449,20 @@ bool SetMicLevel(const std::wstring& name, double level) {
   return done;
 }
 
-void DontDuckOtherSounds() {
+namespace {
+// The app's sessions whose ducking preference is set, kept for the app's life. Released, a session with no stream
+// open yet could be dropped by Windows and made anew (without the preference) when the call's streams open: then
+// joining turned other apps' sound down after all, for some people and not others.
+std::mutex kept_sessions_lock;
+std::vector<IAudioSessionControl2*> kept_sessions;
+}  // namespace
+
+void DontDuckOtherSounds() { DontDuckOtherSounds(true); }
+
+void DontDuckOtherSounds(bool keep) {
   IMMDeviceEnumerator* devices = nullptr;
   if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices)))) return;
+  std::vector<IAudioSessionControl2*> found;
   IMMDeviceCollection* list = nullptr;
   UINT count = 0;
   if (SUCCEEDED(devices->EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE, &list)) && SUCCEEDED(list->GetCount(&count))) {
@@ -465,6 +478,10 @@ void DontDuckOtherSounds() {
           SUCCEEDED(sessions->GetAudioSessionControl(&GUID_NULL, 0, &session)) &&
           SUCCEEDED(session->QueryInterface(IID_PPV_ARGS(&session2)))) {
         session2->SetDuckingPreference(TRUE);
+        if (keep) {
+          found.push_back(session2);
+          session2 = nullptr;
+        }
       }
       Release(session2);
       Release(session);
@@ -474,6 +491,31 @@ void DontDuckOtherSounds() {
   }
   Release(list);
   Release(devices);
+  if (!keep) return;
+  // The ones kept before go (a device unplugged meanwhile); the new ones stay.
+  std::vector<IAudioSessionControl2*> old;
+  {
+    std::lock_guard<std::mutex> lock(kept_sessions_lock);
+    old.swap(kept_sessions);
+    kept_sessions = std::move(found);
+  }
+  for (IAudioSessionControl2* session : old) Release(session);
+}
+
+int WindowsDucking() {
+  DWORD value = 0;
+  DWORD size = sizeof(value);
+  if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Multimedia\\Audio", L"UserDuckingPreference",
+                   RRF_RT_REG_DWORD, nullptr, &value, &size) != ERROR_SUCCESS) {
+    return 1;  // not set: Windows' default, 80% quieter
+  }
+  return static_cast<int>(value);
+}
+
+bool SetWindowsDucking(int setting) {
+  const DWORD value = static_cast<DWORD>(std::clamp(setting, 0, 3));
+  return RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Multimedia\\Audio", L"UserDuckingPreference",
+                         REG_DWORD, &value, sizeof(value)) == ERROR_SUCCESS;
 }
 
 void DontDuckOtherSoundsSoon() {
@@ -481,7 +523,7 @@ void DontDuckOtherSoundsSoon() {
   // up the app's start, so it runs on a thread of its own.
   std::thread([] {
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    DontDuckOtherSounds();
+    DontDuckOtherSounds(false);  // kept by the call made on the window's thread before joining, not this one's
     if (SUCCEEDED(com)) CoUninitialize();
   }).detach();
 }

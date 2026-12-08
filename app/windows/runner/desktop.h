@@ -42,6 +42,14 @@ bool SetMicLevel(const std::wstring& name, double level);
 // 80% quieter by default, starts when a voice stream opens). Set on the app's sound on every sound device; called
 // at startup and again before joining a voice channel (a device may have been plugged in since).
 void DontDuckOtherSounds();
+// [keep] false: set, but not held (from a thread whose COM ends with it).
+void DontDuckOtherSounds(bool keep);
+
+// Windows' own "Communications" setting (Sound control panel, Communications tab), for the user: 0 mute other
+// sounds, 1 reduce them by 80% (Windows' default), 2 by 50%, 3 do nothing. For when the app's own opt-out isn't heard
+// (some sound drivers and Windows versions).
+int WindowsDucking();
+bool SetWindowsDucking(int setting);
 
 // The same, on a thread of its own (at startup, so the window doesn't wait for the sound devices).
 void DontDuckOtherSoundsSoon();
