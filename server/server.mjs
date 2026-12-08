@@ -8,6 +8,7 @@ import { createGifs } from './gifs.mjs';
 import { createApp } from './app.mjs';
 import { openDatabase, startBackups } from './db.mjs';
 import { liveKit } from './livekit.mjs';
+import { machineStats } from './machine.mjs';
 import { mailer } from './mail.mjs';
 import { pictureScanner } from './scanner.mjs';
 import { MICROSOFT_REVIEW_ACCOUNT, REVIEW_ACCOUNT } from './review-account.mjs';
@@ -74,6 +75,9 @@ const app = createApp({
   ticketsKey: env.TICKETS_KEY?.trim() || null,
   // Songs queued in voice rooms (see music.mjs); emptied at each start, since the queues are kept in memory.
   musicDir: join(dataDir, 'music'),
+  // How the machine is doing, for Statistics: traffic this month against the host's allowance (TRAFFIC_LIMIT_TB,
+  // 20 TB on Hetzner's CCX13), speed, CPU, memory, disk (see machine.mjs).
+  machine: machineStats({ dataDir, trafficLimitTB: Number(env.TRAFFIC_LIMIT_TB) || 20 }),
 });
 const port = Number(env.PORT) || 8080;
 app.listen(port, () => {

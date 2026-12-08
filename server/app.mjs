@@ -85,7 +85,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, musicDir = null }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, musicDir = null, machine = null }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -2896,6 +2896,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       online,
       active: { day: active(daysAgo(1)), week: active(daysAgo(7)), month: active(daysAgo(30)) },
       voice: await liveKit.inVoice?.() ?? null,
+      // The machine itself (see machine.mjs) and whether the voice server accepts our keys.
+      machine: machine?.snapshot() ?? null,
+      voiceServer: await liveKit.status?.() ?? null,
       servers: c("SELECT COUNT(*) AS n FROM groups WHERE kind = 'server'"),
       groupChats: c("SELECT COUNT(*) AS n FROM groups WHERE kind = 'group'"),
       dms: c("SELECT COUNT(*) AS n FROM groups WHERE kind = 'dm'"),

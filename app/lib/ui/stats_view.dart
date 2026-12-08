@@ -62,6 +62,7 @@ class _StatsScreenState extends State<StatsScreen> {
                   child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()),
                 )
         else ...[
+          if (s['machine'] case final Map<String, dynamic> m) ..._machine(m, s['voiceServer'] as String?),
           _Tiles('Right now', [
             ('Online', s['online'], Icons.circle, speakingGreen),
             ('In voice', s['voice']?['people'] ?? '?', Icons.headset_mic_rounded, accent),
@@ -107,6 +108,115 @@ class _StatsScreenState extends State<StatsScreen> {
       ],
     );
   }
+}
+
+String _bytes(num n) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  var v = n.toDouble();
+  var i = 0;
+  while (v >= 1000 && i < units.length - 1) {
+    v /= 1000;
+    i++;
+  }
+  return '${v < 10 && i > 0 ? v.toStringAsFixed(1) : v.round()} ${units[i]}';
+}
+
+String _duration(int seconds) {
+  final d = Duration(seconds: seconds);
+  if (d.inDays >= 1) return '${d.inDays} day${d.inDays == 1 ? '' : 's'}';
+  if (d.inHours >= 1) return '${d.inHours} h';
+  return '${d.inMinutes} min';
+}
+
+/// The server section: warnings first (or that all is well), then its numbers.
+List<Widget> _machine(Map<String, dynamic> m, String? voiceServer) {
+  final warnings = [
+    ...(m['warnings'] as List? ?? const []).cast<String>(),
+    if (voiceServer != null && voiceServer != 'ok') 'The voice server isn’t working: $voiceServer.',
+  ];
+  final traffic = m['traffic'] as Map<String, dynamic>?;
+  final speed = m['speed'] as Map<String, dynamic>?;
+  final memory = m['memory'] as Map<String, dynamic>;
+  final disk = m['disk'] as Map<String, dynamic>?;
+  final percent = (num used, num total) => total == 0 ? 0 : (used / total * 100).round();
+  return [
+    Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: warnings.isEmpty ? cardColor : danger.withValues(alpha: .18),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (warnings.isEmpty)
+            const Row(
+              children: [
+                Icon(Icons.check_circle_rounded, color: speakingGreen),
+                SizedBox(width: 10),
+                Expanded(child: Text('Everything looks fine.', style: TextStyle(fontWeight: FontWeight.w600))),
+              ],
+            )
+          else
+            for (final w in warnings)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.warning_amber_rounded, color: danger, size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(child: Text(w, style: const TextStyle(fontWeight: FontWeight.w600))),
+                  ],
+                ),
+              ),
+        ],
+      ),
+    ),
+    _Tiles('Server', [
+      if (traffic != null) ...[
+        (
+          'Traffic left this month (${_bytes(traffic['out'] as num)} of ${_bytes(traffic['limit'] as num)} used)',
+          _bytes(((traffic['limit'] as num) - (traffic['out'] as num)).clamp(0, double.infinity)),
+          Icons.data_usage_rounded,
+          accent,
+        ),
+        (
+          'Traffic by the month’s end, at this pace',
+          _bytes(traffic['expected'] as num),
+          Icons.trending_up_rounded,
+          (traffic['expected'] as num) > (traffic['limit'] as num) ? danger : accent,
+        ),
+      ],
+      if (speed != null) ...[
+        ('Sending now (Mbit/s)', speed['outMbps'], Icons.upload_rounded, accent),
+        ('Receiving now (Mbit/s)', speed['inMbps'], Icons.download_rounded, accent),
+      ],
+      ('Processor (${m['cores']} cores)', '${m['cpu']}%', Icons.memory_rounded, (m['cpu'] as num) > 85 ? danger : accent),
+      (
+        'Memory (${_bytes(memory['used'] as num)} of ${_bytes(memory['total'] as num)})',
+        '${percent(memory['used'] as num, memory['total'] as num)}%',
+        Icons.developer_board_rounded,
+        accent,
+      ),
+      if (disk != null)
+        (
+          'Disk (${_bytes(disk['used'] as num)} of ${_bytes(disk['total'] as num)})',
+          '${percent(disk['used'] as num, disk['total'] as num)}%',
+          Icons.storage_rounded,
+          accent,
+        ),
+      (
+        'Voice server',
+        voiceServer == 'ok' ? 'OK' : (voiceServer ?? '?'),
+        Icons.graphic_eq_rounded,
+        voiceServer == 'ok' ? speakingGreen : danger,
+      ),
+      ('Running for (machine)', _duration((m['uptime'] as num).toInt()), Icons.timer_outlined, accent),
+      ('Since the last update', _duration((m['serverUptime'] as num).toInt()), Icons.update_rounded, accent),
+    ]),
+  ];
 }
 
 String _ago(int ms) {
