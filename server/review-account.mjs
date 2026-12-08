@@ -7,3 +7,11 @@ export const REVIEW_ACCOUNT = {
   email: 'applereview@review.invalid',
   password: 'scrypt$_Hri4kB0w9rHju6CLomGJA$l3KIacnquPe8vFkE4h_HE41mpXEfnpjXgySRqNzQZqK9fsnjVimvn0N-vCwiPoKcVD3cY_oAbzssKGK0LR2bJw',
 };
+
+// The same for Microsoft's testers (the Microsoft Store), so each store has its own sign-in; its password goes in
+// Partner Center (the submission's Additional Testing Information → Credentials).
+export const MICROSOFT_REVIEW_ACCOUNT = {
+  username: 'msreview',
+  email: 'msreview@review.invalid',
+  password: 'scrypt$iIaPnmHbPMxjOdGRSNAkPQ$5d7f8WwRhcHVsrmZiU4jse4JmzTmrhsLiQuMtJQK9fhAv7QIygE2PVffO8i8S5TFfU3-kuYlrEFdg9NAipr6Gg',
+};
