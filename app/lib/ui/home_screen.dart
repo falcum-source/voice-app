@@ -70,7 +70,13 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-const double _membersWidth = 248;
+/// The channels' and members' widths beside the chat (PC/tablet): narrower on a tablet or a small window.
+double _channelsWidth(double width) => width < 1200 ? 220 : 264;
+double _membersWidth(double width) => width < 1200 ? 210 : 232;
+
+/// True when the chat would be too narrow with the member list beside it (a tablet held upright): the member list
+/// then slides over the chat instead.
+bool membersOverChat(double width) => width - 72 - _channelsWidth(width) - _membersWidth(width) < 480;
 
 class _WideLayout extends StatelessWidget {
   const _WideLayout(this.state);
@@ -80,10 +86,14 @@ class _WideLayout extends StatelessWidget {
   Widget build(BuildContext context) {
     final group = state.group;
     final inThisGroup = state.voice.connected && state.voice.groupId == group?.id;
+    final width = MediaQuery.sizeOf(context).width;
+    final membersWidth = _membersWidth(width);
+    final over = membersOverChat(width);
+    final membersOpen = over ? state.membersOver : state.showMembers;
     // The servers and the channels, with the call and you at the bottom across both (so there's no empty corner
     // beside them).
     final side = SizedBox(
-      width: 72 + 264,
+      width: 72 + _channelsWidth(width),
       child: Column(
         children: [
           Expanded(
@@ -135,13 +145,16 @@ class _WideLayout extends StatelessWidget {
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
               curve: Curves.easeOut,
-              width: state.showMembers ? _membersWidth : 0,
-              color: panelColor,
+              width: membersOpen ? membersWidth : 0,
+              decoration: BoxDecoration(
+                color: panelColor,
+                boxShadow: over ? const [BoxShadow(color: Colors.black54, blurRadius: 16)] : null,
+              ),
               child: OverflowBox(
                 alignment: Alignment.centerLeft,
-                minWidth: _membersWidth,
-                maxWidth: _membersWidth,
-                child: MembersView(state, group, showHeader: false),
+                minWidth: membersWidth,
+                maxWidth: membersWidth,
+                child: MembersView(state, group, showHeader: false, compact: true),
               ),
             ),
           );
@@ -151,8 +164,28 @@ class _WideLayout extends StatelessWidget {
         child: Row(
           children: [
             side,
-            Expanded(child: main),
-            ?members,
+            if (over && members != null)
+              // Over the chat, with a tap beside it closing it.
+              Expanded(
+                child: Stack(
+                  children: [
+                    Positioned.fill(child: main),
+                    if (membersOpen)
+                      Positioned.fill(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => state.toggleMembersOver(false),
+                          child: const ColoredBox(color: Colors.black26),
+                        ),
+                      ),
+                    Positioned(top: 0, bottom: 0, right: 0, child: members),
+                  ],
+                ),
+              )
+            else ...[
+              Expanded(child: main),
+              ?members,
+            ],
           ],
         ),
       ),
@@ -223,14 +256,20 @@ class MembersButton extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: state,
     builder: (context, _) {
-      final wide = MediaQuery.sizeOf(context).width >= 820;
-      final shown = wide && state.showMembers;
+      final width = MediaQuery.sizeOf(context).width;
+      final wide = width >= 820;
+      final over = membersOverChat(width);
+      final shown = wide && (over ? state.membersOver : state.showMembers);
       return IconButton(
         tooltip: !wide ? 'Members' : (shown ? 'Hide members' : 'Show members'),
         isSelected: shown,
         icon: const Icon(Icons.people_alt_outlined),
         selectedIcon: Icon(Icons.people_alt, color: accent),
-        onPressed: wide ? state.toggleMembers : () => openMembersPage(context, state),
+        onPressed: !wide
+            ? () => openMembersPage(context, state)
+            : over
+            ? () => state.toggleMembersOver()
+            : state.toggleMembers,
       );
     },
   );
@@ -2170,15 +2209,18 @@ class _AddServerChoice extends StatelessWidget {
 
 /// The group's members; tap someone to block, report or (for owners) remove them.
 class MembersView extends StatelessWidget {
-  const MembersView(this.state, this.group, {super.key, this.showHeader = true});
+  const MembersView(this.state, this.group, {super.key, this.showHeader = true, this.compact = false});
   final AppState state;
   final Group group;
   final bool showHeader;
 
+  /// The list beside the chat: smaller rows and pictures, no menu button (tap or right-click a member for it).
+  final bool compact;
+
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(compact ? 10 : 16),
       children: [
         if (showHeader) ...[
           Text(group.name, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
@@ -2215,7 +2257,7 @@ class MembersView extends StatelessWidget {
         // those without one, then everyone offline; each in name order, as the server lists them.
         for (final (title, color, people, role) in _sections())
           if (people.isNotEmpty) ...[
-            const SizedBox(height: 16),
+            SizedBox(height: compact ? 12 : 16),
             // Like Discord: the role's icon (a crown for the owner, a dot in its colour otherwise), its name and how
             // many are in it.
             Padding(
@@ -2296,10 +2338,14 @@ class MembersView extends StatelessWidget {
             child: PlayGifsOnHover(
               child: ListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                dense: compact,
+                visualDensity: compact ? const VisualDensity(vertical: -4) : null,
+                minLeadingWidth: compact ? 0 : null,
+                horizontalTitleGap: compact ? 10 : null,
                 leading: SnowLedge(
-                  radius: 18,
-                  inset: 4.5,
-                  child: Avatar(m.username, status: m.status, statusRing: surfaceColor),
+                  radius: compact ? 15 : 18,
+                  inset: compact ? 3.75 : 4.5,
+                  child: Avatar(m.username, size: compact ? 30 : 36, status: m.status, statusRing: surfaceColor),
                 ),
                 title: Row(
                   children: [
@@ -2329,7 +2375,7 @@ class MembersView extends StatelessWidget {
                     : _customStatus(m) == null
                     ? null
                     : CustomStatusLine(_customStatus(m)),
-                trailing: m.id == state.user?.id ? null : const Icon(Icons.more_vert),
+                trailing: m.id == state.user?.id || compact ? null : const Icon(Icons.more_vert),
                 onTap: () => personMenu(context, state, m, server: group),
                 onLongPress: () => personMenu(context, state, m, server: group),
               ),

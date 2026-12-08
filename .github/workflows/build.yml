@@ -199,6 +199,11 @@ jobs:
             sleep $((attempt * 5))
           done
           exit 1
+      # A release that didn't go out mustn't keep its new tag: the tags count the versions.
+      - name: Take back the GitHub release
+        if: failure() && env.MADE_RELEASE != ''
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh release delete "$MADE_RELEASE" -R "$GITHUB_REPOSITORY" --cleanup-tag --yes
 
   deploy-apps:
     # Android may be left out (see the "android" input): then the Android download already on the site stays.
@@ -238,6 +243,22 @@ jobs:
       - uses: actions/download-artifact@v4
         if: inputs.android
         with: { name: destinova-android, path: apps }
+      # Releases also put the apps on GitHub (release v0.1.x, made with its tag: tag-release then leaves the tag be),
+      # and latest.json and the download page point there: in Russia, big downloads from our own server stall (its
+      # provider is throttled there), while GitHub's work. The site keeps its own copies too.
+      - name: Put the apps on GitHub
+        if: env.RELEASE == 'true'
+        env: { GH_TOKEN: '${{ github.token }}', BUILT_ANDROID: '${{ inputs.android }}' }
+        run: |
+          tag="v$APP_VERSION"
+          files=(apps/DestinovaSetup.exe)
+          if [ "$BUILT_ANDROID" = "true" ]; then files+=(apps/Destinova.apk); fi
+          if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Destinova $APP_VERSION" --notes-file src/server/update-notes.md
+            [ "$SAME_VERSION" = true ] || echo "MADE_RELEASE=$tag" >> "$GITHUB_ENV"
+          fi
+          gh release upload "$tag" "${files[@]}" --clobber -R "$GITHUB_REPOSITORY"
+          echo "GITHUB_DOWNLOADS=https://github.com/$GITHUB_REPOSITORY/releases/download/$tag" >> "$GITHUB_ENV"
       # What the apps check to see whether they should update themselves. "version" is the Windows app's; Android has
       # its own, as a run can leave Android out: then the Android entry already on the site is kept as it was (an
       # entry without a version, from before Android updated itself, makes no phone update).
@@ -258,14 +279,14 @@ jobs:
             cp -r apps/. out/web/downloads/
             cd out/web/downloads
             if [ "$BUILT_ANDROID" = "true" ]; then
-              android=$(jq -n --arg v "$LEGACY" --arg n "$APP_VERSION" --argjson b "$BUILD" --arg s "$(sha256sum Destinova.apk | cut -d' ' -f1)" \
-                '{version: $v, name: $n, build: $b, url: "downloads/Destinova.apk", sha256: $s}')
+              android=$(jq -n --arg v "$LEGACY" --arg n "$APP_VERSION" --argjson b "$BUILD" --arg s "$(sha256sum Destinova.apk | cut -d' ' -f1)" --arg u "${GITHUB_DOWNLOADS:-downloads}/Destinova.apk" \
+                '{version: $v, name: $n, build: $b, url: $u, sha256: $s}')
             else
               android=$( (jq -c '.android // empty' latest.json 2>/dev/null) || true)
               [ -n "$android" ] || android='{"url":"downloads/Destinova.apk"}'
             fi
-            jq -n --arg v "$LEGACY" --arg n "$APP_VERSION" --argjson b "$BUILD" --arg s "$(sha256sum DestinovaSetup.exe | cut -d' ' -f1)" --argjson android "$android" \
-              '{version: $v, name: $n, build: $b, windows: {url: "downloads/DestinovaSetup.exe", sha256: $s}, android: $android}' > latest.json.new
+            jq -n --arg v "$LEGACY" --arg n "$APP_VERSION" --argjson b "$BUILD" --arg s "$(sha256sum DestinovaSetup.exe | cut -d' ' -f1)" --argjson android "$android" --arg u "${GITHUB_DOWNLOADS:-downloads}/DestinovaSetup.exe" \
+              '{version: $v, name: $n, build: $b, windows: {url: $u, sha256: $s}, android: $android}' > latest.json.new
             mv latest.json.new latest.json
             cat latest.json
             cd ../..
@@ -479,7 +500,9 @@ jobs:
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
+      # The apps' GitHub release (deploy-apps) already made the tag.
       - run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/v$APP_VERSION" >/dev/null; then echo "Tag v$APP_VERSION is there already."; exit 0; fi
           git tag "v$APP_VERSION" "$GITHUB_SHA"
           git push origin "v$APP_VERSION"
 
