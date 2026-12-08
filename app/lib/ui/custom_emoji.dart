@@ -41,29 +41,32 @@ class CustomEmojiImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final api = AppScope.of(context).api;
-    final picture = Tooltip(
-      message: emoji.code,
-      child: SizedBox.square(
-        dimension: size,
-        child: FutureBuilder(
-          future: _cached('emoji:${emoji.id}', () => api.emojiImage(emoji.id)),
-          // One that was deleted shows its name.
-          builder: (context, got) => got.data != null
-              ? WhileActive(child: Image.memory(got.data!, fit: BoxFit.contain, gaplessPlayback: true))
-              : got.connectionState == ConnectionState.done
-              ? FittedBox(
-                  child: Text(emoji.code, style: const TextStyle(color: mutedText)),
-                )
-              : const SizedBox.shrink(),
-        ),
+    final picture = SizedBox.square(
+      dimension: size,
+      child: FutureBuilder(
+        future: _cached('emoji:${emoji.id}', () => api.emojiImage(emoji.id)),
+        // One that was deleted shows its name.
+        builder: (context, got) => got.data != null
+            ? WhileActive(child: Image.memory(got.data!, fit: BoxFit.contain, gaplessPlayback: true))
+            : got.connectionState == ConnectionState.done
+            ? FittedBox(
+                child: Text(emoji.code, style: const TextStyle(color: mutedText)),
+              )
+            : const SizedBox.shrink(),
       ),
     );
-    if (!savable) return picture;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onLongPressStart: (d) => showEmojiMenu(context, emoji, d.globalPosition),
-      onSecondaryTapUp: (d) => showEmojiMenu(context, emoji, d.globalPosition),
-      child: picture,
+    // The name shows on hover. Holding a savable one opens its menu: the tooltip (which would also show on a hold,
+    // on phones) sits outside, so the menu's hold comes first.
+    return Tooltip(
+      message: emoji.code,
+      child: !savable
+          ? picture
+          : GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onLongPressStart: (d) => showEmojiMenu(context, emoji, d.globalPosition),
+              onSecondaryTapUp: (d) => showEmojiMenu(context, emoji, d.globalPosition),
+              child: picture,
+            ),
     );
   }
 }
