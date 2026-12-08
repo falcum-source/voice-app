@@ -143,7 +143,8 @@ test('people who manage the server put up sounds; everyone in a room hears one p
   assert.equal(play.emoji, '📯');
   assert.equal(play.url, sound.url);
   assert.equal(shownName(play.by.username), 'ana');
-  assert.equal(play.at, woke.now);
+  // Played just now (the answer can come a millisecond or so after the play).
+  assert.ok(woke.now - play.at >= 0 && woke.now - play.at < 1000, `${play.at} vs ${woke.now}`);
 
   // Again straight away: too soon. Three seconds on, fine. (The clock is moved on by hand from here.)
   mock.timers.enable({ apis: ['Date'], now: Date.now() });

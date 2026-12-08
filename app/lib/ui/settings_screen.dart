@@ -15,6 +15,7 @@ import '../voice.dart' show VoiceController;
 import '../avatars.dart';
 import '../crash_reports.dart';
 import '../banners.dart';
+import '../sounds.dart';
 import '../main.dart';
 import '../state.dart';
 import '../updater.dart';
@@ -316,6 +317,28 @@ class AppearanceSettings extends StatelessWidget {
       title: 'Appearance',
       children: [
         SettingsSection('Preview', [const _Preview()]),
+        SettingsSection('Seasonal theme', [
+          for (final theme in [null, ...seasonalThemes])
+            ListTile(
+              leading: Icon(theme?.icon ?? Icons.block, color: theme?.accent),
+              title: Text(theme?.name ?? 'None'),
+              subtitle: Text(theme?.description ?? 'The usual look and sounds.'),
+              selected: look.season == theme?.id,
+              trailing: look.season == theme?.id ? Icon(Icons.check, color: accent) : null,
+              onTap: () {
+                look.setSeason(theme?.id);
+                Sounds.instance.joined(); // a taste of its sounds
+              },
+            ),
+          if (look.seasonTheme != null)
+            SwitchListTile(
+              value: look.snow,
+              onChanged: look.setSnow,
+              secondary: const Icon(Icons.ac_unit),
+              title: const Text('Falling snow'),
+              subtitle: const Text('Light snow drifting over the app.'),
+            ),
+        ]),
         SettingsSection('Accent colour', [
           Padding(
             padding: const EdgeInsets.all(16),

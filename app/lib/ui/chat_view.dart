@@ -1920,12 +1920,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       _scrolledTo = chat.focusId;
       WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToFocus());
     }
+    // Each message's row is found by its key, not its place: a new message moves every row along one, and without
+    // this each row would be built afresh (a playing video started over, a voice message stopped).
+    final at = <Key, int>{};
+    for (var i = 0; i < rows.length; i++) {
+      final key = rows[i].key;
+      if (key != null) at[key] = i + 1;
+    }
     return ListView.builder(
       controller: scroll,
       reverse: true,
       padding: const EdgeInsets.only(top: 8, bottom: 4),
       itemCount: rows.length + 1,
       itemBuilder: (context, index) => index == 0 ? _TypingRow(chat.typing, nameOf: _nameOf) : rows[index - 1],
+      findChildIndexCallback: (key) => at[key],
     );
   }
 
@@ -1933,8 +1941,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   String? _scrolledTo;
   BuildContext? _focusedRow;
 
-  Widget _focusable(ChatMessage m, Widget row) =>
-      _Focused(focused: m.id == chat.focusId, onShown: (context) => _focusedRow = context, child: row);
+  Widget _focusable(ChatMessage m, Widget row) => _Focused(
+    key: ValueKey('row:${m.id}'),
+    focused: m.id == chat.focusId,
+    onShown: (context) => _focusedRow = context,
+    child: row,
+  );
 
   /// Scrolls up a screen at a time until the focused message has been built (the list only builds what's near the
   /// view; a step of 1.2 screens stays within what it builds around the view), then brings it to the middle.
@@ -2410,7 +2422,7 @@ String _when(DateTime t) {
 
 /// A message picked in a search: lit up for a moment, and tells the chat where it is so it can scroll to it.
 class _Focused extends StatelessWidget {
-  const _Focused({required this.focused, required this.onShown, required this.child});
+  const _Focused({super.key, required this.focused, required this.onShown, required this.child});
   final bool focused;
   final void Function(BuildContext) onShown;
   final Widget child;
@@ -3318,6 +3330,50 @@ class _Bubble extends StatelessWidget {
           style: TextStyle(fontSize: emoji == 1 ? 48 : 38, height: 1.15),
         ),
       );
+    } else if (m.hasVideo && !m.hasFile && !m.hasVoice) {
+      // A video stands on its own, in its own player, never inside a bubble: the reply it answers above it, and any
+      // words in a bubble of their own below it.
+      final words = m.text.isNotEmpty || m.editedAt != null;
+      body = Column(
+        crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (m.replyTo != null) _ReplyQuote(m.replyTo!, mine: mine, group: group),
+          ChatVideo(m, api: chat.api, key: ValueKey('video:${m.picture?.id ?? m.id}')),
+          if (words)
+            Container(
+              margin: const EdgeInsets.only(top: 4),
+              padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
+              decoration: BoxDecoration(
+                color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
+                borderRadius: const BorderRadius.all(r),
+                border: Border.all(color: mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (m.text.isNotEmpty) _LinkText(m.text, color: ink, group: group),
+                  if (m.text.isNotEmpty && !m.pending) LinkCardList(api: chat.api, text: m.text),
+                  if (m.editedAt != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text('edited', style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      );
+      if (lifted) {
+        body = DecoratedBox(
+          decoration: const BoxDecoration(
+            borderRadius: BorderRadius.all(r),
+            boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
+          ),
+          child: body,
+        );
+      }
     } else {
       // With a picture, the bubble hugs it (a few pixels around), and the words and the reply get their own padding.
       // A file or voice message sits in the bubble the way a picture does (but always with the bubble around it).
