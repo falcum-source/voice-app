@@ -619,15 +619,20 @@ class Ticket {
 }
 
 class TicketList {
-  TicketList(this.tickets, {required this.canOpen, required this.canManage});
+  TicketList(this.tickets, {required this.canOpen, required this.canManage, this.seenUpTo});
   factory TicketList.fromJson(Map<String, dynamic> json) => TicketList(
     [for (final t in json['tickets'] as List) Ticket.fromJson(t as Map<String, dynamic>)],
     canOpen: json['canOpen'] == true,
     canManage: json['canManage'] == true,
+    seenUpTo: (json['seenUpTo'] as num?)?.toInt(),
   );
   final List<Ticket> tickets;
   final bool canOpen;
   final bool canManage;
+
+  /// The ticket number you had seen up to before this look at the list (null from older servers): the ones after it,
+  /// by others, are new to you.
+  final int? seenUpTo;
 }
 
 /// A reply to a ticket, or (kind 'status') a change of its status, [text] being the new status.

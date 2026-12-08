@@ -94,6 +94,10 @@ class _TicketsViewState extends State<TicketsView> {
   bool _loading = false;
   bool _again = false;
 
+  /// How far you had seen the tickets when you opened the list: the ones after it, by others, are tagged "New" while
+  /// it stays open (the server counts them as seen as soon as the list loads).
+  int? _seenUpTo;
+
   @override
   void initState() {
     super.initState();
@@ -119,6 +123,7 @@ class _TicketsViewState extends State<TicketsView> {
       if (mounted) {
         setState(() {
           list = fresh;
+          _seenUpTo ??= fresh.seenUpTo;
           error = null;
         });
       }
@@ -258,6 +263,7 @@ class _TicketsViewState extends State<TicketsView> {
                     itemCount: shown.length,
                     itemBuilder: (context, i) => _TicketRow(
                       shown[i],
+                      isNew: _seenUpTo != null && shown[i].number > _seenUpTo! && shown[i].authorId != widget.chat.myId,
                       onTap: () => _show(shown[i]),
                       onVote: list.canOpen ? () => _vote(shown[i]) : null,
                     ),
@@ -341,8 +347,9 @@ class _Badge extends StatelessWidget {
 }
 
 class _TicketRow extends StatelessWidget {
-  const _TicketRow(this.ticket, {required this.onTap, this.onVote});
+  const _TicketRow(this.ticket, {required this.onTap, this.onVote, this.isNew = false});
   final Ticket ticket;
+  final bool isNew;
   final VoidCallback onTap;
   final VoidCallback? onVote;
 
@@ -383,6 +390,7 @@ class _TicketRow extends StatelessWidget {
                           runSpacing: 4,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
+                            if (isNew) _Badge('New', accent),
                             _Badge(kindName, kindColor, icon: kindIcon),
                             _Badge(statusName, statusColor),
                             Text(

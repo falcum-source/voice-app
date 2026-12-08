@@ -170,11 +170,15 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // Unread: messages by others after the newest one you've seen (not deleted, not from someone you blocked).
     // Your own messages aren't unread, except an update's notes: they're posted in the server owner's name, and the
     // owner should see them light up too.
-    unread: db.prepare(`SELECT c.id, (SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND (m.user_id != ? OR m.kind = 'update')
-        AND m.deleted = 0 AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0)
+    unread: db.prepare(`SELECT c.id, (SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND (m.user_id != @me OR m.kind = 'update')
+        AND m.deleted = 0 AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
         AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform())
-        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id) LIMIT 100)) AS n
-      FROM channels c WHERE c.group_id = ?`),
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id) LIMIT 100))
+      -- A tickets channel has no messages: tickets others opened since you last looked at its list are its unread.
+      + (SELECT COUNT(*) FROM (SELECT 1 FROM tickets t WHERE c.kind = 'tickets' AND t.channel_id = c.id AND t.user_id != @me
+        AND t.number > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = t.user_id) LIMIT 100)) AS n
+      FROM channels c WHERE c.group_id = @group`),
     // Unread messages that might be for you: naming @you, or replying to one of yours (checked exactly in `forMe`).
     mentionsOf: db.prepare(`SELECT m.channel_id, m.text, r.user_id AS reply_user, u.username,
       EXISTS (SELECT 1 FROM message_pings p WHERE p.message_id = m.id AND p.user_id = ?) AS role_ping FROM messages m
@@ -573,7 +577,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const group = q.group.get(groupId);
     const channels = visibleChannels(groupId, userId);
     const visible = new Set(channels.map(c => c.id));
-    const counts = new Map(q.unread.all(userId, userId, userId, groupId).map(row => [row.id, row.n]));
+    const counts = new Map(q.unread.all({ me: userId, group: groupId }).map(row => [row.id, row.n]));
     const mentions = mentionCounts(groupId, userId, visible);
     const managing = group?.kind === 'server' && can(group, userId, 'manage_channels');
     const roles = managing ? new Set(q.roleIds.all(groupId).map(r => r.id)) : null;
@@ -594,7 +598,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // For the server list: whether anything is new, and how many messages are for you.
   function unreadOf(groupId, userId) {
     const visible = new Set(visibleChannels(groupId, userId).map(c => c.id));
-    const unread = q.unread.all(userId, userId, userId, groupId).some(row => row.n > 0 && visible.has(row.id));
+    const unread = q.unread.all({ me: userId, group: groupId }).some(row => row.n > 0 && visible.has(row.id));
     let mentions = 0;
     const tags = { n: 0 };
     if (unread) for (const n of mentionCounts(groupId, userId, visible, tags).values()) mentions += n;
@@ -1286,6 +1290,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     vote: db.prepare('INSERT OR IGNORE INTO ticket_votes (ticket_id, user_id, created_at) VALUES (?, ?, ?)'),
     unvote: db.prepare('DELETE FROM ticket_votes WHERE ticket_id = ? AND user_id = ?'),
     next: db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM tickets WHERE channel_id = ?'),
+    newest: db.prepare('SELECT COALESCE(MAX(number), 0) AS n FROM tickets WHERE channel_id = ?'),
     insert: db.prepare(`INSERT INTO tickets (id, channel_id, user_id, number, kind, title, body, status, app_version, platform, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`),
     replies: db.prepare(`SELECT r.*, u.username FROM ticket_replies r JOIN users u ON u.id = r.user_id WHERE r.ticket_id = ?
@@ -1331,7 +1336,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     app.get('/api/channels/:channelId/tickets', auth, route(req => {
       const { channel, group } = ticketsChannel(req, req.params.channelId);
       const { send } = access(channel, group, req.user.id);
-      return { tickets: tq.list.all(req.user.id, channel.id).map(ticketShape), canOpen: send, canManage: managesTickets(group, req.user.id) };
+      // Looking at the list is reading the channel: its tickets (numbered in order) are seen up to the newest.
+      // `seenUpTo` is how far you had seen before, so the app can tag the new ones.
+      const seenUpTo = q.readSeq.get(channel.id, req.user.id)?.seq ?? 0;
+      const newest = tq.newest.get(channel.id).n;
+      if (newest > seenUpTo) q.markRead.run(channel.id, req.user.id, newest, now());
+      return { tickets: tq.list.all(req.user.id, channel.id).map(ticketShape), canOpen: send, canManage: managesTickets(group, req.user.id), seenUpTo };
     }));
 
     app.post('/api/channels/:channelId/tickets', auth, sendLimit, route(req => {
@@ -1345,8 +1355,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       transaction(() => {
         tq.insert.run(id, channel.id, req.user.id, tq.next.get(channel.id).n, kind, title, body,
           shortLabel(req.body?.appVersion, 40), shortLabel(req.body?.platform, 40), at, at);
+        // Your own ticket isn't new to you.
+        q.markRead.run(channel.id, req.user.id, tq.newest.get(channel.id).n, at);
       });
       bump(channel.id);
+      groupChanged(group.id); // the channel lights up for everyone else at once
       return { ticket: ticketShape(tq.one.get(req.user.id, id)) };
     }));
 
