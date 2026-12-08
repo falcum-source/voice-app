@@ -1,18 +1,14 @@
-// The soundboard (soundboard.mjs): a server's short sounds, played for everyone in a voice room with the room's music.
+// The soundboard (soundboard.mjs): a server's short sounds, played for everyone in a voice room.
 import { test, before, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
 import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 import { audioLength, soundName, soundType } from '../soundboard.mjs';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
 let server, base;
 before(async () => {
-  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000,
-    musicDir: mkdtempSync(join(tmpdir(), 'soundboard-test-')) }).listen(0);
+  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000 }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });

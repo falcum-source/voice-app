@@ -1610,17 +1610,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (draft == null || !mounted) return;
     final api = chat.api;
     final encrypted = message.picture?.enc != null || chat.api.e2ee.security[chat.chatId] == ChatSecurity.encrypted;
-    final (reportId, wantsPicture) = await api.reportMessage(
+    // An encrypted picture is opened first: a message reported as putting a child at risk is hidden (and its picture
+    // gone) as soon as the report arrives. A video is too big to go with a report: the admins see the words.
+    final picture = message.picture;
+    final pictureBytes = encrypted && picture != null && !picture.video
+        ? await Pictures.instance.load(api, picture).catchError((Object _) => null)
+        : null;
+    final (reportId, wantsPicture, hidden) = await api.reportMessage(
       message.id,
       category: draft.category,
       details: draft.details,
       content: encrypted ? message.text : null,
     );
-    final picture = message.picture;
-    // A video is too big to go with a report: the admins see the words, and can ask.
-    if (wantsPicture && picture != null && !picture.video) {
-      final bytes = await Pictures.instance.load(api, picture);
-      if (bytes != null) await api.reportPicture(reportId, bytes).catchError((Object _) {});
+    if (wantsPicture && pictureBytes != null) {
+      await api.reportPicture(reportId, pictureBytes).catchError((Object _) {});
     }
     final failed = await draft.sendScreenshots(api, reportId);
     if (!mounted) return;
@@ -1629,7 +1632,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           context,
           title: 'Report sent',
           message:
-              'Thanks. An admin will look at it; you can see what came of it in Settings → Privacy & safety. '
+              'Thanks. ${hidden ? 'It’s hidden for everyone while an admin looks at it. You' : 'An admin will look at it; you'} '
+              'can see what came of it in Settings → Privacy & safety. '
               '${failed > 0 ? '$failed of your pictures couldn’t be sent. ' : ''}Block $person too?',
           action: 'Block',
         ) &&

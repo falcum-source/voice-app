@@ -236,3 +236,55 @@ test('pictures sent as files and videos are checked too (videos from a few frame
     .filter(r => r.source === 'auto' && shownName(r.target.username) === 'newcomer');
   assert.deepEqual(mine.map(r => r.hasPicture).sort(), [false, false, true]);
 });
+
+test('a child at risk: the message is hidden at once, its pictures kept as evidence, and it can be passed to the police', async () => {
+  const [mod, gil, ivo] = [(await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body,
+    await person('gil'), await person('ivo')];
+  const group = (await api('POST', '/api/groups', { token: gil.token, body: { name: 'Kids' } })).body.group;
+  await api('POST', '/api/groups/join', { token: ivo.token, body: { code: group.inviteCode } });
+  const channel = (await api('GET', `/api/groups/${group.id}`, { token: gil.token })).body.group.channels[0].id;
+  const ids = [];
+  for (const n of [30, 31]) ids.push((await upload(`/api/channels/${channel}/pictures?width=1&height=1`, ivo.token, picture(n))).body.picture.id);
+  const bad = (await api('POST', `/api/channels/${channel}/messages`, { token: ivo.token, body: { text: 'look', pictureId: ids[0], morePictureIds: [ids[1]] } })).body.message;
+  const words = (await api('POST', `/api/channels/${channel}/messages`, { token: ivo.token, body: { text: 'how old are you' } })).body.message;
+
+  const made = (await api('POST', '/api/reports', { token: gil.token, body: { messageId: bad.id, category: 'child' } })).body.report;
+  assert.equal(made.hidden, true);
+  // Words alone wait for an admin.
+  assert.equal((await api('POST', '/api/reports', { token: gil.token, body: { messageId: words.id, category: 'child' } })).body.report.hidden, false);
+  const shown = (await api('GET', `/api/channels/${channel}/messages`, { token: gil.token })).body.messages;
+  assert.ok(!shown.some(m => m.id === bad.id && !m.deleted && m.text === 'look'));
+  assert.ok(shown.some(m => m.id === words.id && m.text === 'how old are you'));
+
+  // The reported person deletes their account: the evidence and who they were stay with the report.
+  assert.equal((await api('DELETE', '/api/me', { token: ivo.token, body: { password: 'password123' } })).status, 200);
+  const report = (await api('GET', '/api/admin/reports', { token: mod.token })).body.reports.find(r => r.id === made.id);
+  assert.equal(report.childSafety.hidden, true);
+  assert.equal(report.childSafety.email, 'ivo@example.com');
+  assert.match(report.childSafety.help, /Child Focus/);
+  assert.deepEqual(report.childSafety.media.map(m => m.n), [0, 1]);
+  for (const [n, last] of [[0, 30], [1, 31]]) {
+    const kept = await fetch(`${base}/api/admin/reports/${made.id}/media/${n}`, { headers: { authorization: 'Bearer ' + mod.token } });
+    assert.ok(Buffer.from(await kept.arrayBuffer()).equals(picture(last)));
+  }
+  assert.equal((await fetch(`${base}/api/admin/reports/${made.id}/media/0`, { headers: { authorization: 'Bearer ' + gil.token } })).status, 403);
+
+  // A video (kept as a file) is copied too.
+  const clip = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), Buffer.alloc(2048, 5)]);
+  const gilVideo = await fetch(`${base}/api/channels/${channel}/videos?width=64&height=64`, {
+    method: 'POST', headers: { authorization: 'Bearer ' + gil.token, 'content-type': 'application/octet-stream' }, body: clip });
+  const video = (await gilVideo.json()).video;
+  const sent = (await api('POST', `/api/channels/${channel}/messages`, { token: gil.token, body: { pictureId: video.id } })).body.message;
+  const jo = await person('jo');
+  await api('POST', '/api/groups/join', { token: jo.token, body: { code: group.inviteCode } });
+  const videoReport = (await api('POST', '/api/reports', { token: jo.token, body: { messageId: sent.id, category: 'child' } })).body.report;
+  assert.equal(videoReport.hidden, true);
+  const queued = (await api('GET', '/api/admin/reports', { token: mod.token })).body.reports.find(r => r.id === videoReport.id);
+  assert.deepEqual(queued.childSafety.media.map(m => m.video), [true]);
+  const keptVideo = await fetch(`${base}/api/admin/reports/${videoReport.id}/media/0`, { headers: { authorization: 'Bearer ' + mod.token } });
+  assert.ok(Buffer.from(await keptVideo.arrayBuffer()).equals(clip));
+
+  await api('POST', `/api/admin/reports/${made.id}/resolve`, { token: mod.token, body: { police: true } });
+  const done = (await api('GET', '/api/admin/reports?all=1', { token: mod.token })).body.reports.find(r => r.id === made.id);
+  assert.match(done.action, /passed to the police/);
+});

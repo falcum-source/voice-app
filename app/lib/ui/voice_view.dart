@@ -10,7 +10,7 @@ import '../voice.dart' show VoiceController, VoiceMember;
 import 'camera.dart';
 import 'chat_view.dart' show ChatScreen;
 import 'dialogs.dart';
-import 'music_bar.dart';
+import 'soundboard_bar.dart';
 import 'home_screen.dart' show MembersButton;
 import 'role_name.dart';
 import 'screen_share.dart';
@@ -201,8 +201,8 @@ class _VoiceViewState extends State<VoiceView> {
                   ],
                 ),
         ),
-        // A server's room: music everyone in it hears (see music.dart).
-        if (voice.connected && !voice.dmCall) MusicBar(state.music),
+        // A server's room: its soundboard (see room_sounds.dart).
+        if (voice.connected && !voice.dmCall) SoundboardBar(state.roomSounds),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
           child: Row(

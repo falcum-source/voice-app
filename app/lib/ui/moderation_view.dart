@@ -131,6 +131,8 @@ class _ReportCard extends StatelessWidget {
     final hasMessage = report['messageId'] != null && report['messageThere'] == true;
     var remove = hasMessage;
     var days = 0;
+    final childSafety = report['childSafety'] != null;
+    var police = false;
     final note = TextEditingController();
     final go = await showDialog<bool>(
       context: context,
@@ -150,15 +152,25 @@ class _ReportCard extends StatelessWidget {
                     onChanged: (v) => setState(() => remove = v ?? false),
                     title: const Text('Remove the message for everyone'),
                   ),
-                const Text('Account', style: TextStyle(color: mutedText)),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    for (final (d, label) in const [(0, 'Leave it'), (1, '1 day'), (7, '7 days'), (30, '30 days'), (-1, 'Ban')])
-                      ChoiceChip(label: Text(label), selected: days == d, onSelected: (_) => setState(() => days = d)),
-                  ],
-                ),
+                if (childSafety)
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: police,
+                    onChanged: (v) => setState(() => police = v ?? false),
+                    title: const Text('I passed it to Child Focus or the police'),
+                    subtitle: const Text('Bans the account for good. The kept pictures and videos stay for the police.'),
+                  ),
+                if (!police) ...[
+                  const Text('Account', style: TextStyle(color: mutedText)),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final (d, label) in const [(0, 'Leave it'), (1, '1 day'), (7, '7 days'), (30, '30 days'), (-1, 'Ban')])
+                        ChoiceChip(label: Text(label), selected: days == d, onSelected: (_) => setState(() => days = d)),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 12),
                 TextField(
                   controller: note,
@@ -172,7 +184,7 @@ class _ReportCard extends StatelessWidget {
             TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: Text(!remove && days == 0 ? 'Dismiss report' : 'Do it'),
+              child: Text(!remove && days == 0 && !police ? 'Dismiss report' : 'Do it'),
             ),
           ],
         ),
@@ -181,7 +193,13 @@ class _ReportCard extends StatelessWidget {
     final reason = note.text.trim(); // read now: the controller goes with the dialog
     if (go != true) return;
     try {
-      await api.resolveReport(report['id'] as String, removeMessage: remove, suspendDays: days, note: reason);
+      await api.resolveReport(
+        report['id'] as String,
+        removeMessage: remove,
+        suspendDays: police ? -1 : days,
+        note: reason,
+        police: police,
+      );
       onDone();
     } catch (e) {
       if (context.mounted) showError(context, e);
@@ -239,7 +257,11 @@ class _ReportCard extends StatelessWidget {
                 child: Text(report['content'] as String),
               ),
             ],
-            if (report['hasPicture'] == true) ...[
+            if (report['childSafety'] case final Map<String, dynamic> safety) ...[
+              const SizedBox(height: 10),
+              _ChildSafety(report['id'] as String, safety),
+            ],
+            if (report['hasPicture'] == true && report['childSafety'] == null) ...[
               const SizedBox(height: 10),
               _Evidence(() => AppScope.of(context).api.reportedPicture(report['id'] as String)),
             ],
@@ -300,6 +322,73 @@ class _ReportCard extends StatelessWidget {
               ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// What a child-safety report needs: what to do, whether the message was hidden, the reported person's email (kept
+/// even if they delete their account), and the pictures and videos kept as evidence.
+class _ChildSafety extends StatelessWidget {
+  const _ChildSafety(this.reportId, this.safety);
+  final String reportId;
+  final Map<String, dynamic> safety;
+
+  @override
+  Widget build(BuildContext context) {
+    final media = (safety['media'] as List? ?? const []).cast<Map<String, dynamic>>();
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: danger.withValues(alpha: .12),
+        border: Border.all(color: danger.withValues(alpha: .5)),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('A child may be at risk', style: TextStyle(color: danger, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          Text(safety['help'] as String? ?? ''),
+          if (safety['hidden'] == true) ...[
+            const SizedBox(height: 6),
+            const Text('The message was hidden for everyone as soon as it was reported.', style: TextStyle(color: mutedText)),
+          ],
+          if (safety['email'] != null) ...[
+            const SizedBox(height: 6),
+            SelectableText('Their email: ${safety['email']}', style: const TextStyle(color: mutedText)),
+          ],
+          if (media.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            const Text('Kept as evidence (tap a picture to look):', style: TextStyle(color: mutedText, fontSize: 12)),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final m in media)
+                  if (m['video'] == true || m['encrypted'] == true)
+                    Chip(
+                      avatar: Icon(m['video'] == true ? Icons.videocam_outlined : Icons.lock_outline, size: 18),
+                      label: Text(
+                        m['encrypted'] == true ? 'Encrypted (the reporter’s copy is below, if sent)' : 'A video, kept on the server',
+                      ),
+                    )
+                  else
+                    SizedBox(
+                      width: 200,
+                      child: _Evidence(() => AppScope.of(context).api.reportMedia(reportId, (m['n'] as num).toInt())),
+                    ),
+              ],
+            ),
+          ],
+          // An encrypted message's picture, as the reporter's app showed it.
+          if (media.any((m) => m['encrypted'] == true)) ...[
+            const SizedBox(height: 8),
+            _Evidence(() => AppScope.of(context).api.reportedPicture(reportId)),
+          ],
+        ],
       ),
     );
   }

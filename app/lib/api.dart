@@ -2050,9 +2050,9 @@ class Api {
   /// The full address of a soundboard sound's file.
   String soundUrl(SoundboardSound sound) => baseUrl.replaceAll(RegExp(r'/$'), '') + sound.path;
 
-  /// Plays a soundboard sound for everyone in the voice room; answers with the room's music, which carries the play.
-  Future<RoomMusic> playSound(String roomId, String soundId) async =>
-      RoomMusic.fromJson(await _send('POST', '/api/rooms/$roomId/soundboard', {'soundId': soundId}), baseUrl);
+  /// Plays a soundboard sound for everyone in the voice room; answers with the room's sounds, which carry the play.
+  Future<RoomSounds> playSound(String roomId, String soundId) async =>
+      RoomSounds.fromJson(await _send('POST', '/api/rooms/$roomId/soundboard', {'soundId': soundId}), baseUrl);
   Future<Group> setGroupIcon(String groupId, Uint8List bytes, String type) =>
       _groupFromBytes(_bytes('PUT', '/api/groups/$groupId/icon', body: bytes, type: type));
   Future<Group> removeGroupIcon(String groupId) => _groupFrom(_send('DELETE', '/api/groups/$groupId/icon'));
@@ -2201,11 +2201,11 @@ class Api {
   Future<void> voiceState(String roomId, {required bool micOff, required bool deafened}) =>
       _send('POST', '/api/rooms/$roomId/state', {'micOff': micOff, 'deafened': deafened});
 
-  // ---------- Music in voice rooms (see music.dart) ----------
+  // ---------- Soundboard plays in voice rooms (see room_sounds.dart) ----------
 
-  /// The room's music: its queue and where the song is up to. With [mark], the server holds the answer until it
-  /// changes (up to 25 seconds); closing [client] stops the wait.
-  Future<RoomMusic> music(String roomId, {String mark = '', http.Client? client}) async => RoomMusic.fromJson(
+  /// The sounds played in the room lately. With [mark], the server holds the answer until someone plays one (up to
+  /// 25 seconds); closing [client] stops the wait. (The server still answers at .../music, where rooms once had music.)
+  Future<RoomSounds> roomSounds(String roomId, {String mark = '', http.Client? client}) async => RoomSounds.fromJson(
     await _send(
       'GET',
       '/api/rooms/$roomId/music?mark=${Uri.encodeQueryComponent(mark)}',
@@ -2215,40 +2215,6 @@ class Api {
     ),
     baseUrl,
   );
-
-  /// Adds a song (an audio file's bytes) to the end of the room's queue; it plays at once if nothing is playing.
-  Future<RoomMusic> addSong(String roomId, String title, Uint8List bytes) async {
-    final body = await _bytes(
-      'POST',
-      '/api/rooms/$roomId/music?title=${Uri.encodeQueryComponent(title)}',
-      body: bytes,
-      type: 'application/octet-stream',
-      timeout: const Duration(minutes: 3),
-    );
-    final json = jsonDecode(utf8.decode(body ?? Uint8List(0))) as Map<String, dynamic>;
-    learnNames(json);
-    return RoomMusic.fromJson(json, baseUrl);
-  }
-
-  /// 'pause', 'resume', 'skip' (the song [songId], if it's still the one playing), 'seek' (to [position]) or 'remove'
-  /// (the song [songId] from the queue).
-  Future<RoomMusic> musicControl(String roomId, String action, {String? songId, Duration? position}) async =>
-      RoomMusic.fromJson(
-        await _send('POST', '/api/rooms/$roomId/music/control', {
-          'action': action,
-          'songId': ?songId,
-          if (position != null) 'position': position.inMilliseconds,
-        }),
-        baseUrl,
-      );
-
-  /// This app has loaded the song and knows how long it is (the server then starts the next one on time).
-  Future<void> songLoaded(String roomId, String songId, Duration length) =>
-      _send('POST', '/api/rooms/$roomId/music/loaded', {'songId': songId, 'duration': length.inMilliseconds});
-
-  /// This app played the song to its end.
-  Future<void> songEnded(String roomId, String songId) =>
-      _send('POST', '/api/rooms/$roomId/music/ended', {'songId': songId});
 
   Future<void> addToGroup(String groupId, String userId) =>
       _send('POST', '/api/groups/$groupId/members', {'userId': userId});
@@ -2278,9 +2244,9 @@ class Api {
   Future<void> unblock(String userId) => _send('DELETE', '/api/blocks/$userId');
 
   /// Reports someone's message: (the report's id, whether its picture should follow with [reportPicture], as the server
-  /// can't see an encrypted one). [category]: why, one of [reportReasons]; [details]: the reporter's own words.
+  /// can't see an encrypted one, and whether it was hidden for everyone at once, as for a child at risk). [category]: why, one of [reportReasons]; [details]: the reporter's own words.
   /// [content]: what an encrypted message said, as this app shows it.
-  Future<(String, bool)> reportMessage(
+  Future<(String, bool, bool)> reportMessage(
     String messageId, {
     required String category,
     String details = '',
@@ -2294,7 +2260,7 @@ class Api {
               'content': ?content,
             }))['report']
             as Map<String, dynamic>;
-    return (report['id'] as String, report['picture'] == true);
+    return (report['id'] as String, report['picture'] == true, report['hidden'] == true);
   }
 
   /// Reports a person; returns the report's id (for [reportScreenshot]).
@@ -2347,13 +2313,23 @@ class Api {
   /// For admins: a reported person's log (account, reports about them, servers, recent messages there).
   Future<Map<String, dynamic>> personLog(String userId) => _send('GET', '/api/admin/users/$userId/log');
 
-  /// An admin's decision. [suspendDays]: 0 no, -1 for good. [note]: why, told to the person suspended.
-  Future<void> resolveReport(String reportId, {bool removeMessage = false, int suspendDays = 0, String note = ''}) =>
-      _send('POST', '/api/admin/reports/$reportId/resolve', {
-        'removeMessage': removeMessage,
-        'suspendDays': suspendDays,
-        'note': note,
-      });
+  /// For admins: the [n]th picture or video kept with a child-safety report (from 0).
+  Future<Uint8List?> reportMedia(String reportId, int n) => _bytes('GET', '/api/admin/reports/$reportId/media/$n');
+
+  /// An admin's decision. [suspendDays]: 0 no, -1 for good. [note]: why, told to the person suspended. [police]: a
+  /// child-safety report passed to Child Focus or the police (the account is banned for good).
+  Future<void> resolveReport(
+    String reportId, {
+    bool removeMessage = false,
+    int suspendDays = 0,
+    String note = '',
+    bool police = false,
+  }) => _send('POST', '/api/admin/reports/$reportId/resolve', {
+    'removeMessage': removeMessage,
+    'suspendDays': suspendDays,
+    'note': note,
+    if (police) 'police': true,
+  });
   Future<void> unsuspend(String userId) => _send('POST', '/api/admin/users/$userId/unsuspend');
 
   /// Destinova's admins: `owners` (names), `admins` ({id, username}) and `canManage` (you're an owner, who adds and
@@ -3027,23 +3003,6 @@ class InviteInfo {
   );
 }
 
-/// A song in a voice room's queue.
-class Song {
-  Song(this.id, this.title, this.by, this.url, {this.length});
-  final String id;
-  final String title;
-
-  /// Who added it.
-  final User by;
-
-  /// Where the players fetch the file (no sign-in needed: the address has a key).
-  final String url;
-
-  /// How long it is, once an app in the room has loaded it.
-  final Duration? length;
-}
-
-/// A voice room's music: the queue (the first song is the one playing) and where that song is up to.
 /// A soundboard sound someone played in the room lately.
 class SoundPlay {
   SoundPlay(this.id, this.name, this.emoji, this.url, this.by, this.age);
@@ -3059,47 +3018,18 @@ class SoundPlay {
   final Duration age;
 }
 
-class RoomMusic {
-  RoomMusic({
-    required this.mark,
-    required this.queue,
-    required this.position,
-    required this.paused,
-    this.soundboard = const [],
-    DateTime? at,
-  }) : at = at ?? DateTime.now();
+/// The soundboard sounds played in a voice room lately, and the mark to wait on for the next.
+class RoomSounds {
+  RoomSounds({required this.mark, this.soundboard = const []});
   final String mark;
-  final List<Song> queue;
 
   /// Soundboard sounds played in the room in the last few seconds.
   final List<SoundPlay> soundboard;
 
-  /// How far into the first song the room was when the answer arrived ([at]).
-  final Duration position;
-  final bool paused;
-  final DateTime at;
-
-  Song? get current => queue.firstOrNull;
-
-  /// Where the first song is up to now.
-  Duration get positionNow => paused ? position : position + DateTime.now().difference(at);
-
-  factory RoomMusic.fromJson(Map<String, dynamic> json, String baseUrl) {
+  factory RoomSounds.fromJson(Map<String, dynamic> json, String baseUrl) {
     final base = baseUrl.replaceAll(RegExp(r'/$'), '');
-    return RoomMusic(
+    return RoomSounds(
       mark: json['mark'] as String? ?? '',
-      queue: [
-        for (final s in (json['queue'] as List? ?? []).cast<Map<String, dynamic>>())
-          Song(
-            s['id'] as String,
-            s['title'] as String? ?? 'Untitled',
-            User.fromJson(s['by'] as Map<String, dynamic>),
-            base + (s['url'] as String),
-            length: s['duration'] is num ? Duration(milliseconds: (s['duration'] as num).toInt()) : null,
-          ),
-      ],
-      position: Duration(milliseconds: (json['position'] as num? ?? 0).toInt()),
-      paused: json['paused'] == true,
       soundboard: [
         for (final p in (json['soundboard'] as List? ?? []).cast<Map<String, dynamic>>())
           SoundPlay(

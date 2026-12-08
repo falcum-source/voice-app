@@ -333,7 +333,10 @@ export function openDatabase(dataDir) {
   // Moderation: what a report is about (a message, and a copy of what it said and showed, so deleting it doesn't hide
   // it from the admins), whether a person or the picture check made it, and what the admins decided.
   const reportColumns = { message_id: 'TEXT', channel_id: 'TEXT', content: 'TEXT', evidence: 'BLOB', evidence_type: 'TEXT',
-    source: "TEXT NOT NULL DEFAULT 'user'", action: 'TEXT', note: 'TEXT', resolved_by: 'TEXT', category: 'TEXT' };
+    source: "TEXT NOT NULL DEFAULT 'user'", action: 'TEXT', note: 'TEXT', resolved_by: 'TEXT', category: 'TEXT',
+    // Child-safety reports (see moderation.mjs): the reported person's email, kept even if they delete their account,
+    // and held (1) when the message was hidden for everyone as soon as it was reported.
+    target_email: 'TEXT', held: 'INTEGER' };
   // site_admin (1): made one of Destinova's admins by an owner (ADMIN_EMAILS), from the app (Settings → Admins).
   const userColumns = { suspended_until: 'INTEGER', suspended_reason: 'TEXT', site_admin: 'INTEGER NOT NULL DEFAULT 0' };
   for (const [table, columns] of [['reports', reportColumns], ['users', userColumns]]) {
@@ -348,6 +351,19 @@ export function openDatabase(dataDir) {
     n INTEGER NOT NULL,
     image BLOB NOT NULL,
     type TEXT NOT NULL,
+    PRIMARY KEY (report_id, n)
+  )`);
+  // Every picture and video of a message reported as putting a child at risk, copied when it was reported, so they're
+  // kept for the police even once the message or the account is gone: in the database, or (videos kept as files) as
+  // a file in the evidence folder (see moderation.mjs). enc: 1 when it was end-to-end encrypted (unreadable here).
+  db.exec(`CREATE TABLE IF NOT EXISTS report_media (
+    report_id TEXT NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+    n INTEGER NOT NULL,
+    image BLOB,
+    file TEXT,
+    type TEXT NOT NULL,
+    video INTEGER NOT NULL DEFAULT 0,
+    enc INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (report_id, n)
   )`);
   // When someone accepted the terms of use and privacy policy (null: before they were asked, or an older app).

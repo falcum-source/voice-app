@@ -1,9 +1,9 @@
 // The soundboard in a server's voice room: anyone there plays one of the server's short sounds, and every app in
-// the room plays it once. Plays come with the room's music (server/soundboard.mjs), which MusicController already
+// the room plays it once. Plays come with what RoomSoundsController (room_sounds.dart) already
 // follows, so this only plays the new ones it hears of.
 //
-// Each app plays the file itself, at that person's own soundboard volume, on players of its own: the room's music
-// carries on under it. Like the chimes and the music, it takes no audio focus on Android, so a game keeps its sound.
+// Each app plays the file itself, at that person's own soundboard volume, on players of its own: the call carries on
+// under it. Like the chimes, it takes no audio focus on Android, so a game keeps its sound.
 import 'dart:async';
 
 import 'package:audioplayers/audioplayers.dart';
@@ -82,13 +82,13 @@ class Soundboard extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The room's music has come in (from waiting on it, or from an answer): plays the sounds in it that are new.
+  /// The room's sounds have come in (from waiting on them, or from an answer): plays the ones that are new.
   /// [deafened]: they're shown but not heard.
-  void heard(String roomId, RoomMusic music, {bool deafened = false}) {
+  void heard(String roomId, RoomSounds sounds, {bool deafened = false}) {
     if (roomId != _roomId) return;
     final fresh = _fresh;
     _fresh = false;
-    for (final play in music.soundboard) {
+    for (final play in sounds.soundboard) {
       if (!_heard.add(play.id)) continue;
       // Ones played before you joined, or that took long to arrive, would only be confusing now.
       if (play.age > (fresh ? const Duration(seconds: 1) : const Duration(seconds: 4))) continue;
@@ -127,7 +127,7 @@ class Soundboard extends ChangeNotifier {
 
   /// Plays [sound] for everyone in the room. The answer carries the play, which [onAnswer] passes on to [heard], so
   /// you hear it at once too. Throws ApiException (e.g. too soon after your last one).
-  Future<void> play(String roomId, SoundboardSound sound, void Function(RoomMusic music) onAnswer) async {
+  Future<void> play(String roomId, SoundboardSound sound, void Function(RoomSounds sounds) onAnswer) async {
     waitUntil = DateTime.now().add(cooldown);
     notifyListeners();
     Timer(cooldown, notifyListeners);

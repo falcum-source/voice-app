@@ -31,14 +31,6 @@ Windows and in any browser, and they can all talk to each other.
   joined, mutual servers and friends, and buttons to message, add or remove them as a friend, block or report, and,
   for the owner, remove or ban them from the server.
 
-**Music in voice rooms** (`server/music.mjs`, `app/lib/music.dart`): in a server's voice room, a bar above the call
-buttons plays music for everyone there. Anyone in the room (not muted) adds a song from their device (MP3, M4A, OGG,
-FLAC, WAV or WebM, up to 25 MB); it joins the room's queue, and every app plays it at the same moment. Pause, play,
-skip, jumping in the song and removing from the queue work for everyone; the volume is each person's own, and
-deafening silences it too. Each app plays the file itself (not through a microphone), taking no audio focus, so games
-keep their sound. Queues are kept in memory and their files in `DATA_DIR/music`; a room that stays empty for a couple
-of minutes loses its queue, and a restart clears them all. Not in DM calls yet.
-
 **Text channels** (`server/chat.mjs`, `app/lib/ui/chat_view.dart`): each server has text channels next to its voice
 rooms (new servers start with `#general`; the owner adds, renames and deletes them). DMs and group chats use the same
 texting. Texting works like the dashboard's
@@ -95,7 +87,8 @@ database only see scrambled bytes. Server text channels and voice are not.
 **Privacy and the law** (`server/legal.mjs`): the privacy policy (`/privacy`) and terms of use (`/terms`) are pages on
 the website, linked from sign-up, sign-in and Settings → Privacy & safety. Set `LEGAL_EMAIL` in `.env` (a mailbox on
 the site's domain, such as privacy@destinovacall.com, not a personal one); until then the pages show it missing in red.
-`LEGAL_NAME` (a business or project name; "Destinova" when empty) and `LEGAL_ADDRESS` are optional. Sign-up records when
+`LEGAL_NAME` (a business or project name; "Destinova" when empty), `LEGAL_ADDRESS` and `LEGAL_NUMBER` (an enterprise number,
+such as a Belgian KBO/BCE number, which Belgian law asks a business's site to show) are optional. Sign-up records when
 the terms were accepted, and Settings → Privacy & safety → Download your data gives everything the server has about
 you as a JSON file (GDPR right of access).
 

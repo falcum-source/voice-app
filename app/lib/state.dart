@@ -15,7 +15,7 @@ import 'live.dart';
 import 'settings_sync.dart';
 import 'avatars.dart';
 import 'chat.dart';
-import 'music.dart';
+import 'room_sounds.dart';
 import 'soundboard.dart';
 import 'sounds.dart';
 import 'voice.dart';
@@ -43,11 +43,11 @@ class AppState extends ChangeNotifier {
         return reloadGroup(quiet: true);
       }),
     );
-    // The music of the server voice room you're in plays while you're connected (not in DM calls), quiet when deafened.
+    // The soundboard of the server voice room you're in plays while you're connected (not in DM calls), not when deafened.
     Sounds.instance.inCall = () => voice.connected || voice.connecting;
     voice.addListener(() {
-      music.follow(voice.connected && !voice.dmCall ? voice.roomId : null);
-      music.deafened = voice.deafened;
+      roomSounds.follow(voice.connected && !voice.dmCall ? voice.roomId : null);
+      roomSounds.deafened = voice.deafened;
     });
     Avatars.instance.api = api;
     alerts = Alerts(_prefs)
@@ -117,10 +117,8 @@ class AppState extends ChangeNotifier {
     state.voice.voiceVolume = prefs.getDouble('voiceVolume') ?? VoiceController.defaultVoiceVolume;
     state.voice.onVoiceVolumeChanged = (volume) => prefs.setDouble('voiceVolume', volume);
     state.voice.outputId = prefs.getString('speakerDevice');
-    state.music.volume = prefs.getDouble('musicVolume') ?? MusicController.defaultVolume;
-    state.music.onVolumeChanged = (volume) => prefs.setDouble('musicVolume', volume);
-    state.music.soundboard.volume = prefs.getDouble('soundboardVolume') ?? Soundboard.defaultVolume;
-    state.music.soundboard.onVolumeChanged = (volume) => prefs.setDouble('soundboardVolume', volume);
+    state.roomSounds.soundboard.volume = prefs.getDouble('soundboardVolume') ?? Soundboard.defaultVolume;
+    state.roomSounds.soundboard.onVolumeChanged = (volume) => prefs.setDouble('soundboardVolume', volume);
     final window = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
     if (window != null) state.wideLayout = window.physicalSize.width / window.devicePixelRatio >= 820;
     if (state.api.token != null) {
@@ -248,8 +246,8 @@ class AppState extends ChangeNotifier {
   late final SettingsSync settingsSync;
   final voice = VoiceController();
 
-  /// The shared music of the voice room you're in (see music.dart).
-  late final music = MusicController(api);
+  /// The soundboard of the voice room you're in (see room_sounds.dart).
+  late final roomSounds = RoomSoundsController(api);
   User? user;
 
   /// Whether you're one of Destinova's admins: Settings then has the moderation queue.

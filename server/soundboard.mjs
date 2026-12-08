@@ -1,11 +1,26 @@
 // The soundboard: each server keeps a few short sounds (a name, an emoji and an audio file). Anyone in a voice room
 // can play one, and every app in the room plays it once, at each person's own soundboard volume. The play goes out
-// with the room's music (music.mjs `played`), so apps already waiting on the music hear of it at once; apps from
-// before the soundboard just see an extra field and carry on.
+// on what apps in the room wait on (room-sounds.mjs `played`), so they hear of it at once; apps from before the
+// soundboard just see an extra field and carry on.
 //
 // The files are small, so they're kept in the database like server emojis. A sound's file is fetched by an address
-// with a key in it (like songs), so the apps' players, which can't sign in, can play it straight from the server.
-import { audioType } from './music.mjs';
+// with a key in it, so the apps' players, which can't sign in, can play it straight from the server.
+
+// What kind of audio some bytes are, from their first bytes (undefined for anything else).
+export function audioType(bytes) {
+  const b = bytes;
+  const at = (offset, text) => b.length >= offset + text.length && b.toString('latin1', offset, offset + text.length) === text;
+  if (at(0, 'ID3') || (b.length > 2 && b[0] === 0xff && (b[1] & 0xe0) === 0xe0 && (b[1] & 0x06) !== 0)) {
+    return 'audio/mpeg';
+  }
+  if (b.length > 2 && b[0] === 0xff && (b[1] & 0xf6) === 0xf0) return 'audio/aac'; // ADTS: MP3's frame sync, layer 00
+  if (at(0, 'OggS')) return 'audio/ogg';
+  if (at(0, 'fLaC')) return 'audio/flac';
+  if (at(0, 'RIFF') && at(8, 'WAVE')) return 'audio/wav';
+  if (at(4, 'ftyp')) return 'audio/mp4';
+  if (b.length > 4 && b.readUInt32BE(0) === 0x1a45dfa3) return 'audio/webm';
+  return undefined;
+}
 
 export const MAX_SOUNDS = 24;
 export const MAX_SOUND_BYTES = 1024 * 1024;

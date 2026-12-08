@@ -56,7 +56,7 @@ const app = createApp({
   webDir: env.WEB_DIR || [new URL('./web', import.meta.url), new URL('../app/build/web', import.meta.url)]
     .map(url => fileURLToPath(url)).find(dir => existsSync(dir)),
   // Who runs the service, for the privacy policy and terms of use (/privacy, /terms).
-  legal: { name: env.LEGAL_NAME?.trim(), address: env.LEGAL_ADDRESS?.trim(), email: env.LEGAL_EMAIL?.trim() },
+  legal: { name: env.LEGAL_NAME?.trim(), address: env.LEGAL_ADDRESS?.trim(), number: env.LEGAL_NUMBER?.trim(), email: env.LEGAL_EMAIL?.trim() },
   adminEmails: (env.ADMIN_EMAILS ?? '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean),
   trustProxy: env.TRUST_PROXY === '1',
   // On the test site: the live site's address, so people can sign in there with their live account (see app.mjs).
@@ -73,8 +73,6 @@ const app = createApp({
   gifs: createGifs({ apiKey: env.GIPHY_API_KEY?.trim() || null }),
   // Lets Claude read the tickets (GET /api/admin/tickets with this key); off without it.
   ticketsKey: env.TICKETS_KEY?.trim() || null,
-  // Songs queued in voice rooms (see music.mjs); emptied at each start, since the queues are kept in memory.
-  musicDir: join(dataDir, 'music'),
   // Videos sent in chats (see media.mjs), made smaller with ffmpeg unless COMPRESS_VIDEOS=0.
   mediaDir: join(dataDir, 'media'),
   compressVideos: env.COMPRESS_VIDEOS !== '0',

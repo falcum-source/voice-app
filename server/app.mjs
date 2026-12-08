@@ -20,7 +20,7 @@ import { legalRoutes } from './legal.mjs';
 import { createModeration } from './moderation.mjs';
 import { handleFor, shownName } from './db.mjs';
 import { liveEntries } from './live.mjs';
-import { createMusic, audioType, songTitle, MAX_SONG_BYTES } from './music.mjs';
+import { createRoomSounds } from './room-sounds.mjs';
 import { audioLength, soundName, soundType, MAX_SOUNDS, MAX_SOUND_BYTES, MAX_SOUND_MS, SOUND_COOLDOWN_MS } from './soundboard.mjs';
 import { voiceState } from './livekit.mjs';
 import { levelOf, XP_PER_MESSAGE } from './levels.mjs';
@@ -87,7 +87,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, musicDir = null, machine = null, mediaDir = null, compressVideos = false }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -497,7 +497,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     rolePings: (...a) => rolePings(...a),
     onServerMessage: (...a) => earnXp(...a), media });
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
-  const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner });
+  // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
+  const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner,
+    mediaDir: media.dir, evidenceDir: `${media.dir}-evidence` });
 
   function memberOfAny(req, groupId) {
     const group = q.group.get(groupId);
@@ -1290,7 +1292,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const rooms = q.rooms.all(group.id);
     q.deleteGroup.run(group.id);
     groupChanged(group.id);
-    for (const room of rooms) music.clear(room.id);
+    for (const room of rooms) roomSounds.clear(room.id);
     await Promise.all(rooms.map(room => liveKit.removeAll(voiceRoom(room.id))));
   }));
 
@@ -2397,7 +2399,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     allowedGroup(req, 'manage_channels', group.id);
     if (q.roomCount.get(group.id).n <= 1) fail(400, 'A server needs at least one voice room.');
     q.deleteRoom.run(room.id);
-    music.clear(room.id);
+    roomSounds.clear(room.id);
     await liveKit.removeAll(voiceRoom(room.id));
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
@@ -2450,63 +2452,25 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     groupChanged(group.id);
   }));
 
-  // ---------- Music in voice rooms (see music.mjs) ----------
-  // Anyone in the server who may talk (not muted) adds songs and plays, pauses or skips them for the whole room.
-  const music = createMusic({
-    now, dir: musicDir ?? `${tmpdir()}/destinova-music-${randomBytes(6).toString('hex')}`,
-    occupied: async roomId => {
-      if (!liveKit.ready) return null;
-      return ((await liveKit.occupants([voiceRoom(roomId)])).get(voiceRoom(roomId)) ?? []).length > 0;
-    },
-  });
-  function musicRoom(req, { control = false } = {}) {
+  // ---------- What apps in a voice room wait on for soundboard plays (see room-sounds.mjs) ----------
+  const roomSounds = createRoomSounds({ now });
+  function soundRoom(req, { control = false } = {}) {
     const { room, group } = roomFor(req);
     if (control && mutedUntil(group.id, req.user.id) != null) fail(403, 'You’re muted in this server.');
     return room;
   }
-  const musicState = roomId => ({ ...music.state(roomId), now: now() });
-  // The room's queue and where the song is up to; with `mark`, waits until that changes.
+  const roomSoundState = roomId => ({ ...roomSounds.state(roomId), now: now() });
+  // With `mark`, waits until someone plays a sound in the room. (Still at .../music for the apps already out there.)
   app.get('/api/rooms/:roomId/music', auth, route(async req => {
-    const room = musicRoom(req);
-    await music.wait(room.id, typeof req.query.mark === 'string' ? req.query.mark : null, req);
-    return musicState(room.id);
+    const room = soundRoom(req);
+    await roomSounds.wait(room.id, typeof req.query.mark === 'string' ? req.query.mark : null, req);
+    return roomSoundState(room.id);
   }));
-  // A song for the queue: the file's bytes, with ?title= (its name).
-  const songBody = express.raw({ type: () => true, limit: MAX_SONG_BYTES });
-  app.post('/api/rooms/:roomId/music', auth, limiter(20, 60e3, req => req.user.id), songBody, route(req => {
-    const room = musicRoom(req, { control: true });
-    const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-    const type = bytes.length ? audioType(bytes) : undefined;
-    if (!type) fail(400, 'Choose an MP3, M4A, OGG, FLAC, WAV or WebM audio file.');
-    const song = music.add(room.id, { bytes, type, title: songTitle(req.query.title), by: { id: req.user.id, username: req.user.username } });
-    if (!song) fail(400, 'The queue is full. Wait for a few songs to finish.');
-    return musicState(room.id);
+  // Music in voice rooms was removed: apps from before that are told so when they try to add a song.
+  app.post(['/api/rooms/:roomId/music', '/api/rooms/:roomId/music/control'], auth, route(() => {
+    fail(410, 'Music in voice rooms has been removed from Destinova.');
   }));
-  app.post('/api/rooms/:roomId/music/control', auth, limiter(120, 60e3, req => req.user.id), route(req => {
-    const room = musicRoom(req, { control: true });
-    const { action, songId, position } = req.body;
-    if (!['pause', 'resume', 'skip', 'seek', 'remove'].includes(action)) fail(400, 'Unknown music action.');
-    music.control(room.id, { action, songId: typeof songId === 'string' ? songId : undefined, position });
-    return musicState(room.id);
-  }));
-  // The app has loaded the song (its length, in ms) or played it to the end.
-  app.post('/api/rooms/:roomId/music/loaded', auth, route(req => {
-    const room = musicRoom(req);
-    music.duration(room.id, String(req.body.songId ?? ''), req.body.duration);
-  }));
-  app.post('/api/rooms/:roomId/music/ended', auth, route(req => {
-    const room = musicRoom(req);
-    music.ended(room.id, String(req.body.songId ?? ''));
-  }));
-  // The song's file. Its address has a key only the room's apps are given, so players (which can't sign in) can fetch
-  // it; it supports ranges, so they can jump within it.
-  app.get('/api/music/:songId/:key', (req, res, next) => {
-    const file = music.file(req.params.songId, req.params.key);
-    if (!file) return next(new ApiError(404, 'That song isn’t playing any more.'));
-    res.sendFile(file.path, { headers: { 'content-type': file.type, 'cache-control': 'private, max-age=3600' } }, error => {
-      if (error && !res.headersSent) next(error);
-    });
-  });
+  app.post(['/api/rooms/:roomId/music/loaded', '/api/rooms/:roomId/music/ended'], auth, route(() => {}));
 
   // ---------- The soundboard (see soundboard.mjs) ----------
   // People who may change the server's settings put up, rename and delete its sounds (like its emojis); anyone in
@@ -2585,22 +2549,22 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!sound || sound.key !== req.params.key) return next(new ApiError(404, 'That sound was not found.'));
     res.set({ 'content-type': sound.type, 'cache-control': 'private, max-age=86400' }).end(Buffer.from(sound.audio));
   });
-  // Plays one of the server's sounds for everyone in the room: { soundId }. Answers with the room's music (which
+  // Plays one of the server's sounds for everyone in the room: { soundId }. Answers with the room's state (which
   // carries the play), so the app that played it hears it straight away too.
   const lastSound = new Map(); // user id → when they last played a sound
   app.post('/api/rooms/:roomId/soundboard', auth, route(req => {
-    const room = musicRoom(req, { control: true });
+    const room = soundRoom(req, { control: true });
     const sound = sq.one.get(String(req.body?.soundId ?? ''));
     if (!sound || sound.group_id !== room.group_id) fail(404, 'That sound was not found.');
     const last = lastSound.get(req.user.id);
     if (last != null && now() - last < SOUND_COOLDOWN_MS) fail(429, 'Wait a moment before playing another sound.');
     lastSound.set(req.user.id, now());
     if (lastSound.size > 10000) lastSound.clear();
-    music.played(room.id, {
+    roomSounds.played(room.id, {
       id: randomUUID(), soundId: sound.id, name: sound.name, emoji: sound.emoji, url: soundUrl(sound),
       by: { id: req.user.id, username: req.user.username },
     });
-    return musicState(room.id);
+    return roomSoundState(room.id);
   }));
 
   // ---------- Calls in DMs and group chats ----------

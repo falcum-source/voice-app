@@ -349,7 +349,7 @@ class _SoundboardSettings extends StatelessWidget {
                 IconButton(
                   tooltip: 'Hear it (just you)',
                   icon: const Icon(Icons.play_arrow_rounded),
-                  onPressed: () => state.music.soundboard.preview(sound),
+                  onPressed: () => state.roomSounds.soundboard.preview(sound),
                 ),
                 PopupMenuButton<String>(
                   tooltip: 'More',

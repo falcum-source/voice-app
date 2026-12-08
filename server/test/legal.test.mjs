@@ -9,7 +9,7 @@ let server, base, db;
 before(async () => {
   db = openDatabase(':memory:');
   server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000,
-    legal: { name: 'Test Operator', address: '1 Test Street, Testville', email: 'privacy@example.com' } }).listen(0);
+    legal: { name: 'Test Operator', address: '1 Test Street, Testville', email: 'privacy@example.com', number: 'BE 0123.456.789' } }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -31,6 +31,7 @@ test('privacy policy and terms pages', async () => {
     const html = await response.text();
     assert.match(html, /Test Operator/);
     assert.match(html, /privacy@example\.com/);
+    assert.match(html, /enterprise number BE 0123\.456\.789/);
     assert.doesNotMatch(html, /not set yet/);
   }
 });

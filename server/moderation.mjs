@@ -9,13 +9,25 @@
 //   sees what came of it (Settings → Privacy & safety); someone suspended is told why, until when, and how to appeal
 //   when they try to sign in. For each reported person the admins can open their log: every report about them and
 //   what came of it, and their recent messages in servers (DMs and group chats are encrypted, so not those).
+// - A child at risk (category 'child') is handled at once: a reported message with pictures or videos is hidden for
+//   everyone straight away, and every picture and video in it is copied into the report first (videos kept as files go
+//   in the evidence folder), so the evidence stays for the police even if the message or the account is deleted. The
+//   reported person's email is kept with the report too. The admins' email says what to do (report it to Child Focus
+//   or the police; never download or forward it), and an admin can mark the report as passed to the police, which
+//   bans the account for good.
 // - Pictures (and videos, from a few of their frames) are checked when they're sent (see scanner.mjs): clearly sexual
 //   ones are refused, borderline ones go through and are reported for an admin to look at.
 import { randomUUID } from 'node:crypto';
+import { copyFile, mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { pictureType, MAX_PICTURE_BYTES } from './chat.mjs';
 
 const FOREVER = 8.64e15; // the largest date there is: suspended for good
 const MAX_SCREENSHOTS = 5; // per report
+// Where a child at risk can be reported in Belgium (shown to the admins with such a report).
+export const CHILD_SAFETY_HELP = 'Report it to Child Focus (childfocus.be, or call 116 000) or to the federal police '
+  + '(police.be), with the report’s details. Don’t download, screenshot or forward the picture or video: it is kept on '
+  + 'the server as evidence, and the police can ask for it there.';
 
 /** Why someone can be reported, as the app lists them. "other" needs the reporter's own words. */
 export const REPORT_CATEGORIES = {
@@ -35,13 +47,15 @@ const REPORT_FIELDS = `SELECT r.id, r.source, r.category, r.reason, r.created_at
     r.content, r.evidence IS NOT NULL AS has_picture, r.resolved_at, r.action, r.note, u.username AS reporter, g.name AS group_name,
     g.kind AS group_kind, t.suspended_until, (SELECT COUNT(*) FROM reports o WHERE o.target_id = r.target_id) AS target_reports,
     (SELECT deleted = 0 FROM messages m WHERE m.id = r.message_id) AS message_there,
-    (SELECT COUNT(*) FROM report_pictures p WHERE p.report_id = r.id) AS screenshots
+    (SELECT COUNT(*) FROM report_pictures p WHERE p.report_id = r.id) AS screenshots,
+    (SELECT COUNT(*) FROM report_media x WHERE x.report_id = r.id) AS media, r.held, r.target_email
   FROM reports r LEFT JOIN users u ON u.id = r.reporter_id LEFT JOIN groups g ON g.id = r.group_id LEFT JOIN users t ON t.id = r.target_id`;
 
-export function createModeration({ db, now, fail, text, mail = { ready: false }, adminEmails = [], contactEmail = '', scanner = null }) {
+export function createModeration({ db, now, fail, text, mail = { ready: false }, adminEmails = [], contactEmail = '', scanner = null,
+  mediaDir = null, evidenceDir = null }) {
   const q = {
     insert: db.prepare(`INSERT INTO reports (id, reporter_id, target_id, target_name, group_id, reason, created_at, message_id,
-      channel_id, content, evidence, evidence_type, source, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      channel_id, content, evidence, evidence_type, source, category, target_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     report: db.prepare('SELECT * FROM reports WHERE id = ?'),
     setEvidence: db.prepare('UPDATE reports SET evidence = ?, evidence_type = ? WHERE id = ? AND evidence IS NULL'),
     list: db.prepare(`${REPORT_FIELDS}
@@ -67,12 +81,18 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     user: db.prepare('SELECT id, username, email, suspended_until, suspended_reason FROM users WHERE id = ?'),
     suspend: db.prepare('UPDATE users SET suspended_until = ?, suspended_reason = ? WHERE id = ?'),
     endSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
-    message: db.prepare(`SELECT m.id, m.user_id, m.text, m.enc, m.deleted, m.picture_id, m.channel_id, c.group_id FROM messages m
+    message: db.prepare(`SELECT m.id, m.user_id, m.text, m.enc, m.deleted, m.picture_id, m.more_pictures, m.channel_id, c.group_id FROM messages m
       JOIN channels c ON c.id = m.channel_id WHERE m.id = ?`),
     // Pictures and videos only: a file or voice message isn't something the reports page can show.
     // A video kept as a file isn't copied into the report (it's too big); the message is linked.
     picture: db.prepare('SELECT image, type FROM pictures WHERE id = ? AND kind IS NULL AND file IS NULL'),
     member: db.prepare('SELECT 1 FROM members WHERE group_id = ? AND user_id = ?'),
+    // A child-safety report's copies of the message's pictures and videos.
+    attachment: db.prepare('SELECT image, file, type, enc, video FROM pictures WHERE id = ?'),
+    addMedia: db.prepare('INSERT INTO report_media (report_id, n, image, file, type, video, enc) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+    media: db.prepare('SELECT image, file, type, video, enc FROM report_media WHERE report_id = ? AND n = ?'),
+    mediaList: db.prepare('SELECT n, type, video, enc FROM report_media WHERE report_id = ? ORDER BY n'),
+    hold: db.prepare('UPDATE reports SET held = 1 WHERE id = ?'),
   };
 
   // The owners (ADMIN_EMAILS, set on the server) are admins and can make others admins (users.site_admin), who can do
@@ -101,16 +121,51 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
   }
 
   function addReport({ reporterId = null, target, groupId = null, reason, messageId = null, channelId = null, content = null,
-    evidence = null, evidenceType = null, source = 'user', category = null }) {
+    evidence = null, evidenceType = null, source = 'user', category = null, notify = true }) {
     const id = randomUUID();
+    const child = category === 'child';
     q.insert.run(id, reporterId, target.id, target.username, groupId, reason, now(), messageId, channelId, content, evidence, evidenceType,
-      source, category);
+      source, category, child ? target.email ?? null : null);
+    if (notify) notifyReport({ target, reason, content, source, category });
+    return id;
+  }
+  function notifyReport({ target, reason, content, source = 'user', category = null, held = false }) {
     const urgent = category === 'child' || category === 'selfharm' || category === 'threats';
     notifyAdmins(`${urgent ? 'Urgent: ' : ''}New ${source === 'auto' ? 'automatic ' : ''}report on Destinova: ${target.username}`, [
       `${source === 'auto' ? 'The picture check' : 'Someone'} reported ${target.username}.`, `Reason: ${reason}`,
       ...(content ? [`Message: ${content.slice(0, 500)}`] : []),
+      ...(category === 'child' ? ['', ...(held ? ['The message has been hidden for everyone, and its pictures and videos are kept as evidence.'] : []),
+        'Look at it in the app first: if it is real, mark the report as passed to the police there.', CHILD_SAFETY_HELP] : []),
     ]);
-    return id;
+  }
+
+  // Copies every picture and video of a reported message into the report (see report_media), before it's hidden.
+  async function keepMedia(reportId, message) {
+    let ids = [];
+    try {
+      ids = JSON.parse(message.more_pictures ?? '[]');
+    } catch {}
+    ids = [message.picture_id, ...(Array.isArray(ids) ? ids : [])].filter(id => typeof id === 'string');
+    let n = 0;
+    for (const pictureId of ids) {
+      const p = q.attachment.get(pictureId);
+      if (!p) continue;
+      let file = null;
+      if (p.file) {
+        if (!mediaDir || !evidenceDir) continue;
+        file = `${reportId}-${n}`;
+        try {
+          await mkdir(evidenceDir, { recursive: true });
+          await copyFile(join(mediaDir, p.file), join(evidenceDir, file));
+        } catch (error) {
+          console.error('Keeping a reported video failed:', error.message);
+          continue;
+        }
+      }
+      q.addMedia.run(reportId, n++, p.file ? null : Buffer.from(p.image ?? Buffer.alloc(0)), file, p.type ?? 'application/octet-stream',
+        p.video ? 1 : 0, p.enc ? 1 : 0);
+    }
+    return n;
   }
 
   /**
@@ -198,7 +253,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     // what the reporter's app showed }), saying why: { category (one of REPORT_CATEGORIES), details (needed for
     // "other") }, or from older apps just { reason }. A picture in an encrypted message goes up after, to
     // /api/reports/:id/picture, and the reporter's screenshots to /api/reports/:id/screenshots.
-    app.post('/api/reports', auth, limiter(20, 3600e3, req => req.user.id), route(req => {
+    app.post('/api/reports', auth, limiter(20, 3600e3, req => req.user.id), route(async req => {
       let category = null;
       let reason;
       if (req.body.category != null) {
@@ -237,8 +292,19 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
         }
       }
       const id = addReport({ reporterId: req.user.id, target, groupId, reason, messageId: message?.id ?? null,
-        channelId: message?.channel_id ?? null, content, evidence, evidenceType, category });
-      return { report: { id, picture: Boolean(message?.enc && message.picture_id), screenshots: MAX_SCREENSHOTS } };
+        channelId: message?.channel_id ?? null, content, evidence, evidenceType, category, notify: false });
+      // A child at risk, in a message with pictures or videos: they're kept as evidence, and the message is hidden for
+      // everyone now, without waiting for an admin.
+      let hidden = false;
+      if (category === 'child' && message && !message.deleted && message.picture_id) {
+        await keepMedia(id, message);
+        const still = q.message.get(message.id);
+        if (still && !still.deleted) removeMessage(still);
+        q.hold.run(id);
+        hidden = true;
+      }
+      notifyReport({ target, reason, content, category, held: hidden });
+      return { report: { id, picture: Boolean(message?.enc && message.picture_id), screenshots: MAX_SCREENSHOTS, hidden } };
     }));
 
     // A screenshot the reporter adds to their report (up to MAX_SCREENSHOTS), one picture per request.
@@ -261,8 +327,9 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       if (!report || report.reporter_id !== req.user.id) fail(404, 'That report was not found.');
       // Only for an encrypted message with a picture (or one deleted since): the server keeps any other message's
       // picture itself, and the admins mustn't be shown a picture as the reported message's that it never had.
+      // A held report's message is gone already (hidden as it was reported): its picture may still follow.
       const message = report.message_id && q.message.get(report.message_id);
-      if (!message?.picture_id || !(message.enc || message.deleted)) fail(400, 'That report has no picture to add.');
+      if (!report.held && (!message?.picture_id || !(message.enc || message.deleted))) fail(400, 'That report has no picture to add.');
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const type = bytes.length ? pictureType(bytes) : undefined;
       if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
@@ -286,6 +353,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       where: r.group_id ? { id: r.group_id, kind: r.group_kind ?? 'server', name: r.group_kind === 'server' ? r.group_name : null } : null,
       messageId: r.message_id, messageThere: r.message_there === 1, content: r.content, hasPicture: Boolean(r.has_picture),
       screenshots: r.screenshots, resolvedAt: r.resolved_at, action: r.action, note: r.note,
+      ...(r.category === 'child' && { childSafety: { help: CHILD_SAFETY_HELP, hidden: r.held === 1, email: r.target_email ?? null,
+        media: q.mediaList.all(r.id).map(m => ({ n: m.n, type: m.type, video: m.video === 1, encrypted: m.enc === 1 })) } }),
     });
     app.get('/api/admin/reports', auth, admin, route(req => ({ reports: q.list.all(req.query.all === '1' ? 1 : 0).map(reportJson) })));
 
@@ -331,8 +400,24 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       }
     });
 
-    // Deciding on a report: { removeMessage, suspendDays (0: no, -1: for good), note (told to the person suspended) }.
-    // With none of them it's dismissed.
+    // One of a child-safety report's kept pictures or videos (see keepMedia), for the admins to look at.
+    app.get('/api/admin/reports/:reportId/media/:n', auth, admin, (req, res, next) => {
+      try {
+        const m = q.media.get(req.params.reportId, Number(req.params.n));
+        if (!m) fail(404, 'Not kept.');
+        const headers = { 'content-type': m.enc ? 'application/octet-stream' : m.type, 'cache-control': 'private, no-store' };
+        if (!m.file) return res.set(headers).end(Buffer.from(m.image));
+        res.sendFile(join(evidenceDir, m.file), { headers }, error => {
+          if (error && !res.headersSent) next(error);
+        });
+      } catch (error) {
+        next(error);
+      }
+    });
+
+    // Deciding on a report: { removeMessage, suspendDays (0: no, -1: for good), note (told to the person suspended),
+    // police (a child-safety report passed to Child Focus or the police: the account is banned for good) }. With none
+    // of them it's dismissed.
     app.post('/api/admin/reports/:reportId/resolve', auth, admin, route(req => {
       const report = q.report.get(req.params.reportId);
       if (!report) fail(404, 'That report was not found.');
@@ -345,7 +430,9 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
           done.push('removed the message');
         }
       }
-      const days = Number(req.body?.suspendDays) || 0;
+      const police = req.body?.police === true && report.category === 'child';
+      if (police) done.push('passed to the police');
+      const days = police ? -1 : Number(req.body?.suspendDays) || 0;
       if (days && report.target_id) {
         const until = days < 0 ? FOREVER : now() + Math.min(days, 3650) * 864e5;
         q.suspend.run(until, note || 'breaking the community rules', report.target_id);

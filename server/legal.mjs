@@ -6,14 +6,16 @@
 //   Until it is set, the pages show it missing in red.
 // - LEGAL_NAME (optional): a business or project name; without it the pages say "Destinova".
 // - LEGAL_ADDRESS (optional): a postal address, e.g. a business address; left out when not set.
+// - LEGAL_NUMBER (optional): the business's registration number, e.g. a Belgian enterprise number (KBO/BCE, which is
+//   also the VAT number: "BE 0123.456.789"), which Belgian law asks a business's website to show.
 export const LEGAL_UPDATED = '8 December 2026';
 
 const escape = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-export function legalPages({ name, address, email } = {}) {
+export function legalPages({ name, address, email, number } = {}) {
   const missing = what => `<mark>[${what} not set yet]</mark>`;
   const who = name ? escape(name) : 'Destinova';
-  const where = address ? `, ${escape(address)}` : '';
+  const where = `${address ? `, ${escape(address)}` : ''}${number ? ` (enterprise number ${escape(number)})` : ''}`;
   const mail = email ? `<a href="mailto:${escape(email)}">${escape(email)}</a>` : missing('LEGAL_EMAIL');
 
   const page = (title, body) => `<!DOCTYPE html>
@@ -77,7 +79,9 @@ encryption</td><td>Contract (b)</td></tr>
 the page to show a link preview, so the website doesn't see your IP address. Previews are kept in memory for a few
 hours, not stored</td><td>Contract (b)</td></tr>
 <tr><td>Reports you make or that are made about you, with the reason chosen, a copy of the reported message or
-picture, any screenshots the reporter adds, and any suspension of your account and its reason. When someone is
+picture, any screenshots the reporter adds, and any suspension of your account and its reason. When a message is
+reported because a child may be at risk, every picture and video in it is kept with the report, and so is the reported
+person's email address, even if they delete the message or their account. When someone is
 reported, our team can look at the reports about them and their recent messages in servers (not their end-to-end
 encrypted messages, which we cannot read)</td><td>Keeping the community safe, handling illegal content</td>
 <td>Legitimate interest (f) and legal obligation (c)</td></tr>
@@ -123,6 +127,9 @@ servers you own.</li>
 <li>Backups of the database: up to 14 days, after which deleted data is gone from them too.</li>
 <li>Reports and the copies kept with them: until they are handled, and then as long as needed for safety or legal
 reasons, at most 1 year unless required longer by law. A suspension is kept while it lasts.</li>
+<li>Reports that a child may be at risk, with the pictures, videos and email address kept with them: as long as the
+police or a court may need them for an investigation. They are passed on only to the police or Child Focus, Belgium's
+hotline for child sexual abuse material.</li>
 </ul>
 
 <h2>6. Your rights</h2>
@@ -176,7 +183,9 @@ it to, for as long as it is on the service. You confirm you have the right to sh
 <p>Anyone can block or report someone from their profile card, and report a message by holding or right-clicking it;
 you can see what came of your reports in Settings → Privacy &amp; safety. Server owners and moderators can delete
 messages, remove and ban members in their servers. Pictures that are not end-to-end encrypted are checked
-automatically, and clearly sexual ones are refused. You can also report illegal content to us at ${mail}: say what the content is, where
+automatically, and clearly sexual ones are refused. A message with pictures or videos that is reported because a
+child may be at risk is hidden for everyone at once, before an admin looks at it. You can also report illegal content
+to us at ${mail}: say what the content is, where
 it is, and why you believe it is illegal. We handle reports carefully and without delay. If we remove content or
 restrict an account, we tell the person concerned why, unless the law forbids it, and they can contest the decision by
 replying to ${mail}; a person reviews it. Because direct messages are end-to-end encrypted, we can only see such messages
