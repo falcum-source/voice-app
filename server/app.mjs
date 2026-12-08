@@ -115,7 +115,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   });
 
   const q = {
-    userById: db.prepare('SELECT id, email, username, created_at, status, suspended_until, suspended_reason FROM users WHERE id = ?'),
+    userById: db.prepare('SELECT id, email, username, created_at, status, suspended_until, suspended_reason, site_admin FROM users WHERE id = ?'),
     setStatus: db.prepare('UPDATE users SET status = ? WHERE id = ?'),
     setCustomStatus: db.prepare('UPDATE users SET custom_status = ?, custom_status_emoji = ?, custom_status_until = ? WHERE id = ?'),
     userByLogin: db.prepare('SELECT * FROM users WHERE email = ? OR username = ?'),
@@ -929,6 +929,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     try { return JSON.parse(q.settingsOf.get(userId)?.settings ?? '{}') ?? {}; } catch { return {}; }
   };
   app.get('/api/me', auth, route(req => ({ user: publicUser(req.user), admin: moderation.isAdmin(req.user),
+    owner: moderation.isOwner(req.user),
     settings: settingsOf(req.user.id), profile: profileShape(req.user.id) })));
   // Saves the app's settings for your account (an object of up to 32 KB, such as the accent colour), replacing them.
   app.put('/api/me/settings', auth, limiter(120, 600e3, req => req.user.id), route(req => {

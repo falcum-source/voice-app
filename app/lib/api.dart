@@ -2190,6 +2190,12 @@ class Api {
       });
   Future<void> unsuspend(String userId) => _send('POST', '/api/admin/users/$userId/unsuspend');
 
+  /// Destinova's admins: `owners` (names), `admins` ({id, username}) and `canManage` (you're an owner, who adds and
+  /// removes admins).
+  Future<Map<String, dynamic>> siteAdmins() => _send('GET', '/api/admin/admins');
+  Future<Map<String, dynamic>> addSiteAdmin(String name) => _send('POST', '/api/admin/admins', {'name': name});
+  Future<Map<String, dynamic>> removeSiteAdmin(String userId) => _send('DELETE', '/api/admin/admins/$userId');
+
   // ---------- Text channels ----------
   Future<void> addChannel(String groupId, String name, {String kind = 'text', String? categoryId}) => _send(
     'POST',
