@@ -1,23 +1,24 @@
-<!-- id: 2026-12-08-snow -->
+<!-- id: 2026-12-08-albums -->
 ## Added
-- Winter and Christmas seasonal themes, with falling snow and their own sounds.
-- Falling snow can pile up along the bottom of the app, and you can brush it away with the mouse. Both can be turned off.
-- New card styles: Christmas, Evergreen, Candy cane, Gingerbread, Snowfall, Frost and Aurora.
-- Notifications show who sent the message, with their profile picture (Android and iPhone).
-- Your chat bubbles and reactions use your accent colour.
-- Update posts list their fixes behind a button.
+- Send several pictures in one message, shown together as an album.
+- On phones: swipe a message to the right to reply to it.
+- New message: a search bar to find any friend. The list leaves out friends you already have a DM with.
+- Group chats can have up to 30 people.
+- The emoji button is back next to Send, and steps aside once you start typing.
+- Snow also settles on the member list and on the buttons by the message box, and sits right on top of round pictures.
 
 ## Fixed
-- Falling snow uses much less CPU and GPU.
-- Videos in chats keep playing when a new message comes in.
-- On phones: joining a server from an invite takes you to it, and the invite card then says Open.
-- On phones: pulling down on a profile card moves the whole card and closes it.
-- On phones: a chat closes when that chat is closed or deleted, and the channel list shows the right channel.
-- On phones: no lighter bands at the top and bottom, and the page behind no longer shows through while a chat slides in.
+- A message right after a welcome or call line shows who sent it.
+- A server's unread dot clears as soon as you switch away after reading it.
+- No message sound for messages that came in while the app was away.
+- Notification sounds are lower and softer, the Christmas ones too.
+- No level-up messages in announcement channels.
+- Each app only shows the update post for its own version.
+- On phones: the bottom bar's buttons sit lower, with a bigger profile picture.
+- On phones: a profile card keeps its rounded corners while you pull it down.
 
 ## To test
-- Pick the Winter or Christmas theme, and check the snow, the sounds and how smooth the app feels.
-- Let snow pile up for a while, brush it away with the mouse, then try turning both options off.
-- Try the new card styles.
-- Get a message notification on a phone and check it shows the sender's picture.
-- Join a server from an invite on a phone.
+- Send a few pictures at once and check they show as one album.
+- Swipe a message to the right on a phone to reply.
+- Start a group chat from New message using the search bar.
+- With a snow theme on, check the snow on server pictures, the member list and the message box buttons.
