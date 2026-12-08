@@ -130,6 +130,8 @@ class _ReportCard extends StatelessWidget {
     final api = AppScope.of(context).api;
     final hasMessage = report['messageId'] != null && report['messageThere'] == true;
     var remove = hasMessage;
+    final profilePicture = report['profilePicture'] == true;
+    var removePicture = profilePicture;
     var days = 0;
     final childSafety = report['childSafety'] != null;
     var police = false;
@@ -162,6 +164,14 @@ class _ReportCard extends StatelessWidget {
                     value: remove,
                     onChanged: (v) => setState(() => remove = v ?? false),
                     title: const Text('Remove the message for everyone'),
+                  ),
+                if (profilePicture)
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: removePicture,
+                    onChanged: (v) => setState(() => removePicture = v ?? false),
+                    title: const Text('Remove their profile picture and block it'),
+                    subtitle: const Text('Nobody can put this picture up again.'),
                   ),
                 if (childSafety)
                   CheckboxListTile(
@@ -198,7 +208,7 @@ class _ReportCard extends StatelessWidget {
               child: Text(
                 appeal
                     ? (allow ? 'Accept appeal' : 'Keep it removed')
-                    : !remove && days == 0 && !police
+                    : !remove && !removePicture && days == 0 && !police
                     ? 'Dismiss report'
                     : 'Do it',
               ),
@@ -213,6 +223,7 @@ class _ReportCard extends StatelessWidget {
       await api.resolveReport(
         report['id'] as String,
         removeMessage: remove,
+        removePicture: removePicture,
         suspendDays: police ? -1 : days,
         note: reason,
         police: police,

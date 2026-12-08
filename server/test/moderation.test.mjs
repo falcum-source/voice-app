@@ -149,6 +149,27 @@ test('pictures: in servers sexual ones are removed (appealable); elsewhere clear
   assert.equal(dmReport.where.kind, 'dm');
 });
 
+test('a flagged profile picture can be removed and blocked', async () => {
+  const mod = (await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body.token;
+  const [fay, gus] = [await person('pfpfay'), await person('pfpgus')];
+  verdicts.set(4, { explicit: 0.5, sexy: 0.1, verdict: 'review' });
+  const put = (who, bytes) => fetch(base + '/api/me/avatar', { method: 'PUT', headers: { authorization: 'Bearer ' + who.token, 'content-type': 'image/png' }, body: bytes });
+  assert.equal((await put(fay, picture(4))).status, 200);
+  const report = (await api('GET', '/api/admin/reports', { token: mod })).body.reports.find(r => r.target.id === fay.id);
+  assert.equal(report.profilePicture, true);
+  await api('POST', `/api/admin/reports/${report.id}/resolve`, { token: mod, body: { removePicture: true } });
+  assert.equal((await fetch(`${base}/api/avatars/${encodeURIComponent(fay.username)}`, { headers: { authorization: 'Bearer ' + gus.token } })).status, 404);
+  const done = (await api('GET', '/api/admin/reports?all=1', { token: mod })).body.reports.find(r => r.id === report.id);
+  assert.equal(done.action, 'removed the profile picture, blocked the picture');
+  // The same picture is refused from then on, for anyone and anywhere.
+  for (const who of [fay, gus]) {
+    const again = await put(who, picture(4));
+    assert.equal(again.status, 400);
+    assert.match((await again.json()).error, /removed by Destinova’s moderators/);
+  }
+  assert.equal((await put(fay, picture(0))).status, 200);
+});
+
 test('reports say why from a list, carry the reporter’s screenshots, and admins see the person’s log', async () => {
   const mod = (await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body.token;
   const [dee, eve] = [await person('deeclips'), await person('eve')];
