@@ -44,8 +44,8 @@ on:
         description: With "ios" (no release), build the iPhone app that's live now (the newest release's app code) for the live server
         type: boolean
         default: false
-      apple_silicon:
-        description: Build the iPhone app on GitHub's Apple Silicon Macs (faster, but often too busy to start) instead of the Intel ones
+      intel_xcode26:
+        description: Build the iPhone app on GitHub's Intel Macs with Xcode 26 (only if the Xcode 27 Macs won't start; Apple refuses these uploads from April 2027)
         type: boolean
         default: false
 
@@ -387,9 +387,10 @@ jobs:
     # Only when "ios" is ticked: with a release, the live iPhone app; without, a test one (test server, TEST BUILD).
     # With the Apple keys set, either is uploaded to App Store Connect (TestFlight); without them it's only checked.
     if: github.event_name == 'workflow_dispatch' && inputs.ios
-    # GitHub's Intel Macs by default: the Apple Silicon ones were often too busy to take the job at all ("apple_silicon"
-    # tries them anyway).
-    runs-on: ${{ inputs.apple_silicon && 'macos-latest' || 'macos-15-intel' }}
+    # GitHub's Xcode 27 Macs (Apple Silicon, macOS 27): from April 2027 Apple only takes iPhone uploads built with the
+    # iOS 27 SDK (Xcode 27 or later), and GitHub has Xcode 27 only on these, not on the Intel Macs. "intel_xcode26"
+    # falls back to the Intel Macs (Xcode 26) if these are too busy to start, until then.
+    runs-on: ${{ inputs.intel_xcode26 && 'macos-15-intel' || 'xcode-27' }}
     # A build that hangs stops here instead of using up Mac minutes (which count 10x) for hours.
     timeout-minutes: 120
     defaults: { run: { working-directory: app } }
@@ -437,6 +438,9 @@ jobs:
           sudo xcodebuild -runFirstLaunch
           xcodebuild -version
           xcodebuild -showsdks | grep -i ios
+          # Apple refuses uploads built with an iOS SDK older than 27 from April 2027 (ITMS-90725).
+          major=$(xcodebuild -version | head -n 1 | sed -E 's/^Xcode ([0-9]+).*/\1/')
+          if [ "$major" -lt 27 ]; then echo "::warning::Built with Xcode $major: from April 2027 App Store Connect only takes builds made with Xcode 27 or later."; fi
           # Swift packages: use Xcode's own git and skip the trust checks, which can wait forever for a click on CI.
           defaults write com.apple.dt.Xcode IDEPackageSupportUseBuiltinSCM -bool YES
           defaults write com.apple.dt.Xcode IDESkipPackagePluginFingerprintValidatation -bool YES

@@ -20,8 +20,9 @@
   the iPhone: add `-f 'inputs[ios]=true'` to the release command. To build only the iPhone app that's live now (the
   newest release's code, live server, no site release): `-f 'inputs[ios]=true' -F 'inputs[ios_live]=true'`. Each build
   is signed and uploaded to App Store Connect (TestFlight) with the App Store Connect secrets (APPSTORE_KEY_ID,
-  APPSTORE_ISSUER_ID, APPSTORE_PRIVATE_KEY, APPLE_TEAM_ID); it runs on GitHub's Intel Macs (free: the repository is
-  public). Sending a build to the App Store for review is done by the user in App Store Connect. Setup and how signing
+  APPSTORE_ISSUER_ID, APPSTORE_PRIVATE_KEY, APPLE_TEAM_ID); it runs on GitHub's Xcode 27 Macs (`xcode-27`, Apple
+  Silicon; from April 2027 Apple only takes builds made with Xcode 27 or later; free: the repository is public).
+  `-f 'inputs[intel_xcode26]=true'` falls back to the Intel Macs (Xcode 26) until then. Sending a build to the App Store for review is done by the user in App Store Connect. Setup and how signing
   works: IPHONE_SETUP.md.
 - Versions: each release is the next 0.1.x (0.1.0 was the first; counted by the `v0.1.*` tags the release adds).
   Test builds show the release they lead up to (`0.1.1-test.240`). Apps update by build number (the run number), not
