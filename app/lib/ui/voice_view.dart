@@ -18,10 +18,33 @@ import 'theme.dart';
 import 'swipe_back.dart';
 
 /// The room you're talking in: everyone as a tile that lights up when they speak, and the call controls.
-class VoiceView extends StatelessWidget {
+class VoiceView extends StatefulWidget {
   const VoiceView(this.state, {super.key, this.showHeader = true});
   final AppState state;
   final bool showHeader;
+
+  @override
+  State<VoiceView> createState() => _VoiceViewState();
+}
+
+class _VoiceViewState extends State<VoiceView> {
+  AppState get state => widget.state;
+  bool get showHeader => widget.showHeader;
+
+  // On a phone, who's talking is only worked out while this screen is open (see VoiceController.callViewOpened).
+  late final VoiceController _voice;
+
+  @override
+  void initState() {
+    super.initState();
+    _voice = state.voice..callViewOpened();
+  }
+
+  @override
+  void dispose() {
+    _voice.callViewClosed();
+    super.dispose();
+  }
 
   // Redrawn on its own as people start and stop talking (see VoiceController.speakers).
   @override

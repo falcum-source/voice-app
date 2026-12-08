@@ -1016,7 +1016,7 @@ class VoiceController extends ChangeNotifier {
       _applyListening();
       unawaited(_useChosenOutput());
       // Who's talking is read from WebRTC's stats. On a phone that's done half as often (each read builds the whole
-      // stats report, for every person, and it kept iPhones warm), and not at all while the app isn't open in front.
+      // stats report, for every person, and it kept iPhones warm), and only while the call screen is open in front.
       _levelTimer = Timer.periodic(Duration(milliseconds: isPhone ? 300 : 150), (_) => unawaited(_measureLevels()));
       await _applyMic();
       await _keepAliveInBackground(true);
@@ -1123,12 +1123,22 @@ class VoiceController extends ChangeNotifier {
     return sqrt((energy - before.$1) / dt) >= _loudEnough;
   }
 
+  // How many call screens (VoiceView) are open. On a phone, who's talking is only worked out while one is.
+  int _callViews = 0;
+  void callViewOpened() => _callViews++;
+  void callViewClosed() => _callViews--;
+
   Future<void> _measureLevels() async {
     final room = _room;
     if (room == null || _measuring) return;
-    if (isPhone && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
-      // Nobody sees the rings; back in front, the first read only sets where the totals start.
+    if (isPhone && (_callViews == 0 || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed)) {
+      // Nobody sees the rings: the first read once they're shown again only sets where the totals start.
       _energy.clear();
+      _lastLoud.clear();
+      if (_talking.isNotEmpty) {
+        _talking = {};
+        speakers.ping();
+      }
       return;
     }
     _measuring = true;
