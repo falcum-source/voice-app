@@ -109,5 +109,17 @@ test('each platform gets its own post, once its build is out, and notes already 
   await wait();
   assert.deepEqual(await posts(), ['Destinova 0.1.4', 'Destinova 0.1.5-test.9 on the web', 'Destinova 0.1.5-test.9 for Windows',
     'Destinova 0.1.5-test.9 for Android', 'Destinova 0.1.5 for iPhone']);
+
+  // Each app only sees the post for its own build (and posts not for one platform); an older app that doesn't say
+  // which it is sees them all. The same for what's unread.
+  const seen = async (platform, headers = { 'x-platform': platform }) => (await (await fetch(`${base}/api/channels/${channel}/messages`,
+    { headers: { authorization: 'Bearer ' + ana.token, ...headers } })).json()).messages.filter(m => m.kind === 'update').map(m => m.text.split('\n')[0]);
+  assert.deepEqual(await seen('windows'), ['Destinova 0.1.4', 'Destinova 0.1.5-test.9 for Windows']);
+  assert.deepEqual(await seen('ios'), ['Destinova 0.1.4', 'Destinova 0.1.5 for iPhone']);
+  assert.deepEqual(await seen('web', { 'user-agent': 'Mozilla/5.0' }), ['Destinova 0.1.4', 'Destinova 0.1.5-test.9 on the web']);
+  const unread = async platform => (await (await fetch(`${base}/api/groups/${group.id}`,
+    { headers: { authorization: 'Bearer ' + ana.token, 'x-platform': platform } })).json()).group.channels.find(c => c.id === channel).unread;
+  assert.equal(await unread('android'), 2);
+  assert.equal(await unread('macos'), 5);
   server.closeAllConnections(); server.close();
 });

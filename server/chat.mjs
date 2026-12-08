@@ -5,6 +5,7 @@
 // New messages show at once without asking every few seconds: a request for a channel's messages can name the mark
 // of what it already shows, and the server holds it until something in that channel changes (a message, a reaction,
 // someone reading or typing) or 25 seconds pass. The marks are kept in memory, so this suits one running server.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { liveEntries } from './live.mjs';
 import { shownName } from './db.mjs';
@@ -89,9 +90,19 @@ const fileType = value => {
   return /^[a-z0-9][a-z0-9!#$&^_.+-]{0,60}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,100}$/.test(type) ? type : 'application/octet-stream';
 };
 
+// Which app the person asking uses (web, windows, android, ios; null: an older app that doesn't say), for the length of
+// their request (see app.mjs). An update's post for one platform's build is only shown there.
+export const viewer = new AsyncLocalStorage();
+export function viewerPlatform(req) {
+  const said = String(req.get('x-platform') ?? '').toLowerCase();
+  if (['web', 'windows', 'android', 'ios'].includes(said)) return said;
+  return said ? null : /^Mozilla\//.test(req.get('user-agent') ?? '') ? 'web' : null;
+}
+
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {},
   keyVersion = () => false, checkPicture = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null,
   rolePings = () => [], updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {} }) {
+  db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   const q = {
     channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles, category_id, position, slow_mode FROM channels
       WHERE group_id = ?
@@ -114,7 +125,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     deleteChannel: db.prepare('DELETE FROM channels WHERE id = ?'),
     // Messages from people you blocked, ones you deleted for yourself and ones deleted for everyone are left out.
     page: db.prepare(`SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id
-      WHERE m.channel_id = ? AND m.seq < ? AND m.deleted = 0
+      WHERE m.channel_id = ? AND m.seq < ? AND m.deleted = 0 AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform())
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
       ORDER BY m.seq DESC LIMIT ?`),
@@ -159,6 +170,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // owner should see them light up too.
     unread: db.prepare(`SELECT c.id, (SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND (m.user_id != ? OR m.kind = 'update')
         AND m.deleted = 0 AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0)
+        AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform())
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id) LIMIT 100)) AS n
       FROM channels c WHERE c.group_id = ?`),
     // Unread messages that might be for you: naming @you, or replying to one of yours (checked exactly in `forMe`).
@@ -175,7 +187,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     pinCount: db.prepare('SELECT COUNT(*) AS n FROM messages WHERE channel_id = ? AND pinned_at IS NOT NULL AND deleted = 0'),
     // A channel's pinned messages, newest pin first (not from people you blocked, nor ones you deleted for yourself).
     pins: db.prepare(`SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id
-      WHERE m.channel_id = ? AND m.pinned_at IS NOT NULL AND m.deleted = 0
+      WHERE m.channel_id = ? AND m.pinned_at IS NOT NULL AND m.deleted = 0 AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform())
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
       ORDER BY m.pinned_at DESC LIMIT ?`),
@@ -185,13 +197,15 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // The updates channels you follow that have an update you haven't read.
     newUpdates: db.prepare(`SELECT c.id FROM channels c JOIN channel_follows f ON f.channel_id = c.id AND f.user_id = ? AND f.follow = 1
       WHERE c.group_id = ? AND c.kind = 'updates' AND EXISTS (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND m.kind = 'update'
-        AND m.deleted = 0 AND (m.user_id != ? OR m.kind = 'update') AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0))`),
+        AND m.deleted = 0 AND (m.user_id != ? OR m.kind = 'update') AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0)
+        AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform()))`),
     notePing: db.prepare('INSERT OR IGNORE INTO message_pings (message_id, user_id) VALUES (?, ?)'),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
     firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
     last: db.prepare(`SELECT m.text, m.enc, m.deleted, m.picture_id, m.created_at, m.user_id, u.username FROM messages m JOIN users u ON u.id = m.user_id
       WHERE m.channel_id = ? AND m.deleted = 0 AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
+        AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform())
       ORDER BY m.seq DESC LIMIT 1`),
     otherMembers: db.prepare('SELECT user_id FROM members WHERE group_id = ? AND user_id != ?'),
     blocked: db.prepare('SELECT 1 FROM blocks WHERE user_id = ? AND blocked_id = ?'),
@@ -638,7 +652,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (before != null) { where += ' AND m.created_at < ?'; params.push(before); }
     const rows = db.prepare(`SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id
       WHERE m.channel_id IN (SELECT value FROM json_each(?)) AND m.seq < ? AND m.deleted = 0 AND m.enc IS NULL
-        AND (m.kind IS NULL OR m.kind IN ('audit', 'update'))
+        AND (m.kind IS NULL OR m.kind IN ('audit', 'update')) AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform())
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)${where}
       ORDER BY m.seq DESC LIMIT ${SEARCH_PAGE + 1}`).all(...params);
@@ -1393,12 +1407,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
   // A line of its own in a chat rather than a message: someone joined or left a server ('join' / 'leave'), or a call
   // started in a DM or group chat ('call'). Gives the message's id.
-  function postNotice(channelId, userId, kind, words, { picture = null, max = MAX_TEXT } = {}) {
+  function postNotice(channelId, userId, kind, words, { picture = null, max = MAX_TEXT, platform = null } = {}) {
     const channel = channelId && q.channel.get(channelId);
     if (!channel || !words) return null;
     const id = randomUUID();
-    db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, kind) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)')
-      .run(id, channel.id, userId, words.slice(0, max), now(), picture, kind);
+    db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, kind, platform) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)')
+      .run(id, channel.id, userId, words.slice(0, max), now(), picture, kind, platform);
     bump(channel.id);
     return id;
   }
@@ -1407,8 +1421,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // channel made later gets the newest. `updateNotes` (see server.mjs) is { id, version, text } or a list of them, or a
   // function giving that (read again each time). An entry with a `platform` is that platform's build (the website,
   // Windows, Android, iPhone), listed by the deploy once that build has gone out: each platform gets its own post,
-  // "Destinova 0.1.5 for Windows". A channel that already got the notes as one post (before builds were posted per
-  // platform) doesn't get them again.
+  // "Destinova 0.1.5 for Windows", shown only on that platform (see `viewer`). A channel that already got the notes as
+  // one post (before builds were posted per platform) doesn't get them again.
   const PLATFORM_NAMES = { web: 'on the web', windows: 'for Windows', android: 'for Android', ios: 'for iPhone' };
   const uq = {
     channels: db.prepare(`SELECT c.id, g.id AS group_id, g.owner_id FROM channels c JOIN groups g ON g.id = c.group_id
@@ -1426,7 +1440,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const channels = uq.channels.all(key, notes.id);
       for (const { id, group_id, owner_id } of channels) {
         transaction(() => {
-          postNotice(id, owner_id, 'update', words, { max: 8000 });
+          postNotice(id, owner_id, 'update', words, { max: 8000, platform: notes.platform ?? null });
           uq.posted.run(id, key, now());
         });
         groupChanged(group_id); // followers' apps hear of it (a notification)
