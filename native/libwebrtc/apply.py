@@ -35,7 +35,8 @@ def replace_file(name, sha256_start):
     """Replaces one of the library's files with ours (a changed copy of it), if it's the one ours was made from."""
     path = os.path.join(lib, 'src', name)
     with open(path, 'rb') as f:
-        digest = hashlib.sha256(f.read()).hexdigest()
+        # Line endings aside: a Windows checkout has CRLF.
+        digest = hashlib.sha256(f.read().replace(b'\r\n', b'\n')).hexdigest()
     if not digest.startswith(sha256_start):
         sys.exit(f'{path} changed in the library: make src/{name} from the new one again')
     copy(name, os.path.join('src', name))
