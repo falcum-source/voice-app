@@ -21,9 +21,19 @@ startBackups(db, dataDir);
 // Loaded once the server is up, so /api/health says at once whether it works.
 // Off unless SCAN_PICTURES=1: the model made the whole server slow on the current hosting (see scanner.mjs).
 const scanner = pictureScanner({ enabled: env.SCAN_PICTURES === '1' });
-// The newest update's notes, posted once in every updates channel (see chat.mjs shareUpdate). update-notes.md starts
-// with <!-- id: ... --> (a new id is a new post); the deploy adds version.json with the version being deployed.
+// The update notes, posted once in every updates channel (see chat.mjs shareUpdate). The deploy keeps
+// update-builds.json: for each platform (web, windows, android, ios) whose build has gone out, the notes it went out
+// with ({ id, version, text }); each gets its own post once its build is done. Read again every minute, as app builds
+// are added to it after the site. Without that file (running from the repository), update-notes.md as one post:
+// it starts with <!-- id: ... --> (a new id is a new post), and version.json says the version.
+const PLATFORMS = ['web', 'windows', 'android', 'ios'];
 function readUpdateNotes() {
+  try {
+    const builds = JSON.parse(readFileSync(new URL('./update-builds.json', import.meta.url), 'utf8'));
+    return PLATFORMS.filter(p => builds?.[p]?.id && builds[p].text).map(p => ({ ...builds[p], platform: p }));
+  } catch (error) {
+    if (error.code !== 'ENOENT') { console.error('update-builds.json:', error.message); return []; }
+  }
   try {
     const file = readFileSync(new URL('./update-notes.md', import.meta.url), 'utf8');
     const id = /^\s*<!--\s*id:\s*(.+?)\s*-->/.exec(file)?.[1];
@@ -52,7 +62,7 @@ const app = createApp({
   accountsFrom: env.ACCOUNTS_FROM?.trim() || null,
   // Checks pictures for sexual content before they're shown (see scanner.mjs); only with SCAN_PICTURES=1.
   scanner,
-  updateNotes: readUpdateNotes(),
+  updateNotes: readUpdateNotes,
   // Everyone is put in this server (an invite code or link) for now; AUTO_JOIN_INVITE= (empty) turns it off.
   autoJoinInvite: env.AUTO_JOIN_INVITE ?? 'DN4BPG92',
   // The account app reviewers sign in with, the only one made without an email (see review-account.mjs).

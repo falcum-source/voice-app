@@ -85,7 +85,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, musicDir = null }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, musicDir = null }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -2848,8 +2848,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     console.error(error);
     res.status(500).json({ error: 'Something went wrong on the server.' });
   });
-  // The newest update's notes go into the updates channels that don't have them yet.
+  // The newest update's notes go into the updates channels that don't have them yet. Given as a function (server.mjs),
+  // they're read again every minute: an app build (Windows, Android, iPhone) is added by the deploy once it's out,
+  // without the server restarting, and its post goes out then.
   chat.shareUpdate();
+  if (typeof updateNotes === 'function') {
+    setInterval(() => {
+      try { chat.shareUpdate(); } catch (error) { console.error('Posting the update notes failed:', error); }
+    }, updateNotesEveryMs).unref();
+  }
 
   // ---------- Everyone in one server (for now) ----------
   // With autoJoinInvite (AUTO_JOIN_INVITE, an invite code or link), everyone is put in that server: new accounts as

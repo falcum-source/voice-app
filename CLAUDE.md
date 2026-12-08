@@ -50,9 +50,13 @@ The user relies on it and it has broken before. When changing anything near it:
   tips under the style picker in Settings.
 
 ## Update notes (the Updates channel)
-- `server/update-notes.md` is posted once in every Updates channel (only Destinova's admins can make one) when a
-  server starts with a new `<!-- id: ... -->` on its first line. The test site posts it on the next push to `main`,
-  the live site when the user releases. Format: `## Added`, `## Fixed`, `## Removed`, `## To test`, with `- ` points.
+- `server/update-notes.md` (a new `<!-- id: ... -->` on its first line is a new update) is posted in every Updates
+  channel (only Destinova's admins can make one) once **per platform, only when that platform's build is out**: the
+  website when the site deploys, Windows and Android when `deploy-apps` publishes them, the iPhone once it's uploaded
+  to App Store Connect ("Destinova 0.1.5 for Windows"). Each publish records its build in `update-builds.json` on the
+  deploy branch (`.github/update-build.mjs`); the server reads it every minute. Test site: on pushes to `main` and test
+  app builds; live site: when the user releases. Keep this per-platform posting. Format: `## Added`, `## Fixed`,
+  `## Removed`, `## To test`, with `- ` points.
 - Keep the notes short (the user finds long ones too much): one short line per point, no explaining how a feature
   works, small things grouped into one line, and `## To test` only for the main new features (about five points).
 - When the user asks for an update or a release, write the notes for everything since the last ones (plain, no

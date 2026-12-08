@@ -108,6 +108,10 @@ jobs:
   #      that are already on the site.
   #   2. deploy-apps: once the Android and Windows builds finish, their downloads (and latest.json, which tells the
   #      Windows app to update) replace the old ones.
+  # Update posts: each platform's build gets its own post in the updates channels, only once that build is out. Each
+  # publish adds its platform to update-builds.json on the deploy branch (with the notes that build was made with, see
+  # .github/update-build.mjs): the website in deploy-site, Windows and Android in deploy-apps, the iPhone once it's
+  # uploaded to App Store Connect (ios job). The server reads that file every minute and posts what's new.
   deploy-site:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [web]
@@ -168,6 +172,8 @@ jobs:
             else
               base=""  # no branch yet
             fi
+            # The website's update post, keeping the app builds' entries already on the branch.
+            node .github/update-build.mjs site/update-builds.json web "$APP_VERSION" server/update-notes.md previous/update-builds.json
             ls -la site/web/downloads 2>/dev/null || echo "No app downloads yet: they arrive with deploy-apps."
             cd site
             git init -q -b "$DEPLOY_BRANCH"
@@ -205,6 +211,14 @@ jobs:
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
+      # The update notes these builds were made with (for their update posts) and the script that records them.
+      - uses: actions/checkout@v4
+        with:
+          path: src
+          sparse-checkout: |
+            server/update-notes.md
+            .github/update-build.mjs
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with: { name: destinova-windows-installer, path: apps }
       - uses: actions/download-artifact@v4
@@ -241,6 +255,11 @@ jobs:
             mv latest.json.new latest.json
             cat latest.json
             cd ../..
+            # Their update posts: Windows, and Android when it was built (see deploy-site).
+            node "$top/src/.github/update-build.mjs" update-builds.json windows "$APP_VERSION" "$top/src/server/update-notes.md"
+            if [ "$BUILT_ANDROID" = "true" ]; then
+              node "$top/src/.github/update-build.mjs" update-builds.json android "$APP_VERSION" "$top/src/server/update-notes.md"
+            fi
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
@@ -392,6 +411,8 @@ jobs:
     runs-on: ${{ inputs.apple_silicon && 'macos-latest' || 'macos-15-intel' }}
     # A build that hangs stops here instead of using up Mac minutes (which count 10x) for hours.
     timeout-minutes: 120
+    # To add the iPhone's update post to the deploy branch once the build is uploaded.
+    permissions: { contents: write }
     defaults: { run: { working-directory: app } }
     env:
       # The App Store Connect API key (App Store Connect → Users and Access → Integrations → App Store Connect API,
@@ -525,6 +546,37 @@ jobs:
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Runner.xcarchive" -exportOptionsPlist ~/export_options.plist \
             -exportPath "$RUNNER_TEMP/export"
           app-store-connect publish --path "$RUNNER_TEMP"/export/*.ipa
+      # The iPhone's own update post (see deploy-site), only now that its build is uploaded: on the live site for a live
+      # build, else the test site. "ios_live" builds the newest release's app code, so it posts that release's notes.
+      # A failure here doesn't fail the build, which is already uploaded.
+      - name: Post the update notes for iPhone
+        if: ${{ env.ASC_KEY_ID != '' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        working-directory: .
+        env: { IOS_DEPLOY_BRANCH: "${{ (inputs.release || inputs.ios_live) && 'deploy' || 'deploy-test' }}" }
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/update-notes.md"
+          if [ -n "${LIVE_TAG:-}" ]; then git show "$LIVE_TAG:server/update-notes.md" > "$notes" || true
+          else cp server/update-notes.md "$notes" || true; fi
+          repo="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          top="$PWD"
+          for attempt in 1 2 3 4 5; do
+            cd "$top"
+            rm -rf "$RUNNER_TEMP/deploy"
+            git clone -q --depth 1 -b "$IOS_DEPLOY_BRANCH" "$repo" "$RUNNER_TEMP/deploy"
+            node .github/update-build.mjs "$RUNNER_TEMP/deploy/update-builds.json" ios "$APP_VERSION" "$notes"
+            cd "$RUNNER_TEMP/deploy"
+            if [ -z "$(git status --porcelain)" ]; then echo "Already posted."; exit 0; fi
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add update-builds.json
+            git commit -q -m "iPhone ${APP_VERSION} is out (update post)"
+            if git push origin "$IOS_DEPLOY_BRANCH"; then exit 0; fi
+            echo "The deploy branch changed meanwhile; trying again."
+            sleep $((attempt * 5))
+          done
+          exit 1
       - name: Revoke the build's signing certificate
         if: ${{ always() && env.ASC_KEY_ID != '' }}
         env:

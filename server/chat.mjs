@@ -1403,26 +1403,37 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return id;
   }
   // ---------- Updates channels ----------
-  // The newest update's notes ({ id, version, text }, from update-notes.md: see server.mjs) go into every updates
-  // channel once, as a notice of kind 'update' in the server owner's name. A channel made later gets the newest.
+  // Update notes go into every updates channel once, as a notice of kind 'update' in the server owner's name; a
+  // channel made later gets the newest. `updateNotes` (see server.mjs) is { id, version, text } or a list of them, or a
+  // function giving that (read again each time). An entry with a `platform` is that platform's build (the website,
+  // Windows, Android, iPhone), listed by the deploy once that build has gone out: each platform gets its own post,
+  // "Destinova 0.1.5 for Windows". A channel that already got the notes as one post (before builds were posted per
+  // platform) doesn't get them again.
+  const PLATFORM_NAMES = { web: 'on the web', windows: 'for Windows', android: 'for Android', ios: 'for iPhone' };
   const uq = {
     channels: db.prepare(`SELECT c.id, g.id AS group_id, g.owner_id FROM channels c JOIN groups g ON g.id = c.group_id
-      WHERE c.kind = 'updates' AND NOT EXISTS (SELECT 1 FROM update_posts p WHERE p.channel_id = c.id AND p.notes_id = ?)`),
+      WHERE c.kind = 'updates' AND NOT EXISTS (SELECT 1 FROM update_posts p WHERE p.channel_id = c.id AND p.notes_id IN (?, ?))`),
     posted: db.prepare('INSERT OR IGNORE INTO update_posts (channel_id, notes_id, posted_at) VALUES (?, ?, ?)'),
   };
   function shareUpdate() {
-    const notes = updateNotes;
-    if (!notes?.id || !notes.text) return 0;
-    const words = `${appTitle}${notes.version ? ` ${notes.version}` : ''}\n\n${notes.text}`;
-    const channels = uq.channels.all(notes.id);
-    for (const { id, group_id, owner_id } of channels) {
-      transaction(() => {
-        postNotice(id, owner_id, 'update', words, { max: 8000 });
-        uq.posted.run(id, notes.id, now());
-      });
-      groupChanged(group_id); // followers' apps hear of it (a notification)
+    const current = typeof updateNotes === 'function' ? updateNotes() : updateNotes;
+    const list = (Array.isArray(current) ? current : [current]).filter(notes => notes?.id && notes.text);
+    let count = 0;
+    for (const notes of list) {
+      const key = notes.platform ? `${notes.id}:${notes.platform}` : notes.id;
+      const where = PLATFORM_NAMES[notes.platform];
+      const words = `${appTitle}${notes.version ? ` ${notes.version}` : ''}${where ? ` ${where}` : ''}\n\n${notes.text}`;
+      const channels = uq.channels.all(key, notes.id);
+      for (const { id, group_id, owner_id } of channels) {
+        transaction(() => {
+          postNotice(id, owner_id, 'update', words, { max: 8000 });
+          uq.posted.run(id, key, now());
+        });
+        groupChanged(group_id); // followers' apps hear of it (a notification)
+      }
+      count += channels.length;
     }
-    return channels.length;
+    return count;
   }
 
   // Rewords a notice, e.g. a call's once it has ended.

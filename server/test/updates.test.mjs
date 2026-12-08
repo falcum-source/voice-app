@@ -68,3 +68,46 @@ test('an update is posted once in every updates channel, and a new update after 
   assert.equal(await updatesFor(), 0);
   s.stop();
 });
+
+test('each platform gets its own post, once its build is out, and notes already posted whole are not posted again', async () => {
+  const db = openDatabase(':memory:');
+  // What the deploy has recorded so far (update-builds.json, see server.mjs): read again every few milliseconds here.
+  let builds = [{ id: 'old', version: '0.1.4', text: 'Old' }];
+  const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000, updateNotes: () => builds,
+    updateNotesEveryMs: 20, adminEmails: ['plat@example.com'] }).listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const api = async (method, path, { token, body } = {}) => {
+    const response = await fetch(base + path, {
+      method, headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) },
+      ...(body && { body: JSON.stringify(body) }),
+    });
+    return { status: response.status, body: await response.json().catch(() => ({})) };
+  };
+  const wait = () => new Promise(resolve => setTimeout(resolve, 80));
+  const ana = (await api('POST', '/api/signup', { body: { email: 'plat@example.com', username: 'platana', password: 'password123' } })).body;
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'News' } })).body.group;
+  const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: ana.token, body: { name: 'updates', kind: 'updates' } })).body.channel.id;
+  const posts = async () => (await api('GET', `/api/channels/${channel}/messages`, { token: ana.token })).body.messages
+    .filter(m => m.kind === 'update').map(m => m.text.split('\n')[0]);
+  assert.deepEqual(await posts(), ['Destinova 0.1.4']);
+
+  // Notes already posted as one post (before builds were posted per platform) aren't posted again per platform.
+  builds = [{ id: 'old', version: '0.1.4', text: 'Old', platform: 'web' }, { id: 'old', version: '0.1.4', text: 'Old', platform: 'windows' }];
+  await wait();
+  assert.deepEqual(await posts(), ['Destinova 0.1.4']);
+
+  // New notes: the website's build is out first, then Windows and Android, then the iPhone, each in its own post.
+  const notes = { id: 'new', text: '## Added\n- Videos' };
+  builds = [{ ...notes, version: '0.1.5-test.9', platform: 'web' }, { id: 'old', version: '0.1.4', text: 'Old', platform: 'windows' }];
+  await wait();
+  assert.deepEqual(await posts(), ['Destinova 0.1.4', 'Destinova 0.1.5-test.9 on the web']);
+  builds = ['web', 'windows', 'android'].map(platform => ({ ...notes, version: '0.1.5-test.9', platform }));
+  await wait();
+  builds.push({ ...notes, version: '0.1.5', platform: 'ios' });
+  await wait();
+  await wait();
+  assert.deepEqual(await posts(), ['Destinova 0.1.4', 'Destinova 0.1.5-test.9 on the web', 'Destinova 0.1.5-test.9 for Windows',
+    'Destinova 0.1.5-test.9 for Android', 'Destinova 0.1.5 for iPhone']);
+  server.closeAllConnections(); server.close();
+});

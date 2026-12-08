@@ -1,0 +1,22 @@
+// Records that a platform's build has gone out, for its update post (see server/server.mjs and chat.mjs shareUpdate).
+// Run by the deploy jobs once that platform's build is published:
+//   node update-build.mjs <update-builds.json> <web|windows|android|ios> <version> <update-notes.md> [<from.json>]
+// Sets that platform's entry ({ id, version, text } from the notes that build was made with) in update-builds.json,
+// keeping the other platforms' (taken from <from.json> when given, e.g. the deploy branch's copy before it's replaced).
+// Without notes (no file, or no <!-- id: ... --> line) the platform's entry is left as it was.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+
+const [out, platform, version, notesFile, from = out] = process.argv.slice(2);
+if (!out || !['web', 'windows', 'android', 'ios'].includes(platform) || !version || !notesFile) {
+  console.error('Usage: node update-build.mjs <update-builds.json> <web|windows|android|ios> <version> <update-notes.md> [<from.json>]');
+  process.exit(1);
+}
+let builds = {};
+try { if (existsSync(from)) builds = JSON.parse(readFileSync(from, 'utf8')) ?? {}; } catch (error) { console.log(`${from} unreadable (${error.message}), starting afresh.`); }
+const file = existsSync(notesFile) ? readFileSync(notesFile, 'utf8') : '';
+const id = /^\s*<!--\s*id:\s*(.+?)\s*-->/.exec(file)?.[1];
+const text = file.replace(/^\s*<!--[\s\S]*?-->/, '').trim();
+if (id && text) builds[platform] = { id, version, text };
+else console.log(`No update notes in ${notesFile}: ${platform}'s entry stays as it was.`);
+writeFileSync(out, JSON.stringify(builds, null, 2) + '\n');
+console.log(`${platform}: ${builds[platform] ? `${builds[platform].id} (${builds[platform].version})` : 'none'}`);
