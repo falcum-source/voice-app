@@ -406,6 +406,18 @@ class VoiceController extends ChangeNotifier {
         return;
       }
       final publication = local.getTrackPublicationBySource(TrackSource.microphone);
+      unawaited(setVoiceGoesOut(!_screenSoundOn || want));
+      if (_screenSoundOn) {
+        // A phone sharing its screen's sound: it goes out in the microphone's stream, so the microphone stays on and
+        // only your voice is silenced (above) while you're muted, deafened or not holding the talk key.
+        if (publication == null) {
+          await _publishMic(room, local, live: true);
+        } else if (publication.muted) {
+          await publication.unmute(stopOnMute: _micStopped);
+        }
+        _micStopped = false;
+        return;
+      }
       if (pushToTalk && micOn && !deafened) {
         // In push to talk the microphone stays open between presses and is only silenced, so your first word isn't
         // lost while it reopens. Joining publishes it silenced, ready for the key.
@@ -455,7 +467,7 @@ class VoiceController extends ChangeNotifier {
     if (!live) await published.mute(stopOnMute: false);
     Timer(_micSettle, () {
       // Muted meanwhile: unmuting turns it on then. (A push to talk press before this already turned it on.)
-      if (_room != room || published.muted || !sending) return;
+      if (_room != room || published.muted || !(sending || _screenSoundOn)) return;
       unawaited(track.enable().catchError((Object _) {}));
     });
   }
@@ -916,6 +928,29 @@ class VoiceController extends ChangeNotifier {
   );
 
   bool get sharingScreen => _room?.localParticipant?.isScreenShareEnabled() ?? false;
+
+  /// Phones: your shared screen's sound is going out, mixed into the microphone's stream (a phone's voice engine
+  /// sends one recorded stream; see setScreenSound). The microphone then stays on while you share (see [_applyMic]).
+  bool _screenSoundOn = false;
+  Future<void> _screenSoundChange = Future.value();
+
+  /// Starts or stops the phone's screen sound with the shared screen, one change at a time.
+  void _syncScreenSound() {
+    if (!isPhone) return;
+    _screenSoundChange = _screenSoundChange.then((_) async {
+      final local = _room?.localParticipant;
+      final sharing = local?.getTrackPublicationBySource(TrackSource.screenShareVideo) != null;
+      if (sharing == _screenSoundOn) return;
+      if (sharing) {
+        _screenSoundOn = await setScreenSound(true);
+        if (!_screenSoundOn) return;
+      } else {
+        _screenSoundOn = false;
+        await setScreenSound(false);
+      }
+      await _applyMic();
+    }).catchError((Object e) => debugPrint('Screen sound: $e'));
+  }
 
   /// How your shared screen goes out (Settings → Voice & audio); saved on this device. Used from the next share.
   ScreenQuality screenQuality = ScreenQuality.p1080fps60;
@@ -1428,6 +1463,7 @@ class VoiceController extends ChangeNotifier {
         // Someone muted, unmuted, deafened or undeafened (see _announce).
         ..on<DataReceivedEvent>(_heard)
         ..on<LocalTrackPublishedEvent>((_) {
+          _syncScreenSound();
           notifyListeners();
           unawaited(_applyScreenLimit());
         })
@@ -1438,6 +1474,7 @@ class VoiceController extends ChangeNotifier {
           if (local != null && sound != null && local.getTrackPublicationBySource(TrackSource.screenShareVideo) == null) {
             unawaited(local.removePublishedTrack(sound.sid).catchError((Object _) {}));
           }
+          _syncScreenSound();
           notifyListeners();
           unawaited(_applyScreenLimit());
         })
@@ -1548,6 +1585,11 @@ class VoiceController extends ChangeNotifier {
     reconnecting = false;
     unawaited(_keepAliveInBackground(false));
     if (isAndroid) unawaited(_stopScreenService());
+    if (_screenSoundOn) {
+      _screenSoundOn = false;
+      unawaited(setScreenSound(false));
+    }
+    unawaited(setVoiceGoesOut(true));
     notifyListeners();
   }
 

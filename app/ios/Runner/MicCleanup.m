@@ -13,12 +13,19 @@
 //
 // After it, the microphone's sound chain (boost, equaliser, automatic volume, compressor, limiter) runs: MicChain below,
 // from app/native/mic_chain.h, set from Dart with the channel's "chain" call (lib/mic_chain.dart).
+//
+// Last, while you share your screen, its sound (ScreenSoundMixer below) is mixed in, with your voice silenced while
+// you're muted (the microphone stays on to carry it).
 #import "MicCleanup.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <flutter_webrtc/AudioManager.h>
 #import <flutter_webrtc/AudioProcessingAdapter.h>
 #import <math.h>
+#import <sys/mman.h>
+#import <sys/stat.h>
+#import <fcntl.h>
+#import <unistd.h>
 #import <os/lock.h>
 #import <stdatomic.h>
 #import <string.h>
@@ -75,6 +82,105 @@
     _ready = YES;
   }
   mic_chain_process(&_chain, first, (int)frames);
+  os_unfair_lock_unlock(&_lock);
+  for (size_t c = 1; c < audioBuffer.channels; c++) {
+    memcpy([audioBuffer rawBufferForChannel:c], first, frames * sizeof(float));
+  }
+}
+
+@end
+
+// The shared screen's sound, from the broadcast extension (app/ios/Broadcast/SampleHandler.swift, AppSound): the
+// sound of the apps on screen (games, videos, music), in a file both map in the shared app group. Its layout: the
+// count of samples written so far (a 64-bit number), then a ring of kScreenRing samples: mono, 48 kHz, 16-bit values
+// held as floats (as the voice engine's). A phone's voice engine sends one recorded stream, so the screen's sound
+// goes out in the microphone's.
+enum { kScreenRate = 48000, kScreenRing = 48000 };
+static const float kScreenGain = 0.6f; // a little under the voice
+
+@interface ScreenSoundMixer : NSObject <ExternalAudioProcessingDelegate>
+@property(atomic) BOOL voice; // NO: your voice is silenced (muted while sharing), the screen's sound still goes out
+- (void)setOn:(BOOL)on;
+@end
+
+@implementation ScreenSoundMixer {
+  os_unfair_lock _lock;
+  void *_map;
+  double _readAt;
+}
+
+- (instancetype)init {
+  if (self = [super init]) {
+    _lock = OS_UNFAIR_LOCK_INIT;
+    self.voice = YES;
+  }
+  return self;
+}
+
++ (NSString *)path {
+  NSString *group = [NSBundle.mainBundle objectForInfoDictionaryKey:@"RTCAppGroupIdentifier"];
+  if (group == nil) return nil;
+  NSURL *container = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
+  return [container URLByAppendingPathComponent:@"screen_sound"].path;
+}
+
+- (void)setOn:(BOOL)on {
+  void *map = NULL;
+  if (on) {
+    NSString *path = [ScreenSoundMixer path];
+    const size_t size = sizeof(uint64_t) + kScreenRing * sizeof(float);
+    int fd = path == nil ? -1 : open(path.fileSystemRepresentation, O_RDWR | O_CREAT, 0644);
+    if (fd >= 0) {
+      struct stat info;
+      if (fstat(fd, &info) == 0 && (size_t)info.st_size < size) ftruncate(fd, size);
+      void *m = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+      if (m != MAP_FAILED) map = m;
+      close(fd);
+    }
+  }
+  os_unfair_lock_lock(&_lock);
+  void *old = _map;
+  _map = map;
+  _readAt = -1;
+  os_unfair_lock_unlock(&_lock);
+  if (old != NULL) munmap(old, sizeof(uint64_t) + kScreenRing * sizeof(float));
+}
+
+- (void)audioProcessingInitializeWithSampleRate:(size_t)sampleRateHz channels:(size_t)channels {
+}
+
+- (void)audioProcessingRelease {
+}
+
+- (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
+  const size_t frames = audioBuffer.frames;
+  if (frames == 0 || frames > 960 || audioBuffer.channels == 0) return;
+  if (!self.voice) {
+    for (size_t c = 0; c < audioBuffer.channels; c++) memset([audioBuffer rawBufferForChannel:c], 0, frames * sizeof(float));
+  }
+  os_unfair_lock_lock(&_lock);
+  if (_map == NULL) {
+    os_unfair_lock_unlock(&_lock);
+    return;
+  }
+  const uint64_t written = atomic_load_explicit((_Atomic uint64_t *)_map, memory_order_acquire);
+  const float *ring = (const float *)((uint8_t *)_map + sizeof(uint64_t));
+  // Kept about 50 ms behind what's written: enough to never run dry, little enough not to lag the picture.
+  if (_readAt < 0 || _readAt > written || written - _readAt > kScreenRate / 5) {
+    _readAt = written > kScreenRate / 20 ? written - kScreenRate / 20 : 0;
+  }
+  const double step = (double)kScreenRate / (frames * 100); // blocks are 10 ms
+  float *first = [audioBuffer rawBufferForChannel:0];
+  size_t mixed = 0;
+  for (; mixed < frames; mixed++) {
+    const uint64_t at = (uint64_t)_readAt;
+    if (at + 1 >= written) break; // nothing more yet
+    const float f = (float)(_readAt - at);
+    const float a = ring[at % kScreenRing], b = ring[(at + 1) % kScreenRing];
+    const float v = first[mixed] + (a + (b - a) * f) * kScreenGain;
+    first[mixed] = fmaxf(-32768.0f, fminf(32767.0f, v));
+    _readAt += step;
+  }
   os_unfair_lock_unlock(&_lock);
   for (size_t c = 1; c < audioBuffer.channels; c++) {
     memcpy([audioBuffer rawBufferForChannel:c], first, frames * sizeof(float));
@@ -228,6 +334,9 @@ static void pickMicSoon(void) {
   static MicChainProcessor *chain;
   chain = [[MicChainProcessor alloc] init];
   [AudioManager.sharedInstance.capturePostProcessingAdapter addProcessing:chain];
+  static ScreenSoundMixer *screen;
+  screen = [[ScreenSoundMixer alloc] init];
+  [AudioManager.sharedInstance.capturePostProcessingAdapter addProcessing:screen];
   FlutterMethodChannel *channel = [FlutterMethodChannel methodChannelWithName:@"destinova/mic"
                                                               binaryMessenger:messenger];
   [channel setMethodCallHandler:^(FlutterMethodCall *call, FlutterResult result) {
@@ -239,6 +348,13 @@ static void pickMicSoon(void) {
     } else if ([call.method isEqualToString:@"chain"]) {
       [chain setSettings:MicSettingsFrom(call.arguments)];
       result(@YES);
+    } else if ([call.method isEqualToString:@"screenSound"]) {
+      const BOOL on = [call.arguments isKindOfClass:[NSNumber class]] && [call.arguments boolValue];
+      [screen setOn:on];
+      result(@(on));
+    } else if ([call.method isEqualToString:@"voice"]) {
+      screen.voice = !([call.arguments isKindOfClass:[NSNumber class]] && ![call.arguments boolValue]);
+      result(nil);
     } else if ([call.method isEqualToString:@"pickMic"]) {
       pickMicSoon();
       result(nil);
