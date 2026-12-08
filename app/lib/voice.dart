@@ -921,7 +921,7 @@ class VoiceController extends ChangeNotifier {
       ),
       VideoParameters(
         dimensions: VideoDimensionsPresets.h360_169,
-        encoding: VideoEncoding(maxBitrate: 600 * 1000, maxFramerate: 15),
+        encoding: VideoEncoding(maxBitrate: 800 * 1000, maxFramerate: 30),
       ),
     ],
     degradationPreference: DegradationPreference.maintainFramerate,
@@ -1001,8 +1001,13 @@ class VoiceController extends ChangeNotifier {
   Timer? _limitTimer;
   rtc.RTCRtpSender? _limitedSender;
   ({int? kbps, int? fps, double scale})? _senderBase;
-  double? _sourceHeight;
+  ({double short, double long})? _sourceSize;
   DateTime _limitChanged = DateTime(0);
+
+  /// The most a phone's shared screen copies go out at (short side, long side), from the full copy down: the full one
+  /// at 1080p-size, like the iPhone's broadcast extension passes on (a phone's screen is often bigger, up to
+  /// 1440x3200, which made Android's encoder fall behind and the picture choppy), then 720p- and 360p-size.
+  static const _phoneCopies = [(short: 1080.0, long: 1920.0), (short: 720.0, long: 1280.0), (short: 360.0, long: 640.0)];
 
   /// Keeps your live screen within the call's [screenLimit], one run at a time (runs asked for meanwhile run after).
   Future<void> _applyScreenLimit() async {
@@ -1024,8 +1029,8 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// Lowers (or raises back) your live screen's sharpness, frame rate and bitrate to the call's [screenLimit], without
-  /// sharing it again: the top copy's encoder is told to scale down, so viewers keep watching. Smaller copies (720p
-  /// 30 fps, 360p) stay as they are. Changes nothing when the limit doesn't lower it.
+  /// sharing it again: the top copy's encoder is told to scale down, so viewers keep watching. Smaller copies (720p,
+  /// 360p) stay as they are, except on phones (see [_phoneCopies]). Changes nothing when nothing needs lowering.
   Future<void> _limitOwnScreen() async {
     final local = _room?.localParticipant;
     LocalVideoTrack? track;
@@ -1052,35 +1057,73 @@ class VoiceController extends ChangeNotifier {
         ? (height: 1080, fps: 30, kbps: 5000)
         : (height: screenQuality.height, fps: screenQuality.fps, kbps: screenQuality.kbps);
     final base = _senderBase!;
-    // The captured picture's height (a screen can be smaller than the quality chosen), read from what's being sent
+    // The captured picture's size (a screen can be smaller than the quality chosen), read from what's being sent
     // once the last change has settled; the most seen is kept, as the encoder also sends smaller while it's short of
-    // upload or processor. Until it's known, taken as the chosen height.
+    // upload or processor. Sides are short and long, so a phone turned on its side stays the same. Until it's known:
+    // Android's screen (it captures the whole screen as it is), the iPhone's 1080p-sized frames, else the chosen height.
     if (DateTime.now().difference(_limitChanged) > const Duration(seconds: 3)) {
       try {
-        final stats = await track.getSenderStats();
-        final sent = stats
-            .where((s) => s.rid == null || s.rid == top.rid)
-            .map((s) => s.frameHeight ?? 0)
-            .fold<num>(0, max);
-        if (sent > 0) _sourceHeight = max(_sourceHeight ?? 0, sent * (top.scaleResolutionDownBy ?? 1));
+        final topScale = top.scaleResolutionDownBy ?? 1;
+        for (final s in await track.getSenderStats()) {
+          if (s.rid != null && s.rid != top.rid) continue;
+          final w = (s.frameWidth ?? 0).toDouble(), h = (s.frameHeight ?? 0).toDouble();
+          if (w <= 0 || h <= 0) continue;
+          final seen = _sourceSize;
+          _sourceSize = (
+            short: max(seen?.short ?? 0, min(w, h) * topScale),
+            long: max(seen?.long ?? 0, max(w, h) * topScale),
+          );
+        }
       } catch (_) {}
     }
-    final sentAtBase = (_sourceHeight ?? shared.height * base.scale) / base.scale;
+    final source = _sourceSize ?? _guessSourceSize(shared.height * base.scale);
     final limit = screenLimit;
-    final scale = base.scale * max(1.0, sentAtBase / min(shared.height, limit.height));
+    final maxShort = min(shared.height, limit.height).toDouble();
+    // A phone's full copy also keeps its long side within 1080p's (see _phoneCopies).
+    final scale = base.scale *
+        max(1.0, max(source.short / base.scale / maxShort, isPhone ? source.long / base.scale / (maxShort * 16 / 9) : 0));
     final fps = min(base.fps ?? shared.fps, limit.fps);
     final kbps = min(base.kbps ?? shared.kbps * 1000, limit.kbps * 1000);
-    if ((top.scaleResolutionDownBy ?? 1) != scale || top.maxFramerate != fps || top.maxBitrate != kbps) {
+    // A phone's smaller copies: 720p- and 360p-sized whatever the screen's shape (LiveKit sizes them by the short side
+    // only, so a tall phone screen's "720p" copy was 720x1600).
+    final smaller = <double>[
+      for (var i = 0; i < encodings.length - 1; i++)
+        isPhone ? _phoneCopyScale(source, _phoneCopies[_phoneCopies.length - 1 - i]) : encodings[i].scaleResolutionDownBy ?? 1,
+    ];
+    var changed = (top.scaleResolutionDownBy ?? 1) != scale || top.maxFramerate != fps || top.maxBitrate != kbps;
+    for (var i = 0; i < smaller.length; i++) {
+      if ((encodings[i].scaleResolutionDownBy ?? 1) != smaller[i]) changed = true;
+    }
+    if (changed) {
       final params = sender.parameters;
-      final full = params.encodings!.last
+      final all = params.encodings!;
+      for (var i = 0; i < smaller.length; i++) {
+        all[i].scaleResolutionDownBy = smaller[i];
+      }
+      all.last
         ..scaleResolutionDownBy = scale
         ..maxFramerate = fps
         ..maxBitrate = kbps;
-      params.encodings = [...params.encodings!.take(params.encodings!.length - 1), full];
+      params.encodings = [...all];
       await sender.setParameters(params);
       _limitChanged = DateTime.now();
       notifyListeners();
     }
+  }
+
+  static double _phoneCopyScale(({double short, double long}) source, ({double short, double long}) copy) =>
+      max(1.0, max(source.short / copy.short, source.long / copy.long));
+
+  /// The captured picture's size until it's learned from what's sent (see [_limitOwnScreen]).
+  ({double short, double long}) _guessSourceSize(double height) {
+    if (_iPhone) return (short: 1080, long: 1920);
+    if (isAndroid) {
+      final screen = WidgetsBinding.instance.platformDispatcher.displays.firstOrNull?.size;
+      if (screen != null && screen.width > 0 && screen.height > 0) {
+        return (short: min(screen.width, screen.height), long: max(screen.width, screen.height));
+      }
+    }
+    return (short: height, long: height * 16 / 9);
   }
 
   void _forgetScreenLimit() {
@@ -1088,7 +1131,7 @@ class VoiceController extends ChangeNotifier {
     _limitTimer = null;
     _limitedSender = null;
     _senderBase = null;
-    _sourceHeight = null;
+    _sourceSize = null;
     _sharedAt = null;
     _limitChanged = DateTime(0);
   }
@@ -1175,6 +1218,8 @@ class VoiceController extends ChangeNotifier {
           publishOptions: VideoPublishOptions(
             videoCodec: codec,
             screenShareEncoding: isAndroid ? _phoneScreen.encoding : q.params.encoding,
+            // The 360p copy is what most viewers get (LiveKit picks a copy by the tile's size in screen points, so a
+            // screen in a grid or on a phone counts as small): 30 fps like the rest, as at 15 it looked choppy.
             screenShareSimulcastLayers: [
               if (isAndroid || q != ScreenQuality.p720fps30)
                 const VideoParameters(
@@ -1183,7 +1228,7 @@ class VoiceController extends ChangeNotifier {
                 ),
               const VideoParameters(
                 dimensions: VideoDimensionsPresets.h360_169,
-                encoding: VideoEncoding(maxBitrate: 600 * 1000, maxFramerate: 15),
+                encoding: VideoEncoding(maxBitrate: 800 * 1000, maxFramerate: 30),
               ),
             ],
             degradationPreference: DegradationPreference.maintainFramerate,
