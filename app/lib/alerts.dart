@@ -329,20 +329,22 @@ class Alerts extends ChangeNotifier {
       final summary = tagged == 0
           ? (replies == 1 ? 'Someone replied to you in ${g.name}' : '$replies new replies to you in ${g.name}')
           : (added == 1 ? 'You were mentioned in ${g.name}' : '$added new mentions in ${g.name}');
-      // Who sent the newest one, with their name and picture, and its words (older servers only send the counts).
+      // "Ann tagged you in Server", with the message under it (older servers only send the counts).
       final from = g.latestFrom;
       final words = g.latestText?.trim() ?? '';
+      final who = from == null ? null : g.latestFromName ?? shownName(from);
       unawaited(
         _tell(
           ping: true,
           sound: sound,
           notify: notify,
-          title: from == null ? g.name : g.latestFromName ?? shownName(from),
-          body: from == null || words.isEmpty ? summary : words,
+          title: who == null || words.isEmpty
+              ? g.name
+              : '$who ${tagged > 0 ? 'tagged you' : 'replied to you'} in ${g.name}',
+          body: who == null || words.isEmpty ? summary : words,
           target: 'group:${g.id}',
           about: 'mention:${g.id}',
           from: from,
-          conversation: from == null ? null : (added == 1 ? g.name : '${g.name} ($added new)'),
         ),
       );
     }
