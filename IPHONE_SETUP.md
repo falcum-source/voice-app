@@ -30,7 +30,29 @@ email).
 4. Fill in:
    - **Description:** `Destinova`
    - **Bundle ID:** choose **Explicit** and type exactly: `com.destinovacall.app`
-5. Leave all capabilities unticked. Click **Continue**, then **Register**.
+5. Leave all capabilities unticked for now (Step 3b ticks one). Click **Continue**, then **Register**.
+
+## Step 3b: Screen sharing (an app group and a second ID)
+
+Sharing your screen from the iPhone uses a small add-on that iOS runs while you share (a "broadcast extension"). It
+needs its own ID, and an app group it shares with the app. Apple doesn't let builds set these up by themselves, so
+this is done once here. All of it is on **https://developer.apple.com/account/resources/identifiers/list**.
+
+1. **The app group.** Click the blue **+**, choose **App Groups** → Continue.
+   - **Description:** `Destinova`
+   - **Identifier:** `group.com.destinovacall.app`
+   - Click **Continue**, then **Register**.
+2. **Give the app the group.** In the list (top right, switch the filter back to **App IDs**), click
+   `com.destinovacall.app`. Tick **App Groups**, click its **Configure** (or **Edit**) button, tick
+   `group.com.destinovacall.app`, click **Continue**, then **Save** (and **Confirm** if it warns about profiles;
+   that's fine, builds make new ones).
+3. **The add-on's ID.** Click the blue **+** → **App IDs** → Continue → **App** → Continue.
+   - **Description:** `Destinova screen sharing`
+   - **Bundle ID:** **Explicit**, exactly: `com.destinovacall.app.broadcast`
+   - Tick **App Groups**, click **Configure**, tick `group.com.destinovacall.app`, click **Continue**.
+   - Click **Continue**, then **Register**.
+
+If this isn't done, an iPhone build stops early with "A signing profile is missing the app group".
 
 ## Step 4: Create the app in App Store Connect
 

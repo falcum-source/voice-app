@@ -226,7 +226,7 @@ class VoiceSettings extends StatelessWidget {
             ),
           ]),
         pushToTalkSection(context, state.voice),
-        if (VoiceController.canShareScreen)
+        if (VoiceController.choosesWhatToShare)
           ListenableBuilder(
             listenable: state.voice,
             builder: (context, _) => SettingsSection('Screen sharing', [
