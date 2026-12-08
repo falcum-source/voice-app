@@ -24,6 +24,10 @@ on:
         description: Release to the LIVE site (destinovacall.com) instead of the test site
         type: boolean
         default: false
+      same_version:
+        description: With "release", keep the version of the last release (no new 0.1.x and no new tag); the apps still update, by build number
+        type: boolean
+        default: false
       apps:
         description: Also build and publish the Android and Windows apps
         type: boolean
@@ -67,6 +71,9 @@ env:
   # "version" steps and the tag-release job). Test builds say which release they lead up to (0.1.3-test.240). The apps
   # decide whether to update by the build number (the run number), which always goes up.
   RELEASE: ${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'true' || 'false' }}
+  # "same_version": a release that stays the last release's version (0.1.6 again): the count of release tags is taken
+  # one lower, and no tag is added.
+  SAME_VERSION: ${{ (github.event_name == 'workflow_dispatch' && inputs.release && inputs.same_version) && 'true' || 'false' }}
   # Where this build goes: the live site only for a release, the test site otherwise.
   DEPLOY_BRANCH: ${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'deploy' || 'deploy-test' }}
   # The server the apps talk to (and update from).
@@ -86,6 +93,7 @@ jobs:
         shell: bash
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
+          if [ "$SAME_VERSION" = true ] && [ "$n" -gt 0 ]; then n=$((n - 1)); fi
           if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
@@ -129,6 +137,7 @@ jobs:
         shell: bash
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
+          if [ "$SAME_VERSION" = true ] && [ "$n" -gt 0 ]; then n=$((n - 1)); fi
           if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
@@ -211,6 +220,7 @@ jobs:
         shell: bash
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
+          if [ "$SAME_VERSION" = true ] && [ "$n" -gt 0 ]; then n=$((n - 1)); fi
           if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
@@ -284,6 +294,7 @@ jobs:
         shell: bash
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
+          if [ "$SAME_VERSION" = true ] && [ "$n" -gt 0 ]; then n=$((n - 1)); fi
           if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
@@ -342,6 +353,7 @@ jobs:
         shell: bash
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
+          if [ "$SAME_VERSION" = true ] && [ "$n" -gt 0 ]; then n=$((n - 1)); fi
           if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
@@ -416,6 +428,7 @@ jobs:
         shell: bash
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
+          if [ "$SAME_VERSION" = true ] && [ "$n" -gt 0 ]; then n=$((n - 1)); fi
           if [ "$RELEASE" = true ]; then v="0.1.$n"; elif [ -n "${LIVE_TAG:-}" ]; then v="${LIVE_TAG#v}"; else v="0.1.$n"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
@@ -450,6 +463,7 @@ jobs:
   tag-release:
     if: >-
       always() && github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main' &&
+      !inputs.same_version &&
       needs.deploy-site.result == 'success' && (needs.deploy-apps.result == 'success' || (needs.deploy-apps.result == 'skipped' && !inputs.apps))
     needs: [deploy-site, deploy-apps]
     runs-on: ubuntu-latest
@@ -460,6 +474,7 @@ jobs:
         shell: bash
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
+          if [ "$SAME_VERSION" = true ] && [ "$n" -gt 0 ]; then n=$((n - 1)); fi
           if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
@@ -509,6 +524,7 @@ jobs:
         shell: bash
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
+          if [ "$SAME_VERSION" = true ] && [ "$n" -gt 0 ]; then n=$((n - 1)); fi
           if [ "$RELEASE" = true ]; then v="0.1.$n"; elif [ -n "${LIVE_TAG:-}" ]; then v="${LIVE_TAG#v}"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"

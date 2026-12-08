@@ -28,6 +28,9 @@
   newest release's app code), as the run's artifact `destinova-microsoft-store`. The user uploads it in Partner Center
   (identity `Destinova.Destinova`, publisher `CN=7A845180-9764-443C-8AE7-4A9DECDE5BF2`). The Store copy doesn't update
   itself (`STORE_APP`); the Store updates it.
+- A release that keeps the last release's version (the user may ask for this, e.g. "same version"): add
+  `-f 'inputs[same_version]=true'` to the release command. No new 0.1.x and no new tag; the apps still update (by
+  build number). Update posts only go out for a new notes id, so unchanged notes post nothing.
 - Versions: each release is the next 0.1.x (0.1.0 was the first; counted by the `v0.1.*` tags the release adds).
   Test builds show the release they lead up to (`0.1.1-test.240`). Apps update by build number (the run number), not
   by the version name; `latest.json` keeps `version: 0.1.<run>` for apps from before (up to 0.1.211). Keep that.
