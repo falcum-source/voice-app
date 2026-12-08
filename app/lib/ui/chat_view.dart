@@ -1634,7 +1634,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (to == null || !mounted) return;
     final api = chat.api;
     // Its pictures and videos (all of an album) are downloaded and sent up again there.
-    Future<ChatPicture> again(ChatPicture sent) async {
+    Future<ChatPicture> resend(ChatPicture sent) async {
       final bytes = sent.video ? await api.picture(sent) : await Pictures.instance.load(api, sent);
       if (bytes == null) throw ApiException(404, 'That ${sent.video ? 'video' : 'picture'} couldn’t be loaded.');
       final picture = OutgoingPicture(
@@ -1647,10 +1647,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
 
     final sent = message.picture;
-    final uploaded = sent == null ? null : await again(sent);
+    final uploaded = sent == null ? null : await resend(sent);
     final more = [
       for (final part in message.more)
-        if (part.picture != null) await again(part.picture!),
+        if (part.picture != null) await resend(part.picture!),
     ];
     // A file or voice message is downloaded (and opened, if encrypted) and sent again, as it was.
     final (file, voice) = (message.file, message.voice);
