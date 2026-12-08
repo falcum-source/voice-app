@@ -202,7 +202,15 @@ class Role {
     this.hidden = false,
     this.plain = false,
     this.mentionable = true,
+    this.noLinks = false,
+    this.noEmbeds = false,
   });
+
+  /// Its members can't send links in the server (the owner, admins and moderators can).
+  final bool noLinks;
+
+  /// Its members' links show no preview card.
+  final bool noEmbeds;
 
   /// Whether anyone can @mention it. When not, only those who can mention everyone can
   /// ([Group.canMentionEveryone]).
@@ -249,6 +257,8 @@ class Role {
     hidden: json['hidden'] == true,
     plain: json['plain'] == true,
     mentionable: json['mentionable'] != false,
+    noLinks: json['noLinks'] == true,
+    noEmbeds: json['noEmbeds'] == true,
   );
 }
 
@@ -277,6 +287,7 @@ abstract final class ServerPermission {
   static const move = 'move';
   static const manageNicknames = 'manage_nicknames';
   static const mentionEveryone = 'mention_everyone';
+  static const bypassSlowMode = 'bypass_slow_mode';
 
   /// In the order the role editor lists them: (permission, name, what it lets someone do).
   static const all = [
@@ -300,6 +311,7 @@ abstract final class ServerPermission {
       'Mention @everyone, @here and all roles',
       'Ping everyone in the server, everyone online, and roles that don’t let just anyone mention them.',
     ),
+    (bypassSlowMode, 'Ignore slow mode', 'Write in slow-mode channels without waiting between messages.'),
   ];
 
   /// What this app knows about, sent when saving a role: the server keeps any others the role has as they are.
@@ -1083,6 +1095,7 @@ class ChatMessage {
     this.outgoingFile,
     this.kind,
     this.forwarded = false,
+    this.noEmbeds = false,
     this.pinned = false,
     this.poll,
     this.pingedMe = false,
@@ -1099,6 +1112,9 @@ class ChatMessage {
 
   /// Sent on with "Forward" from another chat: shown as forwarded, so it isn't taken for the sender's own words.
   final bool forwarded;
+
+  /// Sent by someone whose role has "No link previews": its links show without cards.
+  final bool noEmbeds;
 
   /// 'join' or 'leave' for a server's notice that someone joined or left; null for a normal message.
   final String? kind;
@@ -1210,6 +1226,7 @@ class ChatMessage {
     voice: json['voice'] == null ? null : ChatVoice.fromJson(json['voice'] as Map<String, dynamic>),
     kind: json['kind'] as String?,
     forwarded: json['forwarded'] == true,
+    noEmbeds: json['noEmbeds'] == true,
     pinned: json['pinned'] == true,
     poll: json['poll'] == null ? null : Poll.fromJson(json['poll'] as Map<String, dynamic>),
     pingedMe: json['pingedMe'] == true,
@@ -1987,8 +2004,12 @@ class Api {
     bool hidden = false,
     bool plain = false,
     bool mentionable = true,
+    bool noLinks = false,
+    bool noEmbeds = false,
   }) => _groupFrom(
     _send('POST', '/api/groups/$groupId/roles', {
+      'noLinks': noLinks,
+      'noEmbeds': noEmbeds,
       'hidden': hidden,
       'plain': plain,
       'mentionable': mentionable,
@@ -2014,8 +2035,12 @@ class Api {
     bool? hidden,
     bool? plain,
     bool? mentionable,
+    bool? noLinks,
+    bool? noEmbeds,
   }) => _groupFrom(
     _send('PATCH', '/api/roles/$roleId', {
+      'noLinks': ?noLinks,
+      'noEmbeds': ?noEmbeds,
       'hidden': ?hidden,
       'plain': ?plain,
       'mentionable': ?mentionable,
