@@ -6,7 +6,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState;
+import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -1015,7 +1015,9 @@ class VoiceController extends ChangeNotifier {
       if (kIsWeb) await room.startAudio();
       _applyListening();
       unawaited(_useChosenOutput());
-      _levelTimer = Timer.periodic(const Duration(milliseconds: 150), (_) => unawaited(_measureLevels()));
+      // Who's talking is read from WebRTC's stats. On a phone that's done half as often (each read builds the whole
+      // stats report, for every person, and it kept iPhones warm), and not at all while the app isn't open in front.
+      _levelTimer = Timer.periodic(Duration(milliseconds: isPhone ? 300 : 150), (_) => unawaited(_measureLevels()));
       await _applyMic();
       await _keepAliveInBackground(true);
     } catch (e) {
@@ -1124,6 +1126,11 @@ class VoiceController extends ChangeNotifier {
   Future<void> _measureLevels() async {
     final room = _room;
     if (room == null || _measuring) return;
+    if (isPhone && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      // Nobody sees the rings; back in front, the first read only sets where the totals start.
+      _energy.clear();
+      return;
+    }
     _measuring = true;
     try {
       final now = DateTime.now();
