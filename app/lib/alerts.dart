@@ -84,6 +84,13 @@ class Alerts extends ChangeNotifier {
   /// Opens what a notification was about: `dm:ID` or `group:ID`.
   void Function(String target)? onOpen;
 
+  /// The iPhone gets push notifications from the server (see push.dart): while the app isn't in front, it then shows
+  /// and sounds nothing itself, so nothing comes twice.
+  bool Function() pushActive = () => false;
+
+  /// "Push notifications" was turned on or off on this device.
+  void Function(bool on)? onNotificationsChanged;
+
   /// Whether you're in do not disturb (no sounds or notifications then).
   bool Function() quiet = () => false;
 
@@ -126,6 +133,7 @@ class Alerts extends ChangeNotifier {
     }
     notificationsOn = on;
     await _prefs.setBool('alerts.notifications', on);
+    onNotificationsChanged?.call(on);
   }
 
   AlertChoice choice(AlertKind kind) => _choices[kind]!;
@@ -329,20 +337,22 @@ class Alerts extends ChangeNotifier {
       final summary = tagged == 0
           ? (replies == 1 ? 'Someone replied to you in ${g.name}' : '$replies new replies to you in ${g.name}')
           : (added == 1 ? 'You were mentioned in ${g.name}' : '$added new mentions in ${g.name}');
-      // Who sent the newest one, with their name and picture, and its words (older servers only send the counts).
+      // "Ann tagged you in Server", with the message under it (older servers only send the counts).
       final from = g.latestFrom;
       final words = g.latestText?.trim() ?? '';
+      final who = from == null ? null : g.latestFromName ?? shownName(from);
       unawaited(
         _tell(
           ping: true,
           sound: sound,
           notify: notify,
-          title: from == null ? g.name : g.latestFromName ?? shownName(from),
-          body: from == null || words.isEmpty ? summary : words,
+          title: who == null || words.isEmpty
+              ? g.name
+              : '$who ${tagged > 0 ? 'tagged you' : 'replied to you'} in ${g.name}',
+          body: who == null || words.isEmpty ? summary : words,
           target: 'group:${g.id}',
           about: 'mention:${g.id}',
           from: from,
-          conversation: from == null ? null : (added == 1 ? g.name : '${g.name} ($added new)'),
         ),
       );
     }
@@ -455,6 +465,8 @@ class Alerts extends ChangeNotifier {
     final inFront = await _appInFront();
     // A new message in the chat you're looking at needs no telling.
     if (dmId != null && inFront && openDm() == dmId) return;
+    // In the background on an iPhone with push: the push from the server tells you instead.
+    if (!inFront && pushActive()) return;
     if (sound) {
       if (ping) {
         Sounds.instance.pinged();

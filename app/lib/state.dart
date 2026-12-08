@@ -15,6 +15,7 @@ import 'live.dart';
 import 'settings_sync.dart';
 import 'avatars.dart';
 import 'chat.dart';
+import 'push.dart';
 import 'room_sounds.dart';
 import 'soundboard.dart';
 import 'sounds.dart';
@@ -50,10 +51,13 @@ class AppState extends ChangeNotifier {
       roomSounds.deafened = voice.deafened;
     });
     Avatars.instance.api = api;
+    push = Push(api)..onOpen = _openFromNotification;
     alerts = Alerts(_prefs)
       ..quiet = (() => user?.status == 'dnd')
       ..openDm = (() => openDm?.id)
-      ..onOpen = _openFromNotification;
+      ..onOpen = _openFromNotification
+      ..pushActive = (() => push.active)
+      ..onNotificationsChanged = ((on) => unawaited(push.set(on && signedIn)));
     settingsSync = SettingsSync(api, alerts)
       ..favorites = (() => favoriteEmojis)
       ..applyFavorites = _applyFavorites;
@@ -62,6 +66,9 @@ class AppState extends ChangeNotifier {
 
   /// Sounds, notifications and the unread badge (see alerts.dart).
   late final Alerts alerts;
+
+  /// iPhone push notifications through Apple (see push.dart).
+  late final Push push;
 
   // A notification was clicked: opens the DM or server it was about.
   void _openFromNotification(String target) {
@@ -202,8 +209,10 @@ class AppState extends ChangeNotifier {
       unawaited(loadFriends().catchError((Object _) {}));
       unawaited(loadRecentEmojis().catchError((Object _) {}));
       unawaited(loadMyEmojis().catchError((Object _) {}));
-      unawaited(loadDms().catchError((Object _) {}));
+      final dmsLoaded = loadDms().catchError((Object _) {});
       _watchCalls();
+      // Push notifications (iPhone); one tapped while the app was closed opens its chat once the chats are here.
+      unawaited(Future.wait([push.set(alerts.notificationsOn), dmsLoaded]).then((_) => push.ready()));
       await _restoreView().catchError((Object _) => unawaited(_retryGroups()));
     } on ApiException catch (e) {
       if (e.status == 401) await _forget();
@@ -466,6 +475,8 @@ class AppState extends ChangeNotifier {
       loadDms().catchError((Object _) {}),
     ]);
     _watchCalls();
+    // Push notifications (iPhone): gives the server this phone's token.
+    unawaited(push.set(alerts.notificationsOn).then((_) => push.ready()));
   }
 
   /// Your servers didn't load: tries again every few seconds until they do (or you sign out).
@@ -617,6 +628,7 @@ class AppState extends ChangeNotifier {
     await voice.leave();
     if (api.token != session) return;
     settingsSync.stop();
+    push.signedOut();
     ChatCache.clear();
     api.e2ee.forget();
     admin = false;

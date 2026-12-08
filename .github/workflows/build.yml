@@ -655,6 +655,12 @@ jobs:
               echo "Missing the app group: ${id:-$f}"
               missing="$missing ${id:-?}"
             fi
+            # The app itself needs Push Notifications on its App ID (for the server's iPhone push notifications).
+            id=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/profile.plist" 2>/dev/null | cut -d. -f2- || true)
+            if [ "$id" = com.destinovacall.app ] && ! grep -q 'aps-environment' "$RUNNER_TEMP/profile.plist"; then
+              echo "::error::Push Notifications is off on the App ID com.destinovacall.app. On Apple's site (Certificates, IDs & Profiles → Identifiers), tick Push Notifications on it, save, then build again."
+              exit 1
+            fi
           done
           if [ -n "$missing" ]; then
             echo "::error::The app group is missing on:$missing. On Apple's site, give each of these App IDs the App Group group.com.destinovacall.app (step 3b in IPHONE_SETUP.md), then build again."

@@ -1,0 +1,182 @@
+// iPhone push notifications (push.mjs): who gets one for a new message (DMs, group chats, @mentions, replies), what it
+// says, and what stops it (their choices, muted servers, Do not disturb, signing out, a token Apple says is gone).
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, verify } from 'node:crypto';
+import { createApp } from '../app.mjs';
+import { openDatabase } from '../db.mjs';
+import { apnsSender } from '../push.mjs';
+import { liveKit } from '../livekit.mjs';
+
+const sent = []; // { token, sandbox, payload }
+const gone = new Set(); // tokens Apple answers 410 for
+const fakeApns = {
+  send: async (token, sandbox, payload) => {
+    sent.push({ token, sandbox, payload });
+    return gone.has(token) ? { status: 410, reason: 'Unregistered' } : { status: 200, reason: null };
+  },
+};
+
+let server, base;
+before(async () => {
+  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000, apns: fakeApns }).listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => { server.closeAllConnections(); server.close(); });
+
+async function api(method, path, { token, body } = {}) {
+  const response = await fetch(base + path, {
+    method, headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) },
+    ...(body && { body: JSON.stringify(body) }),
+  });
+  return { status: response.status, body: await response.json().catch(() => ({})) };
+}
+async function person(username) {
+  const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
+  return { token: body.token, id: body.user.id, username: body.user.username };
+}
+async function befriend(a, b) {
+  await api('POST', '/api/friends', { token: a.token, body: { username: b.username } });
+  await api('POST', `/api/friends/${a.id}/accept`, { token: b.token });
+}
+const settle = () => new Promise(resolve => setTimeout(resolve, 30));
+const say = (who, channelId, text, extra = {}) =>
+  api('POST', `/api/channels/${channelId}/messages`, { token: who.token, body: { text, ...extra } });
+const tokenFor = n => String(n).repeat(64).slice(0, 64);
+
+test('push notifications for DMs, group chats, mentions and replies', async () => {
+  const [ana, ben, cy] = [await person('pushana'), await person('pushben'), await person('pushcy')];
+  await befriend(ana, ben);
+  await befriend(ana, cy);
+
+  // A bad token is refused; Ben's and Cy's iPhones are saved.
+  assert.equal((await api('POST', '/api/me/push', { token: ben.token, body: { token: 'nope' } })).status, 400);
+  assert.equal((await api('POST', '/api/me/push', { token: ben.token, body: { token: tokenFor(1) } })).body.on, true);
+  await api('POST', '/api/me/push', { token: cy.token, body: { token: tokenFor(2), sandbox: true } });
+
+  // A DM: Ben's phone hears it, with Ana's name and the words; Ana's own message isn't sent to her.
+  const dm = (await api('POST', '/api/dms', { token: ana.token, body: { userIds: [ben.id] } })).body.dm;
+  await say(ana, dm.channelId, 'hey **there**');
+  await settle();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].token, tokenFor(1));
+  assert.equal(sent[0].sandbox, false);
+  assert.deepEqual(sent[0].payload.aps.alert, { title: 'pushana', body: 'hey there' });
+  assert.equal(sent[0].payload.aps.sound, 'default');
+  assert.equal(sent[0].payload.target, `dm:${dm.id}`);
+
+  // A group chat: both phones, with the chat's name under the sender's.
+  sent.length = 0;
+  const chat = (await api('POST', '/api/dms', { token: ana.token, body: { userIds: [ben.id, cy.id] } })).body.dm;
+  await say(ana, chat.channelId, 'gg');
+  await settle();
+  assert.deepEqual(sent.map(s => s.token).sort(), [tokenFor(1), tokenFor(2)]);
+  assert.equal(sent.find(s => s.token === tokenFor(2)).sandbox, true);
+  assert.ok(sent[0].payload.aps.alert.subtitle);
+
+  // Ben turned group chat notifications off, and group chat sounds off: only Cy hears; DMs still reach Ben, silently
+  // when he turned DM sounds off.
+  sent.length = 0;
+  await api('PUT', '/api/me/settings', { token: ben.token, body: { settings: { notifications: {
+    choices: { groupChat: { sound: true, notify: false }, dm: { sound: false, notify: true } }, muted: [] } } } });
+  await say(ana, chat.channelId, 'again');
+  await say(ana, dm.channelId, 'quiet one');
+  await settle();
+  assert.deepEqual(sent.map(s => s.token), [tokenFor(2), tokenFor(1)]);
+  assert.equal(sent[1].payload.aps.sound, undefined);
+
+  // A server: a plain message tells nobody; an @mention tells who it names; a reply tells who wrote the original.
+  sent.length = 0;
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Pushers' } })).body.group;
+  for (const who of [ben, cy]) await api('POST', '/api/groups/join', { token: who.token, body: { code: group.inviteCode } });
+  const channelId = (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels[0].id;
+  await say(ana, channelId, 'hello all');
+  await settle();
+  assert.equal(sent.length, 0);
+  await say(ana, channelId, 'hi @pushben');
+  await settle();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].token, tokenFor(1));
+  assert.equal(sent[0].payload.target, `group:${group.id}`);
+  assert.equal(sent[0].payload.aps.alert.subtitle, 'Pushers · #general');
+  sent.length = 0;
+  const cyWrote = (await say(cy, channelId, 'my words')).body.message;
+  await say(ana, channelId, 'answer', { replyTo: cyWrote.id });
+  await settle();
+  assert.deepEqual(sent.map(s => s.token), [tokenFor(2)]);
+
+  // Cy turns replies off: no more for replies, @mentions still come. Then Cy mutes the server: nothing from it.
+  sent.length = 0;
+  await api('PUT', '/api/me/settings', { token: cy.token, body: { settings: { notifications: { choices: { reply: { sound: true, notify: false } }, muted: [] } } } });
+  await say(ana, channelId, 'again', { replyTo: cyWrote.id });
+  await say(ana, channelId, 'yo @pushcy');
+  await settle();
+  assert.deepEqual(sent.map(s => s.payload.aps.alert.body), ['yo @pushcy']);
+  sent.length = 0;
+  await api('PUT', '/api/me/settings', { token: cy.token, body: { settings: { notifications: { muted: [group.id] } } } });
+  await say(ana, channelId, 'yo @pushcy');
+  await settle();
+  assert.equal(sent.length, 0);
+
+  // Do not disturb: nothing.
+  await api('PUT', '/api/me/status', { token: ben.token, body: { status: 'dnd' } });
+  await say(ana, dm.channelId, 'shh');
+  await settle();
+  assert.equal(sent.length, 0);
+  await api('PUT', '/api/me/status', { token: ben.token, body: { status: 'online' } });
+
+  // Turning push off on the phone (DELETE) stops it; so does signing out.
+  await api('DELETE', '/api/me/push', { token: ben.token, body: { token: tokenFor(1) } });
+  await say(ana, dm.channelId, 'there?');
+  await settle();
+  assert.equal(sent.length, 0);
+  await api('POST', '/api/me/push', { token: ben.token, body: { token: tokenFor(1) } });
+  await api('POST', '/api/logout', { token: ben.token });
+  await say(ana, dm.channelId, 'there now?');
+  await settle();
+  assert.equal(sent.length, 0);
+
+  // A token Apple says is gone is forgotten after the first try.
+  gone.add(tokenFor(2));
+  await say(ana, chat.channelId, 'one');
+  await settle();
+  await say(ana, chat.channelId, 'two');
+  await settle();
+  assert.equal(sent.filter(s => s.token === tokenFor(2)).length, 1);
+});
+
+test('the Apple sender signs its token with the key', async () => {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const requests = [];
+  const fakeSession = {
+    on() {}, unref() {},
+    request(headers) {
+      const handlers = {};
+      const req = {
+        setTimeout() {}, on(event, fn) { handlers[event] = fn; return req; },
+        end(body) {
+          requests.push({ headers, body });
+          handlers.response?.({ ':status': 200 });
+          handlers.end?.();
+        },
+      };
+      return req;
+    },
+  };
+  const hosts = [];
+  const sender = apnsSender({ keyId: 'KEY123', teamId: 'TEAM45', key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    connect: host => { hosts.push(host); return fakeSession; } });
+  assert.deepEqual(await sender.send('ab'.repeat(32), false, { aps: { alert: 'hi' } }), { status: 200, reason: null });
+  await sender.send('cd'.repeat(32), true, { aps: { alert: 'hi' } });
+  assert.deepEqual(hosts, ['https://api.push.apple.com', 'https://api.sandbox.push.apple.com']);
+  const { headers, body } = requests[0];
+  assert.equal(headers[':path'], `/3/device/${'ab'.repeat(32)}`);
+  assert.equal(headers['apns-topic'], 'com.destinovacall.app');
+  assert.deepEqual(JSON.parse(body), { aps: { alert: 'hi' } });
+  const [head, claims, signature] = headers.authorization.replace('bearer ', '').split('.');
+  assert.deepEqual(JSON.parse(Buffer.from(head, 'base64url')), { alg: 'ES256', kid: 'KEY123' });
+  assert.equal(JSON.parse(Buffer.from(claims, 'base64url')).iss, 'TEAM45');
+  assert.ok(verify('sha256', Buffer.from(`${head}.${claims}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url')));
+  assert.equal(apnsSender({ keyId: 'x' }), null);
+});
