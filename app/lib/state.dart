@@ -886,7 +886,8 @@ class AppState extends ChangeNotifier {
       openChannel(g.channels.firstWhere((c) => c.id == last, orElse: () => g.channels.first));
     }
     notifyListeners();
-    unawaited(voice.warmUp(api, g.rooms.map((r) => r.id)));
+    // Not rooms with a people limit: their pass is fetched on joining, when the server can tell whether there's space.
+    unawaited(voice.warmUp(api, g.rooms.where((r) => r.userLimit == 0).map((r) => r.id)));
     await _prefs.setString('lastGroup', g.id);
     await _prefs.setString('lastView', 'server');
     _poll?.cancel();
@@ -1285,6 +1286,8 @@ class AppState extends ChangeNotifier {
     final g = group;
     if (g == null) return;
     closeChannel(notify: false);
+    // A room with a people limit: a fresh pass, so a full room is refused with a clear message.
+    if (room.userLimit > 0) voice.dropPass(room.id);
     await voice.join(api, groupId: g.id, roomId: room.id, roomName: room.name, gameAudio: gameAudio);
     unawaited(reloadGroup(quiet: true));
   }

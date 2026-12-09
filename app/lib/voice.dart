@@ -720,6 +720,9 @@ class VoiceController extends ChangeNotifier {
   // Made ahead of time so joining is quicker: a voice pass for each room of the open group, and a connection to the
   // voice service that's already been looked up.
   final _passes = <String, (VoicePass, DateTime)>{};
+
+  /// Forgets a pass fetched ahead for a room, so joining it asks the server again (a room with a people limit).
+  void dropPass(String roomId) => _passes.remove(roomId);
   Room? _prepared;
   MicProcessing? _preparedWith;
 

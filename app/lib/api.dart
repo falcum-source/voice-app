@@ -871,10 +871,21 @@ class ChannelCategory {
 }
 
 class VoiceRoom {
-  VoiceRoom(this.id, this.name, this.inVoice, [this.states = const {}, this.categoryId, this.position = 0]);
+  VoiceRoom(
+    this.id,
+    this.name,
+    this.inVoice, [
+    this.states = const {},
+    this.categoryId,
+    this.position = 0,
+    this.userLimit = 0,
+  ]);
   final String id;
   final String name;
   final List<User> inVoice;
+
+  /// How many people can be in it at once; 0 is no limit.
+  final int userLimit;
 
   /// The category it's in (null: none, above them all), and its place there (shared with the text channels).
   final String? categoryId;
@@ -899,6 +910,7 @@ class VoiceRoom {
       },
       json['categoryId'] as String?,
       (json['position'] as num?)?.toInt() ?? 0,
+      (json['userLimit'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -2251,6 +2263,9 @@ class Api {
   Future<void> addRoom(String groupId, String name, {String? categoryId}) =>
       _send('POST', '/api/groups/$groupId/rooms', {'name': name, 'categoryId': ?categoryId});
   Future<void> renameRoom(String roomId, String name) => _send('PATCH', '/api/rooms/$roomId', {'name': name});
+
+  /// How many people can be in a voice room at once (0: no limit).
+  Future<void> setRoomLimit(String roomId, int limit) => _send('PATCH', '/api/rooms/$roomId', {'userLimit': limit});
   Future<void> deleteRoom(String roomId) => _send('DELETE', '/api/rooms/$roomId');
   Future<VoicePass> voicePass(String roomId) async {
     final json = await _send('POST', '/api/rooms/$roomId/token', {'device': device});
