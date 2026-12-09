@@ -1,14 +1,9 @@
-<!-- id: 2026-12-09-favourite-gifs -->
+<!-- id: 2026-12-09-gif-pictures -->
 ## Added
-- Favourite GIFs: star a GIF in the picker or hold a GIF message, and sort them into folders you name.
-- GIF picker: categories on the GIPHY tab (Trending, Happy, LOL, and more).
-- Streams: sound button at the top left. Click to mute, hover for a volume slider.
-- Server list: a grey voice icon on servers where people are in voice.
-- Click a name in a join or leave line to open their profile.
-
-## Fixed
-- Joining a voice room is faster.
+- Favourite any GIF: GIFs sent as pictures and GIF links from anywhere, not only GIPHY's.
+- A star on a GIF when you hover it, to favourite it.
+- Inbox: its button is now beside Home at the top.
+- Typing @ suggests people who talked here lately first.
 
 ## To test
-- Star GIFs and put them in folders.
-- Stream sound button: mute and volume.
+- Favourite a GIF someone uploaded, then send it from the picker.

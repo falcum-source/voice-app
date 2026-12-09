@@ -1,19 +1,14 @@
-<!-- id: 2026-12-09-favourite-gifs -->
+<!-- id: 2026-12-09-gif-pictures -->
 ## Added
-- Favourite GIFs: star a GIF in the picker or hold a GIF message, and sort them into folders you name.
-- GIF picker: categories on the GIPHY tab (Trending, Happy, LOL, and more).
-- Streams: sound button at the top left. Click to mute, hover for a volume slider.
-- Server list: a grey voice icon on servers where people are in voice.
-- Click a name in a join or leave line to open their profile.
+- Favourite any GIF: GIFs sent as pictures and GIF links from anywhere, not only GIPHY's.
+- A star on a GIF when you hover it, to favourite it.
+- Settings: Shortcuts has its own page.
+- Inbox: its button is now beside Home at the top.
+- Typing @ suggests people who talked here lately first.
 
 ## Fixed
-- Joining a voice room is faster, and switching rooms no longer waits for the old call to close.
-- Microphone level and Mic boost are now one 0-200% slider.
-- Echo cancellation is always off, since Windows often reports USB headsets as speakers.
-- Profile pictures and banners load faster and are kept between launches.
+- Mute and deafen shortcuts switch on every press, and typing no longer catches their key.
 
 ## To test
-- Star GIFs and put them in folders.
-- Stream sound button: mute and volume.
-- Join and switch voice rooms.
-- The new mic level slider above 100%.
+- Favourite a GIF someone uploaded, then send it from the picker.
+- Mute and deafen shortcuts while typing in another app.
