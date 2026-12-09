@@ -638,12 +638,15 @@ class VoiceController extends ChangeNotifier {
     _discardPrepared(); // a room got ready ahead with the old device
     notifyListeners();
     final room = _room;
+    // In a call, a newly opened microphone is silent for its first moments, as when joining (see [_micSettle]): its
+    // noise suppression starts over and sent a loud hiss that faded over a few seconds.
+    final mic = input && room != null ? _localMic(room.localParticipant) : null;
+    if (mic != null) await mic.disable().catchError((Object _) => false);
     try {
       if (device == null) {
         // Back to the default: reopen the microphone without a device, or let the system choose the output again.
         if (input) {
-          final track = _localMic(room?.localParticipant);
-          await track?.restartTrack(processing.captureOptions(deviceId: await _refreshWindowsMic(), filter: _filter));
+          await mic?.restartTrack(processing.captureOptions(deviceId: await _refreshWindowsMic(), filter: _filter));
         } else {
           final fallback = await _defaultOutput() ?? (await devices(input: false)).firstOrNull;
           if (fallback != null) await (room?.setAudioOutputDevice(fallback) ?? Hardware.instance.selectAudioOutput(fallback));
@@ -656,7 +659,23 @@ class VoiceController extends ChangeNotifier {
     } catch (e) {
       debugPrint('Switching audio device: $e');
     }
+    if (mic != null) _unsilenceMic(room!, mic);
   }
+
+  /// Silences [mic] again (a reopened one starts on) and turns it back on after [_micSettle], unless you left, muted
+  /// it or switched again meanwhile.
+  void _unsilenceMic(Room room, LocalAudioTrack mic) {
+    unawaited(mic.disable().catchError((Object _) => false));
+    final switchNo = ++_micSwitches;
+    Timer(_micSettle, () {
+      if (_room != room || switchNo != _micSwitches || !(sending || _screenSoundOn)) return;
+      final published = room.localParticipant?.audioTrackPublications.where((p) => p.track == mic).firstOrNull;
+      if (published == null || published.muted) return;
+      unawaited(mic.enable().catchError((Object _) => false));
+    });
+  }
+
+  int _micSwitches = 0;
 
   /// On PCs and phones the speakers are chosen for the whole app (in a browser, per call, through the room's options).
   /// With "System default" in Windows, the voice engine (WebRTC) plays calls on Windows' default *communications*
@@ -723,6 +742,9 @@ class VoiceController extends ChangeNotifier {
   // Made ahead of time so joining is quicker: a voice pass for each room of the open group, and a connection to the
   // voice service that's already been looked up.
   final _passes = <String, (VoicePass, DateTime)>{};
+
+  /// Forgets a pass fetched ahead for a room, so joining it asks the server again (a room with a people limit).
+  void dropPass(String roomId) => _passes.remove(roomId);
   Room? _prepared;
   MicProcessing? _preparedWith;
 
@@ -1137,7 +1159,10 @@ class VoiceController extends ChangeNotifier {
     degradationPreference: DegradationPreference.maintainFramerate,
   );
 
-  bool get sharingScreen => _room?.localParticipant?.isScreenShareEnabled() ?? false;
+  /// Whether you're live: any screen you publish, as the others see it (LiveKit's isScreenShareEnabled looks only at
+  /// the first, and calls a muted one off, while viewers still see it as live).
+  bool get sharingScreen =>
+      _room?.localParticipant?.videoTrackPublications.any((p) => p.source == TrackSource.screenShareVideo) ?? false;
 
   /// Phones: your shared screen's sound is going out, mixed into the microphone's stream (a phone's voice engine
   /// sends one recorded stream; see setScreenSound). The microphone then stays on while you share (see [_applyMic]).
@@ -1608,8 +1633,15 @@ class VoiceController extends ChangeNotifier {
       }
       return;
     }
+    // One change at a time: a second change while the first is still capturing or publishing (another quality, the
+    // Go live dialog, the share button) would otherwise publish a second screen next to the first.
+    final previous = _screenShareChange;
+    final done = Completer<void>();
+    _screenShareChange = done.future;
+    await previous;
     try {
-      if (local.isScreenShareEnabled()) await local.setScreenShareEnabled(false);
+      if (_room?.localParticipant != local) return;
+      await _unpublishOwnScreens(local);
       if (!on) {
         sharingFrom = null;
         _forgetLiveQuality();
@@ -1721,7 +1753,27 @@ class VoiceController extends ChangeNotifier {
       // Cancelling the browser's "choose what to share" (or Android's prompt) lands here too.
       debugPrint('Screen share: $e');
     } finally {
+      done.complete();
       notifyListeners();
+    }
+  }
+
+  Future<void> _screenShareChange = Future.value();
+
+  /// Takes down every screen (and screen sound) you publish. LiveKit's setScreenShareEnabled(false) takes down only
+  /// the first, and only when it isn't muted, so a screen left over from an earlier share would stay up beside the
+  /// new one (viewers then see your screen twice or more).
+  static Future<void> _unpublishOwnScreens(LocalParticipant local) async {
+    final screens = local.trackPublications.values
+        .where((p) => p.source == TrackSource.screenShareVideo || p.source == TrackSource.screenShareAudio)
+        .map((p) => p.sid)
+        .toList();
+    for (final sid in screens) {
+      try {
+        await local.removePublishedTrack(sid);
+      } catch (e) {
+        debugPrint('Unpublishing screen: $e');
+      }
     }
   }
 
@@ -1968,9 +2020,15 @@ class VoiceController extends ChangeNotifier {
         })
         ..on<RoomReconnectingEvent>((_) => _set(() => reconnecting = true))
         ..on<RoomReconnectedEvent>((_) => _set(() => reconnecting = false))
-        ..on<TrackSubscribedEvent>((_) => _applyListening())
+        // A shared screen arriving shows its Watch offer right away (it waited for the next unrelated redraw, up to
+        // ~20 s when an H.265 share's H.264 copy for the browser came in a moment later than usual).
+        ..on<TrackSubscribedEvent>((_) {
+          _applyListening();
+          notifyListeners();
+        })
         ..on<TrackPublishedEvent>((_) {
           _applyListening();
+          notifyListeners();
           unawaited(_applyScreenLimit());
         })
         // Someone else coming or going plays the same chimes as you joining or leaving.

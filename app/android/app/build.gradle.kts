@@ -35,6 +35,11 @@ android {
         val testApp = project.findProperty("testApp")?.toString() == "true"
         if (testApp) applicationIdSuffix = ".test"
         manifestPlaceholders["appLabel"] = if (testApp) "Destinova Test" else "Destinova"
+        // The site whose invite and friend links (…/invite/CODE, …/add/CODE) open this app instead of the browser
+        // (Android App Links, AndroidManifest.xml): the test app the test site's, the normal app the live site's.
+        // The site vouches for the app in /.well-known/assetlinks.json (server/app-links.mjs).
+        manifestPlaceholders["linkHost"] = project.findProperty("linkHost")?.toString()
+            ?: if (testApp) "test.destinovacall.com" else "destinovacall.com"
 
         // Only the processors Flutter is built for. Flutter adds all three on its own, so with
         // `--target-platform android-arm,android-arm64` (see .github/workflows/build.yml) the plugins' x86_64

@@ -17,6 +17,7 @@ import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
 import { fetchTemplate, planImport, templateCode } from './discord-import.mjs';
 import { legalRoutes } from './legal.mjs';
+import { appLinkRoutes } from './app-links.mjs';
 import { createModeration } from './moderation.mjs';
 import { handleFor, shownName } from './db.mjs';
 import { liveEntries } from './live.mjs';
@@ -89,7 +90,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -173,12 +174,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     setNickname: db.prepare('UPDATE members SET nickname = ? WHERE group_id = ? AND user_id = ?'),
     banned: db.prepare('SELECT 1 FROM bans WHERE group_id = ? AND user_id = ?'),
     insertBan: db.prepare('INSERT OR IGNORE INTO bans (group_id, user_id) VALUES (?, ?)'),
-    rooms: db.prepare('SELECT id, name, category_id, position FROM rooms WHERE group_id = ? ORDER BY position IS NULL, position, created_at, id'),
-    categories: db.prepare('SELECT id, name FROM categories WHERE group_id = ? ORDER BY position, created_at, id'),
+    rooms: db.prepare('SELECT id, name, category_id, position, user_limit, view_roles FROM rooms WHERE group_id = ? ORDER BY position IS NULL, position, created_at, id'),
+    categories: db.prepare('SELECT id, name, view_roles FROM categories WHERE group_id = ? ORDER BY position, created_at, id'),
     category: db.prepare('SELECT * FROM categories WHERE id = ?'),
     categoryCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), -1) AS top FROM categories WHERE group_id = ?'),
     insertCategory: db.prepare('INSERT INTO categories (id, group_id, name, position, created_at) VALUES (?, ?, ?, ?, ?)'),
     renameCategory: db.prepare('UPDATE categories SET name = ? WHERE id = ?'),
+    setCategoryAccess: db.prepare('UPDATE categories SET view_roles = ? WHERE id = ?'),
+    setRoomAccess: db.prepare('UPDATE rooms SET view_roles = ? WHERE id = ?'),
     setCategoryPosition: db.prepare('UPDATE categories SET position = ? WHERE id = ? AND group_id = ?'),
     deleteCategory: db.prepare('DELETE FROM categories WHERE id = ?'),
     unfileChannels: db.prepare('UPDATE channels SET category_id = NULL WHERE category_id = ?'),
@@ -194,6 +197,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(p), -1) + 1 FROM (SELECT position AS p FROM rooms WHERE group_id = ?5
         UNION ALL SELECT position FROM channels WHERE group_id = ?5)))`),
     renameRoom: db.prepare('UPDATE rooms SET name = ? WHERE id = ?'),
+    setRoomLimit: db.prepare('UPDATE rooms SET user_limit = ? WHERE id = ?'),
     deleteRoom: db.prepare('DELETE FROM rooms WHERE id = ?'),
     roomsOwnedBy: db.prepare('SELECT r.id FROM rooms r JOIN groups g ON g.id = r.group_id WHERE g.owner_id = ?'),
     blocks: db.prepare(`SELECT u.id, u.username FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ?
@@ -623,10 +627,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   async function groupDetail(group, viewerId) {
     const members = q.members.all(group.id);
     const names = new Map(members.map(m => [m.id, m.username]));
-    const roomRows = q.rooms.all(group.id);
+    // Private rooms and categories (and the rooms in them) only for those who can see them, with who's in them.
+    const roomRows = q.rooms.all(group.id).filter(room => chat.seesPlace(room, group, viewerId));
+    const managing = group.kind === 'server' && powers(group, viewerId).perms.has('manage_channels');
     const inRooms = await liveKit.occupants(roomRows.map(room => voiceRoom(room.id)));
     const rooms = roomRows.map(room => ({
       id: room.id, name: room.name, position: room.position ?? 0, ...(room.category_id && { categoryId: room.category_id }),
+      // At most this many people in it at once (only when it has a limit; apps from before ignore it).
+      ...(room.user_limit > 0 && { userLimit: room.user_limit }),
+      // For those who can manage channels: the roles it's private to (null: everyone).
+      ...(managing && { viewRoles: chat.viewRolesOf(room, group.id) }),
       // With how each is doing (microphone off, deafened, sharing their screen), for those who aren't in the room.
       inVoice: inRooms.get(voiceRoom(room.id)).filter(id => names.has(id)).map(id => ({
         id, username: names.get(id),
@@ -654,7 +664,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ...(levelsOn && { levels: true }),
       roles: rq.roles.all(group.id).map(roleJson),
       channels: chat.channelsFor(group.id, viewerId),
-      categories: q.categories.all(group.id),
+      categories: q.categories.all(group.id).filter(c => chat.seesPlace(c, group, viewerId))
+        .map(c => ({ id: c.id, name: c.name, ...(managing && { viewRoles: chat.viewRolesOf(c, group.id) }) })),
       ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id) }),
       emojis: eq.list.all(group.id).map(e => ({ id: e.id, name: e.name })),
       ...soundboardOf(group.id),
@@ -1525,7 +1536,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!q.member.get(group.id, target)) fail(404, 'That person isn’t in this server.');
     mustOutrank(group, req, target, 'move');
     const to = q.room.get(String(req.body?.roomId ?? ''));
-    if (!to || to.group_id !== group.id) fail(404, 'That voice room isn’t in this server.');
+    if (!to || to.group_id !== group.id || !chat.seesPlace(to, group, req.user.id)) fail(404, 'That voice room isn’t in this server.');
+    if (!chat.seesPlace(to, group, target)) fail(403, `${nameOf(target)} can’t see ${to.name}: it’s private to some roles.`);
     const rooms = q.rooms.all(group.id);
     for (const room of rooms) liveKit.forget(voiceRoom(room.id));
     const inRooms = await liveKit.occupants(rooms.map(room => voiceRoom(room.id)));
@@ -1946,6 +1958,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       audit(group, req, req.body.mentionable ? `let anyone @mention the role ${role.name}`
         : `made the role ${role.name} mentionable only by those who can mention everyone`);
     }
+    if (req.body.permissions != null) await dropUnseen(group); // e.g. no longer Manage channels: out of private rooms
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -2235,6 +2248,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (role.platform) fail(403, 'This role is kept up to date automatically. A site admin can turn platform roles off.');
     rq.deleteRole.run(role.id);
     audit(group, req, `deleted the role ${role.name}`);
+    await dropUnseen(group);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -2276,6 +2290,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       for (const r of changes) wanted.has(r.id) ? rq.give.run(r.id, group.id, target) : rq.take.run(r.id, target);
     });
     for (const r of changes) audit(group, req, `${wanted.has(r.id) ? 'gave' : 'took'} the role ${r.name} ${wanted.has(r.id) ? 'to' : 'from'} ${nameOf(target)}`);
+    if (changes.length) await dropUnseen(group);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -2492,11 +2507,22 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!category) fail(404, 'That category is gone.');
     return { category, group: allowedGroup(req, 'manage_channels', category.group_id) };
   }
+  // { name } renames it, { viewRoles } makes it (and everything in it) private to those roles (null: everyone).
   app.patch('/api/categories/:categoryId', auth, route(async req => {
     const { category, group } = categoryFor(req);
-    const name = text(req.body.name, { max: 40, name: 'Category name' });
-    q.renameCategory.run(name, category.id);
-    if (name !== category.name) audit(group, req, `renamed the category ${category.name} to ${name}`);
+    if (req.body.name != null || !('viewRoles' in req.body)) {
+      const name = text(req.body.name, { max: 40, name: 'Category name' });
+      q.renameCategory.run(name, category.id);
+      if (name !== category.name) audit(group, req, `renamed the category ${category.name} to ${name}`);
+    }
+    if ('viewRoles' in req.body) {
+      const roles = chat.viewRolesIn(group.id, req.body.viewRoles);
+      if (roles !== category.view_roles) {
+        q.setCategoryAccess.run(roles, category.id);
+        audit(group, req, roles == null ? `made the category ${category.name} open to everyone` : `made the category ${category.name} private`);
+        await dropUnseen(group);
+      }
+    }
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -2526,22 +2552,52 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         (item?.type === 'room' ? q.placeRoom : q.placeChannel).run(categoryId, position, String(item?.id), group.id);
       });
     });
+    await dropUnseen(group);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
 
+  // A room you can see (a private one only with one of its roles, or its category's; see chat.seesPlace).
   function roomFor(req) {
     const room = q.room.get(req.params.roomId);
     if (!room) fail(404, 'That room was not found.');
-    return { room, group: memberGroup(req, room.group_id) };
+    const group = memberGroup(req, room.group_id);
+    if (!chat.seesPlace(room, group, req.user.id)) fail(404, 'That room was not found.');
+    return { room, group };
   }
+  // After a room, a category or someone's roles change: takes whoever can no longer see a room out of its voice.
+  async function leaveUnseenRooms(group) {
+    if (group.kind !== 'server') return;
+    const rooms = q.rooms.all(group.id);
+    for (const room of rooms) liveKit.forget(voiceRoom(room.id));
+    const inRooms = await liveKit.occupants(rooms.map(room => voiceRoom(room.id)));
+    await Promise.all(rooms.flatMap(room => (inRooms.get(voiceRoom(room.id)) ?? [])
+      .filter(id => !chat.seesPlace(room, group, id)).map(id => liveKit.removeParticipant(voiceRoom(room.id), id))));
+  }
+  const dropUnseen = group => leaveUnseenRooms(group).catch(error => console.error('Leaving private rooms:', error?.message ?? error));
 
   app.patch('/api/rooms/:roomId', auth, route(async req => {
     const { room, group } = roomFor(req);
     allowedGroup(req, 'manage_channels', group.id);
-    // { name } renames it, { categoryId } moves it into a category (null: into none). Either can be left out.
+    // { name } renames it, { categoryId } moves it into a category (null: into none), { userLimit } sets how many
+    // people can be in it at once (0 or null: no limit), { viewRoles } makes it private to those roles (null:
+    // everyone). Any can be left out.
+    const limit = 'userLimit' in req.body ? roomLimit(req.body.userLimit) : null;
     if (req.body.name != null) q.renameRoom.run(text(req.body.name, { max: 32, name: 'Room name' }), room.id);
     if ('categoryId' in req.body) q.roomCategory.run(chat.categoryOf(group.id, req.body.categoryId), room.id);
+    if (limit != null && limit !== (room.user_limit ?? 0)) {
+      q.setRoomLimit.run(limit, room.id);
+      audit(group, req, limit ? `set the people limit of ${room.name} to ${limit}` : `removed the people limit of ${room.name}`);
+    }
+    if ('viewRoles' in req.body) {
+      if (group.kind !== 'server') fail(400, 'Only a server’s rooms can be private.');
+      const roles = chat.viewRolesIn(group.id, req.body.viewRoles);
+      if (roles !== room.view_roles) {
+        q.setRoomAccess.run(roles, room.id);
+        audit(group, req, roles == null ? `made the voice room ${room.name} open to everyone` : `made the voice room ${room.name} private`);
+      }
+    }
+    if ('categoryId' in req.body || 'viewRoles' in req.body) await dropUnseen(group);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -2560,9 +2616,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // The pass for joining a room's voice: valid for a few hours, only for this room and this person.
   // The app sends an id for the device it runs on, so a call left behind by a closed app can be cleared later.
   const deviceId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : undefined;
-  app.post('/api/rooms/:roomId/token', auth, route(req => {
+  app.post('/api/rooms/:roomId/token', auth, route(async req => {
     const { room, group } = roomFor(req);
     if (!liveKit.ready) fail(503, 'Voice is not set up on this server yet.');
+    // A room with a people limit that's full: no pass (someone already in it, coming back, isn't counted twice).
+    if (room.user_limit > 0 && !passesLimit(group, room, req.user.id)) {
+      const vr = voiceRoom(room.id);
+      liveKit.forget(vr);
+      const others = ((await liveKit.occupants([vr])).get(vr) ?? []).filter(id => id !== req.user.id);
+      if (others.length >= room.user_limit) fail(409, roomFullMessage(room));
+    }
     // Muted: in, but listening only.
     const muted = mutedUntil(group.id, req.user.id) != null;
     const token = liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username, deviceId(req.body?.device), { canPublish: !muted });
@@ -2598,11 +2661,51 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }));
 
   // The app has just connected to a room's voice: everyone with the group open sees you there at once.
-  app.post('/api/rooms/:roomId/joined', auth, route(req => {
+  // In a room with a people limit, someone who got in past it (with a pass fetched ahead, while there was still
+  // space, as apps do; or two joining at once) is taken out again: the ones who were there first stay.
+  app.post('/api/rooms/:roomId/joined', auth, route(async req => {
     const { room, group } = roomFor(req);
-    liveKit.forget(voiceRoom(room.id));
+    const vr = voiceRoom(room.id);
+    liveKit.forget(vr);
+    if (room.user_limit > 0 && !passesLimit(group, room, req.user.id)) {
+      const ids = (await liveKit.occupants([vr])).get(vr) ?? [];
+      if (ids.includes(req.user.id) && ids.length > room.user_limit) {
+        const described = liveKit.described?.(vr) ?? new Map();
+        const joinedAt = id => {
+          const p = described.get(id);
+          const ms = Number(p?.joined_at_ms ?? p?.joinedAtMs ?? NaN);
+          return Number.isFinite(ms) && ms > 0 ? ms : Number(p?.joined_at ?? p?.joinedAt ?? NaN) * 1000;
+        };
+        const mine = joinedAt(req.user.id);
+        // Those not known to have come in after you count as there before you.
+        const before = ids.filter(id => id !== req.user.id && !(Number.isFinite(mine) && joinedAt(id) > mine)).length;
+        if (before >= room.user_limit) {
+          await liveKit.removeParticipant(vr, req.user.id);
+          groupChanged(group.id);
+          fail(409, roomFullMessage(room));
+        }
+      }
+    }
     groupChanged(group.id);
   }));
+
+  // ---------- People limits of voice rooms ----------
+  const MAX_ROOM_LIMIT = 99;
+  function roomLimit(value) {
+    const limit = value == null || value === '' ? 0 : Number(value);
+    if (!Number.isInteger(limit) || limit < 0 || limit > MAX_ROOM_LIMIT) {
+      fail(400, `The people limit is a whole number from 1 to ${MAX_ROOM_LIMIT}, or 0 for no limit.`);
+    }
+    return limit;
+  }
+  const roomFullMessage = room => `${room.name} is full (${room.user_limit}/${room.user_limit}). Try again when someone leaves.`;
+  // Who may still go into a full room: whoever can move people between rooms (the owner, admins, Move members), and
+  // someone a moderator just moved into it.
+  function passesLimit(group, room, userId) {
+    if (powers(group, userId).perms.has('move')) return true;
+    const move = userLives.entry(userId).move;
+    return Boolean(move && move.roomId === room.id && now() - move.at < 60e3);
+  }
 
   // ---------- What apps in a voice room wait on for soundboard plays (see room-sounds.mjs) ----------
   const roomSounds = createRoomSounds({ now });
@@ -3166,6 +3269,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // ---------- Privacy policy and terms of use (see legal.mjs) ----------
   legalRoutes(app, legal);
+
+  // ---------- Invite and friend links open the apps (Android App Links, iPhone Universal Links; see app-links.mjs) ----------
+  // The Android build leaves its signing key's fingerprint next to the APK it publishes (downloads/, see build.yml).
+  appLinkRoutes(app, { androidCerts, appleTeamId, androidCertFile: webDir ? join(webDir, 'downloads', 'android-cert-sha256.txt') : null });
 
   // ---------- The browser version ----------
   if (webDir && existsSync(webDir)) {
