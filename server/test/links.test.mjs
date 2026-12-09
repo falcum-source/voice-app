@@ -108,6 +108,9 @@ test('GIF links show as the GIF: GIPHY and Tenor pages too', async () => {
   assert.deepEqual(gifPage('https://giphy.com/gifs/JIX9t2j0ZTN9S'), { giphy: 'JIX9t2j0ZTN9S' });
   assert.equal(gifPage('https://tenor.com/view/cat-gif-25674345'), 'page');
   assert.equal(gifPage('https://tenor.com/en-GB/view/cat-gif-25674345'), 'page');
+  assert.deepEqual(gifPage('https://media2.giphy.com/media/v1.Y2lkPTc5MGI3NjEx/JIX9t2j0ZTN9S/giphy.gif?cid=abc&rid=giphy.gif&ct=g'), { giphy: 'JIX9t2j0ZTN9S' });
+  assert.deepEqual(gifPage('https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.webp'), { giphy: 'JIX9t2j0ZTN9S' });
+  assert.deepEqual(gifPage('https://i.giphy.com/JIX9t2j0ZTN9S.gif'), { giphy: 'JIX9t2j0ZTN9S' });
   assert.equal(gifPage('https://tenor.com/search/cat'), null);
   assert.equal(gifPage('https://example.com/view/cat'), null);
   const links = createLinks({ allowPrivate: true });
