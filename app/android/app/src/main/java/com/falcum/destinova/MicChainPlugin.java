@@ -47,6 +47,7 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
             break;
           case "settle":
             synchronized (shared.lock) {
+              shared.openedUntil = System.nanoTime() + 10_000_000_000L;
               shared.settleLocked();
             }
             result.success(shared.attach());
@@ -119,6 +120,9 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
   private static final long FADE_NANOS = 500_000_000L;
   private long settleUntil = 0;
   private boolean settling = false;
+  private long lastSound = 0;
+  private long openedUntil = 0;
+  private static final long BREAK_NANOS = 300_000_000L;
 
   private void settleLocked() {
     settleUntil = System.nanoTime() + SILENT_NANOS + FADE_NANOS;
@@ -161,6 +165,15 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
   public void process(int numBands, int numFrames, ByteBuffer buffer) {
     if (numFrames <= 0 || numFrames > 960) return;
     synchronized (lock) {
+      // A microphone just opened (Dart's settle, up to 10 s before) whose sound only starts now, after a break: on a
+      // rejoin the engine doesn't always start over (initialize), and the recording began after Dart's settle had
+      // run out. The time starts again from its first sound. (Not after a mute: only once per open.)
+      final long now = System.nanoTime();
+      if (openedUntil != 0 && now - openedUntil < 0 && (lastSound == 0 || now - lastSound > BREAK_NANOS)) {
+        openedUntil = 0;
+        settleLocked();
+      }
+      lastSound = now;
       final float rate = numFrames * 100f; // blocks are 10 ms
       if (chain == null || chain.rate() != rate) chain = new MicChain(rate, 32768f, settings);
       final FloatBuffer samples = buffer.order(ByteOrder.nativeOrder()).asFloatBuffer();

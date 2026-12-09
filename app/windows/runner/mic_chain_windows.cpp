@@ -40,6 +40,7 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
   // A microphone is being opened or switched: hold its sound back while the engine learns (see SettleLocked).
   void Settle() {
     std::lock_guard<std::mutex> lock(mutex_);
+    opened_until_ = Clock::now() + std::chrono::seconds(10);
     SettleLocked();
   }
 
@@ -47,6 +48,15 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     if (!buffer || num_frames <= 0 || num_frames > 960 || num_frames > buffer_size) return;
     const float rate = num_frames * 100.0f;  // blocks are 10 ms
     std::lock_guard<std::mutex> lock(mutex_);
+    // A microphone just opened (Dart's settle, up to 10 s before) whose sound only starts now, after a break: on a
+    // rejoin the engine doesn't always start over (Initialize), and the recording began after Dart's settle had run
+    // out, so the hiss went out. The time starts again from its first sound. (Not after a mute: only once per open.)
+    const Clock::time_point now = Clock::now();
+    if (now < opened_until_ && (last_sound_ == Clock::time_point{} || now - last_sound_ > kBreak)) {
+      opened_until_ = {};
+      SettleLocked();
+    }
+    last_sound_ = now;
     if (!ready_ || chain_.rate != rate) {
       mic_chain_init(&chain_, rate, 32768, &settings_);
       ready_ = true;
@@ -135,6 +145,8 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
   bool ready_ = false;
   using Clock = std::chrono::steady_clock;
   Clock::time_point settle_until_{};
+  Clock::time_point last_sound_{}, opened_until_{};
+  static constexpr std::chrono::milliseconds kBreak{300};
   MicDenoise denoise_{};
   float raw_[MIC_DENOISE_MAX_BLOCK] = {};
   float gate_ = 0;
