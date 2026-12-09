@@ -134,7 +134,7 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
   if (!isIOS) return;
   try {
     await sendIphoneFixes();
-    final game = gameAudio && !iphoneFix('callMode') && await iphoneHeadset();
+    final game = gameAudio && !iphoneFix('callMode') && (iphoneFix('speakerGame') || await iphoneHeadset());
     iphoneGameAudio.value = game;
     // Call mode is Apple's call processing with RNNoise on top (against taps and clicks); the rest of the app's own
     // mic clean-up, the sound chain and the fixes are left out (ios/Runner/MicCleanup.m, gCallMode), as on top of
@@ -220,6 +220,13 @@ const iphoneFixes = [
     'callMode',
     'Full call mode, like Discord',
     'As if game audio mode were off, even with headphones: Apple’s call processing, and your game goes quieter.',
+    rejoin: true,
+  ),
+  IphoneFix(
+    'speakerGame',
+    'Game audio on the speaker too',
+    'Game audio mode without headphones as well, as before Dec 9 (no Apple call processing): to compare how your mic '
+        'sounds. Friends may hear your game and themselves from your speaker.',
     rejoin: true,
   ),
   IphoneFix('hissCut', 'Cut hiss', 'Takes out the highest sounds (above 6.5 kHz), where hiss is.'),

@@ -306,22 +306,26 @@ class MicProcessing {
   // The low-rumble filter (fans, desk bumps, hum) goes with noise suppression. In the browser, [filter] does the noise
   // suppression (much better than the browser's own, which leaves hiss and lets typing through), so that's off there.
   // The voice engine's automatic gain stays off: automatic volume is our own (in the sound chain).
+  // iPhone call mode (no headphones): Apple's call processing already takes out noise and low rumble, so the voice
+  // engine's own is left off; stacked on Apple's (and RNNoise) it made voices sound watery.
+  bool get _engineNoise => noiseSuppression && !(isIOS && !iphoneGameAudio.value);
+
   AudioCaptureOptions captureOptions({String? deviceId, NoiseFilter? filter}) => AudioCaptureOptions(
     deviceId: deviceId,
-    noiseSuppression: noiseSuppression && filter == null,
+    noiseSuppression: _engineNoise && filter == null,
     echoCancellation: echoCancellation,
     autoGainControl: iphoneFix('appleGain'),
-    highPassFilter: noiseSuppression,
-    typingNoiseDetection: noiseSuppression && filter == null,
+    highPassFilter: _engineNoise,
+    typingNoiseDetection: _engineNoise && filter == null,
     processor: filter,
   );
 
   // ignore: experimental_member_use
   AudioProcessingOptions get processingOptions => AudioProcessingOptions(
-    noiseSuppression: noiseSuppression,
+    noiseSuppression: _engineNoise,
     echoCancellation: echoCancellation,
     autoGainControl: iphoneFix('appleGain'),
-    highPassFilter: noiseSuppression,
+    highPassFilter: _engineNoise,
   );
 }
 
@@ -459,7 +463,7 @@ class VoiceController extends ChangeNotifier {
   Timer? _headsetTimer;
 
   void _headsetChanged(bool headset) {
-    if ((_room == null && !connecting) || !_gameAudioAsked || iphoneFix('callMode')) return;
+    if ((_room == null && !connecting) || !_gameAudioAsked || iphoneFix('callMode') || iphoneFix('speakerGame')) return;
     if (headset == iphoneGameAudio.value) return;
     // Routes change several times while Bluetooth connects (and while the mode itself is switched): wait for it to
     // settle, then look again.
@@ -470,6 +474,8 @@ class VoiceController extends ChangeNotifier {
       await applyAudioMode(gameAudio: true);
       // The microphone picked in the app (phone_audio.dart) is set again in the new mode.
       await PhoneAudio.instance.modeChanged();
+      // The voice engine's own noise suppression is on in game audio and off in call mode.
+      await _applyEngineProcessing();
       if (iphoneGameAudio.value && iphoneFix('appleVoice')) {
         unawaited(Future<void>.delayed(const Duration(seconds: 1), appleDuckingAgain));
       }
@@ -2802,6 +2808,15 @@ class VoiceController extends ChangeNotifier {
     }
     // In the apps, only the voice engine's own clean-up needs it.
     if (before.noiseSuppression == next.noiseSuppression && before.echoCancellation == next.echoCancellation) return;
+    await _applyEngineProcessing();
+  }
+
+  /// Sets the voice engine's own clean-up on your microphone from [processing].
+  Future<void> _applyEngineProcessing() async {
+    final track = _localMic(_room?.localParticipant);
+    if (track == null) return;
+    final next = processing;
+    final filter = _filter;
     try {
       if (kIsWeb) throw UnsupportedError('browser');
       // ignore: experimental_member_use

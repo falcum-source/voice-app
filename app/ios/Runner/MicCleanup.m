@@ -6,7 +6,7 @@
 //  1. A low cut at 120 Hz: thumps and knocks are mostly below the voice.
 //  2. RNNoise, the small neural network the website uses too (native/mic_denoise.h): takes out typing, clicks, fingers
 //     on the screen, fans and hiss, while keeping the voice. The voice engine's own suppression only takes out steady
-//     noise. Light runs it once, normal and strong twice, as on the website.
+//     noise. Light and normal run it once, strong twice.
 //  3. A noise gate that only opens for voice: sound that lasts (30 ms in a row), is loud enough in the voice's range
 //     (200 Hz to 4 kHz), has most of its energy there, and that RNNoise takes for a voice (normal and strong). A bump
 //     is mostly low rumble and rubbing is mostly hiss, so neither opens it. Once open it stays open while you talk,
@@ -730,10 +730,12 @@ static BOOL showMicModes(void) {
 }
 
 // RNNoise (fresh) and the gate's levels for a strength. On the audio thread.
+// RNNoise runs once at light and normal, twice only at strong: two passes (as on the website) on top of the iPhone's
+// own processing made voices sound watery. In call mode, on Apple's call processing, it always runs once.
 - (void)setUpForStrength:(int)strength {
   _usedStrength = strength;
   mic_denoise_set(&_denoise, 0);
-  mic_denoise_set(&_denoise, strength);
+  mic_denoise_set(&_denoise, strength >= 3 && !atomic_load(&gCallMode) ? 3 : MIN(strength, 1));
   // The voice engine's samples are 16-bit values held as floats.
   _openLevel = 32768 * powf(10, (strength >= 3 ? kStrongOpenDb : kOpenDb) / 20);
   _closeLevel = 32768 * powf(10, (strength >= 3 ? kStrongCloseDb : kCloseDb) / 20);
