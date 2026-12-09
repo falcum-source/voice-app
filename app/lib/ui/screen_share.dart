@@ -627,7 +627,9 @@ class _ScreenTile extends StatelessWidget {
               onDoubleTap: () => openScreen(context, voice, screen),
               onSecondaryTapUp: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
               onLongPressStart: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
-              child: VideoTrackRenderer(screen.track, fit: VideoViewFit.contain),
+              child: ScreensOnView.hidden(context)
+                  ? const SizedBox.expand()
+                  : VideoTrackRenderer(screen.track, fit: VideoViewFit.contain),
             ),
           ),
           if (!screen.isYou && voice.streamMuted(screen.id))
@@ -994,6 +996,11 @@ class ScreensOnView extends StatefulWidget {
   const ScreensOnView({super.key, required this.child});
   final Widget child;
 
+  /// Whether a page fully covers this one (a stream opened full screen): its streams and cameras then let go of their
+  /// pictures, so the same stream isn't drawn twice (each copy holds its own frames, tens of MB at 1440p).
+  static bool hidden(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_Hidden>()?.notifier?.value ?? false;
+
   @override
   State<ScreensOnView> createState() => _ScreensOnViewState();
 }
@@ -1002,6 +1009,7 @@ class _ScreensOnViewState extends State<ScreensOnView> {
   // Moves away from dismissed once a page is opened on top of this one (dialogs leave it be).
   Animation<double>? _covered;
   bool _counted = false;
+  final _hidden = ValueNotifier(false);
 
   @override
   void didChangeDependencies() {
@@ -1014,7 +1022,11 @@ class _ScreensOnViewState extends State<ScreensOnView> {
     _update();
   }
 
-  void _update([AnimationStatus? _]) => _count(mounted && (_covered?.isDismissed ?? true));
+  void _update([AnimationStatus? _]) {
+    _count(mounted && (_covered?.isDismissed ?? true));
+    // Only once fully covered, and back as soon as the page on top starts going.
+    if (mounted) _hidden.value = _covered?.isCompleted ?? false;
+  }
 
   // After the frame: the mini player rebuilds when the count changes, which can't happen mid-build.
   void _count(bool on) {
@@ -1027,9 +1039,14 @@ class _ScreensOnViewState extends State<ScreensOnView> {
   void dispose() {
     _covered?.removeStatusListener(_update);
     _count(false);
+    _hidden.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => widget.child;
+  Widget build(BuildContext context) => _Hidden(notifier: _hidden, child: widget.child);
+}
+
+class _Hidden extends InheritedNotifier<ValueNotifier<bool>> {
+  const _Hidden({required super.notifier, required super.child});
 }

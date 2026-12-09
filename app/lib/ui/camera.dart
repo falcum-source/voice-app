@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart' show shownName;
 import '../voice.dart';
-import 'screen_share.dart' show openVideo;
+import 'screen_share.dart' show ScreensOnView, openVideo;
 import 'theme.dart';
 
 /// Turns your camera on or off, saying why when it can't be turned on.
@@ -42,11 +42,14 @@ class CameraPicture extends StatelessWidget {
     child: Stack(
       children: [
         Positioned.fill(
-          child: VideoTrackRenderer(
-            track,
-            fit: VideoViewFit.cover,
-            mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
-          ),
+          // Not drawn while a page covers the call (see ScreensOnView.hidden).
+          child: ScreensOnView.hidden(context)
+              ? const SizedBox.expand()
+              : VideoTrackRenderer(
+                  track,
+                  fit: VideoViewFit.cover,
+                  mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
+                ),
         ),
         if (onSwitch != null)
           Positioned(

@@ -110,6 +110,8 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
       }
       if (!mounted) return unawaited(made.dispose());
       await made.setVolume(await _VideoVolume.load());
+      // Gone while the volume was set: its player isn't kept anywhere, so it's let go here.
+      if (!mounted) return unawaited(made.dispose());
       setState(() => player = made);
       made.addListener(_playingChanged);
       await made.play();

@@ -2440,12 +2440,15 @@ class VoiceController extends ChangeNotifier {
         silenceVideoPlayers();
         await room.startAudio();
       }
+      // Left (or switched rooms) while starting the sound: the timers below would run on outside the call.
+      if (_room != room) return;
       _applyListening();
       unawaited(_useChosenOutput());
       // The silentPush fix: iPhone notifications come without a sound while you're in voice (renewed every minute).
       if (iphoneFix('silentPush')) {
         Future<void> quiet() => api.quietPushes(120).catchError((Object e) => debugPrint('Quiet pushes: $e'));
         unawaited(quiet());
+        _quietTimer?.cancel();
         _quietTimer = Timer.periodic(const Duration(minutes: 1), (_) => unawaited(quiet()));
         _quietApi = api;
       }
@@ -2455,6 +2458,8 @@ class VoiceController extends ChangeNotifier {
       }
       // Who's talking is read from WebRTC's stats. On a phone that's done half as often (each read builds the whole
       // stats report, for every person, and it kept iPhones warm), and only while the call screen is open in front.
+      _levelTimer?.cancel();
+      _lossTimer?.cancel();
       _levelTimer = Timer.periodic(Duration(milliseconds: isPhone ? 300 : 150), (_) => unawaited(_measureLevels()));
       _lossTimer = Timer.periodic(
         _lossEvery,
@@ -2465,7 +2470,8 @@ class VoiceController extends ChangeNotifier {
       // Phones: the speaker, earpiece or headset and microphone picked in the app (phone_audio.dart).
       unawaited(PhoneAudio.instance.joined());
       // The Windows app: the default output can be changed in Windows without any device coming or going.
-      if (Desktop.available) {
+      if (Desktop.available && _room == room) {
+        _headphonesPoll?.cancel();
         _headphonesPoll = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(checkHeadphones()));
       }
     } catch (e) {
