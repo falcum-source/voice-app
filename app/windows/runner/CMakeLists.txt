@@ -15,6 +15,7 @@ add_executable(${BINARY_NAME} WIN32
   "perf_graph.cpp"
   "usage.cpp"
   "utils.cpp"
+  "webrtc_library.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "Runner.rc"
@@ -52,6 +53,11 @@ enable_language(C)
 add_library(rnnoise STATIC "rnnoise.c")
 target_compile_options(rnnoise PRIVATE /W0)
 target_link_libraries(${BINARY_NAME} PRIVATE rnnoise)
+
+# webrtc_library.cpp: the plugins that use the WebRTC library load when RegisterPlugins first calls them, not when the
+# app starts, so a test app can load another libwebrtc.dll in their place first.
+target_link_options(${BINARY_NAME} PRIVATE "/DELAYLOAD:flutter_webrtc_plugin.dll" "/DELAYLOAD:livekit_client_plugin.dll")
+target_link_libraries(${BINARY_NAME} PRIVATE "delayimp.lib")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)

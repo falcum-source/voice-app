@@ -6,9 +6,13 @@
 #include "flutter_window.h"
 #include "links_windows.h"
 #include "utils.h"
+#include "webrtc_library.h"
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  // Before anything loads the voice plugins: which WebRTC library they get (test apps can carry two).
+  PickWebRtcLibrary();
+
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {

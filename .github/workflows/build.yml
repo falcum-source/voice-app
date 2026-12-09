@@ -60,6 +60,10 @@ on:
         description: 'With "apps" (test builds only): the Windows app''s WebRTC library from another release than webrtc-win-h264, e.g. webrtc-win-h264-next (a library built from a branch with libwebrtc.yml, to try encoder changes). The next test build goes back to the usual one'
         type: string
         default: ''
+      webrtc_trial:
+        description: 'Test Windows apps: a second WebRTC library to compare with the usual one (Settings → Performance picks one; from the next start). The release it comes from; empty for none. Skipped when that release doesn''t exist'
+        type: string
+        default: webrtc-win-h264-next
       apple_silicon:
         description: Build the iPhone app on GitHub's Apple Silicon Macs (faster, but often too busy to start) instead of the Intel ones
         type: boolean
@@ -518,6 +522,14 @@ jobs:
         shell: pwsh
         env: { GH_TOKEN: '${{ github.token }}' }
         run: ../.github/add-ffmpeg.ps1
+      # Test apps: a second WebRTC library to switch to in Settings → Performance (see the script). Never in releases.
+      - name: Trial WebRTC library
+        if: env.TEST_APP == 'true' && env.APP_TAG == '' && hashFiles('.github/add-webrtc-trial.ps1') != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          WEBRTC_TRIAL_TAG: "${{ github.event_name == 'workflow_dispatch' && inputs.webrtc_trial || 'webrtc-win-h264-next' }}"
+        run: ../.github/add-webrtc-trial.ps1
       - name: Make the installer
         shell: pwsh
         run: |

@@ -10,6 +10,7 @@ import '../app_usage.dart';
 import '../file_saver.dart';
 import '../main.dart';
 import '../performance.dart';
+import '../webrtc_library.dart';
 import 'perf_graph.dart';
 import 'perf_graph_window.dart';
 import 'settings_screen.dart' show SettingsPage, SettingsSection;
@@ -68,6 +69,53 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
     listenable: recorder,
     builder: (context, _) => SettingsPage(title: 'Performance', builder: _items),
   );
+
+  /// Test Windows apps with a trial WebRTC library: which one to use, to compare the two (see webrtc_library.dart).
+  Widget _webrtcLibrary() {
+    final trialNow = WebRtcLibrary.trialInUse;
+    final trialNext = WebRtcLibrary.trialChosen;
+    Widget option(bool trial, String title, String subtitle) => ListTile(
+      leading: Icon(trial == trialNext ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded),
+      title: Text(title + (trial == trialNow ? ' · in use now' : '')),
+      subtitle: Text(subtitle),
+      onTap: trial == trialNext
+          ? null
+          : () async {
+              await WebRtcLibrary.choose(trial: trial);
+              if (mounted) setState(() {});
+            },
+    );
+    return SettingsSection('WebRTC library (test app)', [
+      const Padding(
+        padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
+        child: Text(
+          'This test app has two versions of the library that sends and plays screens and voice. Try each one, '
+          'record a report with both, and tell us which looks better. A change is used when the app starts again.',
+          style: TextStyle(color: mutedText),
+        ),
+      ),
+      option(false, 'Usual', 'The one the app uses now'),
+      option(true, 'Trial', WebRtcLibrary.trialName!),
+      if (WebRtcLibrary.fellBack)
+        const ListTile(
+          dense: true,
+          leading: Icon(Icons.warning_amber_rounded, color: danger),
+          title: Text('The app didn’t start properly with the trial library last time, so it went back to the usual one.'),
+        ),
+      if (trialNext != trialNow)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton.icon(
+              onPressed: WebRtcLibrary.restart,
+              icon: const Icon(Icons.restart_alt_rounded),
+              label: const Text('Restart now to switch'),
+            ),
+          ),
+        ),
+    ]);
+  }
 
   List<Widget> _items() {
     final s = recorder.latest;
@@ -132,6 +180,7 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
             ),
           ),
       ]),
+      if (WebRtcLibrary.trialName != null) _webrtcLibrary(),
       SettingsSection('Live graph', [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
