@@ -396,12 +396,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // ---------- Which apps people use (platform roles) ----------
   // Each app says which it is (x-platform). Older Windows and Android apps don't; a browser is known by its user agent.
-  // A site admin can turn on platform roles in a server: Windows, Android and Browser, each given automatically to
-  // everyone there who has used that app, and only a site admin's @Android (etc.) pings them.
-  const PLATFORMS = [['windows', 'Windows', 0x3b82f6], ['android', 'Android', 0x22c55e], ['browser', 'Browser', 0xf59e0b]];
+  // A site admin can turn on platform roles in a server: Windows, Android, iPhone and Browser, each given automatically
+  // to everyone there who has used that app, and only a site admin's @Android (etc.) pings them.
+  const PLATFORMS = [['windows', 'Windows', 0x3b82f6], ['android', 'Android', 0x22c55e], ['ios', 'iPhone', 0x8b5cf6],
+    ['browser', 'Browser', 0xf59e0b]];
   const platformOf = req => {
     const said = String(req.get('x-platform') ?? '').toLowerCase();
-    if (said === 'windows' || said === 'android') return said;
+    if (said === 'windows' || said === 'android' || said === 'ios') return said;
     if (said === 'web' || said === 'browser' || /^Mozilla\//.test(req.get('user-agent') ?? '')) return 'browser';
     return null;
   };
@@ -426,7 +427,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const known = db.prepare(`INSERT OR IGNORE INTO user_platforms (user_id, platform, last_at)
       SELECT user_id, 'android', MAX(created_at) FROM crash_reports WHERE platform = 'android' AND user_id IS NOT NULL GROUP BY user_id
       UNION ALL
-      SELECT user_id, lower(platform), MAX(created_at) FROM tickets WHERE lower(platform) IN ('android', 'windows') GROUP BY user_id, lower(platform)`)
+      SELECT user_id, lower(platform), MAX(created_at) FROM tickets WHERE lower(platform) IN ('android', 'windows', 'ios') GROUP BY user_id, lower(platform)`)
       .run().changes;
     if (known) for (const { group_id } of db.prepare('SELECT DISTINCT group_id FROM roles WHERE platform IS NOT NULL').all()) syncPlatformRoles(group_id);
   }
@@ -2357,21 +2358,35 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       .map(r => ({ username: r.username, platform: r.platform, lastAt: r.last_at })) };
   }));
 
+  // Adds the platform roles a server is missing (all of them when turning them on; a new one, like iPhone, to a server
+  // that already has the others). False when that would go over the role limit.
+  function addPlatformRoles(groupId) {
+    const have = new Set(pq.roles.all(groupId).map(r => r.platform));
+    const missing = PLATFORMS.filter(([platform]) => !have.has(platform));
+    if (!missing.length) return true;
+    const { n, top } = rq.roleCount.get(groupId);
+    if (n + missing.length > MAX_ROLES) return false;
+    transaction(() => missing.forEach(([platform, name, color], i) => {
+      const id = randomUUID();
+      rq.insertRole.run(id, groupId, name, color, top + 1 + i, 0, now(), '', null, 0, 0, 0, 1);
+      pq.setPlatform.run(platform, id);
+    }));
+    syncPlatformRoles(groupId);
+    return true;
+  }
+  // Servers that turned platform roles on before the iPhone role existed get it too.
+  for (const { group_id } of db.prepare('SELECT DISTINCT group_id FROM roles WHERE platform IS NOT NULL').all()) {
+    addPlatformRoles(group_id);
+  }
+
   // Platform roles on or off in a server (site admins only, in a server they're in).
   app.put('/api/groups/:groupId/platform-roles', auth, route(async req => {
     if (!moderation.isAdmin(req.user)) fail(403, 'Only site admins can do that.');
     const group = memberGroup(req, req.params.groupId);
     const existing = pq.roles.all(group.id);
-    if (req.body.on && !existing.length) {
-      const { n, top } = rq.roleCount.get(group.id);
-      if (n + PLATFORMS.length > MAX_ROLES) fail(400, `A server can have up to ${MAX_ROLES} roles.`);
-      transaction(() => PLATFORMS.forEach(([platform, name, color], i) => {
-        const id = randomUUID();
-        rq.insertRole.run(id, group.id, name, color, top + 1 + i, 0, now(), '', null, 0, 0, 0, 1);
-        pq.setPlatform.run(platform, id);
-      }));
-      syncPlatformRoles(group.id);
-    } else if (!req.body.on) {
+    if (req.body.on) {
+      if (!addPlatformRoles(group.id)) fail(400, `A server can have up to ${MAX_ROLES} roles.`);
+    } else {
       transaction(() => existing.forEach(r => rq.deleteRole.run(r.id)));
     }
     groupChanged(group.id);

@@ -225,7 +225,7 @@ class Role {
   /// Doesn't colour its members' names: their next role down that does, does.
   final bool plain;
 
-  /// Set for a platform role ('windows', 'android' or 'browser'): kept up to date by the server, given to everyone in
+  /// Set for a platform role ('windows', 'android', 'ios' or 'browser'): kept up to date by the server, given to everyone in
   /// the server who uses that app. It gives no permissions and can't be given, taken or deleted by hand.
   final String? platform;
 
@@ -2123,7 +2123,7 @@ class Api {
     }),
   );
 
-  /// Site admins: turns a server's platform roles (Windows, Android, Browser) on or off.
+  /// Site admins: turns a server's platform roles (Windows, Android, iPhone, Browser) on or off.
   Future<Group> setPlatformRoles(String groupId, bool on) =>
       _groupFrom(_send('PUT', '/api/groups/$groupId/platform-roles', {'on': on}));
 
