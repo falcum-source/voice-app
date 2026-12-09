@@ -9,6 +9,15 @@
 #define RNN_INLINE inline
 #define OPUS_INLINE inline
 
+/* Destinova: an array sized at run time. Microsoft's C compiler has no variable-length arrays, so there it's on the
+   stack with _alloca (freed when the function returns, as an array would be). */
+#ifdef _MSC_VER
+#include <malloc.h>
+#define RNN_VLA(type, name, count) type *name = (type *)_alloca(sizeof(type) * (count))
+#else
+#define RNN_VLA(type, name, count) type name[count]
+#endif
+
 
 /** RNNoise wrapper for malloc(). To do your own dynamic allocation, all you need t
 o do is replace this function and rnnoise_free */
