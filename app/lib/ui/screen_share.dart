@@ -14,6 +14,7 @@ import '../api.dart' show shownName;
 import '../hevc_extension.dart';
 import '../track_volume.dart' show maxPersonVolume;
 import '../voice.dart';
+import 'snowfall.dart' show SnowShield;
 import 'theme.dart';
 
 /// Starts sharing, after choosing what and how in [GoLiveDialog], or stops.
@@ -601,7 +602,7 @@ class _ScreenTile extends StatelessWidget {
   final SharedScreen screen;
 
   @override
-  Widget build(BuildContext context) => ClipRRect(
+  Widget build(BuildContext context) => SnowShield(child: ClipRRect(
     borderRadius: BorderRadius.circular(12),
     child: ColoredBox(
       color: Colors.black,
@@ -671,7 +672,7 @@ class _ScreenTile extends StatelessWidget {
         ],
       ),
     ),
-  );
+  ));
 }
 
 /// On a stream in H.265 that this computer plays on the processor (FFmpeg's decoder, as Windows' HEVC Video Extensions
@@ -925,7 +926,7 @@ class _FullScreen extends StatelessWidget {
     child: _view(context),
   );
 
-  Widget _view(BuildContext context) => ScreensOnView(child: CallbackShortcuts(
+  Widget _view(BuildContext context) => ScreensOnView(child: SnowShield(child: CallbackShortcuts(
     bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.maybePop(context)},
     child: Focus(
       autofocus: true,
@@ -969,7 +970,7 @@ class _FullScreen extends StatelessWidget {
         ),
       ),
     ),
-  ));
+  )));
 }
 
 /// How many places show the screens you watch right now (the call, a DM's call, a screen full size). The mini player

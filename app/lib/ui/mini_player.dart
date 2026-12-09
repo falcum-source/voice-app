@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart' show shownName;
 import '../state.dart';
+import 'snowfall.dart' show SnowShield;
 import 'screen_share.dart' show LiveBadge, screensOnView;
 import '../audio_mode.dart' show isPhone;
 
@@ -82,7 +83,9 @@ class _MiniPlayerState extends State<MiniPlayer> {
                       child: Stack(
                         children: [
                           Positioned.fill(
-                            child: IgnorePointer(child: VideoTrackRenderer(screen.track, fit: VideoViewFit.contain)),
+                            child: SnowShield(
+                              child: IgnorePointer(child: VideoTrackRenderer(screen.track, fit: VideoViewFit.contain)),
+                            ),
                           ),
                           Positioned(
                             left: 8,

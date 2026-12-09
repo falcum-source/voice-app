@@ -16,6 +16,8 @@
 // Optionally the snow piles up along the bottom edge, never more than a few pixels high so it hides nothing, and the
 // mouse (or a finger dragged over it) brushes it away. It also settles on top of things wrapped in [SnowLedge] (the
 // bar with your name, the message box, the server pictures): some of the flakes that fall onto one stay there.
+//
+// No snow is drawn over what's wrapped in [SnowShield] (shared screens, so streams aren't covered).
 import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data';
@@ -65,6 +67,50 @@ class SeasonalOverlay extends StatelessWidget {
 
   /// Whether you're sharing your screen now (set by the app), for [Appearance.snowPauseSharing].
   static ValueGetter<bool>? sharingScreen;
+}
+
+/// [child], with no snow drawn over it (a shared screen).
+class SnowShield extends StatefulWidget {
+  const SnowShield({super.key, required this.child});
+  final Widget child;
+
+  @override
+  State<SnowShield> createState() => _SnowShieldState();
+}
+
+class _SnowShieldState extends State<SnowShield> {
+  static final all = <_SnowShieldState>{};
+
+  ModalRoute<Object?>? _route;
+
+  @override
+  void initState() {
+    super.initState();
+    all.add(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+  }
+
+  @override
+  void dispose() {
+    all.remove(this);
+    super.dispose();
+  }
+
+  /// Where it is now, relative to the snow's top left corner [snowOrigin] (on the screen); null if it isn't shown.
+  Rect? locate(Offset snowOrigin) {
+    if (!mounted || !(_route?.isCurrent ?? true)) return null;
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize || box.size.isEmpty) return null;
+    return MatrixUtils.transformRect(box.getTransformTo(null), Offset.zero & box.size).shift(-snowOrigin);
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// [child], with snow settling along its top while snow piles up (Settings → Appearance). [radius] is its corners'
@@ -334,6 +380,8 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
   // The pile: its height per column, the most each column holds, and its outline (rebuilt when it changes).
   Float64List _pile = Float64List(0), _cap = Float64List(0);
   ui.Path? _pilePath;
+  // Where no snow is drawn this frame (see [SnowShield]).
+  final _shields = <Rect>[];
 
   @override
   void initState() {
@@ -511,6 +559,18 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
         }
       }
     }
+    // Where the shared screens are now: no snow is drawn over them.
+    _shields.clear();
+    if (_SnowShieldState.all.isNotEmpty) {
+      final snow = context.findRenderObject();
+      if (snow is RenderBox && snow.attached && snow.hasSize) {
+        final origin = snow.localToGlobal(Offset.zero);
+        for (final shield in _SnowShieldState.all) {
+          final r = shield.locate(origin);
+          if (r != null) _shields.add(r);
+        }
+      }
+    }
     final speed = Appearance.instance.snowSpeed;
     var first = 0; // the layer's first flake
     for (var l = 0; l < _layers.length; l++) {
@@ -675,6 +735,13 @@ class _SnowPainter extends CustomPainter {
     if (size.isEmpty) return;
     state._resize(size);
     if (state._paused) return;
+    if (state._shields.isNotEmpty) {
+      var keep = ui.Path()..addRect(Offset.zero & size);
+      for (final r in state._shields) {
+        keep = ui.Path.combine(ui.PathOperation.difference, keep, ui.Path()..addRect(r));
+      }
+      canvas.clipPath(keep, doAntiAlias: false);
+    }
     if (state.widget.pile && state._piled) canvas.drawPath(state._pilePath ??= state._outline(size), _snow);
     if (state.widget.pile && _SnowfallState._ledgesOn) {
       for (final ledge in _SnowLedgeState.all) {
