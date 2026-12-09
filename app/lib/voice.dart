@@ -1909,11 +1909,6 @@ class VoiceController extends ChangeNotifier {
   ({double short, double long})? _sourceSize;
   DateTime _limitChanged = DateTime(0);
 
-  /// The most a phone's shared screen copies go out at (short side, long side), from the full copy down: the full one
-  /// at 1080p-size, like the iPhone's broadcast extension passes on (a phone's screen is often bigger, up to
-  /// 1440x3200, which made Android's encoder fall behind and the picture choppy), then 720p- and 360p-size.
-  static const _phoneCopies = [(short: 1080.0, long: 1920.0), (short: 720.0, long: 1280.0), (short: 360.0, long: 640.0)];
-
   /// Keeps your live screen within the call's [screenLimit], one run at a time (runs asked for meanwhile run after).
   Future<void> _applyScreenLimit() async {
     if (_limiting) {
@@ -1935,7 +1930,8 @@ class VoiceController extends ChangeNotifier {
 
   /// Lowers (or raises back) your live screen's sharpness, frame rate and bitrate to the call's [screenLimit], without
   /// sharing it again: the top copy's encoder is told to scale down, so viewers keep watching. Smaller copies (720p,
-  /// 360p) keep their size, except on phones (see [_phoneCopies]), and go at the same frame rate as the top one. Changes nothing when nothing needs lowering.
+  /// 360p; phones send none) keep their size and go at the same frame rate as the top one. Changes nothing when nothing
+  /// needs lowering.
   Future<void> _limitOwnScreen() async {
     final local = _room?.localParticipant;
     LocalVideoTrack? track;
@@ -1998,7 +1994,8 @@ class VoiceController extends ChangeNotifier {
     final source = _sourceSize ?? _guessSourceSize(shared.height * base.scale);
     final limit = screenLimit;
     final maxShort = min(shared.height, limit.height).toDouble();
-    // A phone's full copy also keeps its long side within 1080p's (see _phoneCopies). The iPhone's one copy keeps its
+    // A phone's one copy also keeps its long side within 1080p's (a phone's screen is often bigger, up to 1440x3200,
+    // which made Android's encoder fall behind and the picture choppy). The iPhone's one copy keeps its
     // full size: its H.264 encoder is handed the full frame whatever the copy's size, and wrote past a smaller copy's
     // buffer until the app crashed (see _iPhonePublish). Its lower limit then comes from bitrate and frame rate.
     final scale = _iPhone
@@ -2012,14 +2009,7 @@ class VoiceController extends ChangeNotifier {
       isPhone ? base.kbps ?? shared.kbps * 1000 : shared.kbps * 1000,
       (screenKbps != null && limit == ScreenLimit.none ? max(limit.kbps, screenKbps!) : limit.kbps) * 1000,
     );
-    // A phone's smaller copies: 720p- and 360p-sized whatever the screen's shape (LiveKit sizes them by the short side
-    // only, so a tall phone screen's "720p" copy was 720x1600).
-    final smaller = <double>[
-      for (var i = 0; i < encodings.length - 1; i++)
-        isPhone && !_iPhone
-            ? _phoneCopyScale(source, _phoneCopies[_phoneCopies.length - 1 - i])
-            : encodings[i].scaleResolutionDownBy ?? 1,
-    ];
+    final smaller = <double>[for (var i = 0; i < encodings.length - 1; i++) encodings[i].scaleResolutionDownBy ?? 1];
     var changed = (top.scaleResolutionDownBy ?? 1) != scale || top.maxFramerate != fps || top.maxBitrate != kbps;
     for (var i = 0; i < smaller.length; i++) {
       if ((encodings[i].scaleResolutionDownBy ?? 1) != smaller[i] || encodings[i].maxFramerate != fps) changed = true;
@@ -2042,9 +2032,6 @@ class VoiceController extends ChangeNotifier {
       notifyListeners();
     }
   }
-
-  static double _phoneCopyScale(({double short, double long}) source, ({double short, double long}) copy) =>
-      max(1.0, max(source.short / copy.short, source.long / copy.long));
 
   /// The captured picture's size until it's learned from what's sent (see [_limitOwnScreen]).
   ({double short, double long}) _guessSourceSize(double height) {
@@ -2181,7 +2168,9 @@ class VoiceController extends ChangeNotifier {
             // H.265 goes out as one full copy: Windows' H.265 encoder makes no smaller ones, and asked for them it
             // sent nothing at all (the stream stayed black for everyone). Viewers who can't play H.265 get H.264,
             // with its smaller copies, made only while one watches.
-            simulcast: !inH265,
+            // Android also sends one copy, as the iPhone does: its hardware encoder made the full, 720p and 360p
+            // copies one after another for every frame and fell behind, so the stream lagged for everyone.
+            simulcast: !inH265 && !isAndroid,
             backupVideoCodec: inH265 ? const BackupVideoCodec(codec: 'h264') : VideoPublishOptions.defualtBackupVideoCodec,
             screenShareEncoding: isAndroid
                 ? _phoneScreen.encoding
@@ -2190,7 +2179,7 @@ class VoiceController extends ChangeNotifier {
             // points, so anything shown under about 1280 points wide gets the 720p or 360p one): at the chosen frame
             // rate, so a 60 fps screen stays smooth for them too.
             screenShareSimulcastLayers: [
-              if (isAndroid || q != ScreenQuality.p720fps30)
+              if (q != ScreenQuality.p720fps30)
                 VideoParameters(
                   dimensions: VideoDimensionsPresets.h720_169,
                   encoding: VideoEncoding(
