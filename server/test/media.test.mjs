@@ -73,7 +73,7 @@ test('videos are kept as files, play in parts, through links, and get smaller', 
   assert.equal((await fetch(base + url, { headers: { range: 'bytes=0-9' } })).status, 206);
 });
 
-test('videos get smaller as they get older: 720p after two weeks, 480p after two months', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
+test('videos get smaller as they get older: 720p after a week, 480p after a month', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
   const { createMedia } = await import('../media.mjs');
   const db = openDatabase(':memory:');
   db.exec('PRAGMA foreign_keys = OFF');
@@ -99,12 +99,12 @@ test('videos get smaller as they get older: 720p after two weeks, 480p after two
   media.age(); // too new yet
   await settle();
   assert.equal(row().step, 1);
-  clock += 15 * 24 * 3600e3;
+  clock += 8 * 24 * 3600e3;
   media.age();
   await settle();
   assert.equal(row().step, 2);
   assert.equal(height(), 720);
-  clock += 50 * 24 * 3600e3;
+  clock += 23 * 24 * 3600e3;
   media.age();
   await settle();
   assert.equal(row().step, 3);
