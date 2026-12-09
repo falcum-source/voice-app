@@ -120,8 +120,10 @@ test('pictures: in servers sexual ones are removed (appealable); elsewhere clear
 
   const admin = await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } });
   const queue = (await api('GET', '/api/admin/reports', { token: admin.body.token })).body.reports.filter(r => r.source === 'auto');
-  assert.deepEqual(queue.map(r => [shownName(r.target.username), r.hasPicture]).sort(), [['ben', false], ['ben', true], ['cy', false]]);
-  const kept = queue.find(r => r.hasPicture);
+  // Refused ones are kept too until handled, so the admins can check them.
+  assert.deepEqual(queue.map(r => [shownName(r.target.username), r.hasPicture]).sort(), [['ben', true], ['ben', true], ['cy', true]]);
+  assert.deepEqual(queue.map(r => r.refusedProfilePicture).sort(), [false, false, true]);
+  const kept = queue.find(r => /might be sexual/.test(r.reason));
   const evidence = await fetch(`${base}/api/admin/reports/${kept.id}/picture`, { headers: { authorization: 'Bearer ' + admin.body.token } });
   assert.ok(Buffer.from(await evidence.arrayBuffer()).equals(picture(2)));
 
@@ -366,4 +368,38 @@ test('a picture the check removed from a server can be appealed: let through, or
   assert.equal(handled.action, 'kept it removed');
   assert.match((await api('GET', '/api/me/reports', { token: fay.token })).body.removed[0].outcome, /turned down.*Not a painting/);
   assert.equal((await send(fay, 41)).status, 400);
+});
+
+test('a refused profile picture is kept for the admins, who block it or let them keep it', async () => {
+  const mod = (await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body.token;
+  const [hal, ivy] = [await person('pfphal'), await person('pfpivy')];
+  verdicts.set(5, { explicit: 0.82, sexy: 0, verdict: 'block' });
+  const put = (who, bytes) => fetch(base + '/api/me/avatar', { method: 'PUT', headers: { authorization: 'Bearer ' + who.token, 'content-type': 'image/png' }, body: bytes });
+  const avatarOf = who => fetch(`${base}/api/avatars/${encodeURIComponent(who.username)}`, { headers: { authorization: 'Bearer ' + mod } });
+  const refusedFor = async who => (await api('GET', '/api/admin/reports', { token: mod })).body.reports.find(r => r.target.id === who.id);
+  for (const who of [hal, ivy]) assert.equal((await put(who, picture(5))).status, 400);
+
+  // Let through: it becomes their profile picture, and they can put it up again.
+  const halReport = await refusedFor(hal);
+  assert.equal(halReport.refusedProfilePicture, true);
+  const shown = await fetch(`${base}/api/admin/reports/${halReport.id}/picture`, { headers: { authorization: 'Bearer ' + mod } });
+  assert.ok(Buffer.from(await shown.arrayBuffer()).equals(picture(5)));
+  await api('POST', `/api/admin/reports/${halReport.id}/resolve`, { token: mod, body: { keepPicture: true } });
+  const avatar = await avatarOf(hal);
+  assert.equal(avatar.status, 200);
+  assert.ok(Buffer.from(await avatar.arrayBuffer()).equals(picture(5)));
+  assert.equal((await put(hal, picture(5))).status, 200);
+  // Handled: the kept copy is gone from the report.
+  const halDone = (await api('GET', '/api/admin/reports?all=1', { token: mod })).body.reports.find(r => r.id === halReport.id);
+  assert.equal(halDone.action, 'let them keep the profile picture');
+  assert.equal(halDone.hasPicture, false);
+  assert.equal(halDone.refusedProfilePicture, false);
+
+  // Removed: blocked (but hal was let through it, so blocking it for ivy blocks it for everyone, hal included).
+  const ivyReport = await refusedFor(ivy);
+  await api('POST', `/api/admin/reports/${ivyReport.id}/resolve`, { token: mod, body: { removePicture: true } });
+  assert.equal((await avatarOf(ivy)).status, 404);
+  const again = await put(ivy, picture(5));
+  assert.equal(again.status, 400);
+  assert.match((await again.json()).error, /removed by Destinova’s moderators/);
 });

@@ -2485,6 +2485,7 @@ class Api {
     String reportId, {
     bool removeMessage = false,
     bool removePicture = false,
+    bool keepPicture = false,
     int suspendDays = 0,
     String note = '',
     bool police = false,
@@ -2492,6 +2493,7 @@ class Api {
   }) => _send('POST', '/api/admin/reports/$reportId/resolve', {
     'removeMessage': removeMessage,
     if (removePicture) 'removePicture': true,
+    if (keepPicture) 'keepPicture': true,
     'suspendDays': suspendDays,
     'note': note,
     if (police) 'police': true,

@@ -355,7 +355,10 @@ export function openDatabase(dataDir) {
     target_email: 'TEXT', held: 'INTEGER',
     // A picture or video the check removed from a server channel: its fingerprint (sha256), and the sender's appeal
     // (their words, and when) if they think the check got it wrong.
-    picture_hash: 'TEXT', appeal: 'TEXT', appealed_at: 'INTEGER' };
+    picture_hash: 'TEXT', appeal: 'TEXT', appealed_at: 'INTEGER',
+    // A picture the check refused (kept as evidence until an admin decides): 'avatar' for a profile picture (which the
+    // admin can then let them keep), 'other' for anything else.
+    refused_for: 'TEXT' };
   // site_admin (1): made one of Destinova's admins by an owner (ADMIN_EMAILS), from the app (Settings → Admins).
   const userColumns = { suspended_until: 'INTEGER', suspended_reason: 'TEXT', site_admin: 'INTEGER NOT NULL DEFAULT 0' };
   for (const [table, columns] of [['reports', reportColumns], ['users', userColumns]]) {

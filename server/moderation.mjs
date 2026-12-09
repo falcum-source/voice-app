@@ -48,7 +48,7 @@ export const REPORT_CATEGORIES = {
 
 // What the admins see of a report (the queue, and a person's log).
 const REPORT_FIELDS = `SELECT r.id, r.source, r.category, r.reason, r.created_at, r.target_id, r.target_name, r.group_id, r.message_id,
-    r.content, r.evidence IS NOT NULL AS has_picture, r.resolved_at, r.action, r.note, u.username AS reporter, g.name AS group_name,
+    r.content, r.evidence IS NOT NULL AS has_picture, r.refused_for, r.resolved_at, r.action, r.note, u.username AS reporter, g.name AS group_name,
     g.kind AS group_kind, t.suspended_until, (SELECT COUNT(*) FROM reports o WHERE o.target_id = r.target_id) AS target_reports,
     (SELECT deleted = 0 FROM messages m WHERE m.id = r.message_id) AS message_there,
     (SELECT COUNT(*) FROM report_pictures p WHERE p.report_id = r.id) AS screenshots,
@@ -105,6 +105,10 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     blocked: db.prepare('SELECT 1 FROM blocked_pictures WHERE hash = ?'),
     // Removed by the picture check, and appeals against that (see judge).
     setHash: db.prepare('UPDATE reports SET picture_hash = ? WHERE id = ?'),
+    setRefused: db.prepare('UPDATE reports SET refused_for = ? WHERE id = ?'),
+    dropEvidence: db.prepare('UPDATE reports SET evidence = NULL, evidence_type = NULL WHERE id = ?'),
+    putAvatar: db.prepare(`INSERT INTO avatars (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     allowed: db.prepare('SELECT 1 FROM allowed_pictures WHERE user_id = ? AND hash = ?'),
     allow: db.prepare('INSERT OR IGNORE INTO allowed_pictures (user_id, hash) VALUES (?, ?)'),
     appeal: db.prepare('UPDATE reports SET appeal = ?, appealed_at = ?, resolved_at = NULL, action = NULL, resolved_by = NULL WHERE id = ?'),
@@ -195,9 +199,9 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     // One an admin blocked (see the resolve route) is refused whether the check is on or not.
     if (q.blocked.get(hashOf(bytes))) fail(400, 'That picture can’t be used: it was removed by Destinova’s moderators.');
     if (!scanner || scanner.enabled === false) return;
-    const hash = server ? createHash('sha256').update(bytes).digest('hex') : null;
-    if (hash && q.allowed.get(user.id, hash)) return; // let through on appeal before
-    judge(await scanner.check(bytes), bytes, type, user, { what: 'A picture', where, groupId, channelId, hash });
+    const hash = hashOf(bytes);
+    if (q.allowed.get(user.id, hash)) return; // let through by an admin before (an appeal, or a refused profile picture)
+    judge(await scanner.check(bytes), bytes, type, user, { what: 'A picture', where, groupId, channelId, hash: server ? hash : null });
   }
 
   /**
@@ -233,8 +237,11 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
         + 'If you think that’s wrong, you can appeal.', { appeal: id });
     }
     if (result.verdict === 'block') {
-      // Not kept: it was never shown to anyone. The admins see that someone tried.
-      addReport({ target: user, groupId, channelId, source: 'auto', reason: `${what} for ${where} was refused as sexual content (${score}).` });
+      // Never shown to anyone, but kept with the report until an admin decides, so they can check it (and let a profile
+      // picture through if the check got it wrong). Taken off the report once it's handled.
+      const id = addReport({ target: user, groupId, channelId, source: 'auto', evidence: bytes, evidenceType: type,
+        reason: `${what} for ${where} was refused as sexual content (${score}).` });
+      q.setRefused.run(where === 'a profile picture' ? 'avatar' : 'other', id);
       fail(400, `That ${what.slice(2).toLowerCase()} can’t be sent: it looks like sexual content, which isn’t allowed on Destinova.`);
     }
     addReport({ target: user, groupId, channelId, source: 'auto', evidence: bytes, evidenceType: type,
@@ -414,6 +421,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       messageId: r.message_id, messageThere: r.message_there === 1, content: r.content, hasPicture: Boolean(r.has_picture),
       // The reported picture is the person's profile picture right now: the admins can remove and block it.
       profilePicture: r.is_avatar === 1,
+      // A profile picture the check refused (kept until handled): the admins remove (block) it or let them keep it.
+      refusedProfilePicture: r.refused_for === 'avatar' && Boolean(r.has_picture),
       screenshots: r.screenshots, resolvedAt: r.resolved_at, action: r.action, note: r.note,
       ...(r.appealed_at && { appeal: { at: r.appealed_at, text: r.appeal ?? null } }),
       ...(r.category === 'child' && { childSafety: { help: CHILD_SAFETY_HELP, hidden: r.held === 1, email: r.target_email ?? null,
@@ -478,7 +487,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       }
     });
 
-    // Deciding on a report: { removeMessage, removePicture (takes the reported picture off their
+    // Deciding on a report: { removeMessage, keepPicture (a profile picture the check refused: put up after all),
+    // removePicture (takes the reported picture off their
     // profile if it's their profile picture, and blocks it: it's refused wherever it's put up again), suspendDays (0: no, -1: for good), note (told to the person suspended),
     // police (a child-safety report passed to Child Focus or the police: the account is banned for good), allow (an
     // appeal against the picture check: accepted, so they can send that picture or video) }. With none of them it's
@@ -514,6 +524,17 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
         done.push(days < 0 ? 'banned the account' : `suspended the account for ${days} day${days === 1 ? '' : 's'}`);
         changed(report.target_id);
       }
+      // A profile picture the check refused: let them keep it after all (put up as their profile picture, and the
+      // check lets it through from now on).
+      if (req.body?.keepPicture === true && report.refused_for === 'avatar' && report.evidence && report.target_id
+        && q.user.get(report.target_id)) {
+        const bytes = Buffer.from(report.evidence);
+        q.allow.run(report.target_id, hashOf(bytes));
+        q.putAvatar.run(report.target_id, bytes, report.evidence_type, now());
+        done.push('let them keep the profile picture');
+      }
+      // A refused picture is kept only until it's handled.
+      if (report.refused_for) q.dropEvidence.run(report.id);
       // An appeal against the picture check: accepted (that picture or video can be sent by them now) or turned down.
       const appealed = Boolean(report.appealed_at && report.picture_hash && report.target_id);
       const allow = appealed && req.body?.allow === true;
