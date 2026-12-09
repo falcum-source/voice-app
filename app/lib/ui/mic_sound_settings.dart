@@ -53,6 +53,30 @@ class _SliderTile extends StatelessWidget {
   );
 }
 
+/// The Soft / Middle / Hard / Custom picker for one effect; the sliders show only for Custom.
+class _ProfilePicker extends StatelessWidget {
+  const _ProfilePicker({required this.value, required this.hints, required this.onChanged});
+
+  final EffectProfile value;
+  final Map<EffectProfile, String> hints;
+  final ValueChanged<EffectProfile> onChanged;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    leading: const SizedBox(width: 24),
+    title: SegmentedButton<EffectProfile>(
+      showSelectedIcon: false,
+      segments: [for (final p in EffectProfile.values) ButtonSegment(value: p, label: Text(p.label))],
+      selected: {value},
+      onSelectionChanged: (picked) => onChanged(picked.first),
+    ),
+    subtitle: Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Text(hints[value] ?? 'Your own settings, below.'),
+    ),
+  );
+}
+
 /// Mic boost: 100% (as it comes) to 200%.
 Widget micBoostTile(AppState state, MicProcessing p) => _SliderTile(
   icon: Icons.mic_none_rounded,
@@ -78,7 +102,17 @@ List<Widget> autoVolumeTiles(AppState state, MicProcessing p) => [
       'room quiet between your words. A limiter always stops you clipping.',
     ),
   ),
-  if (p.autoGain) ...[
+  if (p.autoGain)
+    _ProfilePicker(
+      value: p.autoGainProfile,
+      hints: const {
+        EffectProfile.soft: 'Gentle: evens you out a little and only turns quiet rooms down slightly.',
+        EffectProfile.middle: 'The standard settings.',
+        EffectProfile.hard: 'Strong: keeps you loud and steady, and the room quiet between words.',
+      },
+      onChanged: (v) => state.setMicProcessing(p.copyWith(autoGainProfile: v)),
+    ),
+  if (p.autoGain && p.autoGainProfile == EffectProfile.custom) ...[
     _SliderTile(
       title: 'Loudness',
       text: 'How loud your voice is kept.',
@@ -121,11 +155,21 @@ Widget equaliserSection(AppState state, MicProcessing p) => SettingsSection('Equ
     secondary: const Icon(Icons.equalizer),
     title: const Text('Equaliser'),
     subtitle: const Text(
-      'Shapes how your voice sounds. It starts with a little less boom and a little more clarity, which suits most '
+      'Shapes how your voice sounds. Middle gives a little less boom and a little more clarity, which suits most '
       'microphones.',
     ),
   ),
-  if (p.eq) ...[
+  if (p.eq)
+    _ProfilePicker(
+      value: p.eqProfile,
+      hints: const {
+        EffectProfile.soft: 'A touch less boom and a touch more clarity.',
+        EffectProfile.middle: 'The standard settings: a little less boom, a little more clarity.',
+        EffectProfile.hard: 'Much less boom and much clearer, crisper words.',
+      },
+      onChanged: (v) => state.setMicProcessing(p.copyWith(eqProfile: v)),
+    ),
+  if (p.eq && p.eqProfile == EffectProfile.custom) ...[
     _SliderTile(
       title: 'Low',
       text: 'Below 200 Hz: boom and rumble. Turn it down if you sound muffled.',
@@ -190,7 +234,17 @@ Widget compressorSection(AppState state, MicProcessing p) => SettingsSection('Co
       'Evens out loud and quiet words, for a fuller, steadier voice, like on a stream. Off by default.',
     ),
   ),
-  if (p.compressor) ...[
+  if (p.compressor)
+    _ProfilePicker(
+      value: p.compProfile,
+      hints: const {
+        EffectProfile.soft: 'Gentle (2:1): only your loudest words are evened out.',
+        EffectProfile.middle: 'The standard settings (3:1).',
+        EffectProfile.hard: 'Strong (5:1): a full, flat, radio-like voice.',
+      },
+      onChanged: (v) => state.setMicProcessing(p.copyWith(compProfile: v)),
+    ),
+  if (p.compressor && p.compProfile == EffectProfile.custom) ...[
     _SliderTile(
       title: 'Starts at',
       text: 'Sound louder than this is evened out. Lower means more of your voice is.',

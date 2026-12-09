@@ -21,6 +21,8 @@
 #import <AVFoundation/AVFoundation.h>
 #import <flutter_webrtc/AudioManager.h>
 #import <flutter_webrtc/AudioProcessingAdapter.h>
+#import <flutter_webrtc/FlutterWebRTCPlugin.h>
+#import <time.h>
 #import <math.h>
 #import <sys/mman.h>
 #import <sys/stat.h>
@@ -272,6 +274,7 @@ static inline float run(const Biquad *f, BiquadState *s, float x) {
 // audio off) Apple's processing chooses itself, so nothing is changed then. iOS forgets the choice when the session's
 // mode or category changes, so it's made again on every route change.
 static void pickMic(void) {
+  if (atomic_load(&gLeaveMicToIphone)) return;
   AVAudioSession *session = AVAudioSession.sharedInstance;
   if (![session.category isEqualToString:AVAudioSessionCategoryPlayAndRecord]) return;
   NSString *mode = session.mode;
@@ -301,6 +304,121 @@ static void pickMicSoon(void) {
   dispatch_async(dispatch_get_main_queue(), ^{
     pickMic();
   });
+}
+
+// iPhone sound fixes to try one by one (Settings → Voice & audio → iPhone sound fixes, lib/audio_mode.dart). Each is
+// off unless turned on there. Those that work on the microphone's sound run here, last before the screen's sound:
+//  * hissCut: two low-pass filters at 6.5 kHz take out the top of the sound, where hiss is (voices stay clear).
+//  * hush: the microphone goes silent for a moment: while the volume buttons are used (volumeKeys), or while a
+//    message or ping sound plays (hushChimes). The sound is held back 50 ms then, so the silence also covers the
+//    start of the click or chime that came in just before the app heard of it.
+static atomic_bool gHissCut;
+static atomic_bool gHushing;           // volumeKeys or hushChimes on: hold the sound back
+static atomic_bool gVolumeKeys;
+static atomic_bool gLeaveMicToIphone;  // don't pick the front microphone (pickMic)
+static _Atomic uint64_t gHushUntil;    // uptime in nanoseconds
+
+static uint64_t uptimeNs(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
+static void hushFor(double seconds) {
+  const uint64_t until = uptimeNs() + (uint64_t)(seconds * 1e9);
+  uint64_t now = atomic_load(&gHushUntil);
+  while (until > now && !atomic_compare_exchange_weak(&gHushUntil, &now, until)) {
+  }
+}
+
+enum { kFixDelayBlocks = 5, kFixChannels = 2, kFixMaxBlock = 960 };
+
+@interface PhoneFixes : NSObject <ExternalAudioProcessingDelegate>
+@end
+
+@implementation PhoneFixes {
+  size_t _rate;
+  Biquad _hiss;
+  BiquadState _hissState[kFixChannels][2];
+  float _ring[kFixChannels][kFixMaxBlock * (kFixDelayBlocks + 1)];
+  size_t _write;
+  float _gain, _step;
+  BOOL _delaying;
+}
+
+- (void)audioProcessingInitializeWithSampleRate:(size_t)sampleRateHz channels:(size_t)channels {
+  _rate = 0;
+}
+
+- (void)audioProcessingRelease {
+  _rate = 0;
+}
+
+- (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
+  const BOOL hiss = atomic_load(&gHissCut), hushing = atomic_load(&gHushing);
+  if (!hiss && !hushing) {
+    _delaying = NO;
+    return;
+  }
+  const size_t frames = audioBuffer.frames;
+  const size_t channels = MIN(audioBuffer.channels, (size_t)kFixChannels);
+  if (frames == 0 || frames > kFixMaxBlock || channels == 0) return;
+  const size_t rate = frames * 100; // blocks are 10 ms
+  if (rate != _rate) {
+    _rate = rate;
+    _hiss = biquad(NO, MIN(6500.0, rate * 0.45), rate);
+    memset(_hissState, 0, sizeof(_hissState));
+    memset(_ring, 0, sizeof(_ring));
+    _write = 0;
+    _gain = 1;
+    _step = 1 - expf(-1 / (0.005f * rate));
+  }
+  if (hushing && !_delaying) { // starting to hold back: from silence, not old sound
+    memset(_ring, 0, sizeof(_ring));
+    _write = 0;
+  }
+  _delaying = hushing;
+  const float target = hushing && uptimeNs() < atomic_load(&gHushUntil) ? 0 : 1;
+  const size_t size = frames * (kFixDelayBlocks + 1);
+  const size_t read = (_write + size - kFixDelayBlocks * frames) % size;
+  float gain = _gain;
+  for (size_t c = 0; c < channels; c++) {
+    float *x = [audioBuffer rawBufferForChannel:c];
+    gain = _gain;
+    for (size_t i = 0; i < frames; i++) {
+      float y = x[i];
+      if (hiss) y = run(&_hiss, &_hissState[c][1], run(&_hiss, &_hissState[c][0], y));
+      if (hushing) {
+        _ring[c][(_write + i) % size] = y;
+        gain += (target - gain) * _step;
+        y = _ring[c][(read + i) % size] * gain;
+      }
+      x[i] = y;
+    }
+  }
+  _gain = hushing ? gain : 1;
+  if (hushing) _write = (_write + frames) % size;
+}
+
+@end
+
+// Tells the fixes when the volume changes (the volume buttons): the microphone goes quiet for a moment if volumeKeys
+// is on.
+@interface VolumeWatcher : NSObject
+@end
+
+@implementation VolumeWatcher
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary *)change
+                       context:(void *)context {
+  if (atomic_load(&gVolumeKeys)) hushFor(0.35);
+}
+@end
+
+// Apple's own voice processing (echo and noise removal, what call apps such as Discord use) with other apps turned
+// down as little as Apple allows (iOS 17 and later): the appleVoice fix. Called before joining and once joined.
+static void setAppleDucking(void) {
+  RTCAudioDeviceModule *adm = FlutterWebRTCPlugin.sharedSingleton.peerConnectionFactory.audioDeviceModule;
+  if (adm == nil) return;
+  adm.advancedDuckingEnabled = NO;
+  adm.duckingLevel = RTCAudioDuckingLevelMin;
 }
 
 @interface MicCleanup () <ExternalAudioProcessingDelegate>
@@ -334,6 +452,12 @@ static void pickMicSoon(void) {
   static MicChainProcessor *chain;
   chain = [[MicChainProcessor alloc] init];
   [AudioManager.sharedInstance.capturePostProcessingAdapter addProcessing:chain];
+  static PhoneFixes *fixes;
+  fixes = [[PhoneFixes alloc] init];
+  [AudioManager.sharedInstance.capturePostProcessingAdapter addProcessing:fixes];
+  static VolumeWatcher *volume;
+  volume = [[VolumeWatcher alloc] init];
+  [AVAudioSession.sharedInstance addObserver:volume forKeyPath:@"outputVolume" options:0 context:nil];
   static ScreenSoundMixer *screen;
   screen = [[ScreenSoundMixer alloc] init];
   [AudioManager.sharedInstance.capturePostProcessingAdapter addProcessing:screen];
@@ -354,6 +478,26 @@ static void pickMicSoon(void) {
       result(@(on));
     } else if ([call.method isEqualToString:@"voice"]) {
       screen.voice = !([call.arguments isKindOfClass:[NSNumber class]] && ![call.arguments boolValue]);
+      result(nil);
+    } else if ([call.method isEqualToString:@"fixes"]) {
+      NSDictionary *map = [call.arguments isKindOfClass:[NSDictionary class]] ? call.arguments : @{};
+      BOOL (^flag)(NSString *) = ^BOOL(NSString *key) {
+        id v = map[key];
+        return [v isKindOfClass:[NSNumber class]] && [v boolValue];
+      };
+      atomic_store(&gHissCut, flag(@"hissCut"));
+      atomic_store(&gVolumeKeys, flag(@"volumeKeys"));
+      atomic_store(&gHushing, flag(@"volumeKeys") || flag(@"hushChimes"));
+      atomic_store(&gLeaveMicToIphone, flag(@"leaveMic"));
+      result(nil);
+    } else if ([call.method isEqualToString:@"hush"]) {
+      NSNumber *ms = [call.arguments isKindOfClass:[NSNumber class]] ? call.arguments : @0;
+      hushFor(ms.doubleValue / 1000);
+      result(nil);
+    } else if ([call.method isEqualToString:@"appleDucking"]) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        setAppleDucking();
+      });
       result(nil);
     } else if ([call.method isEqualToString:@"pickMic"]) {
       pickMicSoon();

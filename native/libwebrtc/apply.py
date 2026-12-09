@@ -1,4 +1,4 @@
-"""Adds Destinova's hardware H.264 encoder and decoder (src/) and lighter screen capture to a webrtc-sdk/libwebrtc checkout:
+"""Adds Destinova's hardware H.264 encoder (src/) and lighter screen capture to a webrtc-sdk/libwebrtc checkout:
 python apply.py <libwebrtc dir>.
 
 Only the Windows build changes, and only inside the library: its public headers (what flutter_webrtc compiles
@@ -11,8 +11,10 @@ import sys
 lib = sys.argv[1]
 here = os.path.dirname(os.path.abspath(__file__))
 
+# Our H.264 encoder, and our H.265 decoder in place of the library's (which showed shared screens black or at about
+# a frame a second; see wmf_h265_decoder.h).
 for name in ('wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
-             'wmf_h264_decoder.h', 'wmf_h264_decoder.cc', 'wmf_h264_decoder_factory.h', 'wmf_h264_decoder_factory.cc'):
+             'wmf_h265_decoder.h', 'wmf_h265_decoder.cc'):
     shutil.copy2(os.path.join(here, 'src', name), os.path.join(lib, 'src', 'win', name))
 
 
@@ -32,35 +34,62 @@ replace_once(os.path.join(lib, 'BUILD.gn'),
              '      "src/win/wmf_h264_encoder.cc",\n'
              '      "src/win/wmf_h264_encoder.h",\n'
              '      "src/win/wmf_h264_factory.cc",\n'
-             '      "src/win/wmf_h264_factory.h",\n'
-             '      "src/win/wmf_h264_decoder.cc",\n'
-             '      "src/win/wmf_h264_decoder.h",\n'
-             '      "src/win/wmf_h264_decoder_factory.cc",\n'
-             '      "src/win/wmf_h264_decoder_factory.h",\n')
+             '      "src/win/wmf_h264_factory.h",\n')
 replace_once(os.path.join(lib, 'BUILD.gn'),
              '    "../media:rtc_media_base",\n',
              '    "../media:rtc_media_base",\n'
-             '    "../media:rtc_simulcast_encoder_adapter",\n'
-             '    "../api/video_codecs:rtc_software_fallback_wrappers",\n')
+             '    "../media:rtc_simulcast_encoder_adapter",\n')
 
 factory = os.path.join(lib, 'src', 'rtc_peerconnection_factory_impl.cc')
 replace_once(factory,
              '#include "src/win/wmf_h265_factory.h"\n',
-             '#include "src/win/wmf_h265_factory.h"\n#include "src/win/wmf_h264_factory.h"\n'
-             '#include "src/win/wmf_h264_decoder_factory.h"\n')
+             '#include "src/win/wmf_h265_factory.h"\n#include "src/win/wmf_h264_factory.h"\n')
 replace_once(factory,
              '        webrtc::CreateWmfH265EncoderFactory(\n'
              '            webrtc::CreateBuiltinVideoEncoderFactory()),\n',
-             # Ours in front: it makes H.264 and H.265 on the graphics card, with Windows' H.265 encoder behind it.
-             '        webrtc::CreateWmfH264EncoderFactory(webrtc::CreateWmfH265EncoderFactory(\n'
+             '        webrtc::CreateWmfH265EncoderFactory(webrtc::CreateWmfH264EncoderFactory(\n'
              '            webrtc::CreateBuiltinVideoEncoderFactory())),\n')
-# H.264 and H.265 decoded on the graphics card where the computer can (wmf_h264_decoder.h); otherwise FFmpeg for
-# H.264 and Windows' H.265 decoder on the processor.
+# Shared screens in H.264 decoded on the graphics card too (Windows' decoder, WebRTC's own as the fallback).
 replace_once(factory,
              '        webrtc::CreateWmfH265DecoderFactory(\n'
              '            webrtc::CreateBuiltinVideoDecoderFactory()),\n',
-             '        webrtc::CreateWmfH264DecoderFactory(webrtc::CreateWmfH265DecoderFactory(\n'
+             '        webrtc::CreateWmfH265DecoderFactory(webrtc::CreateWmfH264DecoderFactory(\n'
              '            webrtc::CreateBuiltinVideoDecoderFactory())),\n')
+replace_once(os.path.join(lib, 'BUILD.gn'),
+             '    "../media:rtc_simulcast_encoder_adapter",\n',
+             '    "../media:rtc_simulcast_encoder_adapter",\n'
+             '    "../api/video_codecs:rtc_software_fallback_wrappers",\n')
+# The library's H.265 encoder (shared screens from the Windows app): the real-time settings our H.264 encoder uses,
+# set before its media types as some encoders only take them then. Without them the graphics card's encoder held
+# frames back (B-frames, no low-latency mode) and sent a key frame every second or two, which at a screen's bitrate
+# made the picture blocky.
+h265_encoder = os.path.join(lib, 'src', 'win', 'wmf_h265_encoder.cc')
+replace_once(h265_encoder,
+             'HRESULT WmfH265Encoder::ConfigureOutputType() {\n'
+             '  HRESULT hr = MFCreateMediaType(&output_type_);\n',
+             'HRESULT WmfH265Encoder::ConfigureOutputType() {\n'
+             '  {\n'
+             '    // Destinova: real-time settings, as in wmf_h264_encoder.cc. Each is optional.\n'
+             '    Microsoft::WRL::ComPtr<ICodecAPI> api;\n'
+             '    if (SUCCEEDED(encoder_.As(&api))) {\n'
+             '      VARIANT var;\n'
+             '      VariantInit(&var);\n'
+             '      var.vt = VT_UI4;\n'
+             '      var.ulVal = eAVEncCommonRateControlMode_CBR;\n'
+             '      api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &var);\n'
+             '      var.ulVal = std::max<UINT32>(target_bitrate_bps_, 100000);\n'
+             '      api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var);\n'
+             '      var.ulVal = 0;\n'
+             '      api->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &var);\n'
+             '      var.ulVal = 60 * 60;  // key frames only when WebRTC asks: they are big\n'
+             '      api->SetValue(&CODECAPI_AVEncMPVGOPSize, &var);\n'
+             '      var.vt = VT_BOOL;\n'
+             '      var.boolVal = VARIANT_TRUE;\n'
+             '      api->SetValue(&CODECAPI_AVLowLatencyMode, &var);\n'
+             '    }\n'
+             '  }\n'
+             '  HRESULT hr = MFCreateMediaType(&output_type_);\n')
+
 # Microphone clean-up in WebRTC's own code, never Windows' (the Voice Capture DSP). With these on and left to
 # "automatic", WebRTC hands echo cancelling to Windows' DSP, which opens the microphone and speakers itself as a phone
 # call (so Windows turns other sounds down) and polls the device at top priority every 10 ms in 16 kHz mono: with some
@@ -90,4 +119,67 @@ replace_once(capturer,
              '  options_.set_detect_updated_region(true);\n',
              '  options_.set_detect_updated_region(false);\n')
 
-print('Hardware H.264 (encoding and decoding) and lighter screen capture added to', lib)
+# Captured frames, as OBS does it:
+# - On a steady clock: the capturer waited a whole frame time *after* each capture, so the time a capture takes came
+#   on top and a 60 fps share went out at 40-50 fps (less while a game kept the computer busy).
+# - Each frame in a buffer of its own (from a pool, so nothing is allocated per frame): every frame was written into
+#   the same buffer while the encoder could still be reading the one before, which tore pictures.
+replace_once(capturer,
+             '#include "rtc_base/logging.h"\n',
+             '#include "rtc_base/logging.h"\n'
+             '#include <mutex>\n'
+             '#include "common_video/include/video_frame_buffer_pool.h"\n'
+             '#include "rtc_base/time_utils.h"\n')
+replace_once(capturer,
+             'void RTCDesktopCapturerImpl::OnCaptureResult(\n',
+             '// Destinova: a buffer of its own for each captured frame, from a pool shared by the capturers.\n'
+             'static webrtc::scoped_refptr<webrtc::I420Buffer> NewI420Buffer(int width,\n'
+             '                                                                int height) {\n'
+             '  static std::mutex* lock = new std::mutex();\n'
+             '  static webrtc::VideoFrameBufferPool* pool =\n'
+             '      new webrtc::VideoFrameBufferPool(false, 16);\n'
+             '  webrtc::scoped_refptr<webrtc::I420Buffer> buffer;\n'
+             '  {\n'
+             '    std::lock_guard<std::mutex> hold(*lock);\n'
+             '    buffer = pool->CreateI420Buffer(width, height);\n'
+             '  }\n'
+             '  return buffer ? buffer : webrtc::I420Buffer::Create(width, height);\n'
+             '}\n'
+             '\n'
+             'void RTCDesktopCapturerImpl::OnCaptureResult(\n')
+replace_once(capturer,
+             '    if (!i420_buffer_ || !i420_buffer_.get() ||\n'
+             '        i420_buffer_->width() * i420_buffer_->height() != width * height) {\n'
+             '      i420_buffer_ = webrtc::I420Buffer::Create(width, height);\n'
+             '    }\n',
+             '    i420_buffer_ = NewI420Buffer(width, height);\n')
+replace_once(capturer,
+             '  if (!i420_buffer_ || i420_buffer_->width() != width ||\n'
+             '      i420_buffer_->height() != height) {\n'
+             '    i420_buffer_ = webrtc::I420Buffer::Create(width, height);\n'
+             '  }\n',
+             '  i420_buffer_ = NewI420Buffer(width, height);\n')
+replace_once(capturer,
+             '    capturer_->CaptureFrame();\n'
+             '    thread_->PostDelayedHighPrecisionTask(\n'
+             '        [this]() { CaptureFrame(); },\n'
+             '        webrtc::TimeDelta::Millis(capture_delay_));\n',
+             '    // Destinova: on a steady clock (one capturer per thread, so one clock per thread).\n'
+             '    static thread_local int64_t next_us = 0;\n'
+             '    const int64_t fps = capture_delay_ <= 16\n'
+             '                            ? 60\n'
+             '                            : std::max<int64_t>(\n'
+             '                                  1, static_cast<int64_t>(1000.0 / capture_delay_ + 0.5));\n'
+             '    const int64_t interval_us = 1000000 / fps;\n'
+             '    const int64_t now_us = webrtc::TimeMicros();\n'
+             '    // Starting, or far behind (the computer was busy): from now, without a burst to catch up.\n'
+             '    if (next_us == 0 || now_us - next_us > 2 * interval_us) next_us = now_us;\n'
+             '    next_us += interval_us;\n'
+             '    capturer_->CaptureFrame();\n'
+             '    const int64_t wait_us =\n'
+             '        std::max<int64_t>(0, next_us - webrtc::TimeMicros());\n'
+             '    thread_->PostDelayedHighPrecisionTask(\n'
+             '        [this]() { CaptureFrame(); },\n'
+             '        webrtc::TimeDelta::Micros(wait_us));\n')
+
+print('Hardware H.264 and lighter screen capture added to', lib)

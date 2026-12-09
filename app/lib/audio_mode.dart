@@ -62,9 +62,13 @@ Future<void> startAudioEngine({required bool gameAudio}) async {
 Future<void> applyAudioMode({required bool gameAudio}) async {
   if (!isIOS) return;
   try {
-    if (gameAudio) {
-      await AudioManager.instance.setPlatformVoiceProcessingAllowed(false);
+    await sendIphoneFixes();
+    if (gameAudio && !iphoneFix('callMode')) {
+      final apple = iphoneFix('appleVoice');
+      if (apple) await _mic.invokeMethod('appleDucking');
+      await AudioManager.instance.setPlatformVoiceProcessingAllowed(apple);
       await AudioManager.instance.setAudioSessionOptions(const AudioSessionOptions.communication(apple: _gameApple));
+      if (apple) await _mic.invokeMethod('appleDucking');
       await _mic.invokeMethod('pickMic');
     } else {
       await AudioManager.instance.setPlatformVoiceProcessingAllowed(true);
@@ -85,5 +89,95 @@ Future<void> setPhoneMicCleanup(bool on) async {
     await _mic.invokeMethod('set', {'on': on});
   } catch (error) {
     debugPrint('Mic clean-up: $error');
+  }
+}
+
+/// iPhone sound fixes to try one at a time (Settings → Voice & audio, iPhone only). All off unless turned on there,
+/// so nothing changes for anyone who leaves them alone. The ones on the microphone's sound are in
+/// ios/Runner/MicCleanup.m (PhoneFixes); the rest are in this file, voice.dart (Apple's mic volume) and sounds.dart.
+class IphoneFix {
+  const IphoneFix(this.id, this.title, this.subtitle, {this.rejoin = false});
+  final String id;
+  final String title;
+  final String subtitle;
+
+  /// Takes effect the next time you join a room (the others at once).
+  final bool rejoin;
+}
+
+const iphoneFixes = [
+  IphoneFix(
+    'appleVoice',
+    'Apple’s echo and noise removal',
+    'What call apps like Discord use: takes out hiss, clicks and sounds from your phone, with game audio turned down '
+        'as little as Apple allows (iOS 17 or newer).',
+    rejoin: true,
+  ),
+  IphoneFix(
+    'appleGain',
+    'Automatic mic volume',
+    'The voice engine evens out your mic volume (Apple’s own with the fix above).',
+    rejoin: true,
+  ),
+  IphoneFix(
+    'callMode',
+    'Full call mode, like Discord',
+    'As if game audio mode were off: Apple’s call processing, and your game goes quieter while in voice.',
+    rejoin: true,
+  ),
+  IphoneFix('hissCut', 'Cut hiss', 'Takes out the highest sounds (above 6.5 kHz), where hiss is.'),
+  IphoneFix('volumeKeys', 'Silent mic while changing volume', 'Your mic goes quiet for a moment when you press the volume buttons.'),
+  IphoneFix('hushChimes', 'Silent mic during message sounds', 'Your mic goes quiet while a message or ping sound plays.'),
+  IphoneFix(
+    'silentPush',
+    'Silent notifications in voice',
+    'iPhone notifications come without a sound while you’re in a voice room (they still show).',
+    rejoin: true,
+  ),
+  IphoneFix('noChimes', 'No message sounds in voice', 'Messages and pings make no sound while you’re in a voice room.'),
+  IphoneFix(
+    'leaveMic',
+    'Let the iPhone pick the mic',
+    'Undoes the front mic choice (the iPhone picks, as before 0.1.9).',
+    rejoin: true,
+  ),
+];
+
+/// Which [iphoneFixes] are on (their ids); loaded and saved by the app state.
+Set<String> iphoneFixesOn = {};
+
+bool iphoneFix(String id) => isIOS && iphoneFixesOn.contains(id);
+
+/// Sends the fixes that work on the microphone's sound to the iPhone app.
+Future<void> sendIphoneFixes() async {
+  if (!isIOS) return;
+  try {
+    await _mic.invokeMethod('fixes', {
+      for (final id in iphoneFixesOn) id: true,
+      // Apple's voice processing uses the iPhone's microphones together: it isn't given just one.
+      if (iphoneFixesOn.contains('appleVoice')) 'leaveMic': true,
+    });
+  } catch (error) {
+    debugPrint('iPhone fixes: $error');
+  }
+}
+
+/// The appleVoice fix: other apps turned down as little as Apple allows, set again once the mic is running.
+Future<void> appleDuckingAgain() async {
+  if (!isIOS) return;
+  try {
+    await _mic.invokeMethod('appleDucking');
+  } catch (error) {
+    debugPrint('Apple ducking: $error');
+  }
+}
+
+/// The microphone goes silent for [time] (the hushChimes fix).
+Future<void> hushMic(Duration time) async {
+  if (!isIOS) return;
+  try {
+    await _mic.invokeMethod('hush', time.inMilliseconds);
+  } catch (error) {
+    debugPrint('Hush: $error');
   }
 }

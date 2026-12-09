@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api.dart';
 import '../main.dart';
 import 'app_links.dart';
+import 'gif_picker.dart' show isLoneGifLink;
 import 'theme.dart';
 import 'window_active.dart';
 
@@ -67,6 +68,7 @@ class LinkCardList extends StatelessWidget {
     final links = LinkCards.linksIn(text);
     if (links.isEmpty) return const SizedBox.shrink();
     final state = AppScope.of(context);
+    final gif = isLoneGifLink(text);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -75,7 +77,7 @@ class LinkCardList extends StatelessWidget {
           // Invite and friend links get a card with a button to join or add, instead of a web page's card.
           switch (appLinkOf(url, api)) {
             final link? => AppLinkCard(state: state, link: link, key: ValueKey(url)),
-            null => _LinkCard(api: api, url: url, orElse: orElse, key: ValueKey(url)),
+            null => _LinkCard(api: api, url: url, orElse: orElse, gif: gif, key: ValueKey(url)),
           },
       ],
     );
@@ -83,10 +85,11 @@ class LinkCardList extends StatelessWidget {
 }
 
 class _LinkCard extends StatefulWidget {
-  const _LinkCard({super.key, required this.api, required this.url, this.orElse});
+  const _LinkCard({super.key, required this.api, required this.url, this.orElse, this.gif = false});
   final Api api;
   final String url;
   final Widget? orElse;
+  final bool gif; // the message is only a GIF's link
 
   @override
   State<_LinkCard> createState() => _LinkCardState();
@@ -106,7 +109,8 @@ class _LinkCardState extends State<_LinkCard> {
         final orElse = widget.orElse;
         return orElse != null && snapshot.connectionState == ConnectionState.done ? orElse : const SizedBox.shrink();
       }
-      if (c.imageOnly && c.image != null) {
+      // A GIF's link shows only the GIF, never a page's card (title, words), whatever the site answered.
+      if ((c.imageOnly || widget.gif) && c.image != null) {
         return Padding(
           padding: const EdgeInsets.only(top: 6),
           child: ConstrainedBox(

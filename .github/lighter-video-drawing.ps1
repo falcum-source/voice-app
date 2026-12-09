@@ -1,0 +1,65 @@
+# Makes flutter_webrtc's Windows video drawing (common/cpp/src/flutter_video_renderer.cc) lighter while watching a
+# stream: it converted each frame to RGBA while holding the lock the decoder needs to hand over the next frame, so
+# decoding waited for every conversion (a few ms a frame at 1440p), and a frame drawn twice was converted twice. Now
+# the frame is taken under the lock and converted outside it, once. Run in app/ after `flutter pub get` (after
+# use-webrtc-h264.ps1, which runs it). If flutter_webrtc's code has changed, it warns and leaves it as it is.
+$ErrorActionPreference = 'Stop'
+
+$config = Get-Content .dart_tool\package_config.json -Raw | ConvertFrom-Json
+$package = $config.packages | Where-Object { $_.name -eq 'flutter_webrtc' }
+$root = ([Uri]$package.rootUri).LocalPath
+$source = Join-Path $root 'common\cpp\src\flutter_video_renderer.cc'
+$header = Join-Path $root 'common\cpp\include\flutter_video_renderer.h'
+if (-not (Test-Path $source) -or -not (Test-Path $header)) {
+  Write-Host "::warning::flutter_webrtc's video renderer not found: drawing stays as it was."
+  exit 0
+}
+
+$code = Get-Content $source -Raw
+$h = Get-Content $header -Raw
+$start = $code.IndexOf('const FlutterDesktopPixelBuffer* FlutterVideoRenderer::CopyPixelBuffer(')
+$end = $code.IndexOf('void FlutterVideoRenderer::OnFrame(')
+$member = 'mutable std::shared_ptr<uint8_t[]> rgb_buffer_;'
+if ($start -lt 0 -or $end -le $start -or -not $code.Contains('frame_->ConvertToARGB(') -or -not $h.Contains($member)) {
+  Write-Host "::warning::flutter_webrtc's video renderer has changed: drawing stays as it was."
+  exit 0
+}
+
+$copy = @'
+const FlutterDesktopPixelBuffer* FlutterVideoRenderer::CopyPixelBuffer(
+    size_t width,
+    size_t height) const {
+  // Destinova: the frame is taken under the lock and converted outside it, so the decoder never waits for the
+  // conversion, and a frame already converted isn't converted again. Only the raster thread uses rgb_buffer_.
+  mutex_.lock();
+  scoped_refptr<RTCVideoFrame> frame = frame_;
+  std::shared_ptr<FlutterDesktopPixelBuffer> pixel_buffer = pixel_buffer_;
+  mutex_.unlock();
+  if (!pixel_buffer.get() || !frame.get()) {
+    return nullptr;
+  }
+  if (frame.get() == converted_.get() && rgb_buffer_ && pixel_buffer->buffer) {
+    return pixel_buffer.get();
+  }
+  if (!rgb_buffer_ || pixel_buffer->width != size_t(frame->width()) ||
+      pixel_buffer->height != size_t(frame->height())) {
+    size_t buffer_size = (size_t(frame->width()) * size_t(frame->height())) * 4;
+    rgb_buffer_.reset(new uint8_t[buffer_size]);
+    pixel_buffer->width = frame->width();
+    pixel_buffer->height = frame->height();
+  }
+  frame->ConvertToARGB(RTCVideoFrame::Type::kABGR, rgb_buffer_.get(), 0,
+                       static_cast<int>(pixel_buffer->width),
+                       static_cast<int>(pixel_buffer->height));
+  pixel_buffer->buffer = rgb_buffer_.get();
+  converted_ = frame;
+  return pixel_buffer.get();
+}
+
+
+'@
+$code = $code.Substring(0, $start) + $copy + $code.Substring($end)
+$h = $h.Replace($member, $member + "`n  mutable scoped_refptr<RTCVideoFrame> converted_;  // Destinova: the frame in rgb_buffer_")
+Set-Content $source $code -NoNewline
+Set-Content $header $h -NoNewline
+Write-Host "Video drawing: frames converted outside the decoder's lock, once each."

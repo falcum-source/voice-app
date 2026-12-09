@@ -1,5 +1,5 @@
-// Destinova: H.264 (and H.265, the same way) encoding on the graphics card (NVIDIA NVENC, AMD, Intel) through Windows
-// Media Foundation, for shared screens. Based on wmf_h265_encoder.{h,cc} from webrtc-sdk/libwebrtc (BSD-3-Clause).
+// Destinova: H.264 encoding on the graphics card (NVIDIA NVENC, AMD, Intel) through Windows Media Foundation, for
+// shared screens. Based on wmf_h265_encoder.{h,cc} from webrtc-sdk/libwebrtc (BSD-3-Clause).
 // Only hardware encoders are used. Anything that fails falls back to the CPU encoder (OpenH264): see
 // wmf_h264_factory.cc.
 
@@ -23,20 +23,17 @@
 #include "api/video/video_frame.h"
 #include "api/video_codecs/video_codec.h"
 #include "api/video_codecs/video_encoder.h"
-#include "api/video/video_codec_type.h"
 #include "common_video/h264/h264_bitstream_parser.h"
-#include "common_video/h265/h265_bitstream_parser.h"
 
 namespace webrtc {
 
 class WmfH264Encoder : public VideoEncoder {
  public:
-  // `codec`: kVideoCodecH264 or kVideoCodecH265.
-  explicit WmfH264Encoder(VideoCodecType codec = kVideoCodecH264);
+  WmfH264Encoder();
   ~WmfH264Encoder() override;
 
-  // Whether this computer has a hardware encoder for `codec` (and which, for the log).
-  static bool IsSupported(VideoCodecType codec, std::string* name = nullptr);
+  // Whether this computer has a hardware H.264 encoder (and which, for the log).
+  static bool IsSupported(std::string* name = nullptr);
 
   int InitEncode(const VideoCodec* codec_settings,
                  const Settings& settings) override;
@@ -58,9 +55,6 @@ class WmfH264Encoder : public VideoEncoder {
   HRESULT PumpEvent(bool wait);
   HRESULT EncodeAsync(const VideoFrame& frame);
   void Deliver(const uint8_t* data, size_t size, LONGLONG sample_time);
-  bool h265() const { return codec_ == kVideoCodecH265; }
-
-  const VideoCodecType codec_;
 
   struct FrameTiming {
     int64_t timestamp_us = 0;
@@ -93,13 +87,11 @@ class WmfH264Encoder : public VideoEncoder {
   DWORD input_stream_id_ = 0;
   DWORD output_stream_id_ = 0;
 
-  // The last (VPS,) SPS and PPS seen, put in front of a key frame that comes without them (every key frame needs them).
-  std::vector<uint8_t> vps_;
+  // The last SPS and PPS seen, put in front of a key frame that comes without them (every key frame needs them).
   std::vector<uint8_t> sps_;
   std::vector<uint8_t> pps_;
   std::vector<uint8_t> out_;
   H264BitstreamParser bitstream_parser_;
-  H265BitstreamParser h265_parser_;
 };
 
 }  // namespace webrtc

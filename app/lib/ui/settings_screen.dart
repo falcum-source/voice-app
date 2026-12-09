@@ -201,6 +201,22 @@ class VoiceSettings extends StatelessWidget {
               isThreeLine: true,
             ),
           ]),
+        // Fixes to try one at a time for iPhone sound (hiss, clicks and notification sounds friends hear). All off by
+        // default; see audio_mode.dart.
+        if (isIOS)
+          SettingsSection('iPhone sound fixes (testing)', [
+            const ListTile(
+              dense: true,
+              title: Text('Try these one at a time. Ones marked “rejoin” take effect the next time you join a room.'),
+            ),
+            for (final fix in iphoneFixes)
+              SwitchListTile(
+                value: iphoneFixesOn.contains(fix.id),
+                onChanged: (on) => state.setIphoneFix(fix.id, on),
+                title: Text(fix.rejoin ? '${fix.title} (rejoin)' : fix.title),
+                subtitle: Text(fix.subtitle),
+              ),
+          ]),
         // Windows turns other apps' sound down in calls; the PC app can stop it (WindowsDuckingTile).
         if (Desktop.available) const SettingsSection('Other sounds', [WindowsDuckingTile()]),
         // Phones switch by themselves (headphones, Bluetooth, speaker), so only PCs and PC browsers choose.

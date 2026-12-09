@@ -5,6 +5,7 @@
 
 #include <memory>
 
+#include "api/video_codecs/video_decoder_factory.h"
 #include "api/video_codecs/video_encoder_factory.h"
 
 namespace webrtc {
@@ -14,6 +15,12 @@ namespace webrtc {
 // hardware encoder can't start or fails while encoding. Everything else goes to `builtin`.
 std::unique_ptr<VideoEncoderFactory> CreateWmfH264EncoderFactory(
     std::unique_ptr<VideoEncoderFactory> builtin);
+
+// H.264 is decoded on the graphics card with Windows' decoder (wmf_h265_decoder.h, made for both), so watching a
+// shared screen doesn't load the processor; `builtin`'s decoder (FFmpeg, on the processor) takes over for a stream
+// whenever that one can't (WebRTC's software fallback wrapper). Everything else goes to `builtin`.
+std::unique_ptr<VideoDecoderFactory> CreateWmfH264DecoderFactory(
+    std::unique_ptr<VideoDecoderFactory> builtin);
 
 }  // namespace webrtc
 

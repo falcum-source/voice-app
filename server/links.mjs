@@ -61,6 +61,15 @@ export function gifPage(raw) {
     const id = /^\/(?:gifs|stickers)\/(?:[^/]*-)?([A-Za-z0-9]{6,})\/?$/.exec(u.pathname)?.[1];
     return id ? { giphy: id } : null;
   }
+  // GIPHY's own GIF files (media2.giphy.com/media/v1.xyz/ID/giphy.gif?cid=..., i.giphy.com/ID.gif): they answer a
+  // browser with a web page, so the card would be that page's; go straight to the GIF instead.
+  if (/^(?:media\d*|i)\.giphy\.com$/.test(host)) {
+    const parts = u.pathname.split('/').filter(Boolean);
+    if (parts[0] === 'media') parts.shift();
+    while (parts[0]?.startsWith('v1.')) parts.shift();
+    const id = /^([A-Za-z0-9]{6,})(?:\.(?:gif|webp))?$/.exec(parts[0] ?? '')?.[1];
+    return id ? { giphy: id } : null;
+  }
   if (host === 'tenor.com' && /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?view\/[^/]+$/i.test(u.pathname)) return 'page';
   return null;
 }
@@ -70,7 +79,7 @@ export function gifPage(raw) {
 export function isLoneGifLink(text) {
   const t = String(text ?? '').trim();
   return /^https:\/\/media\d*\.giphy\.com\/media\/[A-Za-z0-9]+\/[A-Za-z0-9_]+\.(?:gif|webp)$/.test(t)
-    || /^https?:\/\/(?:[^\s/]+\/[^\s?#]*\.gif(?:[?#]\S*)?|(?:www\.)?giphy\.com\/(?:gifs|stickers)\/\S+|(?:www\.)?tenor\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?view\/\S+)$/i.test(t);
+    || /^https?:\/\/(?:[^\s/]+\/[^\s?#]*\.gif(?:[?#]\S*)?|(?:www\.)?giphy\.com\/(?:gifs|stickers)\/\S+|(?:media\d*|i)\.giphy\.com\/\S+|(?:www\.)?tenor\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?view\/\S+)$/i.test(t);
 }
 
 // Bare addresses (example.com, discord.gg/abc) count as links too, for the usual endings: not every word with a dot

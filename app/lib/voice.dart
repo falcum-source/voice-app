@@ -82,6 +82,20 @@ class SharedScreen {
 /// How the microphone is cleaned up and shaped before friends hear it: the voice engine's clean-up (noise suppression,
 /// echo cancellation), then our own sound chain (boost, equaliser, automatic volume, compressor, limiter; see
 /// native/mic_chain.h).
+/// A strength for one of the sound effects (automatic volume, equaliser, compressor): three ready-made ones, or the
+/// person's own settings.
+enum EffectProfile {
+  soft('Soft'),
+  middle('Middle'),
+  hard('Hard'),
+  custom('Custom');
+
+  const EffectProfile(this.label);
+  final String label;
+
+  static EffectProfile parse(String? name) => values.where((p) => p.name == name).firstOrNull ?? middle;
+}
+
 class MicProcessing {
   const MicProcessing({
     this.noiseStrength = 2,
@@ -98,7 +112,39 @@ class MicProcessing {
     this.compressor = false,
     this.compThreshold = -24,
     this.compRatio = 3,
+    this.autoGainProfile = EffectProfile.middle,
+    this.eqProfile = EffectProfile.middle,
+    this.compProfile = EffectProfile.middle,
   });
+
+  /// Which strength each effect uses. Middle is the standard settings; the fields above ([levelTarget], [eqLow],
+  /// [compRatio], ...) are the person's own (Custom) ones, kept while another strength is picked.
+  final EffectProfile autoGainProfile;
+  final EffectProfile eqProfile;
+  final EffectProfile compProfile;
+
+  /// Automatic volume's (loudness, most it turns you up, quiet below), the equaliser's (low, mid, high) and the
+  /// compressor's (starts at, ratio) ready-made strengths.
+  static const autoGainProfiles = {
+    EffectProfile.soft: (-22.0, 6.0, -65.0),
+    EffectProfile.middle: (-20.0, 12.0, -55.0),
+    EffectProfile.hard: (-16.0, 18.0, -48.0),
+  };
+  static const eqProfiles = {
+    EffectProfile.soft: (-1.0, 1.0, 0.5),
+    EffectProfile.middle: (defaultEqLow, defaultEqMid, defaultEqHigh),
+    EffectProfile.hard: (-4.0, 4.0, 2.5),
+  };
+  static const compProfiles = {
+    EffectProfile.soft: (-20.0, 2.0),
+    EffectProfile.middle: (-24.0, 3.0),
+    EffectProfile.hard: (-30.0, 5.0),
+  };
+
+  /// The settings each effect actually uses: its strength's, or the person's own for Custom.
+  (double, double, double) get autoGainValues => autoGainProfiles[autoGainProfile] ?? (levelTarget, levelMax, gate);
+  (double, double, double) get eqValues => eqProfiles[eqProfile] ?? (eqLow, eqMid, eqHigh);
+  (double, double) get compValues => compProfiles[compProfile] ?? (compThreshold, compRatio);
 
   /// Noise suppression: 0 off, 1 light, 2 normal, 3 strong. The apps' own suppression is only on or off.
   final int noiseStrength;
@@ -146,6 +192,9 @@ class MicProcessing {
     bool? compressor,
     double? compThreshold,
     double? compRatio,
+    EffectProfile? autoGainProfile,
+    EffectProfile? eqProfile,
+    EffectProfile? compProfile,
   }) => MicProcessing(
     noiseStrength: noiseStrength ?? this.noiseStrength,
     echoCancellation: echoCancellation ?? this.echoCancellation,
@@ -161,23 +210,31 @@ class MicProcessing {
     compressor: compressor ?? this.compressor,
     compThreshold: compThreshold ?? this.compThreshold,
     compRatio: compRatio ?? this.compRatio,
+    autoGainProfile: autoGainProfile ?? this.autoGainProfile,
+    eqProfile: eqProfile ?? this.eqProfile,
+    compProfile: compProfile ?? this.compProfile,
   );
 
   /// The sound chain's settings, as the apps' native code and the website's worklet read them.
-  Map<String, Object> get chain => {
-    'boost': inputVolume.clamp(1.0, 2.0),
-    'eq': eq,
-    'eqLow': eqLow,
-    'eqMid': eqMid,
-    'eqHigh': eqHigh,
-    'level': autoGain,
-    'levelTarget': levelTarget,
-    'levelMax': levelMax,
-    'gate': gate,
-    'comp': compressor,
-    'compThreshold': compThreshold,
-    'compRatio': compRatio,
-  };
+  Map<String, Object> get chain {
+    final (target, most, quietBelow) = autoGainValues;
+    final (low, mid, high) = eqValues;
+    final (threshold, ratio) = compValues;
+    return {
+      'boost': inputVolume.clamp(1.0, 2.0),
+      'eq': eq,
+      'eqLow': low,
+      'eqMid': mid,
+      'eqHigh': high,
+      'level': autoGain,
+      'levelTarget': target,
+      'levelMax': most,
+      'gate': quietBelow,
+      'comp': compressor,
+      'compThreshold': threshold,
+      'compRatio': ratio,
+    };
+  }
 
   // The low-rumble filter (fans, desk bumps, hum) goes with noise suppression. In the browser, [filter] does the noise
   // suppression (much better than the browser's own, which leaves hiss and lets typing through), so that's off there.
@@ -186,7 +243,7 @@ class MicProcessing {
     deviceId: deviceId,
     noiseSuppression: noiseSuppression && filter == null,
     echoCancellation: echoCancellation,
-    autoGainControl: false,
+    autoGainControl: iphoneFix('appleGain'),
     highPassFilter: noiseSuppression,
     typingNoiseDetection: noiseSuppression && filter == null,
     processor: filter,
@@ -196,7 +253,7 @@ class MicProcessing {
   AudioProcessingOptions get processingOptions => AudioProcessingOptions(
     noiseSuppression: noiseSuppression,
     echoCancellation: echoCancellation,
-    autoGainControl: false,
+    autoGainControl: iphoneFix('appleGain'),
     highPassFilter: noiseSuppression,
   );
 }
@@ -699,6 +756,8 @@ class VoiceController extends ChangeNotifier {
 
   // Lost sound (see connectionLevel), counted every few seconds from WebRTC's totals.
   Timer? _lossTimer;
+  Timer? _quietTimer;
+  Api? _quietApi;
   ({num sent, num sentLost, Map<String, (num, num)> received})? _lossTotals;
   double? _sendLoss; // share of your sound lost on its way to the voice server, lately; null while you're quiet
   double? _receiveLoss; // the same for the others' sound on its way to you (whoever comes through best)
@@ -1138,7 +1197,11 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// What someone's shared screen is decoded on here (see [onGraphicsCard]); null when it can't be told.
-  Future<bool?> streamOnGraphicsCard(String userId) async {
+  Future<bool?> streamOnGraphicsCard(String userId) async => onGraphicsCard(await streamDecoder(userId));
+
+  /// The decoder playing someone's shared screen here, as WebRTC names it (e.g. WMF_H265, FFmpeg_H265 in the Windows
+  /// app); null when it can't be told.
+  Future<String?> streamDecoder(String userId) async {
     final person = _room?.remoteParticipants.values.where((p) => p.identity == userId).firstOrNull;
     final track = person?.videoTrackPublications
         .where((p) => p.source == TrackSource.screenShareVideo)
@@ -1146,7 +1209,7 @@ class VoiceController extends ChangeNotifier {
         ?.track;
     if (track == null) return null;
     try {
-      return onGraphicsCard((await track.getReceiverStats())?.decoderImplementation);
+      return (await track.getReceiverStats())?.decoderImplementation;
     } catch (_) {
       return null;
     }
@@ -1773,6 +1836,9 @@ class VoiceController extends ChangeNotifier {
     return room;
   }
 
+  /// The iPhone sound fixes changed: a room got ready ahead may have the old ones.
+  void iphoneFixesChanged() => _discardPrepared();
+
   void _discardPrepared() {
     final old = _prepared;
     _prepared = null;
@@ -1928,6 +1994,17 @@ class VoiceController extends ChangeNotifier {
       if (kIsWeb) await room.startAudio();
       _applyListening();
       unawaited(_useChosenOutput());
+      // The silentPush fix: iPhone notifications come without a sound while you're in voice (renewed every minute).
+      if (iphoneFix('silentPush')) {
+        Future<void> quiet() => api.quietPushes(120).catchError((Object e) => debugPrint('Quiet pushes: $e'));
+        unawaited(quiet());
+        _quietTimer = Timer.periodic(const Duration(minutes: 1), (_) => unawaited(quiet()));
+        _quietApi = api;
+      }
+      // The appleVoice fix: Apple's voice processing is set up as the mic starts, so its ducking is set again now.
+      if (gameAudio && iphoneFix('appleVoice') && !iphoneFix('callMode')) {
+        unawaited(Future<void>.delayed(const Duration(seconds: 1), appleDuckingAgain));
+      }
       // Who's talking is read from WebRTC's stats. On a phone that's done half as often (each read builds the whole
       // stats report, for every person, and it kept iPhones warm), and only while the call screen is open in front.
       _levelTimer = Timer.periodic(Duration(milliseconds: isPhone ? 300 : 150), (_) => unawaited(_measureLevels()));
@@ -1986,6 +2063,10 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp() {
+    _quietTimer?.cancel();
+    _quietTimer = null;
+    unawaited(_quietApi?.quietPushes(0).catchError((Object e) => debugPrint('Quiet pushes: $e')));
+    _quietApi = null;
     _levelTimer?.cancel();
     _levelTimer = null;
     _lossTimer?.cancel();

@@ -180,3 +180,25 @@ test('the Apple sender signs its token with the key', async () => {
   assert.ok(verify('sha256', Buffer.from(`${head}.${claims}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url')));
   assert.equal(apnsSender({ keyId: 'x' }), null);
 });
+
+test('silent pushes while in voice (an iPhone sound fix)', async () => {
+  const [ana, ben] = [await person('quietana'), await person('quietben')];
+  await befriend(ana, ben);
+  await api('POST', '/api/me/push', { token: ben.token, body: { token: tokenFor(7) } });
+  const dm = (await api('POST', '/api/dms', { token: ana.token, body: { userIds: [ben.id] } })).body.dm;
+
+  // Ben's iPhone asks for quiet: the push still comes, without a sound.
+  assert.equal((await api('POST', '/api/me/push/quiet', { token: ben.token, body: { seconds: 120 } })).status, 200);
+  sent.length = 0;
+  await say(ana, dm.channelId, 'you there?');
+  await settle();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].payload.aps.sound, undefined);
+
+  // Left voice: sounds again.
+  await api('POST', '/api/me/push/quiet', { token: ben.token, body: { seconds: 0 } });
+  sent.length = 0;
+  await say(ana, dm.channelId, 'now?');
+  await settle();
+  assert.equal(sent[0].payload.aps.sound, 'default');
+});

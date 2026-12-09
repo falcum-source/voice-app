@@ -13,7 +13,8 @@ import 'theme.dart';
 bool isGifLink(String text) => _gifLink.hasMatch(text.trim());
 final _gifLink = RegExp(r'^https://media\d*\.giphy\.com/media/[A-Za-z0-9]+/[A-Za-z0-9_]+\.(gif|webp)$');
 
-/// Whether [text] is only a link to a GIF: the picker's, any address ending in .gif, or a GIPHY or Tenor page. The
+/// Whether [text] is only a link to a GIF: the picker's, any address ending in .gif, GIPHY's GIF files, or a GIPHY or
+/// Tenor page. The
 /// chat shows the GIF (its link card) without the link.
 bool isLoneGifLink(String text) {
   final t = text.trim();
@@ -23,6 +24,7 @@ bool isLoneGifLink(String text) {
 final _anyGifLink = RegExp(
   r'^https?://(?:[^\s/]+/[^\s?#]*\.gif(?:[?#]\S*)?'
   r'|(?:www\.)?giphy\.com/(?:gifs|stickers)/\S+'
+  r'|(?:media\d*|i)\.giphy\.com/\S+'
   r'|(?:www\.)?tenor\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?view/\S+)$',
   caseSensitive: false,
 );

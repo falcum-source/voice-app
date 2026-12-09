@@ -10,6 +10,7 @@ import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'alerts.dart';
+import 'audio_mode.dart';
 import 'api.dart';
 import 'live.dart';
 import 'settings_sync.dart';
@@ -80,6 +81,12 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  static EffectProfile _effectProfile(SharedPreferences prefs, String key, Object own, Object? middle) {
+    final saved = prefs.getString(key);
+    if (saved != null) return EffectProfile.parse(saved);
+    return own == middle ? EffectProfile.middle : EffectProfile.custom;
+  }
+
   static Future<AppState> load() async {
     final prefs = await SharedPreferences.getInstance();
     final server = kIsWeb ? Uri.base.origin : (prefs.getString('server') ?? builtInServer);
@@ -87,6 +94,7 @@ class AppState extends ChangeNotifier {
     unawaited(state.alerts.start());
     ChatCache.prefs = prefs;
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
+    iphoneFixesOn = (prefs.getStringList('iphoneFixes') ?? const []).toSet();
     state.askBeforeJoining = prefs.getBool('askBeforeJoining') ?? true;
     state.emojiHistory = prefs.getStringList('emojiHistory') ?? [];
     state.favoriteEmojis = prefs.getStringList('favoriteEmojis') ?? [];
@@ -108,6 +116,16 @@ class AppState extends ChangeNotifier {
       compressor: prefs.getBool('micCompressor') ?? false,
       compThreshold: prefs.getDouble('micCompThreshold') ?? -24,
       compRatio: prefs.getDouble('micCompRatio') ?? 3,
+    );
+    // Before there were strengths, everyone had their own settings: the standard ones are Middle, changed ones Custom.
+    final own = state.voice.processing;
+    state.voice.processing = own.copyWith(
+      autoGainProfile: _effectProfile(prefs, 'micLevelProfile', (own.levelTarget, own.levelMax, own.gate),
+          MicProcessing.autoGainProfiles[EffectProfile.middle]),
+      eqProfile: _effectProfile(prefs, 'micEqProfile', (own.eqLow, own.eqMid, own.eqHigh),
+          MicProcessing.eqProfiles[EffectProfile.middle]),
+      compProfile: _effectProfile(prefs, 'micCompProfile', (own.compThreshold, own.compRatio),
+          MicProcessing.compProfiles[EffectProfile.middle]),
     );
     state.downloadBarClosed = prefs.getBool('downloadBarClosed') ?? false;
     state.showMembers = prefs.getBool('showMembers') ?? true;
@@ -708,6 +726,9 @@ class AppState extends ChangeNotifier {
     await _prefs.setBool('micCompressor', next.compressor);
     await _prefs.setDouble('micCompThreshold', next.compThreshold);
     await _prefs.setDouble('micCompRatio', next.compRatio);
+    await _prefs.setString('micLevelProfile', next.autoGainProfile.name);
+    await _prefs.setString('micEqProfile', next.eqProfile.name);
+    await _prefs.setString('micCompProfile', next.compProfile.name);
     await applying.timeout(const Duration(seconds: 10), onTimeout: () {});
   }
 
@@ -747,6 +768,15 @@ class AppState extends ChangeNotifier {
   Future<void> setAskBeforeJoining(bool on) async {
     askBeforeJoining = on;
     await _prefs.setBool('askBeforeJoining', on);
+    notifyListeners();
+  }
+
+  /// Turns one of the iPhone sound fixes on or off (audio_mode.dart). The ones on the mic's sound apply at once.
+  Future<void> setIphoneFix(String id, bool on) async {
+    iphoneFixesOn = {...iphoneFixesOn.where((f) => f != id), if (on) id};
+    await _prefs.setStringList('iphoneFixes', iphoneFixesOn.toList()..sort());
+    voice.iphoneFixesChanged();
+    await sendIphoneFixes();
     notifyListeners();
   }
 

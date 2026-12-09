@@ -399,6 +399,10 @@ jobs:
       - name: Shorter screen sound delay
         shell: pwsh
         run: ../.github/shorter-screen-sound-delay.ps1
+      # Watching a stream: frames drawn without holding up the decoder (see the script).
+      - name: Lighter video drawing
+        shell: pwsh
+        run: ../.github/lighter-video-drawing.ps1
       # Keeps the C++ build (Flutter's plugins, LiveKit's WebRTC download) between runs: only what changed is redone.
       - uses: actions/cache@v4
         with:
@@ -413,6 +417,12 @@ jobs:
           foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
             Copy-Item "$env:WINDIR\System32\$dll" build\windows\x64\runner\Release\
           }
+      # FFmpeg's H.265 decoder, for computers without Windows' one (see .github/add-ffmpeg.ps1).
+      - name: Add FFmpeg's H.265 decoder
+        continue-on-error: true
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: ../.github/add-ffmpeg.ps1
       - name: Make the installer
         shell: pwsh
         run: |
@@ -473,6 +483,10 @@ jobs:
       - name: Shorter screen sound delay
         shell: pwsh
         run: ../.github/shorter-screen-sound-delay.ps1
+      # Watching a stream: frames drawn without holding up the decoder (see the script).
+      - name: Lighter video drawing
+        shell: pwsh
+        run: ../.github/lighter-video-drawing.ps1
       - run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=false --dart-define=STORE_APP=true
       - name: Add the C++ runtime
         shell: pwsh
@@ -480,6 +494,12 @@ jobs:
           foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
             Copy-Item "$env:WINDIR\System32\$dll" build\windows\x64\runner\Release\
           }
+      # FFmpeg's H.265 decoder, for computers without Windows' one (see .github/add-ffmpeg.ps1).
+      - name: Add FFmpeg's H.265 decoder
+        continue-on-error: true
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: ../.github/add-ffmpeg.ps1
       # The package's identity is the one Partner Center reserved for Destinova (Product management → Product
       # identity). Its version must go up with every upload and end in .0: 0.1.<run number>.0.
       - name: Make the Store package
@@ -551,8 +571,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # "ios_live": the app code of the newest release (what's live now), with the iPhone project (app/ios) from main,
-      # which has the build fixes. Its version is that release's; the App Store build name stays the next one, so it
-      # can't clash with an earlier upload.
+      # which has the build fixes. Its version is that release's.
       - name: Live release's app code
         if: ${{ inputs.ios_live && !inputs.release }}
         working-directory: .
@@ -570,8 +589,12 @@ jobs:
           if [ "$SAME_VERSION" = true ] && [ "$n" -gt 0 ]; then n=$((n - 1)); fi
           if [ "$RELEASE" = true ]; then v="0.1.$n"; elif [ -n "${LIVE_TAG:-}" ]; then v="${LIVE_TAG#v}"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
-          echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
-          echo "Version $v (build ${{ github.run_number }})"
+          # Apple's version number stays fixed (the repository variable IOS_VERSION, else 0.1.3): TestFlight only fully
+          # reviews the first build of a version, so later builds of the same one reach testers without waiting. Only
+          # the build number (the run number) goes up; the app still shows its own version (APP_VERSION). Raise it
+          # only once that version is released on the App Store (Apple then needs a higher one).
+          echo "BUILD_NAME=${{ vars.IOS_VERSION || '0.1.3' }}" >> "$GITHUB_ENV"
+          echo "Version $v (build ${{ github.run_number }}, Apple version ${{ vars.IOS_VERSION || '0.1.3' }})"
       # The newest Xcode on the machine (Apple only takes uploads built with a recent one).
       - name: Newest Xcode
         working-directory: .
