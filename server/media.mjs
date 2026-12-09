@@ -2,10 +2,13 @@
 // disk (no 250 MB in memory), the daily database backups stay small, and players can fetch any part of a video
 // (HTTP ranges), so it starts playing at once and loads as it's watched.
 //
-// Unencrypted videos are made smaller with ffmpeg once they're uploaded (H.264 at most 1080p (1920 on the long side)
-// and 60 fps, AAC sound, with the index at the start so it streams); the smaller copy takes the original's place
-// when it's done, and the original is kept a while for players that are part way through it. Encrypted ones can't be
-// opened by the server, so they stay as they were sent. Without ffmpeg on the machine they're all kept as sent.
+// Unencrypted videos are made smaller with ffmpeg in steps (H.264, AAC sound, with the index at the start so it
+// streams): once they're uploaded, still sharp (at most 1080p (1920 on the long side) and 60 fps), then smaller as
+// they get older and are watched less (720p after two weeks, 480p at 30 fps after two months), so new clips look
+// good and old ones take little room. Each smaller copy takes the one before's place when it's done (only if it's
+// clearly smaller), and the one before is kept a while for players that are part way through it. Encrypted ones
+// can't be opened by the server, so they stay as they were sent. Without ffmpeg on the machine they're all kept as
+// sent.
 //
 // Players can't always send the sign-in header (a browser's <video>, Windows' player), so the app asks for a link
 // (signed, for one person, for a few hours) and plays that.
@@ -16,6 +19,15 @@ import { join, resolve } from 'node:path';
 
 const LINK_MS = 6 * 3600e3;
 const FILE_NAME = /^[0-9a-f-]{36}-[0-9a-f]{8}$/;
+const DAY = 24 * 3600e3;
+// How a video is made smaller, step by step: 1 once it's sent (sharp, still small enough to stream on a phone), then
+// smaller once it's `after` old. Steps that come later run in the background (a slower, better preset).
+const STEPS = [
+  null,
+  { long: 1920, fps: 60, crf: 20, maxrate: '16M', preset: 'faster', audio: '160k' },
+  { after: 14 * DAY, long: 1280, fps: 60, crf: 24, maxrate: '5M', preset: 'medium', audio: '128k' },
+  { after: 60 * DAY, long: 854, fps: 30, crf: 27, maxrate: '1500k', preset: 'medium', audio: '96k' },
+];
 
 export function createMedia({ db, dir, fail, now = Date.now, compress = false, ffmpeg = 'ffmpeg', log = console }) {
   dir = resolve(dir);
@@ -27,8 +39,12 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     db.prepare("INSERT OR REPLACE INTO server_keys (name, value) VALUES ('media', ?)").run(key);
   }
   const q = {
-    row: db.prepare('SELECT id, file, type, enc, video, length(image) AS stored FROM pictures WHERE id = ?'),
-    swap: db.prepare('UPDATE pictures SET file = ?, size = ?, type = ? WHERE id = ? AND file = ?'),
+    row: db.prepare('SELECT id, file, type, enc, video, step, length(image) AS stored FROM pictures WHERE id = ?'),
+    swap: db.prepare('UPDATE pictures SET file = ?, size = ?, type = ?, step = ? WHERE id = ? AND file = ?'),
+    stepped: db.prepare('UPDATE pictures SET step = ? WHERE id = ? AND file = ?'),
+    // Videos old enough for step `?` that haven't had it (a few at a time; the oldest first).
+    due: db.prepare(`SELECT id FROM pictures WHERE video = 1 AND file IS NOT NULL AND enc IS NULL AND created_at < ?
+      AND coalesce(step, 1) < ? ORDER BY created_at LIMIT 50`),
     files: db.prepare('SELECT file FROM pictures WHERE file IS NOT NULL'),
     oldVideos: db.prepare("SELECT id FROM pictures WHERE video = 1 AND file IS NULL AND length(image) > 0 LIMIT 20"),
     oldVideo: db.prepare('SELECT image, enc FROM pictures WHERE id = ? AND file IS NULL'),
@@ -160,34 +176,47 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     });
     return ffmpegHere;
   };
-  const LONG_SIDE = "trunc(min(1920,max(iw,ih))/2)*2";
-  const smaller = (input, output) => [
-    '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', input,
-    '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn', '-map_metadata', '-1',
-    '-vf', `scale=w='if(gte(iw,ih),${LONG_SIDE},-2)':h='if(gte(iw,ih),-2,${LONG_SIDE})'`,
-    '-fpsmax', '60', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-maxrate', '8M', '-bufsize', '16M',
-    '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', '-threads', '2',
-    '-f', 'mp4', output,
-  ];
+  const smaller = (input, output, { long, fps, crf, maxrate, preset, audio }) => {
+    const side = `trunc(min(${long},max(iw,ih))/2)*2`;
+    return [
+      '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', input,
+      '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn', '-map_metadata', '-1',
+      '-vf', `scale=w='if(gte(iw,ih),${side},-2)':h='if(gte(iw,ih),-2,${side})':flags=lanczos`,
+      '-fpsmax', String(fps), '-c:v', 'libx264', '-preset', preset, '-crf', String(crf), '-maxrate', maxrate,
+      '-bufsize', maxrate.replace(/\d+/, n => String(Number(n) * 2)),
+      '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', audio, '-ac', '2', '-movflags', '+faststart', '-threads', '2',
+      '-f', 'mp4', output,
+    ];
+  };
   // The same video with its index moved to the start (so it streams), for one that didn't get smaller.
   const indexFirst = (input, output) => [
     '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', input, '-map', '0', '-c', 'copy',
     '-movflags', '+faststart', '-f', 'mp4', output,
   ];
 
+  // A queue of [id, step]: one video at a time (the machine also carries voice and streams).
   const queue = [];
   let busy = false;
-  function compressLater(id) {
-    if (!compress || queue.includes(id)) return;
-    queue.push(id);
+  function compressLater(id, step = 1) {
+    if (!compress) return;
+    const queued = queue.find(item => item[0] === id);
+    if (queued) queued[1] = Math.max(queued[1], step);
+    else queue.push([id, step]);
     void next();
+  }
+  // Puts videos that are old enough for a smaller step in the queue (the furthest step each one is due).
+  function age() {
+    if (!compress) return;
+    for (let step = STEPS.length - 1; step >= 2; step--) {
+      for (const { id } of q.due.all(now() - STEPS[step].after, step)) compressLater(id, step);
+    }
   }
   async function next() {
     if (busy || !queue.length) return;
     busy = true;
-    const id = queue.shift();
+    const [id, step] = queue.shift();
     try {
-      if (await hasFfmpeg()) await compressOne(id);
+      if (await hasFfmpeg()) await compressOne(id, step);
     } catch (error) {
       log.error('Making a video smaller failed:', error.message);
     } finally {
@@ -195,9 +224,9 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
       void next();
     }
   }
-  async function compressOne(id) {
+  async function compressOne(id, step) {
     const row = q.row.get(id);
-    if (!row?.file || row.enc || !row.video) return;
+    if (!row?.file || row.enc || !row.video || (row.step ?? 0) >= step) return;
     const input = pathOf(row.file);
     let before;
     try {
@@ -208,21 +237,28 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     const name = newName(id);
     const out = pathOf(name + '.part');
     const minutes = Math.max(10, Math.ceil(before / (10 * 1024 * 1024)) * 2);
-    let made = await run(smaller(input, out), minutes * 60e3);
+    let made = await run(smaller(input, out, STEPS[step]), minutes * 60e3);
     let type = 'video/mp4';
     let size = made.ok ? statSync(out).size : 0;
+    if ((!made.ok || size > before * 0.9) && step > 1) {
+      // Already small enough (or it can't be read): kept, and not tried again for this step.
+      rmSync(out, { force: true });
+      if (!made.ok) log.error(`Video ${id} couldn't be made smaller: ${made.error.trim().split('\n').pop()}`);
+      q.stepped.run(step, id, row.file);
+      return;
+    }
     if (!made.ok || size > before * 0.9) {
       // Not worth it: the original, its index first when it's an MP4 or MOV (a WebM streams as it is).
       rmSync(out, { force: true });
       if (!made.ok) log.error(`Video ${id} couldn't be made smaller: ${made.error.trim().split('\n').pop()}`);
-      if (row.type === 'video/webm' || row.type === 'application/octet-stream') return;
+      if (row.type === 'video/webm' || row.type === 'application/octet-stream') return q.stepped.run(step, id, row.file);
       made = await run(indexFirst(input, out), minutes * 60e3);
       if (!made.ok) return rmSync(out, { force: true });
       size = statSync(out).size;
       type = row.type;
     }
     renameSync(out, pathOf(name));
-    if (q.swap.run(name, size, type, id, row.file).changes === 0) return remove(name); // deleted (or changed) meanwhile
+    if (q.swap.run(name, size, type, step, id, row.file).changes === 0) return remove(name); // deleted (or changed) meanwhile
     retired.set(row.file, now() + LINK_MS);
     setTimeout(() => {
       if (retired.delete(row.file)) remove(row.file);
@@ -310,7 +346,9 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     setTimeout(sweep, 5 * 60e3).unref();
     setInterval(sweep, 3600e3).unref();
     setTimeout(() => moveOldVideos().catch(error => log.error('Moving old videos failed:', error.message)), 2 * 60e3).unref();
+    setTimeout(age, 10 * 60e3).unref();
+    setInterval(age, 6 * 3600e3).unref();
   }
 
-  return { receive, link, opened, send, frames, compressLater, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
+  return { receive, link, opened, send, frames, compressLater, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
 }

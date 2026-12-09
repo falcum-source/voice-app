@@ -205,7 +205,9 @@ export function openDatabase(dataDir) {
   // milliseconds. In encrypted chats `name` and `wave` are scrambled like the words.
   // Videos are kept as files beside the database (see media.mjs): `file` is its name there (image is then empty) and
   // `size` its length in bytes.
-  for (const [column, type] of [['kind', 'TEXT'], ['name', 'TEXT'], ['wave', 'TEXT'], ['duration', 'INTEGER'], ['file', 'TEXT'], ['size', 'INTEGER']]) {
+  // `step`: how far a video file has been made smaller (see media.mjs: 1 sharp when sent, then smaller as it gets
+  // older); null for one from before (made smaller once, at the old setting) or one not made smaller.
+  for (const [column, type] of [['kind', 'TEXT'], ['name', 'TEXT'], ['wave', 'TEXT'], ['duration', 'INTEGER'], ['file', 'TEXT'], ['size', 'INTEGER'], ['step', 'INTEGER']]) {
     if (!db.prepare('PRAGMA table_info(pictures)').all().some(c => c.name === column)) {
       db.exec(`ALTER TABLE pictures ADD COLUMN ${column} ${type}`);
     }
