@@ -864,17 +864,28 @@ class TextChannel {
 
 /// A named group of a server's channels and voice rooms.
 class ChannelCategory {
-  ChannelCategory(this.id, this.name);
+  ChannelCategory(this.id, this.name, {this.viewRoles});
   final String id;
   final String name;
-  factory ChannelCategory.fromJson(Map<String, dynamic> json) => ChannelCategory(json['id'] as String, json['name'] as String);
+
+  /// Only for those who can manage channels: the roles it's private to (and the channels and rooms in it), or null for
+  /// everyone. Others aren't sent private categories they can't see at all.
+  final List<String>? viewRoles;
+  factory ChannelCategory.fromJson(Map<String, dynamic> json) => ChannelCategory(
+    json['id'] as String,
+    json['name'] as String,
+    viewRoles: (json['viewRoles'] as List?)?.cast<String>(),
+  );
 }
 
 class VoiceRoom {
-  VoiceRoom(this.id, this.name, this.inVoice, [this.states = const {}, this.categoryId, this.position = 0]);
+  VoiceRoom(this.id, this.name, this.inVoice, [this.states = const {}, this.categoryId, this.position = 0, this.viewRoles]);
   final String id;
   final String name;
   final List<User> inVoice;
+
+  /// Only for those who can manage channels: the roles it's private to, or null for everyone.
+  final List<String>? viewRoles;
 
   /// The category it's in (null: none, above them all), and its place there (shared with the text channels).
   final String? categoryId;
@@ -899,6 +910,7 @@ class VoiceRoom {
       },
       json['categoryId'] as String?,
       (json['position'] as num?)?.toInt() ?? 0,
+      (json['viewRoles'] as List?)?.cast<String>(),
     );
   }
 }
@@ -2252,6 +2264,10 @@ class Api {
       _send('POST', '/api/groups/$groupId/rooms', {'name': name, 'categoryId': ?categoryId});
   Future<void> renameRoom(String roomId, String name) => _send('PATCH', '/api/rooms/$roomId', {'name': name});
   Future<void> deleteRoom(String roomId) => _send('DELETE', '/api/rooms/$roomId');
+
+  /// Who can see and join a voice room: role ids, or null for everyone.
+  Future<void> setRoomAccess(String roomId, List<String>? viewRoles) =>
+      _send('PATCH', '/api/rooms/$roomId', {'viewRoles': viewRoles});
   Future<VoicePass> voicePass(String roomId) async {
     final json = await _send('POST', '/api/rooms/$roomId/token', {'device': device});
     return VoicePass(
@@ -2543,6 +2559,9 @@ class Api {
       _groupFrom(_send('POST', '/api/groups/$groupId/categories', {'name': name}));
   Future<Group> renameCategory(String categoryId, String name) =>
       _groupFrom(_send('PATCH', '/api/categories/$categoryId', {'name': name}));
+  /// Who can see a category, and the channels and rooms in it: role ids, or null for everyone.
+  Future<Group> setCategoryAccess(String categoryId, List<String>? viewRoles) =>
+      _groupFrom(_send('PATCH', '/api/categories/$categoryId', {'viewRoles': viewRoles}));
   Future<Group> deleteCategory(String categoryId) => _groupFrom(_send('DELETE', '/api/categories/$categoryId'));
 
   /// The whole channel list as arranged: the categories in order, and every channel and room in the order listed,

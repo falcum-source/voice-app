@@ -22,6 +22,7 @@ import 'dms_view.dart';
 import 'friends_view.dart';
 import 'levels_view.dart';
 import 'loading.dart';
+import 'privacy_dialog.dart';
 import 'profile_card.dart' show canMoveIn, changeNickname, moveToRoom;
 import 'role_name.dart';
 import 'server_settings.dart';
@@ -985,6 +986,15 @@ class _CategoryHeader extends StatelessWidget {
               onTap: () => Navigator.pop(context, 'rename'),
             ),
             ListTile(
+              leading: const Icon(Icons.lock_outline),
+              title: const Text('Who can see it'),
+              subtitle: Text(
+                category.viewRoles == null ? 'Everyone' : 'Private',
+                style: const TextStyle(color: mutedText),
+              ),
+              onTap: () => Navigator.pop(context, 'private'),
+            ),
+            ListTile(
               leading: const Icon(Icons.delete_outline, color: danger),
               title: const Text('Delete category', style: TextStyle(color: danger)),
               subtitle: const Text('Its channels and rooms stay, outside any category.'),
@@ -1010,6 +1020,12 @@ class _CategoryHeader extends StatelessWidget {
             action: 'Save',
           );
           if (name != null) state.setGroup(await state.api.renameCategory(category.id, name));
+        case 'private':
+          final chosen = await showAppDialog<({List<String>? roles})>(
+            context: context,
+            builder: (_) => PrivacyDialog(group: group, title: category.name, category: true, roles: category.viewRoles),
+          );
+          if (chosen != null) state.setGroup(await state.api.setCategoryAccess(category.id, chosen.roles));
         case 'delete':
           if (await confirm(
             context,
@@ -1040,6 +1056,10 @@ class _CategoryHeader extends StatelessWidget {
             children: [
               Icon(folded ? Icons.chevron_right : Icons.expand_more, size: 16, color: mutedText),
               const SizedBox(width: 2),
+              if (category.viewRoles != null) ...[
+                const Icon(Icons.lock_outline, size: 12, color: mutedText),
+                const SizedBox(width: 3),
+              ],
               Expanded(
                 child: Text(
                   category.name.toUpperCase(),
@@ -1531,6 +1551,14 @@ class _ChannelAccessDialogState extends State<_ChannelAccessDialog> {
             const SizedBox(height: 20),
             _part('Who can send messages', 'Everyone who sees it', send, (v) => setState(() => send = v)),
             const SizedBox(height: 16),
+            if (categoryIn(widget.group, widget.channel.categoryId) case final inside? when inside.viewRoles != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text(
+                  'It’s in ${inside.name}, which is private: only people who can see that category see it.',
+                  style: const TextStyle(color: mutedText, fontSize: 12),
+                ),
+              ),
             const Text(
               'The server’s owner, admins and people who can manage channels can always see and write here.',
               style: TextStyle(color: mutedText, fontSize: 12),
@@ -1661,6 +1689,11 @@ class _RoomTile extends StatelessWidget {
                       style: TextStyle(fontWeight: FontWeight.w600, color: current ? Colors.white : mutedText),
                     ),
                   ),
+                  if (room.viewRoles != null)
+                    const Padding(
+                      padding: EdgeInsets.only(right: 4),
+                      child: Icon(Icons.lock_outline, size: 14, color: mutedText),
+                    ),
                   if (current && voice.connecting)
                     const SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 2)),
                   if (group.can(ServerPermission.manageChannels))
@@ -1926,6 +1959,12 @@ Future<void> roomMenu(BuildContext context, AppState state, Group group, VoiceRo
             onTap: () => Navigator.pop(context, 'rename'),
           ),
           ListTile(
+            leading: const Icon(Icons.lock_outline),
+            title: const Text('Who can see and join'),
+            subtitle: Text(room.viewRoles == null ? 'Everyone' : 'Private', style: const TextStyle(color: mutedText)),
+            onTap: () => Navigator.pop(context, 'private'),
+          ),
+          ListTile(
             leading: const Icon(Icons.delete_outline, color: danger),
             title: const Text('Delete room', style: TextStyle(color: danger)),
             onTap: () => Navigator.pop(context, 'delete'),
@@ -1939,6 +1978,19 @@ Future<void> roomMenu(BuildContext context, AppState state, Group group, VoiceRo
     if (choice == 'rename') {
       final name = await askText(context, title: 'Rename room', label: 'Room name', initial: room.name, action: 'Save');
       if (name != null) await state.api.renameRoom(room.id, name);
+    } else if (choice == 'private') {
+      final chosen = await showAppDialog<({List<String>? roles})>(
+        context: context,
+        builder: (_) => PrivacyDialog(
+          group: group,
+          title: room.name,
+          category: false,
+          roles: room.viewRoles,
+          inside: categoryIn(group, room.categoryId),
+        ),
+      );
+      if (chosen == null) return;
+      await state.api.setRoomAccess(room.id, chosen.roles);
     } else if (await confirm(
       context,
       title: 'Delete ${room.name}?',

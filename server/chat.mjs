@@ -122,6 +122,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     setAccess: db.prepare('UPDATE channels SET view_roles = ?, send_roles = ? WHERE id = ?'),
     group: db.prepare('SELECT * FROM groups WHERE id = ?'),
     myRoles: db.prepare('SELECT role_id FROM member_roles WHERE group_id = ? AND user_id = ?'),
+    categoryRoles: db.prepare('SELECT view_roles FROM categories WHERE id = ?'),
     roleIds: db.prepare('SELECT id FROM roles WHERE group_id = ?'),
     renameChannel: db.prepare('UPDATE channels SET name = ? WHERE id = ?'),
     deleteChannel: db.prepare('DELETE FROM channels WHERE id = ?'),
@@ -497,6 +498,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // moderators do); it's seen by moderators, and by the roles it's opened to.
   const roleList = value => (value == null ? null : String(value).split(',').filter(Boolean));
   const MODERATOR_PERMISSIONS = ['manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'mute', 'disconnect'];
+  // A channel in a private category is only for that category's roles as well (both have to let you in).
   function access(channel, group, userId) {
     if (group.kind !== 'server') return { view: true, send: true };
     const viewRoles = roleList(channel.view_roles);
@@ -504,18 +506,46 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const manager = can(group, userId, 'manage_channels');
     let mine = null;
     const has = list => (mine ??= new Set(q.myRoles.all(group.id, userId).map(r => r.role_id)), list.some(id => mine.has(id)));
+    const categoryRoles = channel.category_id ? roleList(q.categoryRoles.get(channel.category_id)?.view_roles) : null;
+    const inCategory = manager || !categoryRoles || has(categoryRoles);
     if (channel.kind === 'audit') {
-      const view = MODERATOR_PERMISSIONS.some(p => can(group, userId, p)) || Boolean(viewRoles && has(viewRoles));
+      const view = inCategory && (MODERATOR_PERMISSIONS.some(p => can(group, userId, p)) || Boolean(viewRoles && has(viewRoles)));
       return { view, send: false };
     }
     let view = true, send = true;
     if (!manager) {
-      view = !viewRoles || has(viewRoles);
+      view = inCategory && (!viewRoles || has(viewRoles));
       send = view && (!sendRoles || has(sendRoles));
     }
     if (channel.kind === 'announcement' || channel.kind === 'updates') send &&= manager || can(group, userId, 'manage_messages');
     if (channel.kind === 'rules') send &&= manager;
     return { view, send };
+  }
+  /// Whether someone can see a server's voice room or category ([place]: its row, with view_roles and, for a room,
+  /// category_id): everyone unless it's private (view_roles) or in a private category; then only those roles. The owner,
+  /// admins and whoever can manage channels always can.
+  function seesPlace(place, group, userId) {
+    if (!place || group.kind !== 'server' || can(group, userId, 'manage_channels')) return true;
+    const own = roleList(place.view_roles);
+    const category = place.category_id ? roleList(q.categoryRoles.get(place.category_id)?.view_roles) : null;
+    if (!own && !category) return true;
+    const mine = new Set(q.myRoles.all(group.id, userId).map(r => r.role_id));
+    return [own, category].every(list => !list || list.some(id => mine.has(id)));
+  }
+  /// Role ids for a place's view_roles from a request's value: null (everyone) or a list of the server's roles
+  /// (others dropped; an empty list leaves only those who can manage channels).
+  function viewRolesIn(groupId, value) {
+    if (value == null) return null;
+    if (!Array.isArray(value)) fail(400, 'Choose roles.');
+    const roles = new Set(q.roleIds.all(groupId).map(r => r.id));
+    return [...new Set(value.map(String).filter(id => roles.has(id)))].join(',');
+  }
+  /// For those who can manage channels: the roles a place is private to (only ones that still exist), or null.
+  function viewRolesOf(place, groupId) {
+    const list = roleList(place.view_roles);
+    if (!list) return null;
+    const roles = new Set(q.roleIds.all(groupId).map(r => r.id));
+    return list.filter(id => roles.has(id));
   }
   const CHANNEL_KINDS = ['text', 'announcement', 'rules', 'audit', 'tickets', 'updates'];
   const kindOf = channel => (CHANNEL_KINDS.includes(channel.kind) ? channel.kind : 'text');
@@ -1678,5 +1708,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const group = q.group.get(groupId);
     return Boolean(channel && group && channel.group_id === group.id && access(channel, group, userId).view);
   }
-  return { routes, canView, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
+  return { routes, canView, seesPlace, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
 }
