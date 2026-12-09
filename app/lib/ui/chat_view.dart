@@ -4955,7 +4955,7 @@ class _PictureViewState extends State<_PictureView> {
                   );
                 }
                 final view = GestureDetector(
-                  onTap: () => showPictureFull(context, bytes),
+                  onTap: () => showPictureFull(context, bytes, api: widget.api, pictureId: m.picture?.id),
                   child: MouseRegion(
                     cursor: SystemMouseCursors.zoomIn,
                     // Decoded only as big as it's shown (it fills [size]), not at the picture's full size: a
@@ -5025,8 +5025,10 @@ class _Album extends StatelessWidget {
 }
 
 /// The picture over everything, as big as fits; pinch or scroll to zoom. Tap outside it, or ✕, to close; the copy
-/// button puts it on the clipboard.
-void showPictureFull(BuildContext context, Uint8List bytes) {
+/// button puts it on the clipboard. A GIF sent in a chat ([api] and [pictureId] given) also has a star, to favourite
+/// it (phones have no hover star).
+void showPictureFull(BuildContext context, Uint8List bytes, {Api? api, String? pictureId}) {
+  final favourite = api != null && pictureId != null && pictureType(bytes) == 'image/gif';
   showAppDialog<void>(
     context: context,
     barrierColor: Colors.black.withValues(alpha: .92),
@@ -5060,6 +5062,12 @@ void showPictureFull(BuildContext context, Uint8List bytes) {
               mainAxisSize: MainAxisSize.min,
               spacing: 8,
               children: [
+                if (favourite)
+                  IconButton.filledTonal(
+                    tooltip: 'Add to favourite GIFs',
+                    onPressed: () => favouriteGifPicture(context, api, bytes, pictureId: pictureId),
+                    icon: const Icon(Icons.star_border_rounded),
+                  ),
                 IconButton.filledTonal(
                   tooltip: 'Copy image',
                   onPressed: () async {
