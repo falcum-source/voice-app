@@ -6,7 +6,8 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
+import 'package:flutter/widgets.dart'
+    show AppLifecycleListener, AppLifecycleState, EditableText, EditableTextState, FocusManager, WidgetsBinding;
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart'
     as rtc
@@ -400,6 +401,24 @@ class TalkKey {
   final String name;
 }
 
+/// A mute or deafen shortcut: a key (in the Windows app a Windows key code, which can be a mouse button; elsewhere
+/// Flutter's key id) with the modifiers held with it: Ctrl 1, Shift 2, Alt 4.
+class ToggleKey {
+  const ToggleKey(this.code, this.mods, this.name);
+  final int code;
+  final int mods;
+  final String name;
+
+  static const ctrl = 1, shift = 2, alt = 4;
+
+  /// "Ctrl+Shift+M".
+  String get label =>
+      [if (mods & ctrl != 0) 'Ctrl', if (mods & shift != 0) 'Shift', if (mods & alt != 0) 'Alt', name].join('+');
+
+  /// For the Windows app's keyboard hook.
+  int get packed => code | mods << 16;
+}
+
 /// See [VoiceController.speakers].
 class SpeakersChanged extends ChangeNotifier {
   void ping() => notifyListeners();
@@ -518,6 +537,67 @@ class VoiceController extends ChangeNotifier {
   bool _keyboardHooked = false;
   AppLifecycleListener? _lifecycle;
 
+  // ---- Mute and deafen shortcuts: pressing one toggles (kept on this device only, like push to talk). ----
+
+  ToggleKey? muteKey;
+  ToggleKey? deafenKey;
+
+  /// While Settings waits for a new shortcut (outside the Windows app): the keys pressed for it don't toggle anything.
+  bool pickingKey = false;
+
+  /// Sets ([key]) or clears (null) the mute ([deafen] false) or deafen shortcut.
+  Future<void> setToggleKey({required bool deafen, ToggleKey? key}) async {
+    if (deafen) {
+      deafenKey = key;
+    } else {
+      muteKey = key;
+    }
+    notifyListeners();
+    await _listenForTalkKey();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final name = deafen ? 'deafenKey' : 'muteKey';
+      if (key == null) {
+        await prefs.remove(name);
+        await prefs.remove('${name}Mods');
+        await prefs.remove('${name}Name');
+      } else {
+        await prefs.setInt(name, key.code);
+        await prefs.setInt('${name}Mods', key.mods);
+        await prefs.setString('${name}Name', key.name);
+      }
+    } catch (e) {
+      debugPrint('Saving shortcut: $e');
+    }
+  }
+
+  static ToggleKey? _loadToggleKey(SharedPreferences prefs, String name) {
+    final code = prefs.getInt(name);
+    if (code == null || code == 0) return null;
+    return ToggleKey(code, prefs.getInt('${name}Mods') ?? 0, prefs.getString('${name}Name') ?? 'Key $code');
+  }
+
+  /// A shortcut was pressed: 0 mute, 1 deafen.
+  Future<void> _toggleKeyPressed(int which) async {
+    final key = which == 0 ? muteKey : deafenKey;
+    if (key == null || pickingKey) return;
+    // A shortcut without Ctrl or Alt is also a letter you type: while you type in the app, it types instead.
+    if (key.mods & (ToggleKey.ctrl | ToggleKey.alt) == 0 && _typingHere()) {
+      if (!Desktop.available || await Desktop.focused() == true) return;
+    }
+    if (which == 0) {
+      await toggleMic();
+    } else {
+      await toggleDeafen();
+    }
+  }
+
+  static bool _typingHere() {
+    final context = FocusManager.instance.primaryFocus?.context;
+    return context != null &&
+        (context.widget is EditableText || context.findAncestorStateOfType<EditableTextState>() != null);
+  }
+
   /// Whether your microphone is going out right now: unmuted, not deafened, and (in push to talk) the key held.
   bool get sending => micOn && !deafened && (!pushToTalk || _talkHeld) && !serverMuted;
 
@@ -539,6 +619,8 @@ class VoiceController extends ChangeNotifier {
       talkReleaseDelay = prefs.getBool('pttDelay') ?? true;
       final code = prefs.getInt('pttKey');
       talkKey = code == null || code == 0 ? null : TalkKey(code, prefs.getString('pttKeyName') ?? 'Key $code');
+      muteKey = _loadToggleKey(prefs, 'muteKey');
+      deafenKey = _loadToggleKey(prefs, 'deafenKey');
       await _listenForTalkKey();
       notifyListeners();
     } catch (e) {
@@ -576,14 +658,18 @@ class VoiceController extends ChangeNotifier {
     await _savePushToTalk();
   }
 
-  /// Starts (or stops) listening for the talk key: the Windows app's own keyboard hook, else Flutter's keyboard.
+  /// Starts (or stops) listening for the talk key and the mute and deafen shortcuts: the Windows app's own keyboard
+  /// hook, else Flutter's keyboard.
   Future<void> _listenForTalkKey() async {
     final key = pushToTalk ? talkKey : null;
     if (Desktop.available) {
       await Desktop.setPushToTalkKey(key?.code ?? 0, key == null ? null : _talkKeyChanged);
+      final toggles = muteKey != null || deafenKey != null;
+      await Desktop.setToggleKeys(muteKey?.packed ?? 0, deafenKey?.packed ?? 0, toggles ? _toggleKeyPressed : null);
       return;
     }
-    if (key != null && !_keyboardHooked) {
+    final listen = key != null || muteKey != null || deafenKey != null;
+    if (listen && !_keyboardHooked) {
       HardwareKeyboard.instance.addHandler(_onKey);
       // A key let go while the app isn't in front never reaches it, so leaving the app counts as letting go.
       _lifecycle = AppLifecycleListener(
@@ -592,7 +678,7 @@ class VoiceController extends ChangeNotifier {
         },
       );
       _keyboardHooked = true;
-    } else if (key == null && _keyboardHooked) {
+    } else if (!listen && _keyboardHooked) {
       HardwareKeyboard.instance.removeHandler(_onKey);
       _lifecycle?.dispose();
       _lifecycle = null;
@@ -601,6 +687,18 @@ class VoiceController extends ChangeNotifier {
   }
 
   bool _onKey(KeyEvent event) {
+    if (event is KeyDownEvent && !pickingKey) {
+      final keyboard = HardwareKeyboard.instance;
+      final mods =
+          (keyboard.isControlPressed ? ToggleKey.ctrl : 0) |
+          (keyboard.isShiftPressed ? ToggleKey.shift : 0) |
+          (keyboard.isAltPressed ? ToggleKey.alt : 0);
+      for (final (i, toggle) in [muteKey, deafenKey].indexed) {
+        if (toggle != null && toggle.code == event.logicalKey.keyId && toggle.mods == mods) {
+          unawaited(_toggleKeyPressed(i));
+        }
+      }
+    }
     final key = talkKey;
     if (!pushToTalk || key == null || event.logicalKey.keyId != key.code) return false;
     if (event is KeyDownEvent) _talkKeyChanged(true);
