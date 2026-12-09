@@ -1913,6 +1913,7 @@ class VoiceController extends ChangeNotifier {
           ),
         );
         if (sound != null) {
+          _screenSoundIds.add(sound.mediaStreamTrack.id ?? '');
           try {
             await local.publishAudioTrack(sound, publishOptions: _screenSoundOptions);
           } catch (e) {
@@ -1923,12 +1924,16 @@ class VoiceController extends ChangeNotifier {
         }
         sharingFrom = label;
         if (inH265) _checkH265Screen(track, (sourceId: sourceId, cameraId: cameraId, label: label));
+        // Nothing else of yours goes out beside it (see _dropLostScreens).
+        await _dropLostScreens(local);
         // At most what the call's limit allows (see ScreenLimit).
         unawaited(_applyScreenLimit());
       } catch (_) {
         _forgetLiveQuality();
         await track.stop();
         await sound?.stop();
+        // A publish that failed halfway can leave its sender going out.
+        await _dropLostScreens(local);
         if (isAndroid) await _stopScreenService();
         rethrow;
       }
@@ -1957,6 +1962,57 @@ class VoiceController extends ChangeNotifier {
       } catch (e) {
         debugPrint('Unpublishing screen: $e');
       }
+    }
+    await _dropLostScreens(local);
+  }
+
+  /// The screen sounds you've shared (their track ids), to find one left sending (see [_dropLostScreens]).
+  static final _screenSoundIds = <String>{};
+
+  /// Stops and takes down any screen still being sent that LiveKit no longer lists as yours. LiveKit only takes down
+  /// what's in its list, but a share can fall out of it and keep going out (a publish that failed halfway, or a
+  /// reconnect while switching): viewers then see your screen twice, and still see it after you stop, even after
+  /// they leave and rejoin. Every video you send is a screen (a camera goes out as one), so any video sender no
+  /// publication owns is such a leftover; sounds only when they were a screen's.
+  static Future<void> _dropLostScreens(LocalParticipant local) async {
+    // ignore: invalid_use_of_internal_member
+    final engine = local.room.engine;
+    final pc = engine.publisher?.pc;
+    if (pc == null) return;
+    final owned = <String>{};
+    for (final pub in local.trackPublications.values) {
+      final track = pub.track;
+      if (track == null) continue;
+      if (track.mediaStreamTrack.id case final id?) owned.add(id);
+      if (track is LocalVideoTrack) {
+        for (final backup in track.simulcastCodecs.values) {
+          if (backup.mediaStreamTrack.id case final id?) owned.add(id);
+        }
+      }
+    }
+    var dropped = false;
+    try {
+      for (final sender in await pc.getSenders()) {
+        final media = sender.track;
+        if (media == null || media.id == null || owned.contains(media.id)) continue;
+        if (media.kind != 'video' && !_screenSoundIds.contains(media.id)) continue;
+        debugPrint('Screen: taking down a leftover ${media.kind} that was still being sent');
+        try {
+          await media.stop();
+        } catch (_) {
+          // Already stopped.
+        }
+        try {
+          await pc.removeTrack(sender);
+          dropped = true;
+        } catch (e) {
+          debugPrint('Leftover screen: $e');
+        }
+        _screenSoundIds.remove(media.id);
+      }
+      if (dropped) await engine.negotiate();
+    } catch (e) {
+      debugPrint('Leftover screens: $e');
     }
   }
 
@@ -2295,7 +2351,10 @@ class VoiceController extends ChangeNotifier {
       connecting = false;
       notifyListeners();
       onJoined?.call(roomId);
-      if (kIsWeb) await room.startAudio();
+      if (kIsWeb) {
+        silenceVideoPlayers();
+        await room.startAudio();
+      }
       _applyListening();
       unawaited(_useChosenOutput());
       // The silentPush fix: iPhone notifications come without a sound while you're in voice (renewed every minute).
