@@ -511,6 +511,8 @@ class VoiceController extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       screenQuality = ScreenQuality.values.asNameMap()[prefs.getString('screenQuality')] ?? screenQuality;
       shareInH265 = prefs.getBool('screenH265') ?? false;
+      final kbps = prefs.getInt('screenKbps');
+      screenKbps = screenBitrates.contains(kbps) ? kbps : null;
       shareScreenSound = prefs.getBool('screenSound') ?? true;
       pushToTalk = prefs.getBool('pttOn') ?? false;
       talkReleaseDelay = prefs.getBool('pttDelay') ?? true;
@@ -1392,6 +1394,29 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
+  /// The bitrates you can pick for your shared screen's full copy, in kbit/s (see [screenKbps]).
+  static const screenBitrates = [2000, 4000, 6000, 8000, 10000, 12000, 16000, 20000, 25000, 30000, 40000, 50000];
+
+  /// Your shared screen's full copy goes out at up to this bitrate (kbit/s) instead of the quality's own, to try which
+  /// looks best; null: the quality's own. Saved on this device; changes a live screen at once. Not on phones. With
+  /// several screens live in the call, the call's limit still keeps it down (see [ScreenLimit]).
+  int? screenKbps;
+
+  Future<void> setScreenKbps(int? kbps) async {
+    screenKbps = kbps;
+    notifyListeners();
+    if (sharingScreen) unawaited(_applyScreenLimit());
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      kbps == null ? await prefs.remove('screenKbps') : await prefs.setInt('screenKbps', kbps);
+    } catch (e) {
+      debugPrint('Saving screen bitrate: $e');
+    }
+  }
+
+  /// The bitrate a screen shared at [quality] goes out at, before the call's limit (kbit/s).
+  int kbpsFor(ScreenQuality quality) => screenKbps ?? quality.kbps;
+
   /// Sharing your screen in H.265 instead of H.264 (the Windows app, where [canShareH265]); saved on this device.
   /// Sharper at the same bitrate. Viewers who can't play H.265 get an H.264 copy, which your computer makes too
   /// (only while one of them watches).
@@ -1640,7 +1665,7 @@ class VoiceController extends ChangeNotifier {
   ({int height, int fps, int kbps}) get _sharedAt {
     if (isPhone) return (height: 1080, fps: 30, kbps: 5000);
     final q = liveScreenQuality;
-    return (height: q.height, fps: q.fps, kbps: q.kbps);
+    return (height: q.height, fps: q.fps, kbps: kbpsFor(q));
   }
 
   bool _changingLiveQuality = false;
@@ -1809,9 +1834,10 @@ class VoiceController extends ChangeNotifier {
         max(1.0, max(source.short / base.scale / maxShort, isPhone ? source.long / base.scale / (maxShort * 16 / 9) : 0));
     // The frame rate and bitrate of the quality it goes out at (see setLiveScreenQuality), within the limit.
     final fps = min(isPhone ? base.fps ?? shared.fps : shared.fps, limit.fps);
+    // A bitrate picked by hand (screenKbps) may go above the quality's own while yours is the only screen live.
     final kbps = min(
       isPhone ? base.kbps ?? shared.kbps * 1000 : shared.kbps * 1000,
-      limit.kbps * 1000,
+      (screenKbps != null && limit == ScreenLimit.none ? max(limit.kbps, screenKbps!) : limit.kbps) * 1000,
     );
     // A phone's smaller copies: 720p- and 360p-sized whatever the screen's shape (LiveKit sizes them by the short side
     // only, so a tall phone screen's "720p" copy was 720x1600).
@@ -1984,7 +2010,7 @@ class VoiceController extends ChangeNotifier {
             backupVideoCodec: inH265 ? const BackupVideoCodec(codec: 'h264') : VideoPublishOptions.defualtBackupVideoCodec,
             screenShareEncoding: isAndroid
                 ? _phoneScreen.encoding
-                : VideoEncoding(maxBitrate: q.kbps * 1000, maxFramerate: q.fps),
+                : VideoEncoding(maxBitrate: kbpsFor(q) * 1000, maxFramerate: q.fps),
             // The smaller copies are what most viewers get (LiveKit picks a copy by the tile's size in screen
             // points, so anything shown under about 1280 points wide gets the 720p or 360p one): at the chosen frame
             // rate, so a 60 fps screen stays smooth for them too.
@@ -2118,7 +2144,7 @@ class VoiceController extends ChangeNotifier {
 
   /// A shared screen or window with its sound (the Windows app and the website). Windows: a whole screen sends
   /// everything you hear except this app (so the call's voices don't go back out); with a mixer like Elgato Wave Link
-  /// playing, the sound of the apps on the call's output device instead, so your microphone it plays back isn't sent
+  /// playing, the sound of the apps on every output device but the mixer, so your microphone it plays back isn't sent
   /// (native/flutter_webrtc). A window sends only its app's sound.
   /// Browsers ask in their own "choose what to share" (a tab's sound, or on Windows the whole computer's for a
   /// screen), and leave this page's own sound out where they can. Without sound (none chosen, or it can't be

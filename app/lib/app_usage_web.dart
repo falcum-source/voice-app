@@ -3,6 +3,8 @@ import 'app_usage.dart';
 
 Future<AppUsage?> readAppUsage() async => null;
 
+String? get usageProblem => null;
+
 Future<MachineInfo> readMachine() async => const MachineInfo();
 
 String get operatingSystem => 'Browser';

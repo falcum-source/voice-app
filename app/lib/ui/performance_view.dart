@@ -204,6 +204,7 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
           ListTile(
             leading: const Icon(Icons.memory_rounded),
             title: Text(s == null ? 'Reading…' : 'This device doesn’t tell how much the app uses.'),
+            subtitle: s == null || usageProblem == null ? null : Text(usageProblem!),
           )
         else ...[
           ListTile(

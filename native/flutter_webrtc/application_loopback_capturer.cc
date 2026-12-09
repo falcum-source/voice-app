@@ -415,21 +415,27 @@ bool MixerPlaying() {
 }  // namespace
 
 bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_id, std::vector<DWORD>* result) {
+  // Only used while a mixer plays (see WatchThread). The apps on every output device are taken, not only the call's:
+  // with Destinova on a mixer channel of its own (Wave Link's), nothing else plays on the call's device, and the
+  // screen sent no sound at all. device_id is no longer needed for that.
+  (void)device_id;
   result->clear();
   std::set<DWORD> playing;
   IMMDeviceEnumerator* devices = nullptr;
-  IMMDevice* device = nullptr;
+  IMMDeviceCollection* all = nullptr;
+  UINT count = 0;
   bool listed = false;
   if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices))) &&
-      SUCCEEDED(device_id.empty() ? devices->GetDefaultAudioEndpoint(eRender, eConsole, &device)
-                                  : devices->GetDevice(device_id.c_str(), &device))) {
-    listed = SessionsOn(device, &playing);
+      SUCCEEDED(devices->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &all)) && SUCCEEDED(all->GetCount(&count))) {
+    for (UINT i = 0; i < count; i++) {
+      IMMDevice* device = nullptr;
+      if (SUCCEEDED(all->Item(i, &device)) && SessionsOn(device, &playing)) listed = true;
+      Release(device);
+    }
   }
-  Release(device);
-  if (!listed) {
-    Release(devices);
-    return false;
-  }
+  Release(all);
+  Release(devices);
+  if (!listed) return false;
 
   // Each process is captured with its child processes. Leave out this app, any process that started it (its
   // capture would include this app's sound: the call), and any whose parent is already captured (heard twice).
@@ -448,29 +454,10 @@ bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_i
     CloseHandle(snapshot);
   }
 
-  // A mixer on the call's output device (the Wave's own headphones picked in Settings, say) plays the microphone
-  // there: leave it out, and take the apps playing into it instead, from the other output devices (its channels).
-  bool mixer = false;
-  for (DWORD pid : playing) {
-    if (IsMixer(exe[pid])) mixer = true;
+  // The mixers themselves play your microphone back to your headphones: never captured.
+  for (auto it = playing.begin(); it != playing.end();) {
+    it = IsMixer(exe[*it]) ? playing.erase(it) : std::next(it);
   }
-  if (mixer) {
-    IMMDeviceCollection* all = nullptr;
-    UINT count = 0;
-    if (devices && SUCCEEDED(devices->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &all)) &&
-        SUCCEEDED(all->GetCount(&count))) {
-      for (UINT i = 0; i < count; i++) {
-        IMMDevice* other = nullptr;
-        if (SUCCEEDED(all->Item(i, &other))) SessionsOn(other, &playing);
-        Release(other);
-      }
-    }
-    Release(all);
-    for (auto it = playing.begin(); it != playing.end();) {
-      it = IsMixer(exe[*it]) ? playing.erase(it) : std::next(it);
-    }
-  }
-  Release(devices);
 
   auto ancestors = [&parent](DWORD pid) {
     std::set<DWORD> found;

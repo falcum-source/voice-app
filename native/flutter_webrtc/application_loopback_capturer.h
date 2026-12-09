@@ -5,10 +5,9 @@
 // (.github/use-own-screen-sound.ps1). The package captured every app's sound except this one's, on every device; with
 // a mixer such as Elgato Wave Link, which plays the microphone and the call back to your headphones from its own
 // process, people watching heard your microphone and the call a second time. Here, while such a mixer is playing, a
-// whole screen's sound is the sound of the apps playing on the call's output device (the one picked in Settings, else
-// Windows' default), not this app. A mixer playing there (the Wave's headphones picked in Settings) is left out, and
-// the apps playing into its channels are taken instead. Without a mixer it's every app's sound but this one's, as in
-// the package (taking apps one by one lost some of them: v0.1.14 shared no sound for some people).
+// whole screen's sound is the sound of the apps playing on any output device, leaving out this app and the mixer
+// itself. Without a mixer it's every app's sound but this one's, as in the package (v0.1.14 took only the apps on the
+// call's output device, and some people's screens sent no sound).
 // A window's sound is still only its app's, as in the package.
 
 #ifdef _WIN32
@@ -44,8 +43,8 @@ class ApplicationLoopbackCapturer : public LoopbackCapturer {
  private:
   void WatchThread();
   void FeederThread();
-  // Which processes play on the output device now (not this app, nor one that started it); false if the device's
-  // sessions can't be read (it's gone).
+  // Which processes play on any output device now (not this app, nor one that started it, nor a mixer); false if no
+  // device's sessions can be read.
   bool ProcessesOnDevice(const std::wstring& device_id, std::vector<DWORD>* result);
 
   scoped_refptr<RTCAudioSource> source_;
