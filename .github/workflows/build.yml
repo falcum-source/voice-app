@@ -563,8 +563,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # "ios_live": the app code of the newest release (what's live now), with the iPhone project (app/ios) from main,
-      # which has the build fixes. Its version is that release's; the App Store build name stays the next one, so it
-      # can't clash with an earlier upload.
+      # which has the build fixes. Its version is that release's.
       - name: Live release's app code
         if: ${{ inputs.ios_live && !inputs.release }}
         working-directory: .
@@ -582,8 +581,12 @@ jobs:
           if [ "$SAME_VERSION" = true ] && [ "$n" -gt 0 ]; then n=$((n - 1)); fi
           if [ "$RELEASE" = true ]; then v="0.1.$n"; elif [ -n "${LIVE_TAG:-}" ]; then v="${LIVE_TAG#v}"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
-          echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
-          echo "Version $v (build ${{ github.run_number }})"
+          # Apple's version number stays fixed (the repository variable IOS_VERSION, else 0.1.3): TestFlight only fully
+          # reviews the first build of a version, so later builds of the same one reach testers without waiting. Only
+          # the build number (the run number) goes up; the app still shows its own version (APP_VERSION). Raise it
+          # only once that version is released on the App Store (Apple then needs a higher one).
+          echo "BUILD_NAME=${{ vars.IOS_VERSION || '0.1.3' }}" >> "$GITHUB_ENV"
+          echo "Version $v (build ${{ github.run_number }}, Apple version ${{ vars.IOS_VERSION || '0.1.3' }})"
       # The newest Xcode on the machine (Apple only takes uploads built with a recent one).
       - name: Newest Xcode
         working-directory: .
