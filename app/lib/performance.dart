@@ -146,6 +146,10 @@ double? _num(Object? v) => v is num ? v.toDouble() : (v is String ? double.tryPa
 
 int? _int(Object? v) => _num(v)?.round();
 
+/// A stats timestamp in milliseconds. Windows' WebRTC gives them in microseconds (which made every bitrate in the
+/// reports a thousand times too small); a time in milliseconds since 1970 is far below 1e14, one in microseconds above.
+double _millis(double t) => t > 1e14 ? t / 1000 : t;
+
 class PerformanceRecorder extends ChangeNotifier {
   PerformanceRecorder._();
 
@@ -345,16 +349,20 @@ class PerformanceRecorder extends ChangeNotifier {
       final sent = <SentCopy>[];
       final watched = <WatchedStream>[];
       final seen = <String, Map<String, Object?>>{};
+      // Senders left over from an earlier share (their track is gone) have no media source; where the stats name
+      // sources at all, they're skipped, so they don't show as extra paused copies.
+      final namesSources = reports.any((r) => r.type == 'media-source');
       for (final r in reports) {
         final v = Map<String, Object?>.from(r.values);
         final kind = v['kind'] ?? v['mediaType'];
         if (kind != 'video') continue;
-        final ms = _num(v['timestamp']) ?? r.timestamp;
+        final ms = _millis(_num(v['timestamp']) ?? r.timestamp);
         v['timestamp'] = ms;
         if (r.type == 'outbound-rtp') {
           if (myTrack == null) continue;
           // Only your shared screen's copies (not your camera's), where the stats say which is which.
           final source = byId[v['mediaSourceId']];
+          if (source == null && namesSources) continue;
           if (source != null) {
             if (source.values['trackIdentifier'] != myTrack) continue;
             captured ??= (
@@ -407,6 +415,16 @@ class PerformanceRecorder extends ChangeNotifier {
       _before
         ..clear()
         ..addAll(seen);
+      // One entry per copy: where a copy shows more than once (a sender kept from an earlier share), the one
+      // sending, else the first.
+      final byRid = <String, SentCopy>{};
+      for (final c in sent) {
+        final had = byRid[c.rid];
+        if (had == null || (!had.sending && c.sending)) byRid[c.rid] = c;
+      }
+      sent
+        ..clear()
+        ..addAll(byRid.values);
       // The copies from the full one down.
       const order = {'f': 0, 'h': 1, 'q': 2};
       sent.sort((a, b) => (order[a.rid] ?? 3).compareTo(order[b.rid] ?? 3));

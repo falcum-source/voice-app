@@ -1393,13 +1393,23 @@ class VoiceController extends ChangeNotifier {
         }
         onSince ??= DateTime.now();
         num frames = 0;
+        var inVp8 = false;
         for (final r in await sender.getStats()) {
-          if (r.type == 'outbound-rtp') frames += (r.values['framesEncoded'] as num?) ?? 0;
+          if (r.type != 'outbound-rtp') continue;
+          // When the call doesn't take H.265, WebRTC sends the screen in VP8 instead, on the processor (a 1440p
+          // 60 fps screen in VP8 loads it heavily): that counts as not working, at once.
+          final encoder = (r.values['encoderImplementation'] as String? ?? '').toLowerCase();
+          if (encoder.contains('libvpx')) inVp8 = true;
+          frames += (r.values['framesEncoded'] as num?) ?? 0;
         }
-        if (frames > 0) return timer.cancel(); // it works
-        if (DateTime.now().difference(onSince!) < const Duration(seconds: 6)) return;
+        if (frames > 0 && !inVp8) return timer.cancel(); // it works
+        if (!inVp8 && DateTime.now().difference(onSince!) < const Duration(seconds: 6)) return;
         timer.cancel();
-        debugPrint('Screen: the graphics card’s H.265 encoder sent nothing; sharing in H.264 instead');
+        debugPrint(
+          inVp8
+              ? 'Screen: H.265 was turned down and the screen went out in VP8; sharing in H.264 instead'
+              : 'Screen: the graphics card’s H.265 encoder sent nothing; sharing in H.264 instead',
+        );
         _h265Failed = true;
         if (source.sourceId == null && source.cameraId == null) return;
         await setScreenShare(
@@ -1439,10 +1449,13 @@ class VoiceController extends ChangeNotifier {
       final bytes = s.bytesSent;
       final before = _healthBytes[key];
       if (bytes == null) continue;
-      _healthBytes[key] = (bytes: bytes, at: s.timestamp);
-      if (before == null || s.timestamp <= before.at) continue;
+      // In milliseconds: Windows' WebRTC gives stats times in microseconds (a time in milliseconds since 1970 is far
+      // below 1e14), which made every stream there look like it sent nothing.
+      final at = s.timestamp > 1e14 ? s.timestamp / 1000 : s.timestamp;
+      _healthBytes[key] = (bytes: bytes, at: at);
+      if (before == null || at <= before.at) continue;
       measured = true;
-      final kbps = (bytes - before.bytes) * 8 / (s.timestamp - before.at);
+      final kbps = (bytes - before.bytes) * 8 / (at - before.at);
       if (bestKbps == null || kbps > bestKbps) {
         bestKbps = kbps.toDouble();
         best = s;
