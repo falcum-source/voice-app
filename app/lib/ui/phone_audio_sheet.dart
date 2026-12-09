@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:material_ui/material_ui.dart';
 
 import '../phone_audio.dart';
@@ -134,7 +133,7 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
                 _option(
                   icon: phoneAudioIcon(d.kind),
                   title: d.name,
-                  picked: outputListed && output?.id == d.id,
+                  picked: outputListed && output.id == d.id,
                   onTap: () => _do(() => audio.setOutput(d)),
                 ),
             ],
@@ -162,7 +161,7 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
               _option(
                 icon: phoneAudioIcon(d.kind),
                 title: d.name,
-                picked: inputListed && input?.id == d.id,
+                picked: inputListed && input.id == d.id,
                 onTap: () => _do(() => audio.setInput(d)),
               ),
             if (c.inputs.isEmpty) _note('No other microphones right now.'),
