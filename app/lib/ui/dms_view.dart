@@ -283,6 +283,9 @@ void openMessagesScreen(BuildContext context, AppState state) {
 /// People in a group chat, you included (the server's MAX_GROUP_CHAT).
 const maxGroupChat = 30;
 
+/// One friend's row in the new message picker.
+const _pickRowHeight = 52.0;
+
 /// Pick friends: one starts (or opens) your DM with them; two or more start a group chat, which can have a name. The
 /// list leaves out friends you already have a DM with (that DM is in the list beside it); searching finds any friend.
 Future<void> newMessage(BuildContext context, AppState state) async {
@@ -336,8 +339,11 @@ Future<void> newMessage(BuildContext context, AppState state) async {
                   onChanged: (_) => setLocal(() {}),
                 ),
                 const SizedBox(height: 4),
+                // Room for 5 people (the rest scroll); the same height while searching, so the dialog doesn't jump.
                 Flexible(
-                  child: shown.isEmpty
+                  child: SizedBox(
+                    height: 5 * _pickRowHeight,
+                    child: shown.isEmpty
                       ? Padding(
                           padding: const EdgeInsets.symmetric(vertical: 16),
                           child: Text(
@@ -348,7 +354,7 @@ Future<void> newMessage(BuildContext context, AppState state) async {
                           ),
                         )
                       : ListView(
-                          shrinkWrap: true,
+                          itemExtent: _pickRowHeight,
                           children: [
                             for (final f in shown)
                               CheckboxListTile(
@@ -368,6 +374,7 @@ Future<void> newMessage(BuildContext context, AppState state) async {
                               ),
                           ],
                         ),
+                  ),
                 ),
                 if (picked.length > 1) ...[
                   const SizedBox(height: 8),
