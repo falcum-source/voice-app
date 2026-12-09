@@ -1100,7 +1100,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       (_group?.nicknameOf(p.username)?.toLowerCase().startsWith(typed) ?? false);
 
   /// Looks for an @ being typed just before the cursor, and lists who it could be. The most likely come first: whoever
-  /// is typing right now, then whoever sent a message here most recently, then everyone else by name.
+  /// is typing right now, then whoever sent a message here most recently (both before the roles), then everyone else.
   void _findMention() {
     final selection = input.selection;
     if (_findCommand(selection)) return;
@@ -1149,18 +1149,22 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               if (p.name.startsWith(typed)) p,
           ]
         : const <_PingAll>[];
+    final people = _people
+        .where(
+          (p) =>
+              p.handle.toLowerCase().contains(typed) ||
+              p.name.toLowerCase().contains(typed) ||
+              (_group?.nicknameOf(p.username)?.toLowerCase().contains(typed) ?? false),
+        )
+        .toList()
+      ..sort(order);
+    // Whoever is typing or talked here lately comes first, then @everyone / @here and the roles, then everyone else.
+    final active = [for (final p in people) if (rank.containsKey(p.username.toLowerCase())) p];
     suggestions = [
+      ...active,
       ...pingAll,
       ...roles,
-      ...(_people
-          .where(
-            (p) =>
-                p.handle.toLowerCase().contains(typed) ||
-                p.name.toLowerCase().contains(typed) ||
-                (_group?.nicknameOf(p.username)?.toLowerCase().contains(typed) ?? false),
-          )
-          .toList()
-        ..sort(order)),
+      for (final p in people) if (!rank.containsKey(p.username.toLowerCase())) p,
     ].take(6).toList();
     if (picked >= suggestions.length) picked = 0;
   }
