@@ -1679,6 +1679,8 @@ class _RoomTile extends StatelessWidget {
         for (final p in people)
           person(p, GestureDetector(
             // Someone in the room you're in: right-click (or hold) to mute them for you or set their volume.
+            // Opaque so it works across the whole row, like the left click.
+            behavior: HitTestBehavior.opaque,
             onSecondaryTapDown: !current || !voice.connected || p.id == state.user?.id
                 ? null
                 : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
