@@ -36,6 +36,7 @@ import 'dms_view.dart';
 import 'custom_emoji.dart';
 import '../emoji_names.dart';
 import 'emoji_picker.dart';
+import 'cops_view.dart';
 import 'levels_view.dart';
 import 'link_card.dart';
 import 'poll_view.dart';
@@ -1303,14 +1304,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     return 'You’re muted here until ${today ? '' : '${until.day}/${until.month} '}${_clock(until)}';
   }
 
-  // ---------- Moderation commands (/kick, /ban, /mute, /unmute, /clear) ----------
-  /// The commands you may use here: only in a server, and only ones your roles allow. Nobody else sees them listed.
+  // ---------- Commands (/search, /levels, /kick, /ban, /mute, /unmute, /clear) ----------
+  /// The commands you may use here: /search in any chat; the others only in a server, and only ones your roles allow.
+  /// Nobody else sees them listed.
   List<_Command> get _myCommands {
     final group = _group;
-    if (group == null) return const [];
     return [
       for (final c in _commands)
-        if (c.permission.isEmpty ? group.levels : group.can(c.permission)) c,
+        if (c.permission == _anyone ||
+            (group != null && (c.permission.isEmpty ? group.levels : group.can(c.permission))))
+          c,
     ];
   }
 
@@ -1429,10 +1432,18 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Runs a command; says what happened, or what's wrong. Gives whether it went through.
   Future<bool> _run(_Command command, String words) async {
+    final args = words.split(RegExp(r'\s+')).skip(1).where((a) => a.isNotEmpty).toList();
+    if (command.name == 'search') {
+      if (args.isEmpty) {
+        if (mounted) showError(context, 'Say who: /search name');
+        return false;
+      }
+      await showCopsPlayer(context, widget.state, args.first.replaceFirst('@', ''));
+      return true;
+    }
     final group = _group;
     if (group == null) return false;
     final api = widget.state.api;
-    final args = words.split(RegExp(r'\s+')).skip(1).where((a) => a.isNotEmpty).toList();
     try {
       if (command.name == 'levels') {
         await showLeaderboard(context, widget.state, group);
@@ -5289,7 +5300,11 @@ class _Command {
   final IconData icon;
 }
 
+/// A command anyone may use, in any chat.
+const _anyone = '*';
+
 const _commands = [
+  _Command('search', 'name', 'Look up a Critical Ops player.', _anyone, Icons.person_search),
   _Command('levels', '', 'See the server’s leaderboard and your level.', '', Icons.military_tech),
   _Command(
     'kick',

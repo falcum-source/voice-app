@@ -2888,6 +2888,12 @@ class Api {
     );
   }
 
+  /// A Critical Ops player by their in-game name, for /search (the server asks the game's API).
+  Future<CopsPlayer> copsPlayer(String name) async => CopsPlayer.fromJson(
+    (await _send('GET', '/api/cops/player?name=${Uri.encodeQueryComponent(name.trim())}'))['player']
+        as Map<String, dynamic>,
+  );
+
   /// Tells the server what was done with GIFs from the picker ([event]: seen, clicked or sent; [ids]: their ids, or for
   /// sent the link), for GIPHY's usage pings. Never fails: a lost ping doesn't matter.
   Future<void> gifEvent(String event, List<String> ids) async {
@@ -3389,6 +3395,42 @@ class FavouriteGif {
   final String preview;
   final String title;
   final String? folder;
+}
+
+/// A Critical Ops player, as /search shows them: totals over every season, and this season's ranked.
+class CopsPlayer {
+  CopsPlayer.fromJson(Map<String, dynamic> json)
+    : name = json['name'] as String? ?? '',
+      level = (json['level'] as num?)?.toInt() ?? 0,
+      accountAge = json['accountAge'] as String?,
+      banned = json['banned'] != null,
+      bannedForGood = (json['banned'] as Map?)?['permanent'] == true,
+      banDaysLeft = ((json['banned'] as Map?)?['daysLeft'] as num?)?.toInt() ?? 0,
+      clanName = (json['clan'] as Map?)?['name'] as String?,
+      clanTag = (json['clan'] as Map?)?['tag'] as String?,
+      season = (json['season'] as num?)?.toInt(),
+      ranked = _ints(json['ranked']),
+      total = _ints(json['total']);
+
+  static Map<String, int> _ints(Object? json) => {
+    for (final e in (json as Map? ?? {}).entries) e.key as String: (e.value as num?)?.toInt() ?? 0,
+  };
+
+  final String name;
+  final int level;
+  final String? accountAge;
+  final bool banned;
+  final bool bannedForGood;
+  final int banDaysLeft;
+  final String? clanName;
+  final String? clanTag;
+  final int? season;
+
+  /// rank, highestRank, mmr, wins, losses, placementLeft, elitePosition.
+  final Map<String, int> ranked;
+
+  /// kills, deaths, assists, wins, losses.
+  final Map<String, int> total;
 }
 
 class Gif {

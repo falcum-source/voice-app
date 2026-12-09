@@ -1,0 +1,77 @@
+// /search in the chat: looks up a Critical Ops player through the game's public API
+// (https://criticalopsgame.com/api/). The token stays on the server (COPS_API_KEY), as the API's terms ask; without
+// one /search says it isn't set up. A token allows 60 calls a minute, so answers are kept for 5 minutes and shared.
+const API = 'https://default.prod.copsapi.criticalforce.fi/api/public/v2';
+const CACHE_MS = 5 * 60e3;
+
+export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now } = {}) {
+  const cache = new Map(); // lower-cased username → { at, answer }
+
+  const stats = s => ({ kills: s?.k ?? 0, deaths: s?.d ?? 0, assists: s?.a ?? 0, wins: s?.w ?? 0, losses: s?.l ?? 0 });
+
+  // The API's profile, as the app shows it: totals over every season, and this season's ranked.
+  const shape = p => {
+    const basic = p.basic_info ?? {};
+    const seasons = p.stats?.seasonal_stats ?? [];
+    const total = { kills: 0, deaths: 0, assists: 0, wins: 0, losses: 0 };
+    for (const season of seasons) {
+      for (const kind of ['ranked', 'casual', 'custom']) {
+        const s = stats(season[kind]);
+        for (const key of Object.keys(total)) total[key] += s[key];
+      }
+    }
+    const ranked = p.stats?.ranked ?? {};
+    const clan = p.clan?.basic_info;
+    return {
+      id: basic.user_id,
+      name: String(basic.name ?? ''),
+      level: basic.player_level?.level ?? 0,
+      accountAge: p.account_age ?? null,
+      banned: p.ban ? { permanent: p.ban.type === 0, daysLeft: p.ban.days_left ?? 0 } : null,
+      clan: clan ? { name: String(clan.name ?? ''), tag: String(clan.tag ?? '') } : null,
+      season: seasons.length ? seasons[seasons.length - 1].season : null,
+      ranked: {
+        rank: ranked.rank ?? 0, highestRank: ranked.highest_rank ?? 0, mmr: ranked.mmr ?? 0,
+        wins: ranked.wins ?? 0, losses: ranked.losses ?? 0, placementLeft: ranked.placement_matches_left ?? 0,
+        elitePosition: ranked.global_position ?? 0,
+      },
+      total,
+    };
+  };
+
+  async function lookUp(username) {
+    const key = username.toLowerCase();
+    const kept = cache.get(key);
+    if (kept && now() - kept.at < CACHE_MS) return kept.answer;
+    const res = await fetchImpl(`${API}/profile?usernames=${encodeURIComponent(username)}`,
+      { headers: { authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(8000) });
+    let answer;
+    if (res.status === 404) answer = null;
+    else if (res.status === 429) throw Object.assign(new Error('Critical Ops limit'), { busy: true });
+    else if (!res.ok) throw new Error(`Critical Ops answered ${res.status}`);
+    else answer = ((await res.json()) ?? []).map(shape)[0] ?? null;
+    if (cache.size > 1000) cache.clear();
+    cache.set(key, { at: now(), answer });
+    return answer;
+  }
+
+  function routes(app, { auth, route, fail, limit }) {
+    // A Critical Ops player by username (?name=): { player }.
+    app.get('/api/cops/player', auth, limit, route(async req => {
+      if (!apiKey) fail(503, 'Critical Ops search isn’t set up on this server yet.');
+      const name = String(req.query.name ?? '').trim().replace(/^@/, '');
+      if (!name || name.length > 40 || /[,\s]/.test(name)) fail(400, 'Say a Critical Ops name: /search name');
+      let player;
+      try {
+        player = await lookUp(name);
+      } catch (error) {
+        if (error.busy) fail(503, 'Lots of searches right now. Try again in a minute.');
+        fail(502, 'Couldn’t reach Critical Ops right now. Try again in a moment.');
+      }
+      if (!player) fail(404, `There’s no Critical Ops player called ${name}.`);
+      return { player };
+    }));
+  }
+
+  return { routes, ready: Boolean(apiKey) };
+}

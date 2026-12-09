@@ -1,0 +1,71 @@
+// /search: Critical Ops players are looked up with the server's token; without one it isn't set up.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../app.mjs';
+import { createCops } from '../cops.mjs';
+import { openDatabase } from '../db.mjs';
+import { liveKit } from '../livekit.mjs';
+
+async function start(cops) {
+  const server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, cops }).listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const api = async (method, path, { token } = {}) => {
+    const r = await fetch(base + path, { method, headers: { ...(token && { authorization: 'Bearer ' + token }) } });
+    return { status: r.status, body: await r.json() };
+  };
+  const r = await fetch(base + '/api/signup', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'c@example.com', username: 'copser', password: 'password123' }) });
+  return { server, api, token: (await r.json()).token };
+}
+
+const profile = {
+  basic_info: { user_id: 42, name: 'Player123', player_level: { level: 57 } },
+  account_age: '1y+', ban: null,
+  clan: { basic_info: { id: 1, name: 'Tactical Squad', tag: 'TSQD' }, member_rank: 10 },
+  stats: {
+    seasonal_stats: [
+      { season: 0, ranked: { k: 10, d: 5, a: 1, w: 2, l: 1 }, casual: { k: 5, d: 5, a: 0, w: 1, l: 1 }, custom: null },
+      { season: 1, ranked: { k: 20, d: 10, a: 2, w: 3, l: 2 } },
+    ],
+    ranked: { rank: 7, highest_rank: 8, mmr: 2100, wins: 3, losses: 2, placement_matches_left: 0, global_position: 0 },
+  },
+};
+
+test('without a token /search says it is not set up', async () => {
+  const { server, api, token } = await start(createCops());
+  try {
+    const r = await api('GET', '/api/cops/player?name=x', { token });
+    assert.equal(r.status, 503);
+    assert.match(r.body.error, /set up/);
+  } finally { server.close(); }
+});
+
+test('looks a player up with the token, sums their seasons, and keeps the answer', async () => {
+  const asked = [];
+  const fetchImpl = async (url, options) => {
+    asked.push({ url: String(url), auth: options.headers.authorization });
+    if (url.includes('Nobody')) return { ok: false, status: 404, json: async () => ({}) };
+    return { ok: true, status: 200, json: async () => [profile] };
+  };
+  const { server, api, token } = await start(createCops({ apiKey: 'cops_t', fetchImpl }));
+  try {
+    const r = await api('GET', '/api/cops/player?name=@Player123', { token });
+    assert.equal(r.status, 200);
+    const p = r.body.player;
+    assert.equal(p.name, 'Player123');
+    assert.equal(p.level, 57);
+    assert.deepEqual(p.clan, { name: 'Tactical Squad', tag: 'TSQD' });
+    assert.equal(p.season, 1);
+    assert.deepEqual(p.total, { kills: 35, deaths: 20, assists: 3, wins: 6, losses: 4 });
+    assert.equal(p.ranked.mmr, 2100);
+    assert.match(asked[0].url, /\/profile\?usernames=Player123$/);
+    assert.equal(asked[0].auth, 'Bearer cops_t');
+    await api('GET', '/api/cops/player?name=player123', { token });
+    assert.equal(asked.length, 1);
+    const missing = await api('GET', '/api/cops/player?name=Nobody', { token });
+    assert.equal(missing.status, 404);
+    assert.equal((await api('GET', '/api/cops/player?name=a,b', { token })).status, 400);
+    assert.equal((await api('GET', '/api/cops/player?name=x')).status, 401);
+  } finally { server.close(); }
+});

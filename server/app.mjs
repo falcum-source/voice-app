@@ -16,6 +16,7 @@ import { createChat, isEmoji, readsEncrypted, viewer, viewerPlatform } from './c
 import { muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunishment } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
+import { createCops } from './cops.mjs';
 import { fetchTemplate, planImport, templateCode } from './discord-import.mjs';
 import { legalRoutes } from './legal.mjs';
 import { appLinkRoutes } from './app-links.mjs';
@@ -91,7 +92,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -3104,6 +3105,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   links.routes(app, { auth, route, fail, limit: limiter(90, 60e3, req => req.user.id) });
   // ---------- The GIF picker (see gifs.mjs) ----------
   gifs.routes(app, { auth, route, fail, limit: limiter(60, 60e3, req => req.user.id) });
+  // ---------- /search: Critical Ops players (see cops.mjs) ----------
+  cops.routes(app, { auth, route, fail, limit: limiter(10, 60e3, req => req.user.id) });
 
   // ---------- Favourite GIFs, in folders you name ----------
   // Up to 500 GIFs (their links: GIPHY's files as the picker sends them, or any GIF link sent in a chat), each in one
