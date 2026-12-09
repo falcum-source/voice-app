@@ -2,9 +2,6 @@
 # same library flutter_webrtc downloads (webrtc-sdk's m150.7871.09, the versions below), plus a Media Foundation
 # H.264 encoder that prefers NVIDIA's (NVENC) and falls back to OpenH264 on the processor. Shared screens are sent in
 # H.264 (voice.dart), so this is what keeps a 1440p/1080p 60 fps share from loading the processor.
-# Shared screens and windows also stay on the graphics card from capture to encoder (Windows.Graphics.Capture,
-# the card's video processor for NV12 and the smaller copies), like Discord and OBS, so a shared game stays smooth.
-# apply.py replaces the library's screen capturer with our copy and stops if that file changed in a new version.
 #
 # Takes a few hours (all of WebRTC is built). Runs when native/libwebrtc changes on main, or by hand. The result goes to
 # the pre-release "webrtc-win-h264" on GitHub, which the Windows app builds (build.yml) use in place of the stock
