@@ -305,13 +305,13 @@ class GroupRail extends StatelessWidget {
         // On a phone the rail's colour runs up under the status bar, and its icons start below it.
         padding: EdgeInsets.only(top: 12 + MediaQuery.paddingOf(context).top, bottom: 12),
         children: [
-          // Home: Friends and DMs. Its number: friend requests plus unread messages in DMs and group chats.
+          // Home: Friends and DMs. Its number: friend requests only (unread DMs show as their own pictures below).
           _RailItem(
             selected: state.showFriends,
             tooltip: 'Home: friends and direct messages',
             onTap: state.openFriends,
             child: _WithCount(
-              state.friends.incoming.length + state.dmUnread,
+              state.friends.incoming.length,
               child: SnowLedge(
                 radius: 24,
                 child: CircleAvatar(
