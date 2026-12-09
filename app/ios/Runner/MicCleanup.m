@@ -273,6 +273,8 @@ static inline float run(const Biquad *f, BiquadState *s, float x) {
 // alone: only the built-in microphone's own choice is set, and only while it's the one in use. In call mode (game
 // audio off) Apple's processing chooses itself, so nothing is changed then. iOS forgets the choice when the session's
 // mode or category changes, so it's made again on every route change.
+static atomic_bool gLeaveMicToIphone;  // iPhone sound fix: don't pick the front microphone (set further down)
+
 static void pickMic(void) {
   if (atomic_load(&gLeaveMicToIphone)) return;
   AVAudioSession *session = AVAudioSession.sharedInstance;
@@ -315,7 +317,6 @@ static void pickMicSoon(void) {
 static atomic_bool gHissCut;
 static atomic_bool gHushing;           // volumeKeys or hushChimes on: hold the sound back
 static atomic_bool gVolumeKeys;
-static atomic_bool gLeaveMicToIphone;  // don't pick the front microphone (pickMic)
 static _Atomic uint64_t gHushUntil;    // uptime in nanoseconds
 
 static uint64_t uptimeNs(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
