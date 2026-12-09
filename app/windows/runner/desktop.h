@@ -77,8 +77,9 @@ void DontDuckOtherSoundsSoon();
 // GetCursorInfo is answered here: a hidden pointer comes back as "suppressed", which it leaves out.
 void LeaveHiddenPointerOutOfShares();
 
-// How much the app uses, for the performance report (Settings → Performance). Read on a thread of its own every
-// 2 seconds while asked for (it stops 15 seconds after the last ask), so asking never waits on Windows' counters.
+// How much the app uses, for the performance report (Settings → Performance). The processor and memory are read when
+// asked (the change since the ask before); the graphics card on a thread of its own every 2 seconds while asked for (it
+// stops 15 seconds after the last ask), so asking never waits on Windows' slow GPU counters.
 struct GpuEngineUse {
   std::string adapter;  // the graphics card's name
   std::string engine;   // Windows' engine type: "3D", "VideoEncode", "VideoDecode", "Copy", ...

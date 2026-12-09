@@ -648,7 +648,8 @@ class PerformanceRecorder extends ChangeNotifier {
     final cpuAll = _stats(list.map((s) => s.usage?.cpu));
     final pc = _stats(list.map((s) => s.usage?.systemCpu));
     if (cpuOne == null) {
-      b.writeln('  The processor and graphics card use can\'t be read on this device.');
+      final why = usageProblem;
+      b.writeln('  The processor and graphics card use can\'t be read on this device${why == null ? '' : ' ($why)'}.');
     } else {
       b.writeln('  App processor (one core = 100%): ${_avgTop(cpuOne)}');
       b.writeln('  App processor (whole processor = 100%, as Task Manager): ${_avgTop(cpuAll)}');
