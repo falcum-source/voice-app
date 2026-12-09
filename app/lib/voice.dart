@@ -1231,6 +1231,52 @@ class VoiceController extends ChangeNotifier {
 
   static bool? _h265Found;
 
+  /// Set when the graphics card's H.265 encoder sent nothing (see [_checkH265Screen]): shares go out in H.264 until
+  /// the app is opened again. Your H.265 choice is kept.
+  static bool _h265Failed = false;
+
+  Timer? _h265Check;
+
+  /// Your screen going out in H.265: checked every couple of seconds until it's seen sending. While someone watches
+  /// (the copy is turned on), the encoder has to produce frames within a few seconds; if it doesn't, the same screen
+  /// is shared again in H.264, at the same quality.
+  void _checkH265Screen(LocalVideoTrack track, ({String? sourceId, String? cameraId, String? label}) source) {
+    _h265Check?.cancel();
+    DateTime? onSince;
+    _h265Check = Timer.periodic(const Duration(seconds: 2), (timer) async {
+      final sender = track.sender;
+      final stillLive = _room?.localParticipant?.videoTrackPublications.any((p) => identical(p.track, track)) ?? false;
+      if (sender == null || !stillLive) return timer.cancel();
+      try {
+        final on = sender.parameters.encodings?.any((e) => e.active) ?? true;
+        if (!on) {
+          onSince = null; // nobody watches: nothing is encoded, as it should be
+          return;
+        }
+        onSince ??= DateTime.now();
+        num frames = 0;
+        for (final r in await sender.getStats()) {
+          if (r.type == 'outbound-rtp') frames += (r.values['framesEncoded'] as num?) ?? 0;
+        }
+        if (frames > 0) return timer.cancel(); // it works
+        if (DateTime.now().difference(onSince!) < const Duration(seconds: 6)) return;
+        timer.cancel();
+        debugPrint('Screen: the graphics card’s H.265 encoder sent nothing; sharing in H.264 instead');
+        _h265Failed = true;
+        if (source.sourceId == null && source.cameraId == null) return;
+        await setScreenShare(
+          true,
+          sourceId: source.sourceId,
+          cameraId: source.cameraId,
+          label: source.label,
+          use: _sharedUse,
+        );
+      } catch (e) {
+        debugPrint('Screen check: $e');
+      }
+    });
+  }
+
   /// What your live screen is encoded on, from what's being sent: true for the graphics card, false for the processor,
   /// null until it's known (see [_limitOwnScreen]).
   bool? screenOnGraphicsCard;
@@ -1686,7 +1732,7 @@ class VoiceController extends ChangeNotifier {
           withSound: shareScreenSound,
         );
       }
-      final inH265 = shareInH265 && await canShareH265();
+      final inH265 = shareInH265 && !_h265Failed && await canShareH265();
       final codec = inH265 ? 'h265' : await _screenCodec();
       screenOnGraphicsCard = null;
       final sharedFps = isAndroid ? 30 : q.fps;
@@ -1699,7 +1745,10 @@ class VoiceController extends ChangeNotifier {
           track,
           publishOptions: VideoPublishOptions(
             videoCodec: codec,
-            // H.265: viewers who can't play it get H.264 (with its smaller copies), made only while one watches.
+            // H.265 goes out as one full copy: Windows' H.265 encoder makes no smaller ones, and asked for them it
+            // sent nothing at all (the stream stayed black for everyone). Viewers who can't play H.265 get H.264,
+            // with its smaller copies, made only while one watches.
+            simulcast: !inH265,
             backupVideoCodec: inH265 ? const BackupVideoCodec(codec: 'h264') : VideoPublishOptions.defualtBackupVideoCodec,
             screenShareEncoding: isAndroid
                 ? _phoneScreen.encoding
@@ -1740,6 +1789,7 @@ class VoiceController extends ChangeNotifier {
           }
         }
         sharingFrom = label;
+        if (inH265) _checkH265Screen(track, (sourceId: sourceId, cameraId: cameraId, label: label));
         // At most what the call's limit allows (see ScreenLimit).
         unawaited(_applyScreenLimit());
       } catch (_) {
@@ -2186,6 +2236,8 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp() {
+    _h265Check?.cancel();
+    _h265Check = null;
     PhoneAudio.instance.left();
     _headsetTimer?.cancel();
     _headsetTimer = null;
