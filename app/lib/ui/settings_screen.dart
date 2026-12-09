@@ -308,8 +308,8 @@ class VoiceSettings extends StatelessWidget {
         SettingsSection('Microphone', [
           // The Windows app sets the microphone's own level in Windows (the browser has its own input volume below).
           if (Desktop.available) WindowsMicLevelTile(deviceName: state.audioDeviceName(input: true)),
-          // The browser version and the iPhone app have their own clean-up (RNNoise) with strengths; the other apps'
-          // built-in one is only on or off.
+          // The browser version and the iPhone app have their own clean-up (RNNoise; on the iPhone DeepFilterNet too)
+          // with strengths; the other apps' built-in one is only on or off.
           if (kIsWeb || isIOS)
             ListTile(
               leading: const Icon(Icons.graphic_eq),
@@ -341,6 +341,31 @@ class VoiceSettings extends StatelessWidget {
                       onSelectionChanged: (picked) =>
                           state.setMicProcessing(processing.copyWith(noiseStrength: picked.first)),
                     ),
+                    // iPhone: which noise removal does it (ios/Runner/MicCleanup.m).
+                    if (isIOS && processing.noiseSuppression) ...[
+                      const SizedBox(height: 16),
+                      Text('Noise removal', style: Theme.of(context).textTheme.titleSmall),
+                      const SizedBox(height: 4),
+                      Text(switch (processing.noiseEngine) {
+                        1 => 'Speed: RNNoise. Less work for your phone and less delay, but noise under your voice '
+                            'stays while you talk.',
+                        2 => 'Test: DeepFilterNet’s low-latency model with a light RNNoise pass after it, to try out.',
+                        _ => 'Standard: DeepFilterNet 3. Cleans noise out from under your voice too, with a little more '
+                            'delay.',
+                      }),
+                      const SizedBox(height: 10),
+                      SegmentedButton<int>(
+                        showSelectedIcon: false,
+                        segments: const [
+                          ButtonSegment(value: 0, label: Text('Standard')),
+                          ButtonSegment(value: 1, label: Text('Speed')),
+                          ButtonSegment(value: 2, label: Text('Test')),
+                        ],
+                        selected: {processing.noiseEngine},
+                        onSelectionChanged: (picked) =>
+                            state.setMicProcessing(processing.copyWith(noiseEngine: picked.first)),
+                      ),
+                    ],
                   ],
                 ),
               ),

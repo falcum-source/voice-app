@@ -687,8 +687,8 @@ jobs:
       TEST_APP: ${{ (inputs.release || inputs.ios_live) && 'false' || 'true' }}
     steps:
       - uses: actions/checkout@v4
-      # "ios_live": the app code of the newest release (what's live now), with the iPhone project (app/ios) from main,
-      # which has the build fixes. Its version is that release's.
+      # "ios_live": the app code of the newest release (what's live now), with the iPhone project (app/ios) and the
+      # native code it builds (app/native) from main, which have the build fixes. Its version is that release's.
       - name: Live release's app code
         if: ${{ inputs.ios_live && !inputs.release }}
         working-directory: .
@@ -697,7 +697,7 @@ jobs:
           git fetch --quiet --depth=1 origin 'refs/tags/v0.1.*:refs/tags/v0.1.*'
           tag=$(git tag -l 'v0.1.*' --sort=-v:refname | head -n 1)
           echo "Building the app code of $tag"
-          rm -rf app && git checkout "$tag" -- app && git checkout HEAD -- app/ios
+          rm -rf app && git checkout "$tag" -- app && git checkout HEAD -- app/ios app/native
           echo "LIVE_TAG=$tag" >> "$GITHUB_ENV"
       - name: Version
         shell: bash
@@ -727,6 +727,18 @@ jobs:
           defaults write com.apple.dt.Xcode IDEPackageSupportUseBuiltinSCM -bool YES
           defaults write com.apple.dt.Xcode IDESkipPackagePluginFingerprintValidatation -bool YES
           defaults write com.apple.dt.Xcode IDESkipMacroFingerprintValidation -bool YES
+      # DeepFilterNet (the microphone's noise removal, app/native/dfn), a Rust library the app links: built first.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/native/dfn/target
+            app/native/dfn/vendor
+          key: dfn-ios-${{ runner.arch }}-${{ hashFiles('app/native/dfn/Cargo.lock', 'app/native/dfn/build-ios.sh') }}
+      - name: DeepFilterNet for the iPhone
+        timeout-minutes: 30
+        run: native/dfn/build-ios.sh
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       # CocoaPods: Swift Package Manager hung for 20+ minutes resolving the add-ons on GitHub's Macs.

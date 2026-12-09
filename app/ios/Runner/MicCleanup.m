@@ -6,9 +6,9 @@
 //  1. A low cut at 120 Hz: thumps and knocks are mostly below the voice.
 //  1b. Strong only: the declicker (native/mic_declick.h) takes out clicks and taps (buttons, a nail or finger on the
 //     screen) before RNNoise smears them; see gTouchUntil below.
-//  2. RNNoise, the small neural network the website uses too (native/mic_denoise.h): takes out typing, clicks, fingers
-//     on the screen, fans and hiss, while keeping the voice. The voice engine's own suppression only takes out steady
-//     noise. Light and normal run it once, strong twice.
+//  2. The noise removal chosen in Settings (gEngine below): DeepFilterNet 3 (Standard), RNNoise (Speed), or the
+//     test one. Takes out typing, clicks, fingers on the screen, fans and hiss, while keeping the voice. RNNoise
+//     (the 2025 model, native/mic_denoise.h) runs once, and also says when you're talking (for the gate).
 //  3. A noise gate that only opens for voice: sound that lasts (30 ms in a row), is loud enough in the voice's range
 //     (200 Hz to 4 kHz), has most of its energy there, and that RNNoise takes for a voice (normal and strong). A bump
 //     is mostly low rumble and rubbing is mostly hiss, so neither opens it. Once open it stays open while you talk,
@@ -42,6 +42,7 @@
 #import <string.h>
 
 #include "../../native/mic_chain.h"
+#include "../../native/dfn/dfn.h"
 #include "../../native/mic_declick.h"
 #include "../../native/mic_denoise.h"
 
@@ -305,7 +306,8 @@ static inline float run(const Biquad *f, BiquadState *s, float x) {
 // would turn the game down), and with sound from the phone's speaker iOS then records from the back microphone, the
 // one by the cameras, meant for filming what's in front of you. It faces away from you and sits right where the hand
 // holding the phone goes, so friends heard you muffled, "like a hand over the mic". This picks the front microphone
-// (facing you), else the bottom one (the one used for calls). Headphone, Bluetooth and other microphones are left
+// (facing you), else the bottom one (the one used for calls), else the top one: iPads have no bottom microphone,
+// some none on the front either, so they recorded from the back one, behind the case and the hands. Headphone, Bluetooth and other microphones are left
 // alone: only the built-in microphone's own choice is set, and only while it's the one in use. In call mode (game
 // audio off) Apple's processing chooses itself, so nothing is changed then. iOS forgets the choice when the session's
 // mode or category changes, so it's made again on every route change.
@@ -323,7 +325,7 @@ static void pickMic(void) {
   }
   if (builtIn == nil) return;
   AVAudioSessionDataSourceDescription *want = nil;
-  for (NSString *side in @[ AVAudioSessionOrientationFront, AVAudioSessionOrientationBottom ]) {
+  for (NSString *side in @[ AVAudioSessionOrientationFront, AVAudioSessionOrientationBottom, AVAudioSessionOrientationTop ]) {
     for (AVAudioSessionDataSourceDescription *source in builtIn.dataSources) {
       if ([source.orientation isEqualToString:side]) {
         want = source;
@@ -649,6 +651,79 @@ static void watchTouches(void) {
   }
 }
 
+// The noise removal chosen in Settings → Voice & audio (lib/audio_mode.dart, sent with the "set" call):
+//  0 Standard: DeepFilterNet 3 (native/dfn): also cleans under the voice while you talk, about 30 ms of delay. RNNoise
+//    only listens, to say when you're talking (the gate and the declicker use that).
+//  1 Speed: RNNoise alone (the 2025 model): less work for the phone and about 10 ms of delay.
+//  2 Test: DeepFilterNet 3's low-latency model (about 10 ms), then one RNNoise pass.
+// DeepFilterNet takes about half a second to set up, so it's made on a queue of its own and handed to the audio thread;
+// until it's there (or if it can't be made), RNNoise cleans.
+static atomic_int gEngine;
+typedef struct {
+  Dfn *dfn;
+  int model;
+} DfnBox;
+typedef struct {
+  DfnBox *box;   // in use (on the audio thread)
+  int wanted;    // the model the engine wants (-1: none)
+} DfnUse;
+static _Atomic(DfnBox *) gDfnReady; // made, waiting for the audio thread to take it
+static atomic_int gDfnAsked;        // the model asked for last, plus 1 (0: none)
+
+static dispatch_queue_t dfnQueue(void) {
+  static dispatch_queue_t queue;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    queue = dispatch_queue_create("destinova.dfn", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
+                                                                                          QOS_CLASS_UTILITY, 0));
+  });
+  return queue;
+}
+
+static void freeDfnBox(DfnBox *box) {
+  if (box == NULL) return;
+  dispatch_async(dfnQueue(), ^{
+    dfn_free(box->dfn);
+    free(box);
+  });
+}
+
+static int dfnModelFor(int engine) { return engine == 0 ? DFN_STANDARD : engine == 2 ? DFN_LOW_LATENCY : -1; }
+
+// Makes DeepFilterNet's model for the engine, unless it was the one asked for last.
+static void askForDfn(int engine) {
+  const int model = dfnModelFor(engine);
+  if (atomic_exchange(&gDfnAsked, model + 1) == model + 1 || model < 0) return;
+  dispatch_async(dfnQueue(), ^{
+    if (atomic_load(&gDfnAsked) != model + 1) return; // another was asked for since
+    Dfn *dfn = dfn_create(model, 100);
+    if (dfn == NULL || dfn_frame_length(dfn) != 480 || dfn_sample_rate(dfn) != 48000) {
+      NSLog(@"DeepFilterNet: model %d couldn't be set up", model);
+      dfn_free(dfn);
+      atomic_store(&gDfnAsked, 0); // asked again next time
+      return;
+    }
+    DfnBox *box = malloc(sizeof(DfnBox));
+    box->dfn = dfn;
+    box->model = model;
+    DfnBox *old = atomic_exchange(&gDfnReady, box);
+    if (old != NULL) {
+      dfn_free(old->dfn);
+      free(old);
+    }
+  });
+}
+
+// Runs DeepFilterNet on one 48 kHz frame for mic_denoise.h. 0: not ready (or it failed), and RNNoise cleans instead.
+static int dfnFilter(void *ctx, float *frame) {
+  DfnUse *use = ctx;
+  if (use->box == NULL || use->box->model != use->wanted) return 0;
+  for (int i = 0; i < 480; i++) frame[i] *= 1.0f / 32768;
+  const float snr = dfn_process(use->box->dfn, frame, frame);
+  for (int i = 0; i < 480; i++) frame[i] *= 32768;
+  return snr == snr; // NaN: it failed (the frame is as it was)
+}
+
 @interface MicCleanup () <ExternalAudioProcessingDelegate>
 @end
 
@@ -670,6 +745,9 @@ static void watchTouches(void) {
   MicDeclick _declick; // strong: clicks and taps out, before RNNoise
   int _voiceLeft;      // 10 ms blocks RNNoise is still taken to hear a voice (it heard one in the last 200 ms)
   float _touchGain;    // strong, call mode: turned down while a finger is on the screen and you aren't talking
+  int _usedEngine;     // the noise removal set up (on the audio thread)
+  DfnUse _dfnUse;      // DeepFilterNet, for the Standard and Test engines
+  float _dfnAtten;     // how far it was last told it may turn noise down, in dB
 }
 
 + (instancetype)shared {
@@ -706,6 +784,11 @@ static void watchTouches(void) {
       // An app from before strengths only sends on or off: normal.
       int level = !next ? 0 : [strength isKindOfClass:[NSNumber class]] ? MAX(1, MIN(3, strength.intValue)) : 2;
       atomic_store(&cleanup->_strength, level);
+      // The noise removal (an app from before the choice sends none: Standard).
+      NSNumber *engine = call.arguments[@"engine"];
+      const int chosen = [engine isKindOfClass:[NSNumber class]] ? MAX(0, MIN(2, engine.intValue)) : 0;
+      atomic_store(&gEngine, chosen);
+      if (level > 0) askForDfn(chosen);
       if (level >= 3) {
         dispatch_async(dispatch_get_main_queue(), ^{
           watchTouches();
@@ -825,8 +908,13 @@ static void watchTouches(void) {
 - (void)setUpForStrength:(int)strength {
   if (strength >= 3 && (_usedStrength < 3 || _declick.rate != (int)_rate)) mic_declick_init(&_declick, (int)_rate);
   _usedStrength = strength;
+  // RNNoise once (the 2025 model did worse run twice), with DeepFilterNet first for Standard and Test.
+  _usedEngine = atomic_load(&gEngine);
   mic_denoise_set(&_denoise, 0);
-  mic_denoise_set(&_denoise, strength >= 3 && !atomic_load(&gCallMode) ? 3 : MIN(strength, 1));
+  mic_denoise_set(&_denoise, MIN(strength, 1));
+  _dfnUse.wanted = dfnModelFor(_usedEngine);
+  mic_denoise_set_filter(&_denoise, _dfnUse.wanted >= 0 ? dfnFilter : NULL, &_dfnUse, _usedEngine == 2);
+  _dfnAtten = -1;
   // The voice engine's samples are 16-bit values held as floats.
   _openLevel = 32768 * powf(10, (strength >= 3 ? kStrongOpenDb : kOpenDb) / 20);
   _closeLevel = 32768 * powf(10, (strength >= 3 ? kStrongCloseDb : kCloseDb) / 20);
@@ -851,7 +939,26 @@ static void watchTouches(void) {
   const BOOL switched = call != _wasCall;
   _wasCall = call;
   if (atomic_exchange(&_reset, NO) || switched || rate != _rate) [self setUpForRate:rate];
-  if (atomic_load(&_strength) != _usedStrength) [self setUpForStrength:atomic_load(&_strength)];
+  if (atomic_load(&_strength) != _usedStrength || atomic_load(&gEngine) != _usedEngine) {
+    [self setUpForStrength:atomic_load(&_strength)];
+  }
+  // DeepFilterNet: a newly made one is taken, one the engine no longer wants is let go, and Light lets it turn noise
+  // down only 20 dB (the others all the way).
+  DfnBox *ready = atomic_exchange(&gDfnReady, NULL);
+  if (ready != NULL) {
+    freeDfnBox(_dfnUse.box);
+    _dfnUse.box = ready;
+    _dfnAtten = -1;
+  }
+  if (_dfnUse.box != NULL && _dfnUse.box->model != _dfnUse.wanted) {
+    freeDfnBox(_dfnUse.box);
+    _dfnUse.box = NULL;
+  }
+  const float atten = _usedStrength == 1 ? 20 : 100;
+  if (_dfnUse.box != NULL && atten != _dfnAtten) {
+    dfn_set_atten_lim(_dfnUse.box->dfn, atten);
+    _dfnAtten = atten;
+  }
 
   float *data[kMaxChannels];
   for (size_t c = 0; c < channels; c++) data[c] = [audioBuffer rawBufferForChannel:c];
