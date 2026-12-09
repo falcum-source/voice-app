@@ -13,6 +13,11 @@
 //     and closes 300 ms after you stop. Strong opens only for louder sound.
 //  4. The sound is held back 20 ms, so the gate can open before the start of a word and nothing gets cut.
 //
+// "Tune to my voice" (Settings, lib/ui/mic_tune_dialog.dart) records about 15 seconds of the microphone here, before
+// any of the above, and native/mic_tune.h picks the low cut, the gate's levels and the strength from it. The
+// recording stays in memory and is thrown away once it's tuned. The tuned levels replace the standard ones (kOpenDb,
+// the 120 Hz low cut...) until the person goes back to the standard ones.
+//
 // It also picks which of the iPhone's microphones is used (pickMic, below).
 //
 // After it, the microphone's sound chain (boost, equaliser, automatic volume, compressor, limiter) runs: MicChain below,
@@ -40,6 +45,7 @@
 
 #include "../../native/mic_chain.h"
 #include "../../native/mic_denoise.h"
+#include "../../native/mic_tune.h"
 
 // Call mode (no headphones, or the callMode fix): Apple's call processing does the clean-up (echo and steady noise).
 // It lets taps on the screen and button clicks through, so RNNoise still runs on its sound, at the noise
@@ -587,6 +593,17 @@ static BOOL showMicModes(void) {
   BOOL _open;
   float _gain, _attack, _release, _openLevel, _closeLevel;
   BOOL _wasCall; // the last block was in call mode (on the audio thread)
+  // Tune to my voice: the tuned low cut and gate levels (set from Dart), used from the next setUp.
+  os_unfair_lock _tunedLock;
+  BOOL _tuned;
+  float _tunedLowCut, _tunedOpenDb, _tunedCloseDb;
+  // Its recording: the first channel as it comes in, at the voice engine's rate.
+  os_unfair_lock _recLock;
+  atomic_bool _recording;
+  float *_rec;
+  int _recCap, _recLen;
+  size_t _recRate;
+  float _recLevel; // the last block's level, dB below full scale
 }
 
 + (instancetype)shared {
@@ -676,6 +693,48 @@ static BOOL showMicModes(void) {
         showMicModes();
       });
       result(@YES);
+    } else if ([call.method isEqualToString:@"tune"]) {
+      [cleanup setTuned:call.arguments];
+      result(nil);
+    } else if ([call.method isEqualToString:@"tuneStart"]) {
+      // The tuner tries the app's own clean-up, which only runs in game audio mode (with headphones).
+      if (atomic_load(&gCallMode)) {
+        result(@"callMode");
+        return;
+      }
+      [cleanup startRecording];
+      result(@"recording");
+    } else if ([call.method isEqualToString:@"tuneStatus"]) {
+      result([cleanup recordingStatus]);
+    } else if ([call.method isEqualToString:@"tuneCancel"]) {
+      free([cleanup takeRecording:&(int){0} rate:&(size_t){0}]);
+      result(nil);
+    } else if ([call.method isEqualToString:@"tuneFinish"]) {
+      int length = 0;
+      size_t rate = 0;
+      float *rec = [cleanup takeRecording:&length rate:&rate];
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        const MicTuneResult r = rec != NULL && rate > 0 ? mic_tune(rec, length, (int)rate)
+                                                        : (MicTuneResult){.error = MIC_TUNE_TOO_SHORT};
+        free(rec);
+        NSDictionary *out = @{
+          @"error" : @(r.error),
+          @"strength" : @(r.strength),
+          @"lowCut" : @(r.low_cut_hz),
+          @"open" : @(r.open_db),
+          @"close" : @(r.close_db),
+          @"boost" : @(r.boost),
+          @"voice" : @(r.voice_db),
+          @"room" : @(r.room_db),
+          @"taps" : @(r.taps_db),
+          @"kept" : @(r.voice_kept),
+          @"noiseOut" : @(r.noise_out),
+          @"tapBlocks" : @(r.tap_blocks),
+        };
+        dispatch_async(dispatch_get_main_queue(), ^{
+          result(out);
+        });
+      });
     } else if ([call.method isEqualToString:@"routePicker"]) {
       result(@(showRoutePicker()));
     } else {
@@ -705,6 +764,10 @@ static BOOL showMicModes(void) {
     atomic_init(&_on, NO);
     atomic_init(&_reset, YES);
     atomic_init(&_strength, 0);
+    atomic_init(&_recording, NO);
+    _tunedLock = OS_UNFAIR_LOCK_INIT;
+    _recLock = OS_UNFAIR_LOCK_INIT;
+    _recLevel = -100;
     mic_denoise_init(&_denoise);
   }
   return self;
@@ -712,7 +775,10 @@ static BOOL showMicModes(void) {
 
 - (void)setUpForRate:(size_t)rate {
   _rate = rate;
-  _lowCut = biquad(YES, 120, rate);
+  os_unfair_lock_lock(&_tunedLock);
+  const float lowCut = _tuned ? _tunedLowCut : 120;
+  os_unfair_lock_unlock(&_tunedLock);
+  _lowCut = biquad(YES, lowCut, rate);
   _voiceLow = biquad(YES, 200, rate);
   _voiceHigh = biquad(NO, 4000, rate);
   memset(_lowCutState, 0, sizeof(_lowCutState));
@@ -736,9 +802,13 @@ static BOOL showMicModes(void) {
   _usedStrength = strength;
   mic_denoise_set(&_denoise, 0);
   mic_denoise_set(&_denoise, strength >= 3 && !atomic_load(&gCallMode) ? 3 : MIN(strength, 1));
-  // The voice engine's samples are 16-bit values held as floats.
-  _openLevel = 32768 * powf(10, (strength >= 3 ? kStrongOpenDb : kOpenDb) / 20);
-  _closeLevel = 32768 * powf(10, (strength >= 3 ? kStrongCloseDb : kCloseDb) / 20);
+  // The voice engine's samples are 16-bit values held as floats. Tuned levels, if any, at every strength.
+  float openDb = strength >= 3 ? kStrongOpenDb : kOpenDb, closeDb = strength >= 3 ? kStrongCloseDb : kCloseDb;
+  os_unfair_lock_lock(&_tunedLock);
+  if (_tuned) openDb = _tunedOpenDb, closeDb = _tunedCloseDb;
+  os_unfair_lock_unlock(&_tunedLock);
+  _openLevel = 32768 * powf(10, openDb / 20);
+  _closeLevel = 32768 * powf(10, closeDb / 20);
 }
 
 - (void)audioProcessingInitializeWithSampleRate:(size_t)sampleRateHz channels:(size_t)channels {
@@ -749,7 +819,86 @@ static BOOL showMicModes(void) {
   atomic_store(&_reset, YES);
 }
 
+// Tune to my voice: the recording (before any of the clean-up, as the tuner runs that itself). On the audio thread.
+- (void)record:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
+  if (!atomic_load(&_recording)) return;
+  const size_t frames = audioBuffer.frames;
+  if (frames == 0 || frames > kMaxBlock || audioBuffer.channels == 0) return;
+  const float *x = [audioBuffer rawBufferForChannel:0];
+  double e = 0;
+  for (size_t i = 0; i < frames; i++) e += (double)x[i] * x[i];
+  os_unfair_lock_lock(&_recLock);
+  if (_rec != NULL) {
+    const size_t rate = frames * 100; // blocks are 10 ms
+    if (rate != _recRate) { // the voice engine changed its rate: start over at the new one
+      _recRate = rate;
+      _recLen = 0;
+    }
+    const int room = _recCap - _recLen;
+    const int n = (int)frames < room ? (int)frames : room;
+    if (n > 0) memcpy(_rec + _recLen, x, n * sizeof(float));
+    _recLen += n;
+    _recLevel = 10 * log10f((float)(e / frames) / (32768.0f * 32768.0f) + 1e-10f);
+    if (_recLen >= _recCap) atomic_store(&_recording, NO);
+  }
+  os_unfair_lock_unlock(&_recLock);
+}
+
+- (void)startRecording {
+  enum { kRecSeconds = 20, kRecRate = 48000 };
+  float *rec = (float *)malloc(sizeof(float) * kRecSeconds * kRecRate);
+  os_unfair_lock_lock(&_recLock);
+  float *old = _rec;
+  _rec = rec;
+  _recCap = rec != NULL ? kRecSeconds * kRecRate : 0;
+  _recLen = 0;
+  _recRate = 0;
+  _recLevel = -100;
+  os_unfair_lock_unlock(&_recLock);
+  free(old);
+  atomic_store(&_recording, rec != NULL);
+}
+
+// Stops recording and hands the recording over (the caller frees it).
+- (float *)takeRecording:(int *)length rate:(size_t *)rate {
+  atomic_store(&_recording, NO);
+  os_unfair_lock_lock(&_recLock);
+  float *rec = _rec;
+  *length = _recLen;
+  *rate = _recRate;
+  _rec = NULL;
+  _recCap = _recLen = 0;
+  os_unfair_lock_unlock(&_recLock);
+  return rec;
+}
+
+- (NSDictionary *)recordingStatus {
+  os_unfair_lock_lock(&_recLock);
+  NSDictionary *status = @{
+    @"seconds" : @(_recRate > 0 ? (double)_recLen / _recRate : 0),
+    @"level" : @(_recLevel),
+    @"recording" : @(atomic_load(&_recording)),
+  };
+  os_unfair_lock_unlock(&_recLock);
+  return status;
+}
+
+// The tuned low cut and gate levels (nil: back to the standard ones). Used from the next block on.
+- (void)setTuned:(NSDictionary *)map {
+  BOOL ok = [map isKindOfClass:[NSDictionary class]];
+  os_unfair_lock_lock(&_tunedLock);
+  _tuned = ok;
+  if (ok) {
+    _tunedLowCut = fmaxf(60, fminf(200, MicNumber(map, @"lowCut", 120)));
+    _tunedOpenDb = fmaxf(-70, fminf(-20, MicNumber(map, @"open", kOpenDb)));
+    _tunedCloseDb = fmaxf(-80, fminf(_tunedOpenDb, MicNumber(map, @"close", _tunedOpenDb - 8)));
+  }
+  os_unfair_lock_unlock(&_tunedLock);
+  atomic_store(&_reset, YES);
+}
+
 - (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
+  [self record:audioBuffer];
   if (!atomic_load(&_on)) return;
   const size_t frames = audioBuffer.frames;
   const size_t channels = MIN(audioBuffer.channels, (size_t)kMaxChannels);

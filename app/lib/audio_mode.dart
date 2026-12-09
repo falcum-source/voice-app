@@ -171,8 +171,139 @@ Future<void> setPhoneMicCleanup(int strength) async {
   if (!isIOS) return;
   try {
     await _mic.invokeMethod('set', {'on': strength > 0, 'strength': strength});
+    await _mic.invokeMethod('tune', phoneMicTune.value?.levels);
   } catch (error) {
     debugPrint('Mic clean-up: $error');
+  }
+}
+
+/// iPhone, "Tune to my voice": the low cut and gate levels tuned for this person (null: the standard ones). Loaded
+/// from the settings at start (state.dart) and sent with the clean-up's strength.
+final phoneMicTune = ValueNotifier<MicTune?>(null);
+
+/// What "Tune to my voice" found (native/mic_tune.h, through ios/Runner/MicCleanup.m).
+class MicTune {
+  const MicTune({
+    required this.strength,
+    required this.lowCut,
+    required this.open,
+    required this.close,
+    this.boost = 1,
+    this.voice = 0,
+    this.room = 0,
+    this.taps = 0,
+    this.kept = 0,
+    this.noiseOut = 0,
+    this.tapBlocks = 0,
+    this.error = 0,
+  });
+
+  /// 0 fine; 1 too short, 2 too little talking, 3 no quiet moment.
+  final int error;
+  final int strength;
+  final double lowCut;
+  final double open;
+  final double close;
+  final double boost;
+  final double voice;
+  final double room;
+  final double taps;
+  final double kept;
+  final double noiseOut;
+  final int tapBlocks;
+
+  static double _n(Object? v, double fallback) => v is num ? v.toDouble() : fallback;
+
+  factory MicTune.fromMap(Map<Object?, Object?> map) => MicTune(
+    error: (map['error'] as num?)?.toInt() ?? 0,
+    strength: ((map['strength'] as num?)?.toInt() ?? 2).clamp(1, 3),
+    lowCut: _n(map['lowCut'], 120),
+    open: _n(map['open'], -46),
+    close: _n(map['close'], -54),
+    boost: _n(map['boost'], 1),
+    voice: _n(map['voice'], 0),
+    room: _n(map['room'], 0),
+    taps: _n(map['taps'], 0),
+    kept: _n(map['kept'], 0),
+    noiseOut: _n(map['noiseOut'], 0),
+    tapBlocks: (map['tapBlocks'] as num?)?.toInt() ?? 0,
+  );
+
+  /// What the native clean-up uses.
+  Map<String, double> get levels => {'lowCut': lowCut, 'open': open, 'close': close};
+
+  /// What's kept in the settings.
+  Map<String, Object> toMap() => {
+    'strength': strength,
+    'lowCut': lowCut,
+    'open': open,
+    'close': close,
+    'boost': boost,
+    'voice': voice,
+    'room': room,
+    'taps': taps,
+    'kept': kept,
+    'noiseOut': noiseOut,
+    'tapBlocks': tapBlocks,
+  };
+}
+
+/// Sends the tuned levels (or none) to the clean-up; they apply from the next moment on, also mid-call.
+Future<void> applyPhoneMicTune(MicTune? tune) async {
+  phoneMicTune.value = tune;
+  if (!isIOS) return;
+  try {
+    await _mic.invokeMethod('tune', tune?.levels);
+  } catch (error) {
+    debugPrint('Mic tune: $error');
+  }
+}
+
+/// Starts recording the microphone for tuning. 'recording', or 'callMode' (no headphones: Apple's call processing
+/// does the clean-up then, and the app's own, which this tunes, doesn't run), or null if it failed.
+Future<String?> startMicTune() async {
+  if (!isIOS) return null;
+  try {
+    return await _mic.invokeMethod<String>('tuneStart');
+  } catch (error) {
+    debugPrint('Mic tune: $error');
+    return null;
+  }
+}
+
+/// How far the recording is: seconds recorded, the microphone's level now (dB) and whether it's still recording.
+Future<({double seconds, double level, bool recording})> micTuneStatus() async {
+  try {
+    final map = await _mic.invokeMapMethod<String, Object?>('tuneStatus') ?? const {};
+    return (
+      seconds: (map['seconds'] as num?)?.toDouble() ?? 0,
+      level: (map['level'] as num?)?.toDouble() ?? -100,
+      recording: map['recording'] == true,
+    );
+  } catch (error) {
+    debugPrint('Mic tune: $error');
+    return (seconds: 0.0, level: -100.0, recording: false);
+  }
+}
+
+/// Stops recording and tunes from it (takes a moment). Null if it failed.
+Future<MicTune?> finishMicTune() async {
+  try {
+    final map = await _mic.invokeMapMethod<Object?, Object?>('tuneFinish');
+    return map == null ? null : MicTune.fromMap(map);
+  } catch (error) {
+    debugPrint('Mic tune: $error');
+    return null;
+  }
+}
+
+/// Stops recording and throws the recording away.
+Future<void> cancelMicTune() async {
+  if (!isIOS) return;
+  try {
+    await _mic.invokeMethod('tuneCancel');
+  } catch (error) {
+    debugPrint('Mic tune: $error');
   }
 }
 

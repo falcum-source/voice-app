@@ -95,6 +95,13 @@ class AppState extends ChangeNotifier {
     ChatCache.prefs = prefs;
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
     iphoneFixesOn = (prefs.getStringList('iphoneFixes') ?? const []).toSet();
+    // iPhone: "Tune to my voice" levels, kept on this phone only (another phone's microphone differs).
+    final tune = prefs.getString('micTune');
+    if (tune != null) {
+      try {
+        phoneMicTune.value = MicTune.fromMap(jsonDecode(tune) as Map<Object?, Object?>);
+      } catch (_) {}
+    }
     state.askBeforeJoining = prefs.getBool('askBeforeJoining') ?? true;
     state.emojiHistory = prefs.getStringList('emojiHistory') ?? [];
     state.favoriteEmojis = prefs.getStringList('favoriteEmojis') ?? [];
@@ -706,6 +713,17 @@ class AppState extends ChangeNotifier {
     downloadBarClosed = true;
     notifyListeners();
     await _prefs.setBool('downloadBarClosed', true);
+  }
+
+  /// iPhone: uses (or, with null, drops) the levels "Tune to my voice" found; applied at once, also mid-call.
+  Future<void> setMicTune(MicTune? tune) async {
+    await applyPhoneMicTune(tune);
+    notifyListeners();
+    if (tune == null) {
+      await _prefs.remove('micTune');
+    } else {
+      await _prefs.setString('micTune', jsonEncode(tune.toMap()));
+    }
   }
 
   Future<void> setMicProcessing(MicProcessing next) async {

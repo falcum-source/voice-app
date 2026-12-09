@@ -26,6 +26,7 @@ import 'moderation_view.dart';
 import 'my_emojis.dart';
 import 'picture_framer.dart';
 import 'mic_sound_settings.dart';
+import 'mic_tune_dialog.dart';
 import 'notification_settings.dart';
 import 'performance_view.dart';
 import 'phone_audio_sheet.dart';
@@ -353,6 +354,8 @@ class VoiceSettings extends StatelessWidget {
                 'on or off; the website and the iPhone app also have strengths.',
               ),
             ),
+          // iPhone: tunes the app's own clean-up (above) to your voice and room, from 15 seconds in a call.
+          if (isIOS) MicTuneTile(state: state),
           // iPhone: Apple's Voice Isolation, for calls without headphones (call mode).
           if (isIOS) const _IphoneMicModeTile(),
           micBoostTile(state, processing),
