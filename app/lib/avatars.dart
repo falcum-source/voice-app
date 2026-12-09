@@ -67,7 +67,8 @@ class Avatars {
     final asked = api;
     try {
       final answer = await asked!.avatar(key, version: picture.value == null ? null : _versions[key]);
-      if (answer != null && api == asked) {
+      // (Not if it was forgotten meanwhile: it would count towards the kept bytes.)
+      if (answer != null && api == asked && identical(_pictures[key], picture)) {
         picture.value = answer.$1;
         _versions[key] = answer.$2;
       }
