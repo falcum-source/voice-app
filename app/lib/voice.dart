@@ -456,7 +456,10 @@ class VoiceController extends ChangeNotifier {
           headphones = now;
           notifyListeners();
         }
-        if (processing.echoCancellation != !now) await setProcessing(processing.copyWith(echoCancellation: !now));
+        // The Windows app: always off. Windows often can't tell a USB headset from speakers, so it was on with
+        // headsets too; people there use headphones far more than speakers.
+        final echo = !now && !Desktop.available;
+        if (processing.echoCancellation != echo) await setProcessing(processing.copyWith(echoCancellation: echo));
       } while (_headphonesAgain);
     } catch (e) {
       debugPrint('Headphones: $e');
