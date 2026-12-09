@@ -124,3 +124,45 @@ test('when GIPHY\'s hourly limit is reached the picker says to try again later',
     assert.match(r.body.error, /little while/);
   } finally { server.close(); }
 });
+
+test('favourite GIFs follow your account, in folders you name', async () => {
+  const { server, api, token } = await start(createGifs());
+  try {
+    const cat = 'https://media1.giphy.com/media/abc/giphy.gif';
+    const dog = 'https://media2.giphy.com/media/v1.Y2lk/def/giphy.gif';
+    assert.deepEqual((await api('GET', '/api/me/gif-favourites', { token })).body, { folders: [], gifs: [] });
+    assert.equal((await api('POST', '/api/me/gif-favourites', { token, body: { url: 'https://example.com/a.gif' } })).status, 400);
+    let r = await api('POST', '/api/me/gif-favourites', { token, body: { url: cat, preview: 'https://media1.giphy.com/media/abc/200w.gif', title: 'Cat' } });
+    assert.deepEqual(r.body.gifs, [{ url: cat, preview: 'https://media1.giphy.com/media/abc/200w.gif', title: 'Cat', folder: null }]);
+
+    r = await api('POST', '/api/me/gif-folders', { token, body: { name: '  Funny  ones ' } });
+    assert.equal(r.status, 200);
+    const funny = r.body.created;
+    assert.deepEqual(r.body.folders, [{ id: funny, name: 'Funny ones' }]);
+    assert.equal((await api('POST', '/api/me/gif-folders', { token, body: { name: 'funny ones' } })).status, 400);
+    assert.equal((await api('POST', '/api/me/gif-folders', { token, body: { name: ' ' } })).status, 400);
+
+    // A new one straight into a folder (its own link as the preview); one you have moved into it.
+    r = await api('POST', '/api/me/gif-favourites', { token, body: { url: dog, folder: funny } });
+    assert.deepEqual(r.body.gifs[0], { url: dog, preview: dog, title: '', folder: funny });
+    r = await api('POST', '/api/me/gif-favourites', { token, body: { url: cat, folder: funny } });
+    assert.ok(r.body.gifs.every(g => g.folder === funny));
+    assert.equal(r.body.gifs.length, 2);
+
+    r = await api('PATCH', `/api/me/gif-folders/${funny}`, { token, body: { name: 'Reactions' } });
+    assert.equal(r.body.folders[0].name, 'Reactions');
+
+    // Someone else can't see or use your folders.
+    const other = (await api('POST', '/api/signup', { body: { email: 'h@example.com', username: 'other', password: 'password123' } })).body.token;
+    assert.deepEqual((await api('GET', '/api/me/gif-favourites', { token: other })).body, { folders: [], gifs: [] });
+    assert.equal((await api('POST', '/api/me/gif-favourites', { token: other, body: { url: cat, folder: funny } })).status, 404);
+    assert.equal((await api('DELETE', `/api/me/gif-folders/${funny}`, { token: other })).status, 404);
+
+    // Deleting the folder keeps its GIFs as favourites; removing one takes it out.
+    r = await api('DELETE', `/api/me/gif-folders/${funny}`, { token });
+    assert.deepEqual(r.body.folders, []);
+    assert.ok(r.body.gifs.every(g => g.folder === null));
+    r = await api('POST', '/api/me/gif-favourites/remove', { token, body: { url: cat } });
+    assert.deepEqual(r.body.gifs.map(g => g.url), [dog]);
+  } finally { server.close(); }
+});

@@ -1580,6 +1580,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (!message.deleted) _HoldAction.forward,
         if (message.text.isNotEmpty) isLoneGifLink(message.text) ? _HoldAction.copyGif : _HoldAction.copy,
         if (_copyablePicture(message)) _HoldAction.copyPicture,
+        if (!message.deleted && isGiphyFile(message.text)) _HoldAction.favouriteGif,
         if (!message.deleted && isGifLink(message.text)) _HoldAction.gifEmoji,
         if (_canPin(message)) message.pinned ? _HoldAction.unpin : _HoldAction.pin,
         if (message.mine && !message.deleted) _HoldAction.edit,
@@ -1637,6 +1638,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           if (bytes == null) throw ApiException(0, 'That picture couldn’t be loaded.');
           await copyPicture(bytes);
           if (mounted) showMessage(context, 'Copied');
+        case _HoldAction.favouriteGif:
+          await favouriteGifFrom(context, chat.api, message.text.trim());
         case _HoldAction.gifEmoji:
           await addGifAsEmoji(context, message.text.trim(), server: _group);
         case _HoldAction.pin:
@@ -4302,6 +4305,7 @@ enum _HoldAction {
   copy('Copy', Icons.copy_rounded),
   copyGif('Copy GIF', Icons.gif_box_outlined),
   copyPicture('Copy image', Icons.image_outlined),
+  favouriteGif('Favourite GIF', Icons.star_border_rounded),
   gifEmoji('Add as emoji', Icons.add_reaction_outlined),
   pin('Pin', Icons.push_pin_outlined),
   unpin('Unpin', Icons.push_pin),

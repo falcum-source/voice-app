@@ -3092,6 +3092,92 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // ---------- The GIF picker (see gifs.mjs) ----------
   gifs.routes(app, { auth, route, fail, limit: limiter(60, 60e3, req => req.user.id) });
 
+  // ---------- Favourite GIFs, in folders you name ----------
+  // Up to 500 GIPHY GIFs (their links, as the picker sends them), each in one of up to 50 folders or in none. They
+  // follow your account to every device. Each change answers with all of them: { folders, gifs } (newest first).
+  const MAX_FAVOURITE_GIFS = 500;
+  const MAX_GIF_FOLDERS = 50;
+  const favq = {
+    folders: db.prepare('SELECT id, name FROM gif_folders WHERE user_id = ? ORDER BY created_at, id'),
+    folder: db.prepare('SELECT id, name FROM gif_folders WHERE id = ? AND user_id = ?'),
+    folderNamed: db.prepare('SELECT id FROM gif_folders WHERE user_id = ? AND lower(name) = lower(?)'),
+    folderCount: db.prepare('SELECT COUNT(*) AS n FROM gif_folders WHERE user_id = ?'),
+    addFolder: db.prepare('INSERT INTO gif_folders (id, user_id, name, created_at) VALUES (?, ?, ?, ?)'),
+    renameFolder: db.prepare('UPDATE gif_folders SET name = ? WHERE id = ?'),
+    dropFolder: db.prepare('DELETE FROM gif_folders WHERE id = ?'),
+    gifs: db.prepare('SELECT url, preview, title, folder_id FROM gif_favourites WHERE user_id = ? ORDER BY added_at DESC, url'),
+    gif: db.prepare('SELECT url FROM gif_favourites WHERE user_id = ? AND url = ?'),
+    gifCount: db.prepare('SELECT COUNT(*) AS n FROM gif_favourites WHERE user_id = ?'),
+    addGif: db.prepare('INSERT INTO gif_favourites (user_id, url, preview, title, folder_id, added_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    moveGif: db.prepare('UPDATE gif_favourites SET folder_id = ? WHERE user_id = ? AND url = ?'),
+    dropGif: db.prepare('DELETE FROM gif_favourites WHERE user_id = ? AND url = ?'),
+  };
+  const favouriteGifs = userId => ({
+    folders: favq.folders.all(userId),
+    gifs: favq.gifs.all(userId).map(g => ({ url: g.url, preview: g.preview, title: g.title, folder: g.folder_id })),
+  });
+  // Only GIPHY's own GIF files, so the apps load nothing from anywhere else.
+  const giphyLink = value => {
+    const url = String(value ?? '').trim();
+    return url.length <= 500 && /^https:\/\/(?:media\d*|i)\.giphy\.com\/[A-Za-z0-9_./=-]+\.(?:gif|webp)$/.test(url) ? url : null;
+  };
+  const gifFolderName = value => {
+    const name = String(value ?? '').replace(/\s+/g, ' ').trim();
+    if (!name) fail(400, 'Give the folder a name.');
+    if (name.length > 32) fail(400, 'Folder names can be up to 32 characters.');
+    return name;
+  };
+  const ownGifFolder = (req, id) => {
+    const folder = favq.folder.get(String(id ?? ''), req.user.id);
+    if (!folder) fail(404, 'That folder was not found.');
+    return folder;
+  };
+  const gifLimit = limiter(300, 600e3, req => req.user.id);
+
+  app.get('/api/me/gif-favourites', auth, route(req => favouriteGifs(req.user.id)));
+  // Adds a GIF ({ url, preview, title }) to your favourites, or moves one you have: { folder } is a folder's id, or
+  // null for none (left out: none for a new one, where it was for one you have).
+  app.post('/api/me/gif-favourites', auth, gifLimit, route(req => {
+    const url = giphyLink(req.body?.url);
+    if (!url) fail(400, 'Only GIFs from GIPHY can be favourites.');
+    const folder = req.body?.folder == null ? null : ownGifFolder(req, req.body.folder).id;
+    if (favq.gif.get(req.user.id, url)) {
+      if (req.body && 'folder' in req.body) favq.moveGif.run(folder, req.user.id, url);
+    } else {
+      if (favq.gifCount.get(req.user.id).n >= MAX_FAVOURITE_GIFS) {
+        fail(400, `You can have up to ${MAX_FAVOURITE_GIFS} favourite GIFs. Remove one first.`);
+      }
+      const preview = giphyLink(req.body?.preview) ?? url;
+      favq.addGif.run(req.user.id, url, preview, String(req.body?.title ?? '').slice(0, 100), folder, now());
+    }
+    return favouriteGifs(req.user.id);
+  }));
+  app.post('/api/me/gif-favourites/remove', auth, gifLimit, route(req => {
+    favq.dropGif.run(req.user.id, String(req.body?.url ?? '').trim());
+    return favouriteGifs(req.user.id);
+  }));
+  // Folders: { name } to make one; rename; delete (its GIFs stay favourites, in no folder).
+  app.post('/api/me/gif-folders', auth, gifLimit, route(req => {
+    const name = gifFolderName(req.body?.name);
+    if (favq.folderCount.get(req.user.id).n >= MAX_GIF_FOLDERS) fail(400, `You can have up to ${MAX_GIF_FOLDERS} folders.`);
+    if (favq.folderNamed.get(req.user.id, name)) fail(400, `You already have a folder called ${name}.`);
+    const id = randomUUID();
+    favq.addFolder.run(id, req.user.id, name, now());
+    return { ...favouriteGifs(req.user.id), created: id };
+  }));
+  app.patch('/api/me/gif-folders/:folderId', auth, gifLimit, route(req => {
+    const folder = ownGifFolder(req, req.params.folderId);
+    const name = gifFolderName(req.body?.name);
+    const taken = favq.folderNamed.get(req.user.id, name);
+    if (taken && taken.id !== folder.id) fail(400, `You already have a folder called ${name}.`);
+    favq.renameFolder.run(name, folder.id);
+    return favouriteGifs(req.user.id);
+  }));
+  app.delete('/api/me/gif-folders/:folderId', auth, gifLimit, route(req => {
+    favq.dropFolder.run(ownGifFolder(req, req.params.folderId).id);
+    return favouriteGifs(req.user.id);
+  }));
+
   // ---------- Safety: blocking and reporting ----------
   app.get('/api/blocks', auth, route(req => ({ blocked: q.blocks.all(req.user.id) })));
   app.post('/api/blocks/:userId', auth, route(req => {
