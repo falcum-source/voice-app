@@ -1,5 +1,5 @@
-// The GIF picker in the message box: trending GIFs, or GIPHY's for what's typed (searched by the server, which holds
-// the key). A picked GIF is sent as its link, which shows as a moving picture in every app.
+// The GIF picker in the message box: trending GIFs, a category (Happy, LOL, …), or GIPHY's for what's typed (searched
+// by the server, which holds the key). A picked GIF is sent as its link, which shows as a moving picture in every app.
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -116,6 +116,13 @@ Future<String?> pickGif(BuildContext context, Api api, {Group? server}) => showA
     child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 520, maxHeight: 600), child: _GifPicker(api, server: server)),
   ),
 );
+
+// GIPHY categories on the GIPHY tab: picking one searches GIPHY for it (answers are cached on the server, so they're cheap).
+const _categories = [
+  'Happy', 'LOL', 'Love', 'Sad', 'Yes', 'No', 'Wow', 'Thank you', 'Hi', 'Bye', 'Good night', 'Dance', 'Excited',
+  'Angry', 'Sorry', 'Facepalm', 'Hug', 'Congrats', 'Applause', 'Confused', 'Bored', 'Scared', 'Cats', 'Dogs', 'Memes',
+  'Gaming', 'Anime', 'Sports',
+];
 
 // One GIF in the grid: from GIPHY ([id] for its pings) or one of your favourites.
 typedef _Tile = ({String? id, String url, String preview, String title});
@@ -238,6 +245,15 @@ class _GifPickerState extends State<_GifPicker> {
     } finally {
       if (mounted && asked == _asked) setState(() => loading = false);
     }
+  }
+
+  // Searches GIPHY for a category ([word]), or shows trending ones (null).
+  void _category(String? word) {
+    _typing?.cancel();
+    search.text = word ?? '';
+    search.selection = TextSelection.collapsed(offset: search.text.length);
+    if (scroll.hasClients) scroll.jumpTo(0);
+    _research();
   }
 
   List<_Tile> get _tiles {
@@ -431,6 +447,28 @@ class _GifPickerState extends State<_GifPicker> {
             ],
           ),
         ),
+        if (onGiphy)
+          SizedBox(
+            height: 36,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              children: [
+                _chip(
+                  'Trending',
+                  icon: Icons.trending_up_rounded,
+                  selected: search.text.trim().isEmpty,
+                  onTap: () => _category(null),
+                ),
+                for (final c in _categories)
+                  _chip(
+                    c,
+                    selected: search.text.trim().toLowerCase() == c.toLowerCase(),
+                    onTap: () => _category(c),
+                  ),
+              ],
+            ),
+          ),
         Flexible(
           child: onGiphy && error != null && gifs.isEmpty
               ? Padding(
