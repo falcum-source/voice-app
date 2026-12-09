@@ -625,6 +625,18 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     });
   }
 
+  // People in [groupId]'s voice rooms moved to another one a moment ago whose app hasn't joined it yet (by id). Past
+  // the grace time (and a little more for the app to connect), where LiveKit has them is where they are.
+  function pendingMoves(groupId, inRooms) {
+    const pending = new Map();
+    for (const [id, entry] of userLives.map) {
+      const move = entry.move;
+      if (!move || move.groupId !== groupId || now() - move.at > moveGraceMs + 5e3) continue;
+      if (!inRooms.get(voiceRoom(move.roomId))?.includes(id)) pending.set(id, move);
+    }
+    return pending;
+  }
+
   async function groupDetail(group, viewerId) {
     const members = q.members.all(group.id);
     const names = new Map(members.map(m => [m.id, m.username]));
@@ -632,6 +644,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const roomRows = q.rooms.all(group.id).filter(room => chat.seesPlace(room, group, viewerId));
     const managing = group.kind === 'server' && powers(group, viewerId).perms.has('manage_channels');
     const inRooms = await liveKit.occupants(roomRows.map(room => voiceRoom(room.id)));
+    // Someone just moved to another room shows there at once, before their app has left the old one and joined it.
+    for (const [id, move] of pendingMoves(group.id, inRooms)) {
+      if (!roomRows.some(room => room.id === move.roomId)) continue;
+      for (const room of roomRows) {
+        const ids = inRooms.get(voiceRoom(room.id)) ?? [];
+        const others = ids.filter(other => other !== id);
+        inRooms.set(voiceRoom(room.id), room.id === move.roomId ? [...others, id] : others);
+      }
+    }
     const rooms = roomRows.map(room => ({
       id: room.id, name: room.name, position: room.position ?? 0, ...(room.category_id && { categoryId: room.category_id }),
       // At most this many people in it at once (only when it has a limit; apps from before ignore it).
@@ -1542,19 +1563,28 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const rooms = q.rooms.all(group.id);
     for (const room of rooms) liveKit.forget(voiceRoom(room.id));
     const inRooms = await liveKit.occupants(rooms.map(room => voiceRoom(room.id)));
-    const from = rooms.find(room => room.id !== to.id && inRooms.get(voiceRoom(room.id))?.includes(target));
+    // Moved a moment ago and still switching (maybe between rooms, in none): they count as in the room they're going
+    // to, so they can be moved again straight away.
+    const pending = pendingMoves(group.id, inRooms).get(target);
+    const from = pending ? rooms.find(room => room.id === pending.roomId)
+      : rooms.find(room => room.id !== to.id && inRooms.get(voiceRoom(room.id))?.includes(target));
     if (!from) {
       if (inRooms.get(voiceRoom(to.id))?.includes(target)) return { moved: false };
       fail(409, `${nameOf(target)} isn’t in a voice room here.`);
     }
+    if (from.id === to.id) return { moved: false };
     audit(group, req, `moved ${nameOf(target)} from ${from.name} to ${to.name}`);
     const move = { id: randomBytes(6).toString('hex'), groupId: group.id, from: from.id, roomId: to.id, roomName: to.name, by: req.user.username, at: now() };
     userLives.entry(target).move = move;
     callsChanged(target);
+    // Still in another of the server's rooms after the grace time (an app from before moves): taken out of it. A
+    // newer move has its own check.
     const check = setTimeout(async () => {
-      liveKit.forget(voiceRoom(from.id));
-      const still = (await liveKit.occupants([voiceRoom(from.id)])).get(voiceRoom(from.id)) ?? [];
-      if (still.includes(target)) await liveKit.removeParticipant(voiceRoom(from.id), target);
+      if (userLives.entry(target).move !== move) return;
+      const others = q.rooms.all(group.id).filter(room => room.id !== to.id).map(room => voiceRoom(room.id));
+      for (const name of others) liveKit.forget(name);
+      const still = await liveKit.occupants(others);
+      await Promise.all(others.filter(name => still.get(name)?.includes(target)).map(name => liveKit.removeParticipant(name, target)));
       groupChanged(group.id);
     }, moveGraceMs);
     check.unref?.();

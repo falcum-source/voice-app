@@ -1070,7 +1070,12 @@ class AppState extends ChangeNotifier {
   void _followMove(VoiceMove? move) {
     if (move == null || move.id == _lastMoveId) return;
     _lastMoveId = move.id;
-    final here = !voice.dmCall && voice.groupId == move.groupId && voice.roomId == move.from && (voice.connected || voice.connecting);
+    // In any of that server's rooms but the new one: moved again before the first move was through, `from` is where
+    // the server last sent you, which may not be the room you're in yet.
+    final here = !voice.dmCall &&
+        voice.groupId == move.groupId &&
+        voice.roomId != move.roomId &&
+        (voice.connected || voice.connecting);
     if (!here) return;
     unawaited(() async {
       try {
@@ -1216,6 +1221,31 @@ class AppState extends ChangeNotifier {
 
   /// Shows a server as the server just sent it back after a change.
   void setGroup(Group fresh) => _applyGroup(fresh.id, fresh);
+
+  final Map<String, ({String roomId, DateTime at})> _moved = {};
+
+  /// The room you just moved [userId] to, for the few seconds their app takes to switch (null otherwise). Your own
+  /// room's list comes from the call itself, so it uses this to show them in it, or not in it, straight away.
+  String? movedTo(String userId) {
+    final move = _moved[userId];
+    if (move == null) return null;
+    if (DateTime.now().difference(move.at) < const Duration(seconds: 15)) return move.roomId;
+    _moved.remove(userId);
+    return null;
+  }
+
+  /// Someone was just moved to another voice room: shows them there at once, before the server has them in it (their
+  /// app still has to leave the old room and join the new one). The next update from the server replaces this.
+  void showMoved(String groupId, User person, String roomId) {
+    _moved[person.id] = (roomId: roomId, at: DateTime.now());
+    final shown = _seen[groupId];
+    if (shown == null || !shown.rooms.any((r) => r.id == roomId)) return;
+    for (final room in shown.rooms) {
+      room.inVoice.removeWhere((u) => u.id == person.id);
+      if (room.id == roomId) room.inVoice.add(person);
+    }
+    notifyListeners();
+  }
 
   void _applyGroup(String id, Group fresh) {
     _seen[id] = fresh;
