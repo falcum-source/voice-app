@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'app_usage.dart';
 import 'desktop.dart';
+import 'device_heat.dart';
 
 double? _number(Object? value) => value is num && value >= 0 ? value.toDouble() : null;
 
@@ -40,7 +41,33 @@ Future<AppUsage?> readAppUsage() async {
     );
   }
   if (Platform.isAndroid || Platform.isLinux) return _fromProc();
+  if (Platform.isIOS) return _fromIos();
   return null;
+}
+
+// iPhone and iPad: the app's processor time from iOS (getrusage), since the reading before.
+({double seconds, DateTime at})? _lastIos;
+
+Future<AppUsage?> _fromIos() async {
+  final got = await DeviceHeat.usage();
+  if (got == null) {
+    usageProblem = 'iOS gave no reading';
+    return null;
+  }
+  usageProblem = null;
+  final now = DateTime.now();
+  final before = _lastIos;
+  _lastIos = (seconds: got.cpuSeconds, at: now);
+  if (before == null) return null;
+  final wall = now.difference(before.at).inMicroseconds / 1e6;
+  if (wall <= 0) return null;
+  final cores = Platform.numberOfProcessors;
+  return AppUsage(
+    cpu: (got.cpuSeconds - before.seconds) / wall / cores * 100,
+    cores: cores,
+    memoryMb: got.memoryMb,
+    heat: got.thermal,
+  );
 }
 
 // The app's processor time from /proc/self/stat (in clock ticks of 1/100 s, Android's and Linux's), since the reading
@@ -89,6 +116,7 @@ Future<MachineInfo> readMachine() async {
       graphicsCards: [for (final c in (got?['graphicsCards'] as List<Object?>?) ?? const []) if (c is String) c],
     );
   }
+  if (Platform.isIOS) return MachineInfo(processor: await DeviceHeat.model(), cores: Platform.numberOfProcessors);
   return MachineInfo(cores: Platform.numberOfProcessors);
 }
 

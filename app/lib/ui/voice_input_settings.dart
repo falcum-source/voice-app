@@ -131,12 +131,19 @@ class _PressAKey extends StatelessWidget {
   );
 }
 
-/// The Windows app: the microphone's level in Windows (the same as Sound settings → your microphone → Volume).
+/// The Windows app's one microphone slider, 0–200%. The lower half is the microphone's own level in Windows (the
+/// same as Sound settings → your microphone → Volume, so other apps get it too), with the app's boost at 100%; the
+/// upper half keeps Windows at 100% and turns up the app's own boost (only Destinova, with the limiter after it). If
+/// Windows' level can't be read, it's the boost alone (100–200%), as on the other platforms.
 class WindowsMicLevelTile extends StatefulWidget {
-  const WindowsMicLevelTile({super.key, required this.deviceName});
+  const WindowsMicLevelTile({super.key, required this.deviceName, required this.boost, required this.onBoost});
 
   /// The chosen microphone's name; null for Windows' default one.
   final String? deviceName;
+
+  /// The app's mic boost (MicProcessing.inputVolume), 1 to 2.
+  final double boost;
+  final ValueChanged<double> onBoost;
 
   @override
   State<WindowsMicLevelTile> createState() => _WindowsMicLevelTileState();
@@ -168,31 +175,46 @@ class _WindowsMicLevelTileState extends State<WindowsMicLevelTile> {
     }
   }
 
+  void _set(double v) {
+    final level = v.clamp(0.0, 1.0);
+    final boost = v.clamp(1.0, 2.0);
+    if (_level != null && (level - _level!).abs() > 0.001) {
+      setState(() => _level = level);
+      Desktop.setMicLevel(widget.deviceName, level);
+    }
+    if ((boost - widget.boost).abs() > 0.001) widget.onBoost(boost);
+  }
+
   @override
   Widget build(BuildContext context) {
     final level = _level;
-    final percent = level == null ? null : (level * 100).round();
+    final boost = widget.boost.clamp(1.0, 2.0);
+    // Windows below 100% is the lower half; at 100% the boost is the upper half.
+    final value = level == null ? boost : (level < 0.995 ? level : boost);
+    final min = level == null ? 1.0 : 0.0;
+    final percent = (value * 100).round();
     return ListTile(
       leading: const Icon(Icons.mic_none_rounded),
-      title: Text(percent == null ? 'Microphone level' : 'Microphone level: $percent%'),
+      title: Text(_read ? 'Microphone level: $percent%' : 'Microphone level'),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             level == null && _read
-                ? 'Couldn’t read this microphone’s level from Windows.'
-                : 'How loud friends hear you. This changes your microphone’s level in Windows, so other apps use it too. '
-                      'Lower it if you sound loud or distorted.',
+                ? 'Couldn’t read this microphone’s level from Windows, so this only turns you up in Destinova '
+                      '(100–200%). The limiter keeps loud sounds from distorting.'
+                : 'How loud friends hear you. Up to 100% this is your microphone’s level in Windows, so other apps '
+                      'use it too. Above 100% it turns you up in Destinova only, and the limiter keeps loud sounds '
+                      'from distorting.',
           ),
-          if (level != null)
+          if (_read)
             Slider(
-              value: level.clamp(0.0, 1.0),
-              divisions: 100,
+              value: value.clamp(min, 2.0),
+              min: min,
+              max: 2,
+              divisions: level == null ? 20 : 40,
               label: '$percent%',
-              onChanged: (v) {
-                setState(() => _level = v);
-                Desktop.setMicLevel(widget.deviceName, v);
-              },
+              onChanged: _set,
             ),
         ],
       ),

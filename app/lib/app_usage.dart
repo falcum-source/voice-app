@@ -1,7 +1,7 @@
 // How much the app itself uses (processor, graphics card, memory) and what it runs on, for the performance report
 // (performance.dart). The Windows app reads Windows' own counters (windows/runner/usage.cpp: the same numbers as Task
-// Manager and Performance Monitor); Android reads the app's processor time from the system; the website and the
-// iPhone app have none of it.
+// Manager and Performance Monitor); Android reads the app's processor time from the system; the iPhone app its
+// processor time, memory and how hot iOS says the device is (device_heat.dart); the website has none of it.
 import 'app_usage_io.dart' if (dart.library.js_interop) 'app_usage_web.dart' as impl;
 
 /// One kind of graphics card engine's use by the app: the busiest of the app's engines of that kind on that card.
@@ -23,7 +23,11 @@ class AppUsage {
     this.memoryMb,
     this.gpuMemoryMb,
     this.gpu = const [],
+    this.heat,
   });
+
+  /// iPhone and iPad: iOS's thermal state (0 normal, 1 warm, 2 hot, 3 very hot; DeviceHeat.nameOf).
+  final int? heat;
 
   /// The app's processor use, of the whole processor (every core busy = 100). Task Manager shows the same.
   final double? cpu;

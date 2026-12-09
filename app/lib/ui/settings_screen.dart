@@ -306,8 +306,14 @@ class VoiceSettings extends StatelessWidget {
             ]),
           ),
         SettingsSection('Microphone', [
-          // The Windows app sets the microphone's own level in Windows (the browser has its own input volume below).
-          if (Desktop.available) WindowsMicLevelTile(deviceName: state.audioDeviceName(input: true)),
+          // The Windows app: one 0–200% slider, Windows' own level up to 100% and the app's boost above (the other
+          // platforms have the boost alone, below).
+          if (Desktop.available)
+            WindowsMicLevelTile(
+              deviceName: state.audioDeviceName(input: true),
+              boost: processing.inputVolume,
+              onBoost: (v) => state.setMicProcessing(processing.copyWith(inputVolume: v)),
+            ),
           // The browser version and the iPhone app have their own clean-up (RNNoise; on the iPhone DeepFilterNet too)
           // with strengths; the other apps' built-in one is only on or off.
           if (kIsWeb || isIOS)
@@ -383,7 +389,7 @@ class VoiceSettings extends StatelessWidget {
             ),
           // iPhone: Apple's Voice Isolation, for calls without headphones (call mode).
           if (isIOS) const _IphoneMicModeTile(),
-          micBoostTile(state, processing),
+          if (!Desktop.available) micBoostTile(state, processing),
           // Not a setting: it follows whether you use headphones, and is off in the Windows app
           // (VoiceController.checkHeadphones).
           ListTile(

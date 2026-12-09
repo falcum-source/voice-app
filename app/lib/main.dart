@@ -12,6 +12,7 @@ import 'android_update.dart';
 import 'audio_mode.dart';
 import 'background_warning.dart';
 import 'crash_reports.dart';
+import 'device_heat.dart';
 import 'incoming_links.dart';
 import 'idle.dart';
 import 'sounds.dart';
@@ -38,6 +39,8 @@ Future<void> main() async {
   PaintingBinding.instance.imageCache.maximumSizeBytes = 40 << 20;
   // Invite and friend links that opened the app (kept until the home screen takes them, see incoming_links.dart).
   IncomingLinks.instance.start();
+  // iPhone and iPad: how hot the device is; the app does less while it's hot (device_heat.dart).
+  DeviceHeat.start();
   // On the website, right-click opens the app's own menus (a message's reactions and actions, a room's options)
   // instead of the browser's.
   if (kIsWeb) await BrowserContextMenu.disableContextMenu();
@@ -310,15 +313,24 @@ class DestinovaApp extends StatelessWidget {
   }
 
   // The text size chosen in Settings → Appearance, on top of the one set for the whole phone or PC.
-  static Widget _sized(BuildContext context, Widget child) {
-    final scale = Appearance.instance.textScale;
-    if (scale == 1) return child;
-    final media = MediaQuery.of(context);
-    return MediaQuery(
-      data: media.copyWith(textScaler: TextScaler.linear(media.textScaler.scale(16) / 16 * scale)),
-      child: child,
-    );
-  }
+  // Also: no animations (the snow included) while an iPhone or iPad is hot (device_heat.dart).
+  static Widget _sized(BuildContext context, Widget child) => ValueListenableBuilder<int>(
+    valueListenable: DeviceHeat.state,
+    child: child,
+    builder: (context, _, child) {
+      final scale = Appearance.instance.textScale;
+      final hot = DeviceHeat.hot;
+      if (scale == 1 && !hot) return child!;
+      final media = MediaQuery.of(context);
+      return MediaQuery(
+        data: media.copyWith(
+          textScaler: scale == 1 ? null : TextScaler.linear(media.textScaler.scale(16) / 16 * scale),
+          disableAnimations: hot ? true : null,
+        ),
+        child: child!,
+      );
+    },
+  );
 }
 
 /// Builds the app again whenever its appearance changes, every screen included: their colours come from the

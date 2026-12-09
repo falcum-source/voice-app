@@ -24,6 +24,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api.dart';
 import 'audio_mode.dart';
 import 'desktop.dart';
+import 'device_heat.dart';
 import 'headphones.dart';
 import 'mic_chain.dart';
 import 'noise_filter.dart';
@@ -414,6 +415,8 @@ class VoiceController extends ChangeNotifier {
       });
     }
     watchIphoneHeadset(_headsetChanged);
+    // iPhone and iPad: while iOS says the device is hot, the call does less (device_heat.dart).
+    DeviceHeat.state.addListener(_heatChanged);
     // Echo cancellation follows whether you use headphones ([checkHeadphones]): looked at again when sound devices
     // come or go, and on phones when where sound plays changes.
     Hardware.instance.onDeviceChange.stream.listen((_) => _headphonesSoon());
@@ -2387,7 +2390,11 @@ class VoiceController extends ChangeNotifier {
     bool dmCall = false,
   }) async {
     if (this.roomId == roomId && (connected || connecting)) return;
-    await leave(switching: true);
+    // Switching rooms: the old call is let go of at once (leave takes you out of it before its first wait) and
+    // closes while this one gets ready, instead of first. Phones still wait for it: closing a call can reset the
+    // phone's audio session, which the steps below set up for the new one.
+    final leaving = leave(switching: true);
+    if (isPhone) await leaving;
     this.dmCall = dmCall;
     _gameAudioAsked = gameAudio;
     connecting = true;
@@ -2403,10 +2410,15 @@ class VoiceController extends ChangeNotifier {
       final results = await Future.wait<Object?>([
         if (isPhone) Permission.microphone.request(),
         applyAudioMode(gameAudio: gameAudio).then((_) => null),
-        setPhoneMicCleanup(processing.noiseStrength, processing.noiseEngine).then((_) => null),
+        setPhoneMicCleanup(processing.noiseStrength, _noiseEngine).then((_) => null),
         setMicChain(processing).then((_) => null),
         _refreshWindowsMic().then((_) => null),
         checkHeadphones().then((_) => null),
+        Desktop.dontDuckOtherSounds().then((_) => null),
+        leaving.then<Object?>((_) => null, onError: (Object e) {
+          debugPrint('Leaving the old room: $e');
+          return null;
+        }),
         loadPass != null ? loadPass() : _passFor(api, roomId),
       ]);
       if (isPhone && !(results.first as PermissionStatus).isGranted) {
@@ -2496,7 +2508,6 @@ class VoiceController extends ChangeNotifier {
           // LiveKit has taken the camera off for the others; stop filming too (see setCamera).
           if (serverMuted) unawaited(_stopCamera(e.participant as LocalParticipant).then((_) => notifyListeners()));
         });
-      await Desktop.dontDuckOtherSounds();
       // The microphone is opened once in (by _applyMic, below), silent for its first moments: see _micSettle.
       try {
         await room.connect(pass.url, pass.token, connectOptions: _connectOptions);
@@ -2544,7 +2555,7 @@ class VoiceController extends ChangeNotifier {
       // stats report, for every person, and it kept iPhones warm), and only while the call screen is open in front.
       _levelTimer?.cancel();
       _lossTimer?.cancel();
-      _levelTimer = Timer.periodic(Duration(milliseconds: isPhone ? 300 : 150), (_) => unawaited(_measureLevels()));
+      _startLevelTimer();
       _lossTimer = Timer.periodic(
         _lossEvery,
         (_) => unawaited(_measureLoss().catchError((Object e) => debugPrint('Voice loss: $e'))),
@@ -2802,13 +2813,42 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
+  /// The iPhone's noise removal engine in use: while the device is hot, the lighter RNNoise (Speed) instead of
+  /// DeepFilterNet (Standard); the setting itself stays as chosen.
+  int get _noiseEngine => DeviceHeat.hot && processing.noiseEngine == 0 ? 1 : processing.noiseEngine;
+
+  /// Who's talking is read from WebRTC's stats: on a phone half as often as on a PC, and once a second while the
+  /// device is hot.
+  void _startLevelTimer() {
+    _levelTimer?.cancel();
+    final every = DeviceHeat.hot ? 1000 : (isPhone ? 300 : 150);
+    _levelTimer = Timer.periodic(Duration(milliseconds: every), (_) => unawaited(_measureLevels()));
+  }
+
+  bool _wasHot = false;
+
+  /// The device got hot, or cooled down again: the noise removal, the streams you watch and how often who's talking
+  /// is checked follow.
+  void _heatChanged() {
+    final hot = DeviceHeat.hot;
+    if (hot == _wasHot) return;
+    _wasHot = hot;
+    debugPrint(hot ? 'Device is hot: doing less' : 'Device cooled down');
+    if (processing.noiseEngine == 0) unawaited(setPhoneMicCleanup(processing.noiseStrength, _noiseEngine));
+    if (_room != null) {
+      _applyListening();
+      if (_levelTimer != null) _startLevelTimer();
+    }
+    notifyListeners();
+  }
+
   /// Changes the microphone clean-up; applied straight away if you're in voice.
   Future<void> setProcessing(MicProcessing next) async {
     final before = processing;
     processing = next;
     notifyListeners();
     if (before.noiseStrength != next.noiseStrength || before.noiseEngine != next.noiseEngine) {
-      unawaited(setPhoneMicCleanup(next.noiseStrength, next.noiseEngine));
+      unawaited(setPhoneMicCleanup(next.noiseStrength, _noiseEngine));
     }
     // The sound chain changes live (in the apps; the browser's is part of its filter, below).
     unawaited(setMicChain(next));
@@ -2883,7 +2923,7 @@ class VoiceController extends ChangeNotifier {
         }
       }
       // The copy of their shared screen you get: the highest is still chosen by the tile's size.
-      final view = streamViewOf(person.identity);
+      final view = DeviceHeat.hot ? StreamView.low : streamViewOf(person.identity);
       for (final publication in person.videoTrackPublications) {
         if (publication.source == TrackSource.screenShareVideo) unawaited(publication.setVideoQuality(view.quality));
       }

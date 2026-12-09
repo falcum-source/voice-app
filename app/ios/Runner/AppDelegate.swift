@@ -8,6 +8,27 @@ import UserNotifications
   // push opens its chat (kept in pendingTarget until Dart has taken it, for one tapped while the app was closed).
   private var pushChannel: FlutterMethodChannel?
   private var pendingTarget: String?
+  private var deviceChannel: FlutterMethodChannel?
+
+  /// The app's processor time so far (all its threads, user and system), in seconds.
+  static func cpuSeconds() -> Double {
+    var usage = rusage()
+    getrusage(RUSAGE_SELF, &usage)
+    func seconds(_ t: timeval) -> Double { Double(t.tv_sec) + Double(t.tv_usec) / 1_000_000 }
+    return seconds(usage.ru_utime) + seconds(usage.ru_stime)
+  }
+
+  /// The app's memory as iOS counts it against its limit (the same as Xcode's memory gauge).
+  static func memoryMb() -> Double? {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+    let status = withUnsafeMutablePointer(to: &info) {
+      $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+      }
+    }
+    return status == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : nil
+  }
 
   override func application(
     _ application: UIApplication,
@@ -23,6 +44,39 @@ import UserNotifications
     // The microphone clean-up against handling noise (MicCleanup.m).
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "MicCleanup") {
       MicCleanup.start(messenger: registrar.messenger())
+    }
+    // How hot the device is and the app's own use (lib/device_heat.dart): the performance report, and doing less
+    // while iOS says it's hot.
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DestinovaDevice") {
+      let channel = FlutterMethodChannel(name: "destinova/device", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { call, result in
+        switch call.method {
+        case "thermal":
+          result(ProcessInfo.processInfo.thermalState.rawValue)
+        case "usage":
+          var got: [String: Any] = [
+            "cpuSeconds": AppDelegate.cpuSeconds(),
+            "thermal": ProcessInfo.processInfo.thermalState.rawValue,
+          ]
+          if let memory = AppDelegate.memoryMb() { got["memoryMb"] = memory }
+          result(got)
+        case "model":
+          var info = utsname()
+          uname(&info)
+          let model = withUnsafeBytes(of: &info.machine) { bytes in
+            String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+          }
+          result(model)
+        default:
+          result(FlutterMethodNotImplemented)
+        }
+      }
+      deviceChannel = channel
+      NotificationCenter.default.addObserver(
+        forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
+      ) { [weak self] _ in
+        self?.deviceChannel?.invokeMethod("thermal", arguments: ProcessInfo.processInfo.thermalState.rawValue)
+      }
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DestinovaPush") {
       let channel = FlutterMethodChannel(name: "destinova/push", binaryMessenger: registrar.messenger())
