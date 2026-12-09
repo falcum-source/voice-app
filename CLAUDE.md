@@ -24,6 +24,9 @@
   APPSTORE_ISSUER_ID, APPSTORE_PRIVATE_KEY, APPLE_TEAM_ID); it runs on GitHub's Intel Macs (free: the repository is
   public). Sending a build to the App Store for review is done by the user in App Store Connect. Setup and how signing
   works: IPHONE_SETUP.md.
+  Apple's version number for the iPhone stays fixed at 0.1.3 (build.yml's iOS Version step; a repository variable
+  `IOS_VERSION` overrides it), so TestFlight doesn't fully review every build: only the build number goes up, and the
+  app still shows its own version. Raise it only once that version is released on the App Store.
 - Microsoft Store (Windows): `-f 'inputs[store]=true'` builds `Destinova.msix` (live server; without `release`, the
   newest release's app code), as the run's artifact `destinova-microsoft-store`. The user uploads it in Partner Center
   (identity `Destinova.Destinova`, publisher `CN=7A845180-9764-443C-8AE7-4A9DECDE5BF2`). The Store copy doesn't update
