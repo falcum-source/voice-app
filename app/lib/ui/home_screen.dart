@@ -340,7 +340,7 @@ class GroupRail extends StatelessWidget {
           _RailItem(
             selected: state.showFriends,
             tooltip: 'Home: friends and direct messages',
-            onTap: state.openFriends,
+            onTap: state.openHome,
             child: _WithCount(
               state.friends.incoming.length,
               child: SnowLedge(

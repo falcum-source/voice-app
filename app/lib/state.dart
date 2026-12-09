@@ -185,6 +185,7 @@ class AppState extends ChangeNotifier {
       ];
       final last = _prefs.getString('lastView');
       showFriends = last != null && last != 'server';
+      if (last != null && last.startsWith('dm:')) _lastDmId = last.substring(3);
       return true;
     } catch (_) {
       user = null;
@@ -693,6 +694,7 @@ class AppState extends ChangeNotifier {
     favoriteEmojis = [];
     unawaited(_prefs.remove('favoriteEmojis'));
     showFriends = false;
+    _lastDmId = null;
     alerts.clear();
     Avatars.instance.clear();
     await _prefs.remove('token');
@@ -1136,9 +1138,13 @@ class AppState extends ChangeNotifier {
     if (voice.groupId == id) closeChannel(); // the room's call view shows where a channel would
   }
 
+  /// The DM or group chat last open in Home, so going back to Home from a server reopens it.
+  String? _lastDmId;
+
   /// Opens a DM or group chat (in Home, next to Friends).
   void openDmChat(DmChat dm) {
     showFriends = true;
+    _lastDmId = dm.id;
     unawaited(_prefs.setString('lastView', 'dm:${dm.id}'));
     // Opening it reads it: its count (and its picture under Home in the left bar) goes at once, not at the next poll.
     dms = [for (final d in dms) d.id == dm.id && d.unread > 0 ? d.read() : d];
@@ -1397,8 +1403,21 @@ class AppState extends ChangeNotifier {
     return custom == null || custom.expired ? null : custom;
   }
 
+  /// The Home button: back in Home from a server, on a PC or tablet, it reopens the DM you had open there;
+  /// otherwise (or when already in Home) it opens the Friends page.
+  void openHome() {
+    final dm = _lastDmId == null ? null : dms.where((d) => d.id == _lastDmId).firstOrNull;
+    if (!showFriends && wideLayout && dm != null) {
+      openDmChat(dm);
+      unawaited(loadDms().catchError((Object _) {}));
+      return;
+    }
+    openFriends();
+  }
+
   /// Home: Friends and your DMs. Opens the Friends page (closing any open chat).
   void openFriends() {
+    _lastDmId = null;
     _opening = null;
     showFriends = true;
     unawaited(_prefs.setString('lastView', 'home'));
