@@ -154,7 +154,23 @@ class E2ee extends ChangeNotifier {
   Future<void> _keep(Uint8List private, String public) async {
     _keyPair = await _x25519.newKeyPairFromSeed(private);
     _publicKey = public;
+    _share(base64.encode(private), public);
     await _prefs?.setString('e2ee.key', jsonEncode({'private': base64.encode(private), 'public': public}));
+  }
+
+  /// Gets your key pair (base64 private and public halves; null when there's none) whenever it changes: the iPhone
+  /// gives it to its notification extension, which opens encrypted messages in push notifications (see push.dart).
+  static set onKey(void Function(String? private, String? public)? handler) {
+    _onKey = handler;
+    handler?.call(_sharedKey?.$1, _sharedKey?.$2);
+  }
+
+  static void Function(String? private, String? public)? _onKey;
+  static (String, String)? _sharedKey;
+
+  static void _share(String? private, String? public) {
+    _sharedKey = private == null || public == null ? null : (private, public);
+    _onKey?.call(private, public);
   }
 
   Future<void> _loadSaved() async {
@@ -164,6 +180,7 @@ class E2ee extends ChangeNotifier {
       final json = jsonDecode(saved) as Map<String, dynamic>;
       _keyPair = await _x25519.newKeyPairFromSeed(base64.decode(json['private'] as String));
       _publicKey = json['public'] as String;
+      _share(json['private'] as String, _publicKey);
     } catch (_) {
       _forgetKeyPair();
     }
@@ -174,6 +191,7 @@ class E2ee extends ChangeNotifier {
     _publicKey = null;
     _chatKeys.clear();
     _opened.clear();
+    _share(null, null);
     unawaited(_prefs?.remove('e2ee.key'));
   }
 

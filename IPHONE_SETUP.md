@@ -54,6 +54,22 @@ this is done once here. All of it is on **https://developer.apple.com/account/re
 
 If this isn't done, an iPhone build stops early with "A signing profile is missing the app group".
 
+## Step 3c: Message text in push notifications (a third ID)
+
+DMs and group chats are end-to-end encrypted, so the server can't put the words in a push notification. A second
+small add-on (a "notification service extension") opens them on the iPhone before the notification shows. It needs
+its own ID with the same app group, on **https://developer.apple.com/account/resources/identifiers/list**:
+
+1. Click the blue **+** → **App IDs** → Continue → **App** → Continue.
+   - **Description:** `Destinova notifications`
+   - **Bundle ID:** **Explicit**, exactly: `com.destinovacall.app.notifications`
+   - Tick **App Groups**, click **Configure**, tick `group.com.destinovacall.app`, click **Continue**.
+   - Click **Continue**, then **Register**.
+
+If a build made the ID before this was done, open it in the list instead, tick **App Groups** and configure it the
+same way, then **Save**. Without it, an iPhone build stops early with "The app group is missing on:
+com.destinovacall.app.notifications".
+
 ## Step 4: Create the app in App Store Connect
 
 1. Go to **https://appstoreconnect.apple.com/apps**.

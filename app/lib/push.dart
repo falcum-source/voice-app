@@ -9,11 +9,18 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'api.dart';
+import 'e2ee.dart';
 
 class Push {
   Push(this.api) {
     if (!available) return;
     _channel.setMethodCallHandler(_fromIos);
+    // Your encryption key, for the extension that opens encrypted messages in pushes (ios/NotificationService).
+    E2ee.onKey = (private, public) => unawaited(
+      _channel
+          .invokeMethod<void>('shareKey', private == null || public == null ? null : {'private': private, 'public': public})
+          .catchError((Object _) {}),
+    );
   }
 
   final Api api;

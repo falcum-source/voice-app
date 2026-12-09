@@ -667,9 +667,10 @@ jobs:
           export PATH="$HOME/codemagic/bin:$PATH"
           ssh-keygen -t rsa -b 2048 -m PEM -f "$RUNNER_TEMP/cert_key" -q -N ""
           keychain initialize
-          # The app, and its screen sharing extension (app/ios/Broadcast). Both share the app group
-          # group.com.destinovacall.app, which is set up once on Apple's site (IPHONE_SETUP.md, step 3b).
-          for id in com.destinovacall.app com.destinovacall.app.broadcast; do
+          # The app, its screen sharing extension (app/ios/Broadcast) and the extension that opens encrypted messages in
+          # push notifications (app/ios/NotificationService). They share the app group group.com.destinovacall.app,
+          # which is set up once on Apple's site (IPHONE_SETUP.md, steps 3b and 3c).
+          for id in com.destinovacall.app com.destinovacall.app.broadcast com.destinovacall.app.notifications; do
             app-store-connect fetch-signing-files "$id" --platform IOS --type IOS_APP_STORE \
               --certificate-key "@file:$RUNNER_TEMP/cert_key" --create
           done
@@ -694,7 +695,7 @@ jobs:
             fi
           done
           if [ -n "$missing" ]; then
-            echo "::error::The app group is missing on:$missing. On Apple's site, give each of these App IDs the App Group group.com.destinovacall.app (step 3b in IPHONE_SETUP.md), then build again."
+            echo "::error::The app group is missing on:$missing. On Apple's site, give each of these App IDs the App Group group.com.destinovacall.app (steps 3b and 3c in IPHONE_SETUP.md), then build again."
             exit 1
           fi
           keychain add-certificates
