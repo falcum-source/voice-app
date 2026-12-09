@@ -142,13 +142,19 @@ export function liveKit(config) {
     },
     // Removes you from a room if you're there from this device: an app that was closed or crashed can leave a copy
     // of you behind for a while, and the app clears it when it opens again.
-    async removeDevice(room, identity, device) {
+    // [before] (ms): only a connection made before then (apps switching rooms said "left" while already joining
+    // the next one, and were taken out of it).
+    async removeDevice(room, identity, device, before = Infinity) {
       if (!ready) return;
       occupantCache.delete(room);
       try {
         const result = await call('ListParticipants', { room }, { room, roomAdmin: true });
         const stale = (result?.participants ?? []).filter(p => {
           if (p.identity !== identity) return false;
+          const ms = Number(p.joined_at_ms ?? p.joinedAtMs ?? NaN);
+          const joined = Number.isFinite(ms) && ms > 0 ? ms : Number(p.joined_at ?? p.joinedAt ?? NaN) * 1000;
+          // Seconds only: a join in the same second counts as after.
+          if (Number.isFinite(joined) && joined > 0 && joined >= (ms > 0 ? before : before - 1000)) return false;
           try { return JSON.parse(p.metadata || '{}').device === device; } catch { return false; }
         });
         if (stale.length) await this.removeParticipant(room, identity);

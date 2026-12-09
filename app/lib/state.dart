@@ -39,8 +39,8 @@ class AppState extends ChangeNotifier {
     voice.onAnnounce = (roomId, {required micOff, required deafened}) {
       if (!voice.dmCall) unawaited(api.voiceState(roomId, micOff: micOff, deafened: deafened).catchError((Object _) {}));
     };
-    voice.onLeft = () => unawaited(
-      api.leaveVoice().catchError((Object _) {}).then((_) {
+    voice.onLeft = ({required switching}) => unawaited(
+      (switching ? Future<void>.value() : api.leaveVoice().catchError((Object _) {})).then((_) {
         unawaited(loadDms().catchError((Object _) {}));
         return reloadGroup(quiet: true);
       }),
