@@ -706,8 +706,9 @@ class VoiceController extends ChangeNotifier {
     notifyListeners();
     final room = _room;
     // In a call, a newly opened microphone is silent for its first moments, as when joining (see [_micSettle]): its
-    // noise suppression starts over and sent a loud hiss that faded over a few seconds.
-    final mic = input && room != null ? _localMic(room.localParticipant) : null;
+    // noise suppression starts over and sent a loud hiss that faded over a few seconds. In the apps, new speakers start
+    // the voice engine's clean-up over too (the native mic chain also holds the sound back then).
+    final mic = (input || !kIsWeb) && room != null ? _localMic(room.localParticipant) : null;
     if (mic != null) await mic.disable().catchError((Object _) => false);
     try {
       if (device == null) {
