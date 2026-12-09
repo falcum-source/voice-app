@@ -119,7 +119,7 @@ Widget toggleKeysSection(BuildContext context, VoiceController voice) {
     );
   }
 
-  return SettingsSection('Shortcuts', [
+  return SettingsSection('Mute and deafen', [
     ListTile(
       leading: const Icon(Icons.keyboard_outlined),
       title: const Text('Mute and deafen shortcuts'),

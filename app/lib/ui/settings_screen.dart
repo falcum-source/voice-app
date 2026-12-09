@@ -52,6 +52,8 @@ class SettingsScreen extends StatelessWidget {
         SettingsSection('Account settings', [
           SettingsNavRow(icon: Icons.person_outline, title: 'Your account', onTap: () => open(const AccountSettings())),
           SettingsNavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
+          if (!onPhone)
+            SettingsNavRow(icon: Icons.keyboard_outlined, title: 'Shortcuts', onTap: () => open(const ShortcutSettings())),
           SettingsNavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
         ]),
         if (state.admin)
@@ -155,6 +157,17 @@ class AccountSettings extends StatelessWidget {
     } catch (_) {
       if (context.mounted) showError(context, 'Something went wrong. Check your connection and try again.');
     }
+  }
+}
+
+/// Mute and deafen shortcuts. Not on phones.
+class ShortcutSettings extends StatelessWidget {
+  const ShortcutSettings({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    return SettingsPage(title: 'Shortcuts', builder: () => [toggleKeysSection(context, state.voice)]);
   }
 }
 
@@ -262,7 +275,6 @@ class VoiceSettings extends StatelessWidget {
             ),
           ]),
         pushToTalkSection(context, state.voice),
-        if (!onPhone) toggleKeysSection(context, state.voice),
         if (VoiceController.canShareScreen)
           ListenableBuilder(
             listenable: state.voice,
