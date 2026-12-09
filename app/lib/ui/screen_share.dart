@@ -15,6 +15,7 @@ import '../hevc_extension.dart';
 import '../track_volume.dart' show maxPersonVolume;
 import '../voice.dart';
 import 'snowfall.dart' show SnowShield;
+import 'stream_stats.dart';
 import 'theme.dart';
 
 /// Starts sharing, after choosing what and how in [GoLiveDialog], or stops.
@@ -694,6 +695,7 @@ class _ScreenTile extends StatelessWidget {
           ),
           if (!screen.isYou && !kIsWeb && defaultTargetPlatform == TargetPlatform.windows)
             Positioned(left: 10, right: 60, top: 10, child: _HevcHint(voice, screen.id)),
+          if (!screen.isYou) Positioned(left: 10, top: 44, child: StreamStatsBox(screen.track)),
           // Stop watching: the screen goes back to a Watch bar.
           Positioned(
             right: 6,
@@ -886,6 +888,7 @@ Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedS
         ),
       PopupMenuItem(value: 'mute', child: Text(voice.streamMuted(id) ? 'Unmute stream' : 'Mute stream')),
       const PopupMenuItem(value: 'reset', child: Text('Reset stream volume')),
+      PopupMenuItem(value: 'stats', child: Text(streamStatsShown.value ? 'Hide stream stats' : 'Show stream stats')),
       const PopupMenuDivider(),
       const PopupMenuItem<String>(
         enabled: false,
@@ -919,6 +922,7 @@ Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedS
     voice.setStreamView(id, StreamView.values.byName(picked.substring(5)));
   }
   if (picked == 'mute') voice.setStreamMuted(id, !voice.streamMuted(id));
+  if (picked == 'stats') streamStatsShown.value = !streamStatsShown.value;
   if (picked == 'reset') {
     voice.setStreamMuted(id, false);
     voice.setStreamVolume(id, 1);
@@ -994,6 +998,8 @@ class _FullScreen extends StatelessWidget {
                 ),
               ),
             ),
+            if (stream != null)
+              Positioned(left: 12, top: 68, child: SafeArea(child: StreamStatsBox(track))),
             Positioned(
               left: 12,
               top: 12,

@@ -397,7 +397,7 @@ class PerformanceRecorder extends ChangeNotifier {
               encoder: v['encoderImplementation'] as String?,
               limitedBy: reason == null || reason == 'none' ? null : reason,
               encodeMs: frames != null && frames > 0 && encodeSeconds != null ? encodeSeconds / frames * 1000 : null,
-              codec: mime == null ? null : mime.split('/').last,
+              codec: mime?.split('/').last,
               qp: frames != null && frames > 0 && qpSum != null ? qpSum / frames : null,
               sending: v['active'] != false && (frames == null || frames > 0),
             ),
