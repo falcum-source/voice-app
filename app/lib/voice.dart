@@ -2116,10 +2116,10 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  /// A shared screen or window with its sound (the Windows app and the website). Windows: a whole screen sends the
-  /// sound of the apps playing on the call's output device, except this app (so the call's voices don't go back out,
-  /// nor your microphone where a mixer like Elgato Wave Link plays it back; native/flutter_webrtc), a window only its
-  /// app's sound.
+  /// A shared screen or window with its sound (the Windows app and the website). Windows: a whole screen sends
+  /// everything you hear except this app (so the call's voices don't go back out); with a mixer like Elgato Wave Link
+  /// playing, the sound of the apps on the call's output device instead, so your microphone it plays back isn't sent
+  /// (native/flutter_webrtc). A window sends only its app's sound.
   /// Browsers ask in their own "choose what to share" (a tab's sound, or on Windows the whole computer's for a
   /// screen), and leave this page's own sound out where they can. Without sound (none chosen, or it can't be
   /// captured, or [withSound] off), just the picture.

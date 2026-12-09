@@ -379,6 +379,39 @@ bool IsMixer(std::wstring exe) {
   return exe.find(L"wavelink") != std::wstring::npos || exe.find(L"voicemeeter") != std::wstring::npos;
 }
 
+// Whether a mixer has sound on any output device. Only then is a whole screen's sound taken app by app (see
+// WatchThread); without one it's every app's sound but this one's, as flutter_webrtc does.
+bool MixerPlaying() {
+  std::set<DWORD> playing;
+  IMMDeviceEnumerator* devices = nullptr;
+  IMMDeviceCollection* all = nullptr;
+  UINT count = 0;
+  if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices))) &&
+      SUCCEEDED(devices->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &all)) && SUCCEEDED(all->GetCount(&count))) {
+    for (UINT i = 0; i < count; i++) {
+      IMMDevice* device = nullptr;
+      if (SUCCEEDED(all->Item(i, &device))) SessionsOn(device, &playing);
+      Release(device);
+    }
+  }
+  Release(all);
+  Release(devices);
+  if (playing.empty()) return false;
+  bool found = false;
+  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot != INVALID_HANDLE_VALUE) {
+    PROCESSENTRY32W entry = {};
+    entry.dwSize = sizeof(entry);
+    if (Process32FirstW(snapshot, &entry)) {
+      do {
+        if (playing.count(entry.th32ProcessID) && IsMixer(entry.szExeFile)) found = true;
+      } while (!found && Process32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+  }
+  return found;
+}
+
 }  // namespace
 
 bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_id, std::vector<DWORD>* result) {
@@ -476,12 +509,16 @@ void ApplicationLoopbackCapturer::WatchThread() {
     const DWORD length = GetEnvironmentVariableW(kDeviceVariable, buffer, 512);
     const std::wstring device_id = (length > 0 && length < 512) ? std::wstring(buffer, length) : std::wstring();
 
+    // App by app only with a mixer (Wave Link, Voicemeeter) playing, which would otherwise send your microphone
+    // again. Without one, taking apps one by one lost the sound for some (v0.1.14): apps on another output device
+    // than the call's, and apps that can't be captured on their own (games run as administrator, say).
     std::vector<DWORD> wanted;
-    const bool device_found = ProcessesOnDevice(device_id, &wanted);
+    const bool by_app = MixerPlaying() && ProcessesOnDevice(device_id, &wanted);
 
     std::vector<std::shared_ptr<Source>> ending;
-    if (!device_found) {
-      // No such device (or its sessions can't be read): every app's sound but this one's, as flutter_webrtc does.
+    if (!by_app) {
+      // No mixer, or no such device (or its sessions can't be read): every app's sound but this one's, as
+      // flutter_webrtc does.
       if (!whole_system) {
         {
           std::lock_guard<std::mutex> lock(sources_mutex_);

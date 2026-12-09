@@ -4,10 +4,11 @@
 // Destinova's own copy of flutter_webrtc's Windows screen-sound capture, put in place of the package's at build time
 // (.github/use-own-screen-sound.ps1). The package captured every app's sound except this one's, on every device; with
 // a mixer such as Elgato Wave Link, which plays the microphone and the call back to your headphones from its own
-// process, people watching heard your microphone and the call a second time. Here a whole screen's sound is the sound
-// of the apps playing on the call's output device (the one picked in Settings, else Windows' default), not this app.
-// A mixer playing there (Wave Link, Voicemeeter: the Wave's headphones picked in Settings) is left out, and the apps
-// playing into its channels are taken instead.
+// process, people watching heard your microphone and the call a second time. Here, while such a mixer is playing, a
+// whole screen's sound is the sound of the apps playing on the call's output device (the one picked in Settings, else
+// Windows' default), not this app. A mixer playing there (the Wave's headphones picked in Settings) is left out, and
+// the apps playing into its channels are taken instead. Without a mixer it's every app's sound but this one's, as in
+// the package (taking apps one by one lost some of them: v0.1.14 shared no sound for some people).
 // A window's sound is still only its app's, as in the package.
 
 #ifdef _WIN32
