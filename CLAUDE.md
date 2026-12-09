@@ -65,8 +65,12 @@ The user relies on it and it has broken before. When changing anything near it:
   tips under the style picker in Settings.
 
 ## Update notes (the Updates channel)
-- `server/update-notes.md` (a new `<!-- id: ... -->` on its first line is a new update) is posted in every Updates
-  channel (only Destinova's admins can make one) once **per platform, only when that platform's build is out**: the
+- **The notes are split per platform** (the user wants this): `server/update-notes/web.md`, `windows.md`,
+  `android.md`, `ios.md`, each only about what changed for that platform (the website's for the browser version).
+  If nothing changed for a platform, leave its file alone (same id): it posts nothing. Change several files only for
+  a change that reaches several platforms.
+- Each file (a new `<!-- id: ... -->` on its first line is a new update) is posted in every Updates
+  channel (only Destinova's admins can make one) for its own platform, **only when that platform's build is out**: the
   website when the site deploys, Windows and Android when `deploy-apps` publishes them, the iPhone once it's uploaded
   to App Store Connect ("Destinova 0.1.5 for Windows"). Each publish records its build in `update-builds.json` on the
   deploy branch (`.github/update-build.mjs`); the server reads it every minute. Test site: on pushes to `main` and test
@@ -78,7 +82,11 @@ The user relies on it and it has broken before. When changing anything near it:
   emojis, not AI-sounding), **show them to the user in a copyable code block and let them edit. Commit them only
   once the user says they're good**, with a new id (e.g. the date and a word). Never push changed notes without that OK.
 - New notes cover only what's new since the last ones: never repeat anything already in earlier notes (check
-  `git log -p -- server/update-notes.md`).
+  `git log -p -- server/update-notes/` and, from before the split, `server/update-notes.md`).
+- An iPhone-only live build (`-f 'inputs[ios]=true' -F 'inputs[ios_live]=true'`) builds the newest release's Dart code
+  with `app/ios` and `app/native` from `main`. When an iPhone change also needs Dart files that nothing else new
+  touches, add them with `-f 'inputs[ios_live_from_main]=app/lib/voice.dart app/lib/state.dart'` (check with
+  `git log v0.1.x..main -- <file>` that only iPhone-safe commits changed them). It posts `ios.md` from `main`.
 - Never mention the app review account (`applereview`, review-account.mjs) or its sign-ins in the notes.
 
 ## Tickets (when the user asks, e.g. "check the tickets")

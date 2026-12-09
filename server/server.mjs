@@ -26,7 +26,7 @@ const scanner = pictureScanner({ enabled: env.SCAN_PICTURES === '1' });
 // The update notes, posted once in every updates channel (see chat.mjs shareUpdate). The deploy keeps
 // update-builds.json: for each platform (web, windows, android, ios) whose build has gone out, the notes it went out
 // with ({ id, version, text }); each gets its own post once its build is done. Read again every minute, as app builds
-// are added to it after the site. Without that file (running from the repository), update-notes.md as one post:
+// are added to it after the site. Without that file (running from the repository), update-notes/web.md as one post:
 // it starts with <!-- id: ... --> (a new id is a new post), and version.json says the version.
 const PLATFORMS = ['web', 'windows', 'android', 'ios'];
 function readUpdateNotes() {
@@ -37,7 +37,7 @@ function readUpdateNotes() {
     if (error.code !== 'ENOENT') { console.error('update-builds.json:', error.message); return []; }
   }
   try {
-    const file = readFileSync(new URL('./update-notes.md', import.meta.url), 'utf8');
+    const file = readFileSync(new URL('./update-notes/web.md', import.meta.url), 'utf8');
     const id = /^\s*<!--\s*id:\s*(.+?)\s*-->/.exec(file)?.[1];
     const text = file.replace(/^\s*<!--[\s\S]*?-->/, '').trim();
     let version = null;

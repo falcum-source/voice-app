@@ -48,6 +48,10 @@ on:
         description: With "ios" (no release), build the iPhone app that's live now (the newest release's app code) for the live server
         type: boolean
         default: false
+      ios_live_from_main:
+        description: 'With "ios_live": more app files or folders to take from main as well, space-separated (e.g. app/lib/voice.dart), when they need nothing else that is new'
+        type: string
+        default: ''
       store:
         description: Also build the Microsoft Store package (.msix, live server; without release, the newest release's app code). Upload it in Partner Center
         type: boolean
@@ -183,7 +187,7 @@ jobs:
         run: |
           cp server/package.json server/package-lock.json server/*.mjs server/.env.example out/
           # The update's notes (posted in updates channels, see server/server.mjs) and which version this is.
-          if [ -f server/update-notes.md ]; then cp server/update-notes.md out/; fi
+          if [ -d server/update-notes ]; then cp -r server/update-notes out/; fi
           printf '{"version":"%s"}\n' "$APP_VERSION" > out/version.json
           printf 'node_modules/\n.env\n' > out/.gitignore
           printf '# Destinova server, ready to run\n\nMade automatically from main (%s) for the %s site. Do not edit here.\nStart: npm install && npm start\n' "${GITHUB_SHA::7}" "$([ "$DEPLOY_BRANCH" = deploy ] && echo live || echo test)" > out/README.md
@@ -204,7 +208,7 @@ jobs:
               base=""  # no branch yet
             fi
             # The website's update post, keeping the app builds' entries already on the branch.
-            node .github/update-build.mjs site/update-builds.json web "$APP_VERSION" server/update-notes.md previous/update-builds.json
+            node .github/update-build.mjs site/update-builds.json web "$APP_VERSION" server/update-notes/web.md previous/update-builds.json
             ls -la site/web/downloads 2>/dev/null || echo "No app downloads yet: they arrive with deploy-apps."
             cd site
             git init -q -b "$DEPLOY_BRANCH"
@@ -254,7 +258,7 @@ jobs:
         with:
           path: src
           sparse-checkout: |
-            server/update-notes.md
+            server/update-notes
             .github/update-build.mjs
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
@@ -273,7 +277,13 @@ jobs:
           files=(apps/DestinovaSetup.exe)
           if [ "$BUILT_ANDROID" = "true" ]; then files+=(apps/Destinova.apk); fi
           if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Destinova $APP_VERSION" --notes-file src/server/update-notes.md
+            # The release's notes: each platform's notes (server/update-notes/<platform>.md), under its name.
+            notes="$RUNNER_TEMP/release-notes.md"; : > "$notes"
+            for p in windows:Windows android:Android web:Website ios:iPhone; do
+              f="src/server/update-notes/${p%%:*}.md"
+              if [ -f "$f" ]; then printf '# %s\n\n%s\n\n' "${p#*:}" "$(sed '1{/^<!--/d}' "$f")" >> "$notes"; fi
+            done
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Destinova $APP_VERSION" --notes-file "$notes"
             [ "$SAME_VERSION" = true ] || echo "MADE_RELEASE=$tag" >> "$GITHUB_ENV"
           fi
           gh release upload "$tag" "${files[@]}" --clobber -R "$GITHUB_REPOSITORY"
@@ -312,10 +322,10 @@ jobs:
             # Their update posts: Windows, and Android when it was built (see deploy-site). None for an older
             # release's app code (app_tag): its notes went out with it.
             if [ -z "$APP_TAG" ]; then
-              node "$top/src/.github/update-build.mjs" update-builds.json windows "$APP_VERSION" "$top/src/server/update-notes.md"
+              node "$top/src/.github/update-build.mjs" update-builds.json windows "$APP_VERSION" "$top/src/server/update-notes/windows.md"
             fi
             if [ "$BUILT_ANDROID" = "true" ] && [ -z "$APP_TAG" ]; then
-              node "$top/src/.github/update-build.mjs" update-builds.json android "$APP_VERSION" "$top/src/server/update-notes.md"
+              node "$top/src/.github/update-build.mjs" update-builds.json android "$APP_VERSION" "$top/src/server/update-notes/android.md"
             fi
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -692,12 +702,15 @@ jobs:
       - name: Live release's app code
         if: ${{ inputs.ios_live && !inputs.release }}
         working-directory: .
+        env: { FROM_MAIN: '${{ inputs.ios_live_from_main }}' }
         run: |
           set -euo pipefail
           git fetch --quiet --depth=1 origin 'refs/tags/v0.1.*:refs/tags/v0.1.*'
           tag=$(git tag -l 'v0.1.*' --sort=-v:refname | head -n 1)
           echo "Building the app code of $tag"
           rm -rf app && git checkout "$tag" -- app && git checkout HEAD -- app/ios app/native
+          # More of main, when asked (ios_live_from_main), e.g. the Dart side of an iPhone-only change.
+          for path in $FROM_MAIN; do echo "Also from main: $path"; git checkout HEAD -- "$path"; done
           echo "LIVE_TAG=$tag" >> "$GITHUB_ENV"
       - name: Version
         shell: bash
@@ -868,7 +881,7 @@ jobs:
             -exportPath "$RUNNER_TEMP/export"
           app-store-connect publish --path "$RUNNER_TEMP"/export/*.ipa
       # The iPhone's own update post (see deploy-site), only now that its build is uploaded: on the live site for a live
-      # build, else the test site. "ios_live" builds the newest release's app code, so it posts that release's notes.
+      # build, else the test site.
       # A failure here doesn't fail the build, which is already uploaded.
       - name: Post the update notes for iPhone
         if: ${{ env.ASC_KEY_ID != '' && github.ref == 'refs/heads/main' }}
@@ -877,9 +890,10 @@ jobs:
         env: { IOS_DEPLOY_BRANCH: "${{ (inputs.release || inputs.ios_live) && 'deploy' || 'deploy-test' }}" }
         run: |
           set -euo pipefail
+          # The iPhone's own notes (server/update-notes/ios.md) from main, also for "ios_live": they say what's new
+          # for the iPhone, and its iPhone project comes from main. Unchanged notes (same id) post nothing.
           notes="$RUNNER_TEMP/update-notes.md"
-          if [ -n "${LIVE_TAG:-}" ]; then git show "$LIVE_TAG:server/update-notes.md" > "$notes" || true
-          else cp server/update-notes.md "$notes" || true; fi
+          git show "HEAD:server/update-notes/ios.md" > "$notes" || true
           repo="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           top="$PWD"
           for attempt in 1 2 3 4 5; do
