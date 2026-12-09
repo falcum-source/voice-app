@@ -126,7 +126,7 @@ class StreamHealth {
     }
     if (heldBack == 'upload') {
       return 'Your upload can’t carry it all, so the picture is softer and some viewers get a smaller copy. Lower the '
-          'quality, or choose Normal use instead of Fast games (it needs less upload).';
+          'quality or frame rate.';
     }
     final f = fps;
     if (f != null && f < targetFps * .9) {
@@ -350,23 +350,7 @@ enum ScreenQuality {
   List<int> get copyKbps => [if (this != p720fps30) fps > 30 ? 3500 : 2500, fps > 30 ? 1000 : 800];
 
   /// About how much upload sharing at this quality takes in [use], smaller copies included, in Mbit/s.
-  int uploadMbps(ScreenUse use) => ((use.kbpsFor(kbps) + copyKbps.fold(0, (a, k) => a + use.kbpsFor(k))) / 1000).round();
-}
-
-/// What a shared screen is for. Fast games: half again the bitrate (fast motion stays clear instead of blocky), and
-/// when upload or processor runs short it keeps the frame rate and lowers the sharpness. Normal use: the normal
-/// bitrate, and it keeps the sharpness (text stays readable) and lowers the frame rate instead. Phones always share
-/// as before (normal bitrate, keeping the frame rate).
-enum ScreenUse {
-  games('Fast games', 'More bitrate so fast motion stays clear; stays smooth when your upload runs short.'),
-  normal('Normal use', 'For desktop, apps and text; stays sharp when your upload runs short.');
-
-  const ScreenUse(this.label, this.hint);
-  final String label;
-  final String hint;
-
-  /// The bitrate for a [kbps] that's normal use's.
-  int kbpsFor(int kbps) => this == games ? kbps * 3 ~/ 2 : kbps;
+  int get uploadMbps => ((kbps + copyKbps.fold(0, (a, k) => a + k)) / 1000).round();
 }
 
 /// The most each shared screen in a call sends, by how many screens are shared in it, to keep the voice server's load
@@ -526,7 +510,6 @@ class VoiceController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       screenQuality = ScreenQuality.values.asNameMap()[prefs.getString('screenQuality')] ?? screenQuality;
-      screenUse = ScreenUse.values.asNameMap()[prefs.getString('screenUse')] ?? screenUse;
       shareInH265 = prefs.getBool('screenH265') ?? false;
       shareScreenSound = prefs.getBool('screenSound') ?? true;
       pushToTalk = prefs.getBool('pttOn') ?? false;
@@ -1417,7 +1400,6 @@ class VoiceController extends ChangeNotifier {
           sourceId: source.sourceId,
           cameraId: source.cameraId,
           label: source.label,
-          use: _sharedUse,
         );
       } catch (e) {
         debugPrint('Screen check: $e');
@@ -1493,10 +1475,6 @@ class VoiceController extends ChangeNotifier {
     screenHealth.value = health;
   }
 
-  /// Whether your live screen (Fast games, on the graphics card) is told to keep its sharpness and frame rate (see
-  /// [_keepGameWhole]); null until set.
-  bool? _gameKeptWhole;
-
   /// Whether a video encoder or decoder (WebRTC's name for it, as its stats give it) runs on the graphics card: ours on
   /// Windows (WMF_…), Android's (MediaCodec, c2.… that isn't Android's software one) and Apple's (VideoToolbox);
   /// OpenH264, libvpx and FFmpeg run on the processor, as does one that fell back to them.
@@ -1528,22 +1506,6 @@ class VoiceController extends ChangeNotifier {
       return null;
     }
   }
-
-  /// What your shared screen is for (see [ScreenUse]); saved on this device. Used from the next share.
-  ScreenUse screenUse = ScreenUse.normal;
-
-  Future<void> setScreenUse(ScreenUse use) async {
-    screenUse = use;
-    notifyListeners();
-    try {
-      await (await SharedPreferences.getInstance()).setString('screenUse', use.name);
-    } catch (e) {
-      debugPrint('Saving screen use: $e');
-    }
-  }
-
-  /// What your live screen was shared for (the bitrate the call's limit allows depends on it).
-  ScreenUse _sharedUse = ScreenUse.normal;
 
   /// Whether your shared screen's sound goes out with it (the Go live dialog, or Settings → Screen sharing);
   /// saved on this device. Phones apply a change at once; the Windows app and the website from the next share.
@@ -1595,7 +1557,7 @@ class VoiceController extends ChangeNotifier {
   ({int height, int fps, int kbps}) get _sharedAt {
     if (isPhone) return (height: 1080, fps: 30, kbps: 5000);
     final q = liveScreenQuality;
-    return (height: q.height, fps: q.fps, kbps: _sharedUse.kbpsFor(q.kbps));
+    return (height: q.height, fps: q.fps, kbps: q.kbps);
   }
 
   bool _changingLiveQuality = false;
@@ -1640,7 +1602,6 @@ class VoiceController extends ChangeNotifier {
           cameraId: source.cameraId,
           label: source.label,
           quality: quality,
-          use: _sharedUse,
         );
         return;
       }
@@ -1756,7 +1717,6 @@ class VoiceController extends ChangeNotifier {
           );
         }
       } catch (_) {}
-      await _keepGameWhole(track);
     }
     final source = _sourceSize ?? _guessSourceSize(shared.height * base.scale);
     final limit = screenLimit;
@@ -1768,7 +1728,7 @@ class VoiceController extends ChangeNotifier {
     final fps = min(isPhone ? base.fps ?? shared.fps : shared.fps, limit.fps);
     final kbps = min(
       isPhone ? base.kbps ?? shared.kbps * 1000 : shared.kbps * 1000,
-      (isPhone ? limit.kbps : _sharedUse.kbpsFor(limit.kbps)) * 1000,
+      limit.kbps * 1000,
     );
     // A phone's smaller copies: 720p- and 360p-sized whatever the screen's shape (LiveKit sizes them by the short side
     // only, so a tall phone screen's "720p" copy was 720x1600).
@@ -1799,21 +1759,6 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  /// Fast games encoded on the graphics card keep their sharpness and frame rate (the Windows app; see
-  /// .github/whole-game-share.ps1). WebRTC counts the time a frame spends in the graphics card's encoder as processor
-  /// load, so while a game kept the card busy it took that for an overloaded processor and dropped the shared game to
-  /// a fraction of its size within seconds. Your upload still sets the bitrate, and viewers move to the smaller copies
-  /// when it runs short. Encoded on the processor, it lowers the sharpness when the processor can't keep up, as before.
-  Future<void> _keepGameWhole(LocalVideoTrack track) async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows || _sharedUse != ScreenUse.games) return;
-    final whole = screenOnGraphicsCard == true;
-    if (whole == (_gameKeptWhole ?? false)) return;
-    _gameKeptWhole = whole;
-    await track.setDegradationPreference(
-      whole ? DegradationPreference.maintainFramerateAndResolution : DegradationPreference.maintainFramerate,
-    );
-  }
-
   static double _phoneCopyScale(({double short, double long}) source, ({double short, double long}) copy) =>
       max(1.0, max(source.short / copy.short, source.long / copy.long));
 
@@ -1836,7 +1781,6 @@ class VoiceController extends ChangeNotifier {
     _senderBase = null;
     _sourceSize = null;
     _limitChanged = DateTime(0);
-    _gameKeptWhole = null;
     screenHeldBack = null;
     screenHealth.value = null;
     _healthBytes.clear();
@@ -1859,8 +1803,7 @@ class VoiceController extends ChangeNotifier {
 
   /// Starts sharing (see [sharingFrom]), or stops. [quality] also becomes your default. Sent at that quality, with
   /// smaller copies (720p and 360p) for viewers who show it small or have slow internet, in H.264 where it can be
-  /// (see [_screenCodec]); [use] (also your default, see [ScreenUse]) sets the bitrate and what gives when the upload
-  /// can't keep up. Sharing again while live switches over.
+  /// (see [_screenCodec]). Sharing again while live switches over.
   /// [withSound]: whether the screen's sound goes too (also becomes your default; see [shareScreenSound]).
   Future<void> setScreenShare(
     bool on, {
@@ -1868,7 +1811,6 @@ class VoiceController extends ChangeNotifier {
     String? cameraId,
     String? label,
     ScreenQuality? quality,
-    ScreenUse? use,
     bool? withSound,
     bool? h265,
   }) async {
@@ -1908,14 +1850,9 @@ class VoiceController extends ChangeNotifier {
         return;
       }
       if (quality != null && quality != screenQuality) await setScreenQuality(quality);
-      if (use != null && use != screenUse) await setScreenUse(use);
       if (withSound != null && withSound != shareScreenSound) await setShareScreenSound(withSound);
       if (h265 != null && h265 != shareInH265) await setShareInH265(h265);
       final q = screenQuality;
-      // Phones share as before (see ScreenUse).
-      final ScreenUse? forUse = isPhone ? null : screenUse;
-      int kbpsFor(int kbps) => forUse?.kbpsFor(kbps) ?? kbps;
-      _sharedUse = forUse ?? ScreenUse.normal;
       final LocalVideoTrack track;
       LocalAudioTrack? sound;
       if (isAndroid) {
@@ -1964,7 +1901,7 @@ class VoiceController extends ChangeNotifier {
             backupVideoCodec: inH265 ? const BackupVideoCodec(codec: 'h264') : VideoPublishOptions.defualtBackupVideoCodec,
             screenShareEncoding: isAndroid
                 ? _phoneScreen.encoding
-                : VideoEncoding(maxBitrate: kbpsFor(q.kbps) * 1000, maxFramerate: q.fps),
+                : VideoEncoding(maxBitrate: q.kbps * 1000, maxFramerate: q.fps),
             // The smaller copies are what most viewers get (LiveKit picks a copy by the tile's size in screen
             // points, so anything shown under about 1280 points wide gets the 720p or 360p one): at the chosen frame
             // rate, so a 60 fps screen stays smooth for them too.
@@ -1973,22 +1910,21 @@ class VoiceController extends ChangeNotifier {
                 VideoParameters(
                   dimensions: VideoDimensionsPresets.h720_169,
                   encoding: VideoEncoding(
-                    maxBitrate: kbpsFor(sharedFps > 30 ? 3500 : 2500) * 1000,
+                    maxBitrate: (sharedFps > 30 ? 3500 : 2500) * 1000,
                     maxFramerate: sharedFps,
                   ),
                 ),
               VideoParameters(
                 dimensions: VideoDimensionsPresets.h360_169,
                 encoding: VideoEncoding(
-                  maxBitrate: kbpsFor(sharedFps > 30 ? 1000 : 800) * 1000,
+                  maxBitrate: (sharedFps > 30 ? 1000 : 800) * 1000,
                   maxFramerate: sharedFps,
                 ),
               ),
             ],
-            // Fast games stay smooth, normal use stays sharp, when upload or processor runs short.
-            degradationPreference: forUse == ScreenUse.normal
-                ? DegradationPreference.maintainResolution
-                : DegradationPreference.maintainFramerate,
+            // A computer's screen stays sharp (text stays readable) when upload or processor runs short; a phone's
+            // stays smooth, as before.
+            degradationPreference: isPhone ? DegradationPreference.maintainFramerate : DegradationPreference.maintainResolution,
           ),
         );
         if (sound != null) {

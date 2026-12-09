@@ -536,7 +536,6 @@ class PerformanceRecorder extends ChangeNotifier {
     return [
       q.label,
       if (lowered != null) 'lowered to $lowered by the call',
-      voice.screenUse.label,
       if (voice.shareInH265) 'H.265' else 'H.264',
       if (voice.sharingFrom != null) 'from ${voice.sharingFrom}',
     ].join(', ');
