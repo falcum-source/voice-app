@@ -102,6 +102,26 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
     return true;
   }
 
+  // The engine starts its clean-up over (initialize/reset below) when the speakers start or change: when someone joins
+  // your call, when you join one, or when you pick other speakers/headphones. Its noise suppression then knows nothing
+  // about your room and lets a loud hiss through for about two seconds while it learns. So after each start the
+  // microphone sends silence for 1.5 s and fades back in over 0.5 s (the shared screen's sound isn't held back).
+  private static final int SILENT_BLOCKS = 150; // 10 ms blocks
+  private static final int FADE_BLOCKS = 50;
+  private int settleBlocks = 0;
+
+  private void settle(int numFrames) {
+    if (settleBlocks >= SILENT_BLOCKS + FADE_BLOCKS) return;
+    final int n = settleBlocks++;
+    if (n < SILENT_BLOCKS) {
+      Arrays.fill(block, 0, numFrames, 0f);
+      return;
+    }
+    final float from = (float) (n - SILENT_BLOCKS) / FADE_BLOCKS;
+    final float step = 1f / (FADE_BLOCKS * (float) numFrames);
+    for (int i = 0; i < numFrames; i++) block[i] *= from + step * i;
+  }
+
   @Override
   public void initialize(int sampleRateHz, int numChannels) {
     synchronized (lock) {
@@ -121,11 +141,15 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
     if (numFrames <= 0 || numFrames > 960) return;
     synchronized (lock) {
       final float rate = numFrames * 100f; // blocks are 10 ms
-      if (chain == null || chain.rate() != rate) chain = new MicChain(rate, 32768f, settings);
+      if (chain == null || chain.rate() != rate) {
+        chain = new MicChain(rate, 32768f, settings);
+        settleBlocks = 0;
+      }
       final FloatBuffer samples = buffer.order(ByteOrder.nativeOrder()).asFloatBuffer();
       if (samples.capacity() < numFrames) return;
       samples.get(block, 0, numFrames);
       chain.process(block, numFrames);
+      settle(numFrames);
       if (!voice) Arrays.fill(block, 0, numFrames, 0f);
       screenSound.mixInto(block, numFrames, (int) rate);
       samples.position(0);

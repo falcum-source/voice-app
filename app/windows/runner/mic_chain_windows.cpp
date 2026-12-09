@@ -7,6 +7,7 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
+#include <algorithm>
 #include <memory>
 #include <mutex>
 
@@ -37,8 +38,10 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     if (!ready_ || chain_.rate != rate) {
       mic_chain_init(&chain_, rate, 32768, &settings_);
       ready_ = true;
+      settle_blocks_ = 0;
     }
     mic_chain_process(&chain_, buffer, num_frames);
+    Settle(buffer, num_frames);
   }
 
  private:
@@ -47,10 +50,30 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     ready_ = false;
   }
 
+  // The engine starts its clean-up over (Initialize/Reset above) when the speakers start or change: when someone
+  // joins your call, when you join one, or when you pick other speakers/headphones. Its noise suppression then knows
+  // nothing about your room and lets a loud hiss through for about two seconds while it learns. So after each start
+  // the microphone sends silence for 1.5 s and fades back in over 0.5 s.
+  static constexpr int kSilentBlocks = 150;  // 10 ms blocks
+  static constexpr int kFadeBlocks = 50;
+
+  void Settle(float* buffer, int num_frames) {
+    if (settle_blocks_ >= kSilentBlocks + kFadeBlocks) return;
+    const int block = settle_blocks_++;
+    if (block < kSilentBlocks) {
+      std::fill(buffer, buffer + num_frames, 0.0f);
+      return;
+    }
+    const float from = static_cast<float>(block - kSilentBlocks) / kFadeBlocks;
+    const float step = 1.0f / (kFadeBlocks * static_cast<float>(num_frames));
+    for (int i = 0; i < num_frames; i++) buffer[i] *= from + step * i;
+  }
+
   std::mutex mutex_;
   MicChainSettings settings_;
   MicChain chain_{};
   bool ready_ = false;
+  int settle_blocks_ = 0;
 };
 
 MicChainProcessor* g_processor = nullptr;
