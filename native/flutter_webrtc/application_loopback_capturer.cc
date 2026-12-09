@@ -533,7 +533,7 @@ void ApplicationLoopbackCapturer::FeederThread() {
         if (s->avail < target_prebuf) continue;
         s->prebuffering = false;
       }
-      const size_t take = std::min(s->avail, frames_per_10ms);
+      const size_t take = (std::min)(s->avail, frames_per_10ms);
       for (size_t f = 0; f < take; ++f) {
         mix[f] += s->ring[s->read];
         s->read = (s->read + 1) % capacity;
