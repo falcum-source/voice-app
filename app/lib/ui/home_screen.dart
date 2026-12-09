@@ -782,6 +782,45 @@ class _ChannelTreeState extends State<_ChannelTree> {
   /// The order just chosen by dragging, until the server has it.
   List<_Entry>? moved;
 
+  // On a phone, holding a row picks it up to move it; letting go without moving it opens its menu instead (see
+  // _settingsMenu). The finger being followed, where it went down, whether it went far from there, and the row it
+  // picked up.
+  int? _pointer;
+  Offset _downAt = Offset.zero;
+  bool _strayed = false;
+  _Entry? _held;
+
+  void _down(PointerDownEvent e) {
+    if (_pointer != null) return;
+    _pointer = e.pointer;
+    _downAt = e.position;
+    _strayed = false;
+    _held = null;
+  }
+
+  void _up(PointerUpEvent e) {
+    if (e.pointer != _pointer) return;
+    final held = _held;
+    final stayed = !_strayed;
+    final at = _downAt;
+    _pointer = null;
+    _held = null;
+    // After the list has put the row back down.
+    if (_touchFirst && held != null && stayed) {
+      Future<void>.delayed(Duration.zero, () {
+        if (mounted) unawaited(_settingsMenu(context, at, () => _openSettings(held)));
+      });
+    }
+  }
+
+  /// The options of a channel, room or category (what its … button opens).
+  Future<void> _openSettings(_Entry entry) => switch (entry) {
+    _Header(:final category) =>
+      _CategoryHeader(widget.state, group, category, folded: false, onFold: () {})._menu(context),
+    _Channel(:final channel) => channelMenu(context, widget.state, group, channel),
+    _Room(:final room) => roomMenu(context, widget.state, group, room),
+  };
+
   Group get group => widget.group;
   bool get _managing => group.can(ServerPermission.manageChannels);
 
@@ -929,10 +968,27 @@ class _ChannelTreeState extends State<_ChannelTree> {
         children: [for (final entry in shown) _row(entry, (child) => child)],
       );
     }
+    return Listener(
+      onPointerDown: _down,
+      onPointerMove: (e) {
+        if (e.pointer == _pointer && (e.position - _downAt).distance > 18) _strayed = true;
+      },
+      onPointerUp: _up,
+      onPointerCancel: (e) {
+        if (e.pointer != _pointer) return;
+        _pointer = null;
+        _held = null;
+      },
+      child: _list(shown),
+    );
+  }
+
+  Widget _list(List<_Entry> shown) {
     return ReorderableListView(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
       buildDefaultDragHandles: false,
+      onReorderStart: (index) => _held = index < shown.length ? shown[index] : null,
       onReorderItem: _move,
       proxyDecorator: (child, _, _) =>
           Material(color: cardColor, elevation: 6, borderRadius: BorderRadius.circular(8), child: child),
@@ -1033,7 +1089,8 @@ class _CategoryHeader extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(6),
         onTap: onFold,
-        onSecondaryTap: managing ? () => _menu(context) : null,
+        // Right-click: a menu with its settings (on a phone, holding it does the same; see _ChannelTreeState).
+        onSecondaryTapUp: managing ? (d) => _settingsMenu(context, d.globalPosition, () => _menu(context)) : null,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(2, 2, 0, 2),
           child: Row(
@@ -1158,12 +1215,13 @@ class _ChannelTile extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: () => openChannel(context, state, channel),
-        // On a phone, holding a channel picks it up to move it (see _ChannelTree); its menu is on the … button.
+        // On a phone, holding a channel picks it up to move it, and letting go without moving it opens its menu (see
+        // _ChannelTreeState); its options are also on the … button.
         onLongPress: group.can(ServerPermission.manageChannels) && !_touchFirst
             ? () => channelMenu(context, state, group, channel)
             : null,
-        onSecondaryTap: group.can(ServerPermission.manageChannels)
-            ? () => channelMenu(context, state, group, channel)
+        onSecondaryTapUp: group.can(ServerPermission.manageChannels)
+            ? (d) => _settingsMenu(context, d.globalPosition, () => channelMenu(context, state, group, channel))
             : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -1205,6 +1263,25 @@ class _ChannelTile extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Right-click on a channel, room or category (or hold it on a phone), for those who manage channels: a small menu at
+/// [at] whose Settings opens its options.
+Future<void> _settingsMenu(BuildContext context, Offset at, Future<void> Function() open) async {
+  final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+  final picked = await showMenu<String>(
+    context: context,
+    position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
+    items: const [
+      PopupMenuItem(
+        value: 'settings',
+        child: Row(
+          children: [Icon(Icons.settings_outlined, size: 18), SizedBox(width: 10), Text('Settings')],
+        ),
+      ),
+    ],
+  );
+  if (picked == 'settings' && context.mounted) await open();
 }
 
 /// Phones and tablets (also in a browser there): moving things starts with holding them, so the list still scrolls.
@@ -1646,8 +1723,8 @@ class _RoomTile extends StatelessWidget {
             onLongPress: group.can(ServerPermission.manageChannels) && !_touchFirst
                 ? () => roomMenu(context, state, group, room)
                 : null,
-            onSecondaryTap: group.can(ServerPermission.manageChannels)
-                ? () => roomMenu(context, state, group, room)
+            onSecondaryTapUp: group.can(ServerPermission.manageChannels)
+                ? (d) => _settingsMenu(context, d.globalPosition, () => roomMenu(context, state, group, room))
                 : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
