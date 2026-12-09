@@ -969,7 +969,7 @@ class AppState extends ChangeNotifier {
     final i = groups.indexWhere((s) => s.id == left.id);
     if (i >= 0 && groups[i].unread && left.channels.every((c) => c.unread == 0)) {
       final old = groups[i];
-      groups = [...groups]..[i] = GroupSummary(old.id, old.name, old.isOwner, icon: old.icon);
+      groups = [...groups]..[i] = GroupSummary(old.id, old.name, old.isOwner, voice: old.voice, icon: old.icon);
     }
     // After the read the channel just sent (a moment's head start), the server's own answer.
     unawaited(() async {
@@ -1257,7 +1257,15 @@ class AppState extends ChangeNotifier {
     if (i >= 0 && (groups[i].icon != fresh.icon || groups[i].name != fresh.name)) {
       final old = groups[i];
       groups = [...groups]
-        ..[i] = GroupSummary(old.id, fresh.name, old.isOwner, unread: old.unread, mentions: old.mentions, icon: fresh.icon);
+        ..[i] = GroupSummary(
+          old.id,
+          fresh.name,
+          old.isOwner,
+          unread: old.unread,
+          mentions: old.mentions,
+          voice: old.voice,
+          icon: fresh.icon,
+        );
     }
     final open = chat;
     // Only a channel of this server can have been deleted from it (DMs and group chats aren't in it).
