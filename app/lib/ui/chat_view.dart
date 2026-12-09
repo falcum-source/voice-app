@@ -1665,8 +1665,28 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       (!chat.isServer || (widget.state.group?.can(ServerPermission.manageMessages) ?? false));
 
   // A server's owner can delete anyone's messages there; in DMs and group chats you delete only your own.
-  bool _canDeleteForAll(ChatMessage message) =>
-      message.mine || (chat.isServer && (widget.state.group?.can(ServerPermission.manageMessages) ?? false));
+  bool _canDeleteForAll(ChatMessage message) => message.mine || _canManageMessages;
+
+  bool get _canManageMessages =>
+      chat.isServer && (widget.state.group?.can(ServerPermission.manageMessages) ?? false);
+
+  /// Deletes a level-up line for everyone (someone who can manage messages), after asking.
+  Future<void> _deleteNotice(ChatMessage message) async {
+    if (message.deleted || message.pending) return;
+    unawaited(HapticFeedback.mediumImpact());
+    final ok = await confirm(
+      context,
+      title: 'Delete this message?',
+      message: '“${message.text}” goes away for everyone in #${chat.channelName}.',
+      action: 'Delete',
+    );
+    if (!ok || !mounted) return;
+    try {
+      await chat.delete(message, forEveryone: true);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
 
   /// Sends a copy of the message (its words and picture) to another chat: a DM, a group chat or a channel of any of
   /// your servers. It shows there as forwarded.
@@ -1922,11 +1942,22 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           _sameDay(a.at, b.at);
       final startsRun = !joined(prev, m);
       final endsRun = !joined(m, next);
+      // A notice deleted for everyone (a level-up a moderator took away) leaves no empty line.
+      if (m.kind != null && m.deleted) continue;
       if (m.kind != null) {
         // Someone joined or left the server: a line of its own, not a message bubble.
         rows.add(
           m.kind == 'call'
               ? _CallNotice(m, widget.state, chat, key: ValueKey(m.id))
+              : m.kind == 'level' && _canManageMessages
+              // Whoever can manage messages can delete a level-up line: hold it, or right-click it.
+              ? GestureDetector(
+                  key: ValueKey(m.id),
+                  behavior: HitTestBehavior.opaque,
+                  onLongPress: () => _deleteNotice(m),
+                  onSecondaryTap: () => _deleteNotice(m),
+                  child: _Notice(m, api: chat.api, group: _group),
+                )
               : _Notice(m, api: chat.api, group: _group, key: ValueKey(m.id)),
         );
         rows.last = _focusable(m, rows.last);

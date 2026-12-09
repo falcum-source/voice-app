@@ -81,6 +81,12 @@ test('levels: off until turned on, XP per message, level-ups, rewards and the le
   assert.equal(group.members.find(m => m.id === ben.id).level, 1);
   assert.equal(group.members.find(m => m.id === cy.id).level, 0);
 
+  // Whoever can manage messages can delete a level-up line; another member can't.
+  assert.equal((await api('DELETE', `/api/messages/${notice.id}`, { token: cy.token })).status, 403);
+  assert.equal((await api('DELETE', `/api/messages/${notice.id}`, { token: ana.token })).status, 200);
+  messages = (await api('GET', `/api/channels/${general}/messages`, { token: ana.token })).body.messages;
+  assert.ok(messages.find(m => m.id === notice.id)?.deleted ?? true);
+
   await send(cy);
   board = (await api('GET', `/api/groups/${group.id}/levels`, { token: cy.token })).body.levels;
   assert.deepEqual(board.people.map(p => [shownName(p.username), p.xp, p.level, p.rank]), [['lben', 100, 1, 1], ['lcy', 20, 0, 2]]);
