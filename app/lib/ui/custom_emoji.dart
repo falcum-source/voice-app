@@ -19,17 +19,11 @@ Future<Uint8List?> _cached(String key, Future<Uint8List?> Function() fetch) => _
   }),
 );
 
-/// :name: in words.
-final customEmojiCode = RegExp(r':[A-Za-z0-9_]{2,32}:');
-
 /// A custom emoji in words: <:name:id> (anywhere) or :name: (a server's own, in its server).
 final _anyCustomEmoji = RegExp(r'<:[A-Za-z0-9_]{2,32}:[A-Za-z0-9-]{8,64}>|:[A-Za-z0-9_]{2,32}:');
 
 /// The custom emoji written [code]: <:name:id>, or :name: one of [group]'s own. Null for anything else.
 CustomEmoji? customEmojiFor(String code, Group? group) => CustomEmoji.fromToken(code) ?? group?.emoji(code);
-
-/// [text] with each <:name:id> as :name:, for where pictures can't show (previews, notifications, copying).
-String customEmojisAsNames(String text) => text.replaceAllMapped(CustomEmoji.tokenPattern, (m) => ':${m[1]}:');
 
 /// A custom emoji's picture, [size] square. With [savable], holding it or right-clicking it offers to save it.
 class CustomEmojiImage extends StatelessWidget {

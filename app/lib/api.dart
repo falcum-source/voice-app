@@ -1073,9 +1073,6 @@ class Reaction {
   ], mine: json['mine'] == true);
 }
 
-/// The reactions anyone can pick, the same as the dashboard's.
-const reactionEmojis = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
-
 class ChatMessage {
   ChatMessage({
     required this.id,
@@ -2383,9 +2380,6 @@ class Api {
   Future<void> reportPicture(String reportId, Uint8List bytes) =>
       _bytes('POST', '/api/reports/$reportId/picture', body: bytes, type: 'application/octet-stream');
 
-  /// Your reports and what came of them.
-  Future<List<MyReport>> myReports() async => (await myReportsAndRemoved()).$1;
-
   /// Your reports, and your pictures and videos the check removed from servers (with your appeals).
   Future<(List<MyReport>, List<RemovedPicture>)> myReportsAndRemoved() async {
     final json = await _send('GET', '/api/me/reports');
@@ -2528,12 +2522,6 @@ class Api {
   /// Slow mode: the seconds everyone has to wait between their messages in a channel (0: off).
   Future<void> setSlowMode(String channelId, int seconds) =>
       _send('PATCH', '/api/channels/$channelId', {'slowMode': seconds});
-
-  /// The order a server's channels / voice rooms are listed in.
-  Future<void> reorderChannels(String groupId, List<String> ids) =>
-      _send('PUT', '/api/groups/$groupId/channels/order', {'ids': ids});
-  Future<void> reorderRooms(String groupId, List<String> ids) =>
-      _send('PUT', '/api/groups/$groupId/rooms/order', {'ids': ids});
 
   // ---------- Categories ----------
   Future<Group> addCategory(String groupId, String name) =>

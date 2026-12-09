@@ -937,17 +937,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void closeGroup() {
-    _opening = null;
-    _unwatchGroup();
-    _poll?.cancel();
-    final left = group;
-    group = null;
-    closeChannel(notify: false);
-    if (left != null) _leftGroup(left);
-    notifyListeners();
-  }
-
   /// A server you've just switched away from: its dot in the server list (which only shows once it's no longer open)
   /// goes at once if none of its channels has anything unread left, rather than showing what the last check said
   /// until the next one; a fresh check follows to be sure.
