@@ -1171,6 +1171,15 @@ class AppState extends ChangeNotifier {
     return dm;
   }
 
+  /// Sends [text] to someone in your DM with them (started if needed), without opening it: the profile card's
+  /// message bar.
+  Future<void> sendDm(String userId, String text) async {
+    final dm = await api.startDm([userId]);
+    _remember(dm);
+    await api.sendMessage(dm.channelId, text);
+    notifyListeners();
+  }
+
   Future<DmChat> startGroupChat(List<String> userIds, {String? name}) async {
     final dm = await api.startDm(userIds, name: name, group: true);
     _remember(dm);

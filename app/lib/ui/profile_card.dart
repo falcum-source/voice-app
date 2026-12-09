@@ -2,9 +2,11 @@
 // their picture on their banner (a picture or colour they chose), their name and bio, when they joined, the servers
 // and friends you share, and what you can do: message them, add them as a friend, block or report them. A server's
 // owner can also remove or ban them from that server, and a group chat's owner can remove them from it. While they're
-// in your call: mute them for you and set how loud they are for you.
+// in your call: mute them for you and set how loud they are for you. On a PC, a bar at the bottom sends them a DM
+// (Enter) without leaving where you are.
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -342,6 +344,7 @@ class _ProfileCardState extends State<_ProfileCard> {
   @override
   void dispose() {
     state.removeListener(_changed);
+    _message.dispose();
     super.dispose();
   }
 
@@ -488,6 +491,11 @@ class _ProfileCardState extends State<_ProfileCard> {
       banner: banner,
       child: Material(
       type: MaterialType.transparency,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+      Flexible(
       // No bounce: on a phone, pulling down at the top moves the whole card instead (see _PullToClose).
       child: SingleChildScrollView(
         physics: const ClampingScrollPhysics(),
@@ -677,7 +685,58 @@ class _ProfileCardState extends State<_ProfileCard> {
         ),
       ),
       ),
+      if (_canQuickMessage) _messageBar(title),
+        ],
+      ),
+      ),
     );
+  }
+
+  final _message = TextEditingController();
+  bool _sending = false;
+
+  /// The message bar: on a PC (not a phone or tablet), for someone else you haven't blocked.
+  bool get _canQuickMessage =>
+      !isMe &&
+      profile != null &&
+      !profile!.blocked &&
+      defaultTargetPlatform != TargetPlatform.android &&
+      defaultTargetPlatform != TargetPlatform.iOS;
+
+  Widget _messageBar(String name) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+    child: TextField(
+      controller: _message,
+      enabled: !_sending,
+      maxLines: 1,
+      textInputAction: TextInputAction.send,
+      decoration: InputDecoration(
+        hintText: 'Message @$name',
+        isDense: true,
+        filled: true,
+        fillColor: _boxColor,
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+      ),
+      onSubmitted: (_) => _sendMessage(name),
+    ),
+  );
+
+  /// Enter: sends what's typed to them as a DM, then closes the card.
+  Future<void> _sendMessage(String name) async {
+    final text = _message.text.trim();
+    if (text.isEmpty || _sending) return;
+    setState(() => _sending = true);
+    try {
+      await state.sendDm(widget.person.id, text);
+      if (!mounted) return;
+      showMessage(context, 'Sent to $name');
+      Navigator.pop(context);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _sending = false);
+        showError(context, e);
+      }
+    }
   }
 
   /// The boxes' colour in the card's style.
