@@ -1,0 +1,122 @@
+# Backup for iPhone builds on Codemagic (codemagic.io; free tier: about 500 Mac minutes a month), for when GitHub's
+# Macs won't take the job. Only started by hand (no triggers), so it never uses minutes on its own.
+# Builds like build.yml's "ios_live": the live server, the newest release's app code (newest v0.1.* tag) with the
+# iPhone project (app/ios) and its native code (app/native) from the branch you pick (main). Signed and uploaded to
+# App Store Connect (TestFlight) the same way as on GitHub. Setup: CODEMAGIC_SETUP.md.
+# Not done here (GitHub does them): the iPhone update post in the Updates channel, and the test server build.
+workflows:
+  iphone-live:
+    name: iPhone live build (TestFlight)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      flutter: 3.50.2 # as in build.yml
+      xcode: latest
+      cocoapods: default
+      # Codemagic → Teams → Global variables (or the app's Environment variables), group "app_store":
+      # APP_STORE_CONNECT_ISSUER_ID, APP_STORE_CONNECT_KEY_IDENTIFIER, APP_STORE_CONNECT_PRIVATE_KEY (the same values
+      # as GitHub's APPSTORE_* secrets) and APP_STORE_APP_ID (the app's Apple ID number, App Store Connect → the app →
+      # App Information).
+      groups:
+        - app_store
+      vars:
+        API_URL: https://destinovacall.com
+        IOS_VERSION: 0.1.3 # Apple's fixed version, as build.yml's IOS_VERSION
+        # Set BUILD_BRANCH_CODE to true when starting the build to build the picked branch's own app code instead of
+        # the newest release's (like a release would).
+        BUILD_BRANCH_CODE: "false"
+    cache:
+      cache_paths:
+        - $HOME/.cargo/registry
+        - $HOME/.cargo/git
+        - $CM_BUILD_DIR/app/native/dfn/target
+        - $CM_BUILD_DIR/app/native/dfn/vendor
+        - $HOME/Library/Caches/CocoaPods
+    scripts:
+      - name: Live release's app code
+        script: |
+          set -euo pipefail
+          git fetch --quiet --depth=1 origin 'refs/tags/v0.1.*:refs/tags/v0.1.*'
+          tag=$(git tag -l 'v0.1.*' --sort=-v:refname | head -n 1)
+          if [ "$BUILD_BRANCH_CODE" = true ]; then
+            echo "Building this branch's own app code (version after $tag)"
+            n=$(git tag -l 'v0.1.*' | wc -l | tr -d ' ')
+            echo "APP_VERSION=0.1.$n" >> "$CM_ENV"
+          else
+            echo "Building the app code of $tag, with app/ios and app/native from this branch"
+            rm -rf app && git checkout "$tag" -- app && git checkout HEAD -- app/ios app/native
+            echo "APP_VERSION=${tag#v}" >> "$CM_ENV"
+          fi
+      - name: Build number
+        script: |
+          set -euo pipefail
+          # One above the newest build Apple has (GitHub uses its run number; Apple wants each one higher).
+          latest=$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APP_ID")
+          echo "APP_BUILD=$((latest + 1))" >> "$CM_ENV"
+          echo "Build $((latest + 1))"
+      - name: DeepFilterNet for the iPhone
+        script: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+          app/native/dfn/build-ios.sh
+      - name: Prepare the iPhone project
+        script: |
+          set -euo pipefail
+          cd app
+          flutter config --no-enable-swift-package-manager
+          flutter build ios --release --config-only --no-codesign --build-name="$IOS_VERSION" --build-number="$APP_BUILD" \
+            --dart-define=API_URL="$API_URL" --dart-define=APP_VERSION="$APP_VERSION" --dart-define=APP_BUILD="$APP_BUILD" \
+            --dart-define=TEST_APP=false
+      - name: Get App Store signing files
+        script: |
+          set -euo pipefail
+          cd app
+          ssh-keygen -t rsa -b 2048 -m PEM -f "$HOME/cert_key" -q -N ""
+          keychain initialize
+          for id in com.destinovacall.app com.destinovacall.app.broadcast com.destinovacall.app.notifications; do
+            app-store-connect fetch-signing-files "$id" --platform IOS --type IOS_APP_STORE \
+              --certificate-key "@file:$HOME/cert_key" --create
+          done
+          # Invite and friend links open the app (as in build.yml), when the App ID has Associated Domains.
+          shopt -s nullglob
+          for f in ~/Library/Developer/Xcode/UserData/Provisioning\ Profiles/*.mobileprovision ~/Library/MobileDevice/Provisioning\ Profiles/*.mobileprovision; do
+            security cms -D -i "$f" > /tmp/profile.plist
+            id=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' /tmp/profile.plist 2>/dev/null | cut -d. -f2- || true)
+            if [ "$id" = com.destinovacall.app ] && grep -q 'com.apple.developer.associated-domains' /tmp/profile.plist; then
+              /usr/libexec/PlistBuddy -c "Delete :com.apple.developer.associated-domains" ios/Runner/Runner.entitlements 2>/dev/null || true
+              /usr/libexec/PlistBuddy -c "Add :com.apple.developer.associated-domains array" \
+                -c "Add :com.apple.developer.associated-domains:0 string applinks:destinovacall.com" ios/Runner/Runner.entitlements
+            fi
+          done
+          keychain add-certificates
+          xcode-project use-profiles --project ios/Runner.xcodeproj
+      - name: Build the app (the long part)
+        script: |
+          set -euo pipefail
+          cd app
+          xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$HOME/Runner.xcarchive" archive -skipPackagePluginValidation -skipMacroValidation \
+            COMPILER_INDEX_STORE_ENABLE=NO
+      - name: Sign and upload to App Store Connect
+        script: |
+          set -euo pipefail
+          xcodebuild -exportArchive -archivePath "$HOME/Runner.xcarchive" -exportOptionsPlist ~/export_options.plist \
+            -exportPath "$HOME/export"
+          app-store-connect publish --path "$HOME"/export/*.ipa
+    artifacts:
+      - $HOME/export/*.ipa
+    publishing:
+      # Runs even when the build failed: revoke the build's signing certificate, so they don't pile up (Apple allows
+      # only a few). Builds already uploaded aren't affected.
+      scripts:
+        - name: Revoke the build's signing certificate
+          script: |
+            [ -f "$HOME/cert_key" ] || exit 0
+            for id in $(app-store-connect certificates list --certificate-key "@file:$HOME/cert_key" --json 2>/dev/null \
+                | python3 -c 'import json,sys; print(" ".join(c["id"] for c in json.load(sys.stdin)))'); do
+              app-store-connect certificates delete "$id" && echo "Revoked certificate $id"
+            done
+            rm -f "$HOME/cert_key"
