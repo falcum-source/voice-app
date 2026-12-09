@@ -5,8 +5,12 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// How much is kept: past this, the pictures used longest ago go when the app starts.
-const _keepBytes = 150 << 20;
+/// How much is kept, and for how long: a picture not shown for [_unusedFor] is deleted, and past [_keepBytes] the
+/// ones shown longest ago go too, so the app doesn't grow big on the device. Checked when the app starts and every
+/// [_tidyEvery] pictures kept.
+const _keepBytes = 40 << 20;
+const _unusedFor = Duration(days: 7);
+const _tidyEvery = 50;
 
 Future<Directory?>? _folder;
 var _writes = 0;
@@ -22,12 +26,20 @@ Future<Directory?> _open() => _folder ??= () async {
   }
 }();
 
-/// Forgets the pictures used longest ago once there are more than [_keepBytes].
+/// Deletes pictures not shown for a while, half-written ones, and the ones shown longest ago past [_keepBytes].
 Future<void> _tidy(Directory folder) async {
   try {
+    final old = DateTime.now().subtract(_unusedFor);
     final files = <(File, FileStat)>[];
     await for (final entry in folder.list()) {
-      if (entry is File) files.add((entry, await entry.stat()));
+      if (entry is! File) continue;
+      final stat = await entry.stat();
+      // (A half-written one is only left behind when the app was closed while writing it.)
+      if (stat.modified.isBefore(old) || entry.path.endsWith('.part') && _writes == 0) {
+        await entry.delete().catchError((Object _) => entry);
+      } else {
+        files.add((entry, stat));
+      }
     }
     var total = files.fold(0, (sum, f) => sum + f.$2.size);
     if (total <= _keepBytes) return;
@@ -73,6 +85,7 @@ Future<void> cachePicture(String server, String key, Uint8List bytes, {String? v
       ..setRange(0, head.length, head)
       ..setRange(head.length, head.length + bytes.length, bytes));
     await part.rename('${folder.path}${Platform.pathSeparator}$name');
+    if (_writes % _tidyEvery == 0) await _tidy(folder);
   } catch (_) {}
 }
 
