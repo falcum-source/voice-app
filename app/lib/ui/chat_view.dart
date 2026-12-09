@@ -3316,15 +3316,21 @@ class _MessageRowState extends State<_MessageRow> {
       // On PC, double-clicking a message replies to it.
       onDoubleTap: canHold && !m.deleted && _onPc ? widget.onReply : null,
       onTap: m.failed ? () => _failedMenu(context) : null,
-      child: AnimatedScale(
-        scale: pressing ? .95 : 1,
-        duration: const Duration(milliseconds: 260),
-        curve: Curves.easeOut,
-        child: Opacity(
-          opacity: widget.hidden ? 0 : 1,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: maxBubble),
-            child: _Bubble(m, chat: widget.chat, key: bubbleKey, onReactions: widget.onReactions),
+      // Lifting the finger or mouse always ends the squeeze. When a double click wins, the long press is dropped
+      // without its cancel callback, so without this the bubble stayed shrunk after replying.
+      child: Listener(
+        onPointerUp: (_) => _press(false),
+        onPointerCancel: (_) => _press(false),
+        child: AnimatedScale(
+          scale: pressing ? .95 : 1,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOut,
+          child: Opacity(
+            opacity: widget.hidden ? 0 : 1,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxBubble),
+              child: _Bubble(m, chat: widget.chat, key: bubbleKey, onReactions: widget.onReactions),
+            ),
           ),
         ),
       ),
