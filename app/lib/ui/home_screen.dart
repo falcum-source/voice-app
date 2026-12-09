@@ -353,23 +353,6 @@ class GroupRail extends StatelessWidget {
               ),
             ),
           ),
-          // Inbox: the messages that tagged you in all your servers. Its number: those not read yet.
-          _RailItem(
-            selected: false,
-            tooltip: 'Inbox: messages that tagged you',
-            onTap: () => showInbox(context, state),
-            child: _WithCount(
-              inboxCount(state),
-              child: SnowLedge(
-                radius: 24,
-                child: CircleAvatar(
-                  radius: 24,
-                  backgroundColor: cardColor,
-                  child: Icon(Icons.alternate_email, color: accent),
-                ),
-              ),
-            ),
-          ),
           // Unread DMs and group chats, like Discord: their picture under Home; a tap opens the conversation, and
           // once it's open (so read) it leaves this list.
           _UnreadDms(state),
