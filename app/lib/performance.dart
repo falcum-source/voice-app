@@ -2,12 +2,14 @@
 // app_usage.dart) next to what it's doing in a call, read every 2 seconds. While you share your screen: each copy
 // sent (size, frame rate, bitrate, and whether the graphics card or the processor encodes it). While you watch
 // someone's: each stream (size, frame rate, dropped frames, and what decodes it). Recorded readings become a plain-text
-// report to copy or save and send to us.
+// report to copy or save, and sent to us by itself while recording (every minute and when it stops; the server keeps
+// it encrypted, see sendPerformanceReport).
 import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import 'api.dart';
 import 'app_usage.dart';
 import 'ui/theme.dart' show Appearance;
 import 'updater.dart' show appVersion;
@@ -169,7 +171,23 @@ class PerformanceRecorder extends ChangeNotifier {
   /// The newest reading, recording or not.
   PerfSample? latest;
 
+  /// The last 5 minutes of readings, recording or not, for the live graph.
+  static const graphSpan = 150;
+  final recent = <PerfSample>[];
+
   MachineInfo? machine;
+
+  // ---------- Sending the report to us ----------
+  static const sendEvery = Duration(minutes: 1);
+  Api? _api;
+  Timer? _sendTimer;
+  String? _reportId;
+  bool _sending = false;
+  bool _sendAgain = false;
+
+  /// When the report was last sent to us (this recording), and why the last try failed (null when it didn't).
+  DateTime? sentAt;
+  String? sendError;
 
   /// The performance page is showing (live numbers without recording).
   void show(VoiceController voice) {
@@ -183,8 +201,15 @@ class PerformanceRecorder extends ChangeNotifier {
     _update();
   }
 
-  void start(VoiceController voice) {
+  /// Starts recording; with [api], the report is sent to us every minute and when it stops.
+  void start(VoiceController voice, {Api? api}) {
     _voice = voice;
+    _api = api;
+    _reportId = _newId();
+    sentAt = null;
+    sendError = null;
+    _sendTimer?.cancel();
+    _sendTimer = api == null ? null : Timer.periodic(sendEvery, (_) => unawaited(_send(done: false)));
     samples.clear();
     events.clear();
     _lastEncoder.clear();
@@ -204,12 +229,53 @@ class PerformanceRecorder extends ChangeNotifier {
     if (!recording) return;
     recording = false;
     recordingStopped = DateTime.now();
+    _sendTimer?.cancel();
+    _sendTimer = null;
     _update();
     notifyListeners();
+    unawaited(_send(done: true));
+  }
+
+  static String _newId() {
+    final random = Random.secure();
+    return [for (var i = 0; i < 16; i++) random.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
+  }
+
+  /// Sends the report as it is now (replacing what this recording sent before). A send asked for while one is out
+  /// goes after it, so the last one sent is always the newest.
+  Future<void> _send({required bool done}) async {
+    final api = _api, voice = _voice, id = _reportId;
+    if (api == null || voice == null || id == null || samples.isEmpty) return;
+    if (_sending) {
+      _sendAgain = true;
+      return;
+    }
+    _sending = true;
+    try {
+      await api.sendPerformanceReport(id, report(voice), done: done, version: appVersion);
+      if (_reportId != id) return; // a new recording started meanwhile
+      sentAt = DateTime.now();
+      sendError = null;
+    } on ApiException catch (e) {
+      if (_reportId != id) return;
+      sendError = e.status == 404 ? 'The server doesn’t take reports yet: copy or save it instead.' : e.message;
+    } catch (e) {
+      if (_reportId == id) sendError = '$e';
+    } finally {
+      _sending = false;
+      notifyListeners();
+    }
+    if (_sendAgain) {
+      _sendAgain = false;
+      await _send(done: !recording);
+    }
   }
 
   void clear() {
     stop();
+    _reportId = null; // what was sent stays with us; nothing more is sent
+    sentAt = null;
+    sendError = null;
     samples.clear();
     events.clear();
     recordingStarted = null;
@@ -352,6 +418,8 @@ class PerformanceRecorder extends ChangeNotifier {
         watched: watched,
       );
       latest = sample;
+      recent.add(sample);
+      if (recent.length > graphSpan) recent.removeAt(0);
       if (recording) {
         _noteChanges(sample, voice);
         samples.add(sample);

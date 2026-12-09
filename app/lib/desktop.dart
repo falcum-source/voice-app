@@ -13,6 +13,13 @@ class Desktop {
   static bool get available => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
 
   static void Function(bool down)? _onPushToTalk;
+  static void Function()? _onPerfGraphClosed;
+
+  // What the Windows side sends: push to talk going down or up, the performance graph window closed.
+  static void _listen() => _channel.setMethodCallHandler((call) async {
+    if (call.method == 'pushToTalk') _onPushToTalk?.call(call.arguments == true);
+    if (call.method == 'perfGraphClosed') _onPerfGraphClosed?.call();
+  });
 
   static Future<T?> _call<T>(String method, [Map<String, Object?>? args]) async {
     if (!available) return null;
@@ -43,11 +50,29 @@ class Desktop {
   static Future<void> setPushToTalkKey(int key, void Function(bool down)? onChange) async {
     if (!available) return;
     _onPushToTalk = onChange;
-    _channel.setMethodCallHandler((call) async {
-      if (call.method == 'pushToTalk') _onPushToTalk?.call(call.arguments == true);
-    });
+    _listen();
     await _call('pushToTalkKey', {'key': key});
   }
+
+  /// Opens the performance graph's own window (windows/runner/perf_graph.cpp), or brings it forward; [onClosed]
+  /// hears when it's closed.
+  static Future<void> openPerfGraph(void Function() onClosed) async {
+    if (!available) return;
+    _onPerfGraphClosed = onClosed;
+    _listen();
+    await _call('perfGraphOpen');
+  }
+
+  static Future<void> closePerfGraph() => _call('perfGraphClose');
+
+  /// What the graph window shows: [readings] oldest first, 5 numbers each (app processor, whole computer, graphics
+  /// card 3D, encoding, decoding, in percent; -1 when unknown); [status] and [detail] are the text above the charts.
+  static Future<void> updatePerfGraph({
+    required Float64List readings,
+    required bool hasGpu,
+    required String status,
+    required String detail,
+  }) => _call('perfGraphUpdate', {'readings': readings, 'hasGpu': hasGpu, 'status': status, 'detail': detail});
 
   /// Waits for the next key or mouse button pressed (Escape cancels): its code and name.
   static Future<(int, String)?> captureKey() async {
