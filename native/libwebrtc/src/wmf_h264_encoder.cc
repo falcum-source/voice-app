@@ -1,4 +1,4 @@
-// Destinova: H.264 encoding on the graphics card through Windows Media Foundation. See wmf_h264_encoder.h.
+// Destinova: H.264 and H.265 encoding on the graphics card through Windows Media Foundation. See wmf_h264_encoder.h.
 // Based on wmf_h265_encoder.cc from webrtc-sdk/libwebrtc (BSD-3-Clause).
 
 #include "src/win/wmf_h264_encoder.h"
@@ -44,9 +44,11 @@ constexpr size_t kMaxPendingFrameTimings = 64;
 // NVIDIA's PCI vendor id, as Media Foundation reports it for a hardware encoder.
 constexpr wchar_t kNvidiaVendor[] = L"VEN_10DE";
 
-// The hardware H.264 encoders on this computer, NVIDIA's first. The caller releases them and frees the array.
-HRESULT EnumHardwareEncoders(IMFActivate*** activate, UINT32* count) {
-  MFT_REGISTER_TYPE_INFO output_type = {MFMediaType_Video, MFVideoFormat_H264};
+// The hardware encoders for `subtype` (H.264 or HEVC) on this computer, NVIDIA's first. The caller releases them and
+// frees the array.
+HRESULT EnumHardwareEncoders(const GUID& subtype, IMFActivate*** activate,
+                             UINT32* count) {
+  MFT_REGISTER_TYPE_INFO output_type = {MFMediaType_Video, subtype};
   HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
                          MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
                          nullptr, &output_type, activate, count);
@@ -71,7 +73,7 @@ HRESULT EnumHardwareEncoders(IMFActivate*** activate, UINT32* count) {
 std::string FriendlyName(IMFActivate* activate) {
   LPWSTR name = nullptr;
   UINT32 len = 0;
-  std::string result = "hardware H.264 encoder";
+  std::string result = "hardware video encoder";
   if (SUCCEEDED(activate->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute,
                                              &name, &len)) &&
       name) {
@@ -123,15 +125,23 @@ std::vector<Nalu> FindNalus(const uint8_t* data, size_t size) {
   return nalus;
 }
 
+const GUID& SubtypeFor(VideoCodecType codec) {
+  return codec == kVideoCodecH265 ? MFVideoFormat_HEVC : MFVideoFormat_H264;
+}
+
+const char* NameFor(VideoCodecType codec) {
+  return codec == kVideoCodecH265 ? "H.265" : "H.264";
+}
+
 }  // namespace
 
-WmfH264Encoder::WmfH264Encoder() = default;
+WmfH264Encoder::WmfH264Encoder(VideoCodecType codec) : codec_(codec) {}
 
 WmfH264Encoder::~WmfH264Encoder() {
   Release();
 }
 
-bool WmfH264Encoder::IsSupported(std::string* name) {
+bool WmfH264Encoder::IsSupported(VideoCodecType codec, std::string* name) {
   HRESULT com_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   bool should_uninit_com = SUCCEEDED(com_hr);
   if (FAILED(MFStartup(MF_VERSION))) {
@@ -140,7 +150,8 @@ bool WmfH264Encoder::IsSupported(std::string* name) {
   }
   IMFActivate** activate = nullptr;
   UINT32 count = 0;
-  bool supported = SUCCEEDED(EnumHardwareEncoders(&activate, &count));
+  bool supported =
+      SUCCEEDED(EnumHardwareEncoders(SubtypeFor(codec), &activate, &count));
   if (supported && name) *name = FriendlyName(activate[0]);
   if (activate) {
     for (UINT32 i = 0; i < count; i++) activate[i]->Release();
@@ -171,9 +182,10 @@ HRESULT WmfH264Encoder::InitMediaFoundation() {
 HRESULT WmfH264Encoder::CreateEncoder() {
   IMFActivate** activate = nullptr;
   UINT32 count = 0;
-  HRESULT hr = EnumHardwareEncoders(&activate, &count);
+  HRESULT hr = EnumHardwareEncoders(SubtypeFor(codec_), &activate, &count);
   if (FAILED(hr)) {
-    RTC_LOG(LS_WARNING) << "No hardware H.264 encoder: " << HrStr(hr);
+    RTC_LOG(LS_WARNING) << "No hardware " << NameFor(codec_)
+                        << " encoder: " << HrStr(hr);
     if (activate) CoTaskMemFree(activate);
     return E_FAIL;
   }
@@ -213,18 +225,21 @@ HRESULT WmfH264Encoder::CreateEncoder() {
 }
 
 HRESULT WmfH264Encoder::ConfigureOutputType() {
-  // Baseline first: it's what WebRTC's H.264 offers (constrained baseline) and every viewer decodes it. Main as a
-  // last resort for an encoder that won't do Baseline.
-  const UINT32 profiles[] = {eAVEncH264VProfile_Base,
-                             256 /* constrained baseline */,
-                             eAVEncH264VProfile_Main};
+  // H.264: Baseline first: it's what WebRTC's H.264 offers (constrained baseline) and every viewer decodes it. Main
+  // as a last resort for an encoder that won't do Baseline.
+  const std::vector<UINT32> profiles =
+      h265() ? std::vector<UINT32>{1 /* eAVEncH265VProfile_Main_420_8 */}
+             : std::vector<UINT32>{eAVEncH264VProfile_Base,
+                                   256 /* constrained baseline */,
+                                   eAVEncH264VProfile_Main};
   HRESULT hr = E_FAIL;
   for (UINT32 profile : profiles) {
     output_type_.Reset();
     hr = MFCreateMediaType(&output_type_);
     if (FAILED(hr)) return hr;
     output_type_->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    output_type_->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
+    // H.265: no level set, so the encoder picks one that fits the size and frame rate (1440p 60 fps included).
+    output_type_->SetGUID(MF_MT_SUBTYPE, SubtypeFor(codec_));
     MFSetAttributeSize(output_type_.Get(), MF_MT_FRAME_SIZE, width_, height_);
     MFSetAttributeRatio(output_type_.Get(), MF_MT_FRAME_RATE, frame_rate_, 1);
     output_type_->SetUINT32(MF_MT_AVG_BITRATE,
@@ -234,7 +249,8 @@ HRESULT WmfH264Encoder::ConfigureOutputType() {
     output_type_->SetUINT32(MF_MT_MPEG2_PROFILE, profile);
     hr = encoder_->SetOutputType(output_stream_id_, output_type_.Get(), 0);
     if (SUCCEEDED(hr)) {
-      RTC_LOG(LS_INFO) << name_ << ": H.264 profile " << profile;
+      RTC_LOG(LS_INFO) << name_ << ": " << NameFor(codec_) << " profile "
+                       << profile;
       return S_OK;
     }
   }
@@ -319,6 +335,7 @@ int WmfH264Encoder::InitEncode(const VideoCodec* codec_settings,
   pending_input_requests_ = 0;
   frame_timing_.clear();
   last_timing_ = FrameTiming();
+  vps_.clear();
   sps_.clear();
   pps_.clear();
 
@@ -332,7 +349,8 @@ int WmfH264Encoder::InitEncode(const VideoCodec* codec_settings,
   }
 
   initialized_ = true;
-  RTC_LOG(LS_INFO) << "Hardware H.264 (" << name_ << "): " << width_ << "x"
+  RTC_LOG(LS_INFO) << "Hardware " << NameFor(codec_) << " (" << name_
+                   << "): " << width_ << "x"
                    << height_ << " @ " << frame_rate_ << " fps, "
                    << target_bitrate_bps_ / 1000 << " kbps"
                    << (is_async_ ? " (async)" : "");
@@ -468,6 +486,20 @@ void WmfH264Encoder::Deliver(const uint8_t* data, size_t size,
   bool has_sps = false;
   for (const Nalu& nalu : FindNalus(data, size)) {
     if (nalu.start >= nalu.end) continue;
+    if (h265()) {
+      // H.265: the type is in bits 1-6; IRAP pictures (16-23) are key frames; 32-34 are VPS, SPS and PPS.
+      uint8_t type = (data[nalu.start] >> 1) & 0x3F;
+      if (type >= 16 && type <= 23) is_keyframe = true;
+      if (type == 32) {
+        vps_.assign(data + nalu.start, data + nalu.end);
+      } else if (type == 33) {
+        has_sps = true;
+        sps_.assign(data + nalu.start, data + nalu.end);
+      } else if (type == 34) {
+        pps_.assign(data + nalu.start, data + nalu.end);
+      }
+      continue;
+    }
     uint8_t type = data[nalu.start] & 0x1F;
     if (type == 5) is_keyframe = true;
     if (type == 7) {
@@ -480,9 +512,14 @@ void WmfH264Encoder::Deliver(const uint8_t* data, size_t size,
 
   const uint8_t* payload = data;
   size_t payload_size = size;
-  if (is_keyframe && !has_sps && !sps_.empty() && !pps_.empty()) {
+  if (is_keyframe && !has_sps && !sps_.empty() && !pps_.empty() &&
+      (!h265() || !vps_.empty())) {
     static const uint8_t kStartCode[] = {0, 0, 0, 1};
     out_.clear();
+    if (h265()) {
+      out_.insert(out_.end(), kStartCode, kStartCode + 4);
+      out_.insert(out_.end(), vps_.begin(), vps_.end());
+    }
     out_.insert(out_.end(), kStartCode, kStartCode + 4);
     out_.insert(out_.end(), sps_.begin(), sps_.end());
     out_.insert(out_.end(), kStartCode, kStartCode + 4);
@@ -502,11 +539,19 @@ void WmfH264Encoder::Deliver(const uint8_t* data, size_t size,
   image.SetColorSpace(timing.color_space);
   image.set_frame_type(is_keyframe ? VideoFrameType::kVideoFrameKey
                                    : VideoFrameType::kVideoFrameDelta);
+  CodecSpecificInfo info;
+  if (h265()) {
+    h265_parser_.ParseBitstream(
+        std::span<const uint8_t>(payload, payload_size));
+    image.qp_ = h265_parser_.GetLastSliceQp().value_or(-1);
+    info.codecType = kVideoCodecH265;
+    callback_->OnEncodedImage(image, &info);
+    return;
+  }
   bitstream_parser_.ParseBitstream(
       std::span<const uint8_t>(payload, payload_size));
   image.qp_ = bitstream_parser_.GetLastSliceQp().value_or(-1);
 
-  CodecSpecificInfo info;
   info.codecType = kVideoCodecH264;
   info.codecSpecific.H264.packetization_mode =
       H264PacketizationMode::NonInterleaved;
@@ -628,7 +673,8 @@ void WmfH264Encoder::SetRates(const RateControlParameters& parameters) {
 
 VideoEncoder::EncoderInfo WmfH264Encoder::GetEncoderInfo() const {
   EncoderInfo info;
-  info.implementation_name = "WMF_H264 (" + name_ + ")";
+  info.implementation_name =
+      std::string(h265() ? "WMF_H265 (" : "WMF_H264 (") + name_ + ")";
   info.is_hardware_accelerated = true;
   info.supports_native_handle = false;
   info.supports_simulcast = false;

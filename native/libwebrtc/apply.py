@@ -1,4 +1,4 @@
-"""Adds Destinova's hardware H.264 encoder (src/) and lighter screen capture to a webrtc-sdk/libwebrtc checkout:
+"""Adds Destinova's hardware H.264 encoder and decoder (src/) and lighter screen capture to a webrtc-sdk/libwebrtc checkout:
 python apply.py <libwebrtc dir>.
 
 Only the Windows build changes, and only inside the library: its public headers (what flutter_webrtc compiles
@@ -11,7 +11,8 @@ import sys
 lib = sys.argv[1]
 here = os.path.dirname(os.path.abspath(__file__))
 
-for name in ('wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc'):
+for name in ('wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
+             'wmf_h264_decoder.h', 'wmf_h264_decoder.cc', 'wmf_h264_decoder_factory.h', 'wmf_h264_decoder_factory.cc'):
     shutil.copy2(os.path.join(here, 'src', name), os.path.join(lib, 'src', 'win', name))
 
 
@@ -31,21 +32,35 @@ replace_once(os.path.join(lib, 'BUILD.gn'),
              '      "src/win/wmf_h264_encoder.cc",\n'
              '      "src/win/wmf_h264_encoder.h",\n'
              '      "src/win/wmf_h264_factory.cc",\n'
-             '      "src/win/wmf_h264_factory.h",\n')
+             '      "src/win/wmf_h264_factory.h",\n'
+             '      "src/win/wmf_h264_decoder.cc",\n'
+             '      "src/win/wmf_h264_decoder.h",\n'
+             '      "src/win/wmf_h264_decoder_factory.cc",\n'
+             '      "src/win/wmf_h264_decoder_factory.h",\n')
 replace_once(os.path.join(lib, 'BUILD.gn'),
              '    "../media:rtc_media_base",\n',
              '    "../media:rtc_media_base",\n'
-             '    "../media:rtc_simulcast_encoder_adapter",\n')
+             '    "../media:rtc_simulcast_encoder_adapter",\n'
+             '    "../api/video_codecs:rtc_software_fallback_wrappers",\n')
 
 factory = os.path.join(lib, 'src', 'rtc_peerconnection_factory_impl.cc')
 replace_once(factory,
              '#include "src/win/wmf_h265_factory.h"\n',
-             '#include "src/win/wmf_h265_factory.h"\n#include "src/win/wmf_h264_factory.h"\n')
+             '#include "src/win/wmf_h265_factory.h"\n#include "src/win/wmf_h264_factory.h"\n'
+             '#include "src/win/wmf_h264_decoder_factory.h"\n')
 replace_once(factory,
              '        webrtc::CreateWmfH265EncoderFactory(\n'
              '            webrtc::CreateBuiltinVideoEncoderFactory()),\n',
-             '        webrtc::CreateWmfH265EncoderFactory(webrtc::CreateWmfH264EncoderFactory(\n'
+             # Ours in front: it makes H.264 and H.265 on the graphics card, with Windows' H.265 encoder behind it.
+             '        webrtc::CreateWmfH264EncoderFactory(webrtc::CreateWmfH265EncoderFactory(\n'
              '            webrtc::CreateBuiltinVideoEncoderFactory())),\n')
+# H.264 and H.265 decoded on the graphics card where the computer can (wmf_h264_decoder.h); otherwise FFmpeg for
+# H.264 and Windows' H.265 decoder on the processor.
+replace_once(factory,
+             '        webrtc::CreateWmfH265DecoderFactory(\n'
+             '            webrtc::CreateBuiltinVideoDecoderFactory()),\n',
+             '        webrtc::CreateWmfH264DecoderFactory(webrtc::CreateWmfH265DecoderFactory(\n'
+             '            webrtc::CreateBuiltinVideoDecoderFactory())),\n')
 # Microphone clean-up in WebRTC's own code, never Windows' (the Voice Capture DSP). With these on and left to
 # "automatic", WebRTC hands echo cancelling to Windows' DSP, which opens the microphone and speakers itself as a phone
 # call (so Windows turns other sounds down) and polls the device at top priority every 10 ms in 16 kHz mono: with some
@@ -75,4 +90,4 @@ replace_once(capturer,
              '  options_.set_detect_updated_region(true);\n',
              '  options_.set_detect_updated_region(false);\n')
 
-print('Hardware H.264 and lighter screen capture added to', lib)
+print('Hardware H.264 (encoding and decoding) and lighter screen capture added to', lib)
