@@ -437,6 +437,11 @@ export function openDatabase(dataDir) {
       db.prepare('UPDATE rooms SET category_id = ? WHERE group_id = ?').run(voice, id);
     }
   }
+  // Private voice rooms and categories, like private text channels (view_roles above): role ids, comma-separated; NULL
+  // is everyone. A channel or room in a private category is private to its roles too (see seesPlace in chat.mjs).
+  for (const table of ['rooms', 'categories']) {
+    if (!db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === 'view_roles')) db.exec(`ALTER TABLE ${table} ADD COLUMN view_roles TEXT`);
+  }
   // A message sent on with "Forward": shown as forwarded, so it isn't taken for the sender's own words.
   if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'forwarded')) {
     db.exec('ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0');
