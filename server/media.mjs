@@ -4,7 +4,7 @@
 //
 // Unencrypted videos are made smaller with ffmpeg in steps (H.264, AAC sound, with the index at the start so it
 // streams): once they're uploaded, still sharp (at most 1080p (1920 on the long side) and 60 fps), then smaller as
-// they get older and are watched less (720p after two weeks, 480p at 30 fps after two months), so new clips look
+// they get older and are watched less (720p after a week, 480p at 30 fps after a month), so new clips look
 // good and old ones take little room. Each smaller copy takes the one before's place when it's done (only if it's
 // clearly smaller), and the one before is kept a while for players that are part way through it. Encrypted ones
 // can't be opened by the server, so they stay as they were sent. Without ffmpeg on the machine they're all kept as
@@ -25,8 +25,8 @@ const DAY = 24 * 3600e3;
 const STEPS = [
   null,
   { long: 1920, fps: 60, crf: 20, maxrate: '16M', preset: 'faster', audio: '160k' },
-  { after: 14 * DAY, long: 1280, fps: 60, crf: 24, maxrate: '5M', preset: 'medium', audio: '128k' },
-  { after: 60 * DAY, long: 854, fps: 30, crf: 27, maxrate: '1500k', preset: 'medium', audio: '96k' },
+  { after: 7 * DAY, long: 1280, fps: 60, crf: 24, maxrate: '5M', preset: 'medium', audio: '128k' },
+  { after: 30 * DAY, long: 854, fps: 30, crf: 27, maxrate: '1500k', preset: 'medium', audio: '96k' },
 ];
 
 export function createMedia({ db, dir, fail, now = Date.now, compress = false, ffmpeg = 'ffmpeg', log = console }) {
