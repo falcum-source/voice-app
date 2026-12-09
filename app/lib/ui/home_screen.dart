@@ -22,6 +22,7 @@ import 'custom_status.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'friends_view.dart';
+import 'inbox_view.dart';
 import 'levels_view.dart';
 import 'loading.dart';
 import 'privacy_dialog.dart';
@@ -352,6 +353,23 @@ class GroupRail extends StatelessWidget {
               ),
             ),
           ),
+          // Inbox: the messages that tagged you in all your servers. Its number: those not read yet.
+          _RailItem(
+            selected: false,
+            tooltip: 'Inbox: messages that tagged you',
+            onTap: () => showInbox(context, state),
+            child: _WithCount(
+              inboxCount(state),
+              child: SnowLedge(
+                radius: 24,
+                child: CircleAvatar(
+                  radius: 24,
+                  backgroundColor: cardColor,
+                  child: Icon(Icons.alternate_email, color: accent),
+                ),
+              ),
+            ),
+          ),
           // Unread DMs and group chats, like Discord: their picture under Home; a tap opens the conversation, and
           // once it's open (so read) it leaves this list.
           _UnreadDms(state),
@@ -663,6 +681,26 @@ class GroupList extends StatelessWidget {
           onTap: () {
             onPicked?.call();
             openMessagesScreen(context, state);
+          },
+        ),
+        ListTile(
+          leading: CircleAvatar(
+            radius: 20,
+            backgroundColor: cardColor,
+            child: Icon(Icons.alternate_email, color: accent),
+          ),
+          title: const Text('Inbox'),
+          subtitle: const Text('Messages that tagged you', style: TextStyle(color: mutedText, fontSize: 12)),
+          trailing: inboxCount(state) == 0
+              ? null
+              : Badge(
+                  label: Text(inboxCount(state) > 99 ? '99+' : '${inboxCount(state)}'),
+                  backgroundColor: danger,
+                  textColor: Colors.white,
+                ),
+          onTap: () {
+            onPicked?.call();
+            unawaited(showInbox(context, state));
           },
         ),
         const Padding(

@@ -1,12 +1,19 @@
-<!-- id: 2026-12-09-airpods-mic -->
+<!-- id: 2026-12-09-favourite-gifs -->
 ## Added
-- iPhone: use your AirPods or Bluetooth headset microphone. Pick it under Microphone in the call's sound menu.
-- iPhone: a "Game audio on the speaker too" fix, to compare mic sound without Apple's call processing.
+- Favourite GIFs: star a GIF in the picker or hold a GIF message, and sort them into folders you name.
+- GIF picker: categories on the GIPHY tab (Trending, Happy, LOL, and more).
+- Streams: sound button at the top left. Click to mute, hover for a volume slider.
+- Server list: a grey voice icon on servers where people are in voice.
+- Click a name in a join or leave line to open their profile.
 
 ## Fixed
-- iPhone: voices no longer sound watery from too much noise removal.
-- iPhone: Strong noise suppression takes out button clicks and taps, and turns the mic down while your finger is on the screen.
+- Joining a voice room is faster, and switching rooms no longer waits for the old call to close.
+- Microphone level and Mic boost are now one 0-200% slider.
+- Echo cancellation is always off, since Windows often reports USB headsets as speakers.
+- Profile pictures and banners load faster and are kept between launches.
 
 ## To test
-- iPhone with AirPods: pick the AirPods microphone in a call. Do friends hear you clearly, and how loud is the game?
-- iPhone: Strong noise suppression while tapping the screen.
+- Star GIFs and put them in folders.
+- Stream sound button: mute and volume.
+- Join and switch voice rooms.
+- The new mic level slider above 100%.
