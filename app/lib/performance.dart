@@ -14,6 +14,7 @@ import 'app_usage.dart';
 import 'ui/theme.dart' show Appearance;
 import 'updater.dart' show appVersion;
 import 'voice.dart';
+import 'webrtc_library.dart';
 
 /// One copy of your shared screen as it's sent (the full one, 720p, 360p).
 class SentCopy {
@@ -620,6 +621,8 @@ class PerformanceRecorder extends ChangeNotifier {
       'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on' : 'off'}',
     );
     b.writeln('Sharing settings: ${_shareSettings(voice)}');
+    final webrtc = WebRtcLibrary.reportLine;
+    if (webrtc != null) b.writeln('WebRTC library: $webrtc');
     b.writeln();
 
     b.writeln('Summary');
