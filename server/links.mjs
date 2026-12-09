@@ -403,5 +403,5 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
     });
   }
 
-  return { routes, preview, checkUrl };
+  return { routes, preview, checkUrl, proxied };
 }

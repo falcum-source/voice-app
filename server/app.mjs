@@ -3106,8 +3106,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   gifs.routes(app, { auth, route, fail, limit: limiter(60, 60e3, req => req.user.id) });
 
   // ---------- Favourite GIFs, in folders you name ----------
-  // Up to 500 GIPHY GIFs (their links, as the picker sends them), each in one of up to 50 folders or in none. They
-  // follow your account to every device. Each change answers with all of them: { folders, gifs } (newest first).
+  // Up to 500 GIFs (their links: GIPHY's files as the picker sends them, or any GIF link sent in a chat), each in one
+  // of up to 50 folders or in none. They follow your account to every device. Each change answers with all of them:
+  // { folders, gifs } (newest first). A GIPHY preview is GIPHY's own link; any other is this server's picture proxy
+  // (made afresh each time, as its signature changes when the server restarts), so the apps load nothing from elsewhere.
   const MAX_FAVOURITE_GIFS = 500;
   const MAX_GIF_FOLDERS = 50;
   const favq = {
@@ -3127,7 +3129,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   };
   const favouriteGifs = userId => ({
     folders: favq.folders.all(userId),
-    gifs: favq.gifs.all(userId).map(g => ({ url: g.url, preview: g.preview, title: g.title, folder: g.folder_id })),
+    gifs: favq.gifs.all(userId).map(g => ({ url: g.url, preview: giphyLink(g.preview) ?? links.proxied(g.preview), title: g.title, folder: g.folder_id })),
   });
   // Only GIPHY's own GIF files, so the apps load nothing from anywhere else.
   const giphyLink = value => {
@@ -3150,9 +3152,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.get('/api/me/gif-favourites', auth, route(req => favouriteGifs(req.user.id)));
   // Adds a GIF ({ url, preview, title }) to your favourites, or moves one you have: { folder } is a folder's id, or
   // null for none (left out: none for a new one, where it was for one you have).
-  app.post('/api/me/gif-favourites', auth, gifLimit, route(req => {
-    const url = giphyLink(req.body?.url);
-    if (!url) fail(400, 'Only GIFs from GIPHY can be favourites.');
+  app.post('/api/me/gif-favourites', auth, gifLimit, route(async req => {
+    const giphy = giphyLink(req.body?.url);
+    const url = giphy ?? String(req.body?.url ?? '').trim();
+    if (!giphy && (!/^https?:\/\/\S+$/i.test(url) || url.length > 500)) fail(400, 'That isn’t a GIF’s link.');
     const folder = req.body?.folder == null ? null : ownGifFolder(req, req.body.folder).id;
     if (favq.gif.get(req.user.id, url)) {
       if (req.body && 'folder' in req.body) favq.moveGif.run(folder, req.user.id, url);
@@ -3160,7 +3163,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (favq.gifCount.get(req.user.id).n >= MAX_FAVOURITE_GIFS) {
         fail(400, `You can have up to ${MAX_FAVOURITE_GIFS} favourite GIFs. Remove one first.`);
       }
-      const preview = giphyLink(req.body?.preview) ?? url;
+      let preview = giphy && (giphyLink(req.body?.preview) ?? url);
+      if (!preview) {
+        // Any other GIF link: its picture as the chat shows it (the link itself, or a GIF page's GIF).
+        const card = await links.preview(url).catch(() => null);
+        if (!card?.imageOnly || !card.image) fail(400, 'That GIF couldn’t be loaded.');
+        preview = card.image;
+      }
+      // Checked again: another add may have finished while the picture was looked up.
+      if (favq.gif.get(req.user.id, url)) return favouriteGifs(req.user.id);
       favq.addGif.run(req.user.id, url, preview, String(req.body?.title ?? '').slice(0, 100), folder, now());
     }
     return favouriteGifs(req.user.id);

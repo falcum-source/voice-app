@@ -11,7 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api.dart';
 import '../main.dart';
 import 'app_links.dart';
-import 'gif_picker.dart' show isLoneGifLink;
+import 'gif_picker.dart' show GifFavouriteStar, isLoneGifLink;
 import 'theme.dart';
 import 'window_active.dart';
 
@@ -115,7 +115,13 @@ class _LinkCardState extends State<_LinkCard> {
           padding: const EdgeInsets.only(top: 6),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 400, maxHeight: 320),
-            child: _Picture(api: widget.api, path: c.image!, onTap: _open, radius: 8),
+            child: widget.gif
+                ? GifFavouriteStar(
+                    api: widget.api,
+                    url: widget.url,
+                    child: _Picture(api: widget.api, path: c.image!, onTap: _open, radius: 8),
+                  )
+                : _Picture(api: widget.api, path: c.image!, onTap: _open, radius: 8),
           ),
         );
       }
@@ -239,6 +245,16 @@ class _LinkCardState extends State<_LinkCard> {
 
 /// A link card's picture, fetched through the server. Decoded at the size it's shown (not full size), so big
 /// pictures don't use much memory or slow scrolling.
+/// A picture from a link card's address on the server (e.g. a favourite GIF that isn't GIPHY's), covering its box.
+class LinkPicture extends StatelessWidget {
+  const LinkPicture({super.key, required this.api, required this.path});
+  final Api api;
+  final String path;
+
+  @override
+  Widget build(BuildContext context) => _Picture(api: api, path: path, cover: true);
+}
+
 class _Picture extends StatelessWidget {
   const _Picture({required this.api, required this.path, this.onTap, this.radius = 0, this.cover = false, this.quiet = false});
   final Api api;
