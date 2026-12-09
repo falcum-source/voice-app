@@ -1766,6 +1766,17 @@ class _RoomTile extends StatelessWidget {
             onTap: current
                 ? state.closeChannel
                 : () async {
+                    // A full room: say so straight away instead of asking "Join …?" first (people who can move
+                    // members may still go in, as on the server).
+                    if (room.userLimit > 0 &&
+                        people.length >= room.userLimit &&
+                        !group.can(ServerPermission.move)) {
+                      showError(
+                        context,
+                        '${room.name} is full (${room.userLimit}/${room.userLimit}). Try again when someone leaves.',
+                      );
+                      return;
+                    }
                     if (state.askBeforeJoining && !await confirmJoinVoice(context, state, room.name)) return;
                     await state.joinVoice(room);
                     if (context.mounted && voice.error != null) showError(context, voice.error!);
