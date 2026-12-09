@@ -452,9 +452,47 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   ChannelChat get chat => widget.chat;
 
+  /// What's typed (and the message being replied to) in each chat not sent yet, kept while you're in another chat
+  /// so it's still there when you come back. Kept until the app closes.
+  static final _drafts = <String, ({String text, ChatMessage? replyTo})>{};
+  static String _draftKey(ChannelChat c) => '${c.myId}/${c.channelId}';
+
+  /// Keeps what's in the message box for [c] (not a message being changed: that isn't a draft).
+  void _keepDraft(ChannelChat c) {
+    final text = editing == null ? input.text : '';
+    final answering = replyTo;
+    if (text.trim().isEmpty && answering == null) {
+      _drafts.remove(_draftKey(c));
+    } else {
+      _drafts[_draftKey(c)] = (text: text, replyTo: answering);
+    }
+  }
+
+  /// Puts back what was left in the message box for [c].
+  void _restoreDraft(ChannelChat c) {
+    final draft = _drafts.remove(_draftKey(c));
+    if (draft == null) return;
+    replyTo = draft.replyTo;
+    input.value = TextEditingValue(
+      text: draft.text,
+      selection: TextSelection.collapsed(offset: draft.text.length),
+    );
+  }
+
+  /// The message being replied to, as the chat has it now (say after an edit), or null once it's been deleted.
+  ChatMessage? _currentReply(ChatMessage m) {
+    final now = chat.messages.where((x) => x.id == m.id).firstOrNull;
+    if (now != null) return now.deleted ? null : now;
+    // Not in the chat: deleted if it falls among the messages loaded (they skip deleted ones), else just older.
+    final oldest = chat.messages.where((x) => x.seq > 0).firstOrNull?.seq;
+    if (chat.loaded && m.seq > 0 && oldest != null && m.seq >= oldest) return null;
+    return m;
+  }
+
   @override
   void initState() {
     super.initState();
+    _restoreDraft(chat);
     WidgetsBinding.instance.addObserver(this);
     scroll.addListener(_scrolled);
     input.addListener(() => setState(_findMention));
@@ -475,12 +513,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   void didUpdateWidget(ChatView old) {
     super.didUpdateWidget(old);
     if (old.chat != widget.chat) {
+      _keepDraft(old.chat);
       replyTo = null;
       editing = null;
       attached.clear();
       attachedFiles.clear();
       unawaited(recorder.cancel());
       input.clear();
+      _restoreDraft(widget.chat);
       _newSeen = false;
       _focusSoon();
     }
@@ -542,6 +582,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _keepDraft(chat);
     _stopBrowserPictures?.call();
     _slowTick?.cancel();
     _open.remove(this);
@@ -2359,6 +2400,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   Widget _composer() {
     final compact = _compact(context);
+    // The message being replied to was deleted meanwhile (or changed): the reply bar goes (or shows it as it is now).
+    if (replyTo != null) replyTo = _currentReply(replyTo!);
     // A channel only some roles can write in: no message box, just why.
     final here = _group?.channels.where((c) => c.id == chat.channelId).firstOrNull;
     if (here != null && !here.canSend) {
