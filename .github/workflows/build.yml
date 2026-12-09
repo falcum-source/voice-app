@@ -413,6 +413,12 @@ jobs:
           foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
             Copy-Item "$env:WINDIR\System32\$dll" build\windows\x64\runner\Release\
           }
+      # FFmpeg's H.265 decoder, for computers without Windows' one (see .github/add-ffmpeg.ps1).
+      - name: Add FFmpeg's H.265 decoder
+        continue-on-error: true
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: ../.github/add-ffmpeg.ps1
       - name: Make the installer
         shell: pwsh
         run: |
@@ -480,6 +486,12 @@ jobs:
           foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
             Copy-Item "$env:WINDIR\System32\$dll" build\windows\x64\runner\Release\
           }
+      # FFmpeg's H.265 decoder, for computers without Windows' one (see .github/add-ffmpeg.ps1).
+      - name: Add FFmpeg's H.265 decoder
+        continue-on-error: true
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: ../.github/add-ffmpeg.ps1
       # The package's identity is the one Partner Center reserved for Destinova (Product management → Product
       # identity). Its version must go up with every upload and end in .0: 0.1.<run number>.0.
       - name: Make the Store package

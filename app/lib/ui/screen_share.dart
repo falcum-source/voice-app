@@ -8,8 +8,10 @@ import 'package:flutter_webrtc/flutter_webrtc.dart' show DesktopCapturerSource, 
 import 'package:livekit_client/livekit_client.dart'
     show MediaDevice, VideoTrack, VideoTrackRenderer, VideoViewFit, VideoViewMirrorMode;
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart' show shownName;
+import '../hevc_extension.dart';
 import '../track_volume.dart' show maxPersonVolume;
 import '../voice.dart';
 import 'theme.dart';
@@ -651,6 +653,8 @@ class _ScreenTile extends StatelessWidget {
               ),
             ),
           ),
+          if (!screen.isYou && !kIsWeb && defaultTargetPlatform == TargetPlatform.windows)
+            Positioned(left: 10, right: 60, top: 10, child: _HevcHint(voice, screen.id)),
           // Stop watching: the screen goes back to a Watch bar.
           Positioned(
             right: 6,
@@ -676,6 +680,86 @@ class _ScreenTile extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// On a stream in H.265 that this computer plays on the processor (FFmpeg's decoder, as Windows' HEVC Video Extensions
+/// aren't installed): a note with a button to get them from the Microsoft Store, so it plays on the graphics card.
+/// Checked a few times while the stream starts; closing it hides it until the app restarts.
+class _HevcHint extends StatefulWidget {
+  const _HevcHint(this.voice, this.userId);
+  final VoiceController voice;
+  final String userId;
+
+  static bool dismissed = false;
+  // The free one, for any PC (the "from Device Manufacturer" listing).
+  static final store = Uri.parse('ms-windows-store://pdp/?ProductId=9N4WGH0Z6VHQ');
+
+  @override
+  State<_HevcHint> createState() => _HevcHintState();
+}
+
+class _HevcHintState extends State<_HevcHint> {
+  bool _show = false;
+  Timer? _timer;
+  int _checks = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_HevcHint.dismissed) return;
+    _check();
+    _timer = Timer.periodic(const Duration(seconds: 4), (_) => _check());
+  }
+
+  Future<void> _check() async {
+    if (++_checks > 5) _timer?.cancel();
+    final decoder = (await widget.voice.streamDecoder(widget.userId))?.toLowerCase() ?? '';
+    if (!decoder.contains('ffmpeg_h265')) return;
+    _timer?.cancel();
+    if (await hevcExtensionInstalled() || !mounted) return;
+    setState(() => _show = true);
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_show || _HevcHint.dismissed) return const SizedBox.shrink();
+    return Align(
+      alignment: Alignment.topLeft,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
+        decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(8)),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Flexible(
+              child: Text(
+                'Playing on your processor. Get Windows’ HEVC Video Extensions (free) to play streams on your graphics card.',
+                style: TextStyle(fontSize: 12, color: Colors.white),
+              ),
+            ),
+            const SizedBox(width: 8),
+            TextButton(
+              onPressed: () => launchUrl(_HevcHint.store, mode: LaunchMode.externalApplication),
+              child: const Text('Get it'),
+            ),
+            IconButton(
+              tooltip: 'Hide',
+              iconSize: 16,
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.close_rounded, color: Colors.white70),
+              onPressed: () => setState(() => _HevcHint.dismissed = true),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// Someone's screen filling the window; closes with the button, Escape, or when they stop sharing.

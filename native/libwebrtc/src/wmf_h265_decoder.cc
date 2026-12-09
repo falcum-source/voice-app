@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <functional>
 #include <iterator>
 #include <mutex>
@@ -104,6 +105,103 @@ HRESULT FindDecoder(Microsoft::WRL::ComPtr<IMFTransform>* out) {
   return hr;
 }
 
+// FFmpeg's H.265 decoder, for computers without Windows' (no HEVC Video Extensions): its LGPL DLLs ship next to the
+// app (build.yml) and are loaded when needed, so nothing of FFmpeg is built into this library. Only functions are
+// called, and only the first fields of AVPacket and AVFrame are read, which have stayed the same since FFmpeg 4.
+struct FfPacket {  // AVPacket's first fields
+  void* buf;
+  int64_t pts;
+  int64_t dts;
+  uint8_t* data;
+  int size;
+};
+struct FfFrame {  // AVFrame's first fields
+  uint8_t* data[8];
+  int linesize[8];
+  uint8_t** extended_data;
+  int width;
+  int height;
+  int nb_samples;
+  int format;  // 0: yuv420p
+};
+constexpr int kFfPadding = 64;  // AV_INPUT_BUFFER_PADDING_SIZE
+
+struct Ffmpeg {
+  const void* (*find_decoder_by_name)(const char*) = nullptr;
+  void* (*alloc_context3)(const void*) = nullptr;
+  int (*open2)(void*, const void*, void**) = nullptr;
+  void (*free_context)(void**) = nullptr;
+  int (*send_packet)(void*, const void*) = nullptr;
+  int (*receive_frame)(void*, void*) = nullptr;
+  void (*flush_buffers)(void*) = nullptr;
+  void* (*packet_alloc)() = nullptr;
+  void (*packet_free)(void**) = nullptr;
+  void* (*frame_alloc)() = nullptr;
+  void (*frame_free)(void**) = nullptr;
+  void (*frame_unref)(void*) = nullptr;
+  int (*opt_set)(void*, const char*, const char*, int) = nullptr;
+  bool ok = false;
+};
+
+template <typename T>
+bool Load(HMODULE module, const char* name, T* fn) {
+  *fn = reinterpret_cast<T>(GetProcAddress(module, name));
+  return *fn != nullptr;
+}
+
+const Ffmpeg& LoadFfmpeg() {
+  static Ffmpeg ff;
+  static std::once_flag once;
+  std::call_once(once, [] {
+    // Newest first: avcodec 62 / avutil 60 is FFmpeg 8, 61 / 59 is 7, 60 / 58 is 6.
+    static const wchar_t* const kVersions[][2] = {
+        {L"avcodec-62.dll", L"avutil-60.dll"},
+        {L"avcodec-61.dll", L"avutil-59.dll"},
+        {L"avcodec-60.dll", L"avutil-58.dll"}};
+    for (const auto& names : kVersions) {
+      HMODULE avcodec = LoadLibraryExW(names[0], nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS |
+                                                              LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+      if (!avcodec) continue;
+      HMODULE avutil = LoadLibraryExW(names[1], nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS |
+                                                             LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+      if (!avutil) {
+        FreeLibrary(avcodec);
+        continue;
+      }
+      bool ok = Load(avcodec, "avcodec_find_decoder_by_name", &ff.find_decoder_by_name) &&
+                Load(avcodec, "avcodec_alloc_context3", &ff.alloc_context3) &&
+                Load(avcodec, "avcodec_open2", &ff.open2) &&
+                Load(avcodec, "avcodec_free_context", &ff.free_context) &&
+                Load(avcodec, "avcodec_send_packet", &ff.send_packet) &&
+                Load(avcodec, "avcodec_receive_frame", &ff.receive_frame) &&
+                Load(avcodec, "avcodec_flush_buffers", &ff.flush_buffers) &&
+                Load(avcodec, "av_packet_alloc", &ff.packet_alloc) &&
+                Load(avcodec, "av_packet_free", &ff.packet_free) &&
+                Load(avutil, "av_frame_alloc", &ff.frame_alloc) &&
+                Load(avutil, "av_frame_free", &ff.frame_free) &&
+                Load(avutil, "av_frame_unref", &ff.frame_unref) &&
+                Load(avutil, "av_opt_set", &ff.opt_set) &&
+                ff.find_decoder_by_name("hevc") != nullptr;
+      if (ok) {
+        ff.ok = true;
+        RTC_LOG(LS_INFO) << "FFmpeg H.265 decoder found: " << ToUtf8(names[0], wcslen(names[0]));
+        return;  // the DLLs stay loaded
+      }
+      FreeLibrary(avutil);
+      FreeLibrary(avcodec);
+    }
+    RTC_LOG(LS_INFO) << "No FFmpeg H.265 decoder next to the app";
+  });
+  return ff;
+}
+
+// For testing FFmpeg's decoder on a computer that has Windows' one: DESTINOVA_H265=ffmpeg in the environment.
+bool ForceFfmpeg() {
+  wchar_t value[16] = {};
+  DWORD n = GetEnvironmentVariableW(L"DESTINOVA_H265", value, 16);
+  return n > 0 && n < 16 && _wcsicmp(value, L"ffmpeg") == 0;
+}
+
 }  // namespace
 
 WmfH265Decoder::WmfH265Decoder() {}
@@ -122,7 +220,7 @@ bool WmfH265Decoder::IsSupported() {
   static bool supported = false;
   std::call_once(once, [] {
     HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (SUCCEEDED(MFStartup(MF_VERSION))) {
+    if (!ForceFfmpeg() && SUCCEEDED(MFStartup(MF_VERSION))) {
       Microsoft::WRL::ComPtr<IMFTransform> decoder;
       supported = SUCCEEDED(FindDecoder(&decoder));
       decoder.Reset();
@@ -130,7 +228,8 @@ bool WmfH265Decoder::IsSupported() {
     }
     if (SUCCEEDED(com)) CoUninitialize();
     if (!supported) {
-      RTC_LOG(LS_WARNING) << "No H.265 decoder on this computer (Windows' HEVC Video Extensions not installed?)";
+      RTC_LOG(LS_WARNING) << "No Windows H.265 decoder (HEVC Video Extensions not installed?), trying FFmpeg's";
+      supported = LoadFfmpeg().ok;
     }
   });
   return supported;
@@ -177,11 +276,10 @@ HRESULT WmfH265Decoder::Start(bool use_gpu) {
   }
   mf_started_ = true;
 
-  hr = FindDecoder(&decoder_);
+  hr = ForceFfmpeg() ? MF_E_TOPO_CODEC_NOT_FOUND : FindDecoder(&decoder_);
   if (FAILED(hr)) {
-    RTC_LOG(LS_ERROR) << "No H.265 decoder: " << HrStr(hr);
     Stop();
-    return hr;
+    return StartFfmpeg();
   }
 
   Microsoft::WRL::ComPtr<IMFAttributes> attributes;
@@ -248,7 +346,95 @@ HRESULT WmfH265Decoder::Start(bool use_gpu) {
   return S_OK;
 }
 
+HRESULT WmfH265Decoder::StartFfmpeg() {
+  const Ffmpeg& ff = LoadFfmpeg();
+  if (!ff.ok) {
+    RTC_LOG(LS_ERROR) << "No H.265 decoder at all";
+    return MF_E_TOPO_CODEC_NOT_FOUND;
+  }
+  const void* codec = ff.find_decoder_by_name("hevc");
+  ff_context_ = ff.alloc_context3(codec);
+  if (!ff_context_) return E_OUTOFMEMORY;
+  // Each picture out as soon as it's in, on a few of the processor's cores.
+  ff.opt_set(ff_context_, "flags", "low_delay", 0);
+  ff.opt_set(ff_context_, "threads", "4", 0);
+  ff.opt_set(ff_context_, "thread_type", "slice", 0);
+  if (ff.open2(ff_context_, codec, nullptr) < 0) {
+    ff.free_context(&ff_context_);
+    return E_FAIL;
+  }
+  ff_packet_ = ff.packet_alloc();
+  ff_frame_ = ff.frame_alloc();
+  if (!ff_packet_ || !ff_frame_) {
+    Stop();
+    return E_OUTOFMEMORY;
+  }
+  software_ = true;
+  started_ = true;
+  need_key_frame_ = true;
+  errors_ = 0;
+  frames_without_picture_ = 0;
+  RTC_LOG(LS_INFO) << "H.265 decoder started: FFmpeg, on the processor";
+  return S_OK;
+}
+
+int32_t WmfH265Decoder::DecodeFfmpeg(const EncodedImage& input_image) {
+  const Ffmpeg& ff = LoadFfmpeg();
+  ff_input_.assign(input_image.data(), input_image.data() + input_image.size());
+  ff_input_.resize(input_image.size() + kFfPadding, 0);
+  auto* packet = static_cast<FfPacket*>(ff_packet_);
+  packet->data = ff_input_.data();
+  packet->size = static_cast<int>(input_image.size());
+  packet->pts = next_sample_time_;
+  packet->dts = next_sample_time_;
+  int sent = ff.send_packet(ff_context_, ff_packet_);
+  packet->data = nullptr;
+  packet->size = 0;
+  if (sent < 0) return Fail(E_FAIL, "FFmpeg input");
+  need_key_frame_ = false;
+  frames_without_picture_++;
+
+  // Pictures come out in the order they went in (low delay, and screens are sent without B-frames).
+  while (ff.receive_frame(ff_context_, ff_frame_) == 0) {
+    frames_without_picture_ = 0;
+    auto* frame = static_cast<FfFrame*>(ff_frame_);
+    Pending from = {};
+    bool have = !pending_.empty();
+    if (have) {
+      from = pending_.front();
+      pending_.pop_front();
+    }
+    if (have && callback_ && frame->format == 0 && frame->width > 0 && frame->height > 0) {
+      scoped_refptr<I420Buffer> i420 = I420Buffer::Create(frame->width, frame->height);
+      libyuv::I420Copy(frame->data[0], frame->linesize[0], frame->data[1], frame->linesize[1],
+                       frame->data[2], frame->linesize[2], i420->MutableDataY(), i420->StrideY(),
+                       i420->MutableDataU(), i420->StrideU(), i420->MutableDataV(), i420->StrideV(),
+                       frame->width, frame->height);
+      VideoFrame decoded = VideoFrame::Builder()
+                               .set_video_frame_buffer(i420)
+                               .set_timestamp_rtp(from.rtp_timestamp)
+                               .set_ntp_time_ms(from.ntp_time_ms)
+                               .build();
+      callback_->Decoded(decoded);
+    }
+    ff.frame_unref(ff_frame_);
+  }
+  if (frames_without_picture_ > kMaxFramesWithoutPicture) {
+    frames_without_picture_ = 0;
+    return Fail(E_FAIL, "FFmpeg making pictures");
+  }
+  errors_ = 0;
+  return WEBRTC_VIDEO_CODEC_OK;
+}
+
 void WmfH265Decoder::Stop() {
+  if (software_ || ff_context_ || ff_packet_ || ff_frame_) {
+    const Ffmpeg& ff = LoadFfmpeg();
+    if (ff_frame_) ff.frame_free(&ff_frame_);
+    if (ff_packet_) ff.packet_free(&ff_packet_);
+    if (ff_context_) ff.free_context(&ff_context_);
+    software_ = false;
+  }
   if (decoder_) {
     if (started_) {
       decoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
@@ -480,6 +666,8 @@ int32_t WmfH265Decoder::Fail(HRESULT hr, const char* where) {
     Stop();
   } else if (decoder_) {
     decoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+  } else if (software_ && ff_context_) {
+    LoadFfmpeg().flush_buffers(ff_context_);
   }
   // An error makes WebRTC ask the sender for a new key frame.
   return WEBRTC_VIDEO_CODEC_ERROR;
@@ -500,6 +688,8 @@ int32_t WmfH265Decoder::Decode(const EncodedImage& input_image, bool missing_fra
   next_sample_time_ += kSampleStep;
   pending_.push_back({time, input_image.RtpTimestamp(), input_image.ntp_time_ms_});
   while (pending_.size() > kMaxPending) pending_.pop_front();
+
+  if (software_) return DecodeFfmpeg(input_image);
 
   HRESULT hr = Feed(input_image.data(), input_image.size(), time, key);
   if (FAILED(hr)) return Fail(hr, "input");
@@ -538,7 +728,7 @@ const char* WmfH265Decoder::ImplementationName() const {
 
 VideoDecoder::DecoderInfo WmfH265Decoder::GetDecoderInfo() const {
   DecoderInfo info;
-  info.implementation_name = "WMF_H265";
+  info.implementation_name = software_ ? "FFmpeg_H265" : "WMF_H265";
   info.is_hardware_accelerated = gpu_;
   return info;
 }

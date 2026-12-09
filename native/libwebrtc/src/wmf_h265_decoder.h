@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <vector>
 
 #include "api/video/encoded_image.h"
 #include "api/video/video_frame.h"
@@ -56,6 +57,9 @@ class WmfH265Decoder : public VideoDecoder {
   };
 
   HRESULT Start(bool use_gpu);
+  // FFmpeg's decoder (its DLLs next to the app), when Windows has none.
+  HRESULT StartFfmpeg();
+  int32_t DecodeFfmpeg(const EncodedImage& input_image);
   void Stop();
   HRESULT SetUpGpu();
   HRESULT SetOutputType();
@@ -95,6 +99,13 @@ class WmfH265Decoder : public VideoDecoder {
   UINT reset_token_ = 0;
   DWORD input_stream_id_ = 0;
   DWORD output_stream_id_ = 0;
+
+  // FFmpeg (AVCodecContext, AVPacket, AVFrame), when software_.
+  bool software_ = false;
+  void* ff_context_ = nullptr;
+  void* ff_packet_ = nullptr;
+  void* ff_frame_ = nullptr;
+  std::vector<uint8_t> ff_input_;
 };
 
 }  // namespace webrtc
