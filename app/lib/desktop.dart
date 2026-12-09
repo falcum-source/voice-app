@@ -73,6 +73,11 @@ class Desktop {
     return id == null || id.isEmpty ? null : id;
   }
 
+  /// The sound output the call plays on ([id] as the voice engine lists it; null: Windows' default). A whole shared
+  /// screen sends the sound of the apps playing there, not this app's (native/flutter_webrtc), so mixers such as
+  /// Elgato Wave Link that play your microphone and the call back on another device aren't heard twice.
+  static Future<void> screenSoundDevice(String? id) => _call('screenSoundDevice', {'id': id ?? ''});
+
   /// Windows' own "Communications" setting (what it does to other sounds when a call starts): 0 mutes them, 1 makes
   /// them 80% quieter (Windows' default), 2 50% quieter, 3 does nothing. Null where it can't be read.
   static Future<int?> windowsDucking() => _call<int>('windowsDucking');

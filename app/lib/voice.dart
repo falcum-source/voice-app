@@ -669,7 +669,10 @@ class VoiceController extends ChangeNotifier {
   String? get inputId => onPhone ? null : _inputId;
   set inputId(String? id) => _inputId = id;
   String? get outputId => onPhone ? null : _outputId;
-  set outputId(String? id) => _outputId = id;
+  set outputId(String? id) {
+    _outputId = id;
+    unawaited(Desktop.screenSoundDevice(id)); // a shared screen's sound follows it (see [Desktop.screenSoundDevice])
+  }
 
   /// The microphones (input) or speakers/headphones (output) this device has. In a browser their names only show once
   /// the site may use the microphone, so that's asked first.
@@ -2018,8 +2021,10 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  /// A shared screen or window with its sound (the Windows app and the website). Windows: a whole screen sends
-  /// everything you hear except this app (so the call's voices don't go back out), a window only its app's sound.
+  /// A shared screen or window with its sound (the Windows app and the website). Windows: a whole screen sends the
+  /// sound of the apps playing on the call's output device, except this app (so the call's voices don't go back out,
+  /// nor your microphone where a mixer like Elgato Wave Link plays it back; native/flutter_webrtc), a window only its
+  /// app's sound.
   /// Browsers ask in their own "choose what to share" (a tab's sound, or on Windows the whole computer's for a
   /// screen), and leave this page's own sound out where they can. Without sound (none chosen, or it can't be
   /// captured, or [withSound] off), just the picture.

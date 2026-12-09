@@ -456,6 +456,10 @@ jobs:
         shell: pwsh
         env: { GH_TOKEN: '${{ github.token }}', WEBRTC_TAG: "${{ !inputs.release && inputs.webrtc || '' }}" }
         run: ../.github/use-webrtc-h264.ps1
+      # A whole screen's sound: the apps on the call's output device, not your microphone played back by a mixer.
+      - name: Screen sound from the output device
+        shell: pwsh
+        run: ../.github/use-own-screen-sound.ps1
       # The screen's sound held back less before it's sent, so it keeps up with the picture.
       - name: Shorter screen sound delay
         shell: pwsh
@@ -570,6 +574,10 @@ jobs:
         shell: pwsh
         env: { GH_TOKEN: '${{ github.token }}' }
         run: ../.github/use-webrtc-h264.ps1
+      # A whole screen's sound: the apps on the call's output device, not your microphone played back by a mixer.
+      - name: Screen sound from the output device
+        shell: pwsh
+        run: ../.github/use-own-screen-sound.ps1
       # The screen's sound held back less before it's sent, so it keeps up with the picture.
       - name: Shorter screen sound delay
         shell: pwsh
