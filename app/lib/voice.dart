@@ -10,11 +10,14 @@ import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleSta
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart'
     as rtc
-    show Helper, RTCRtpSender, StatsReport, getRtpSenderCapabilities, navigator;
+    show Helper, RTCRtpEncoding, RTCRtpSender, StatsReport, getRtpSenderCapabilities, navigator;
 import 'package:livekit_client/livekit_client.dart';
 // The iPhone's screen sharing (the system's "Start Broadcast"); not exported by the package.
 // ignore: implementation_imports
 import 'package:livekit_client/src/managers/broadcast_manager.dart' show BroadcastManager;
+// What a shared screen's copies send (from LocalVideoTrack.getSenderStats); not exported by the package.
+// ignore: implementation_imports
+import 'package:livekit_client/src/stats/stats.dart' show VideoSenderStats;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -70,6 +73,67 @@ enum StreamView {
   final String label;
   final String note;
   final VideoQuality quality;
+}
+
+/// How your live stream is doing (see VoiceController.screenHealth), from what's sent: checked every 5 seconds.
+enum StreamLevel { waiting, good, fair, poor }
+
+class StreamHealth {
+  const StreamHealth({
+    required this.level,
+    this.fps,
+    required this.targetFps,
+    this.kbps,
+    this.targetKbps,
+    this.width,
+    this.height,
+    this.onGraphicsCard,
+    this.heldBack,
+  });
+
+  final StreamLevel level;
+
+  /// The best copy being sent: its frame rate, bitrate and size.
+  final double? fps;
+  final int targetFps;
+  final double? kbps;
+  final int? targetKbps;
+  final int? width;
+  final int? height;
+  final bool? onGraphicsCard;
+
+  /// 'upload' or 'computer' when WebRTC says one is holding it back.
+  final String? heldBack;
+
+  String get label => switch (level) {
+    StreamLevel.waiting => 'Waiting for viewers',
+    StreamLevel.good => 'Running smoothly',
+    StreamLevel.fair => 'Some hiccups',
+    StreamLevel.poor => 'Struggling',
+  };
+
+  /// What's wrong and what helps, in a sentence or two; null when nothing is.
+  String? get advice {
+    if (level == StreamLevel.waiting) {
+      return 'Nothing is sent until someone watches. Their copy starts as soon as they do.';
+    }
+    if (heldBack == 'computer') {
+      return onGraphicsCard == false
+          ? 'Your computer can’t keep up, and the stream is encoded on the processor. Lower the quality or frame rate, '
+                'or close heavy apps.'
+          : 'Your computer can’t keep up. Lower the quality or frame rate, or cap your game’s frame rate.';
+    }
+    if (heldBack == 'upload') {
+      return 'Your upload can’t carry it all, so the picture is softer and some viewers get a smaller copy. Lower the '
+          'quality, or choose Normal use instead of Fast games (it needs less upload).';
+    }
+    final f = fps;
+    if (f != null && f < targetFps * .9) {
+      return 'It’s captured at ${f.round()} of $targetFps fps. A game using all of your graphics card can slow the '
+          'capture: capping the game’s frame rate a little below your screen’s helps.';
+    }
+    return null;
+  }
 }
 
 class SharedScreen {
@@ -605,7 +669,10 @@ class VoiceController extends ChangeNotifier {
   String? get inputId => onPhone ? null : _inputId;
   set inputId(String? id) => _inputId = id;
   String? get outputId => onPhone ? null : _outputId;
-  set outputId(String? id) => _outputId = id;
+  set outputId(String? id) {
+    _outputId = id;
+    unawaited(Desktop.screenSoundDevice(id)); // a shared screen's sound follows it (see [Desktop.screenSoundDevice])
+  }
 
   /// The microphones (input) or speakers/headphones (output) this device has. In a browser their names only show once
   /// the site may use the microphone, so that's asked first.
@@ -1293,6 +1360,63 @@ class VoiceController extends ChangeNotifier {
   /// internet can't send it all, 'computer' when the encoder can't keep up, null when nothing is.
   String? screenHeldBack;
 
+  /// How your live stream is doing, checked every 5 seconds while live (null before the first check, and when not
+  /// live). Its own notifier, so the numbers changing don't redraw everything that follows the call.
+  final screenHealth = ValueNotifier<StreamHealth?>(null);
+
+  // Each copy's bytes sent at the check before, for the bitrate since (by rid).
+  final _healthBytes = <String, ({num bytes, num at})>{};
+
+  void _judgeStream(List<VideoSenderStats> stats, List<rtc.RTCRtpEncoding> encodings, int targetFps) {
+    VideoSenderStats? best;
+    double? bestKbps;
+    var measured = false;
+    for (final s in stats) {
+      final key = s.rid ?? '';
+      final bytes = s.bytesSent;
+      final before = _healthBytes[key];
+      if (bytes == null) continue;
+      _healthBytes[key] = (bytes: bytes, at: s.timestamp);
+      if (before == null || s.timestamp <= before.at) continue;
+      measured = true;
+      final kbps = (bytes - before.bytes) * 8 / (s.timestamp - before.at);
+      if (bestKbps == null || kbps > bestKbps) {
+        bestKbps = kbps.toDouble();
+        best = s;
+      }
+    }
+    if (!measured) return;
+    final StreamHealth health;
+    if (best == null || (bestKbps ?? 0) < 30) {
+      health = StreamHealth(level: StreamLevel.waiting, targetFps: targetFps);
+    } else {
+      final fps = best.framesPerSecond?.toDouble();
+      final heldBack = switch (best.qualityLimitationReason) {
+        'bandwidth' => 'upload',
+        'cpu' => 'computer',
+        _ => null,
+      };
+      final level = heldBack == 'computer' || (fps != null && fps < targetFps * .7)
+          ? StreamLevel.poor
+          : heldBack == 'upload' || (fps != null && fps < targetFps * .9)
+          ? StreamLevel.fair
+          : StreamLevel.good;
+      final encoding = encodings.where((e) => e.rid == best!.rid).firstOrNull ?? encodings.lastOrNull;
+      health = StreamHealth(
+        level: level,
+        fps: fps,
+        targetFps: targetFps,
+        kbps: bestKbps,
+        targetKbps: encoding?.maxBitrate == null ? null : encoding!.maxBitrate! ~/ 1000,
+        width: best.frameWidth?.toInt(),
+        height: best.frameHeight?.toInt(),
+        onGraphicsCard: onGraphicsCard(best.encoderImplementation),
+        heldBack: heldBack,
+      );
+    }
+    screenHealth.value = health;
+  }
+
   /// Whether your live screen (Fast games, on the graphics card) is told to keep its sharpness and frame rate (see
   /// [_keepGameWhole]); null until set.
   bool? _gameKeptWhole;
@@ -1529,7 +1653,9 @@ class VoiceController extends ChangeNotifier {
     if (DateTime.now().difference(_limitChanged) > const Duration(seconds: 3)) {
       try {
         final topScale = top.scaleResolutionDownBy ?? 1;
-        for (final s in await track.getSenderStats()) {
+        final stats = await track.getSenderStats();
+        _judgeStream(stats, encodings, top.maxFramerate ?? _sharedAt.fps);
+        for (final s in stats) {
           if (s.rid != null && s.rid != top.rid) continue;
           final gpu = onGraphicsCard(s.encoderImplementation);
           if (gpu != null && gpu != screenOnGraphicsCard) {
@@ -1636,6 +1762,8 @@ class VoiceController extends ChangeNotifier {
     _limitChanged = DateTime(0);
     _gameKeptWhole = null;
     screenHeldBack = null;
+    screenHealth.value = null;
+    _healthBytes.clear();
   }
 
   /// Whether you see your own shared screen in the call (off by default: a picture of your own screen is rarely
@@ -1788,6 +1916,7 @@ class VoiceController extends ChangeNotifier {
           ),
         );
         if (sound != null) {
+          _screenSoundIds.add(sound.mediaStreamTrack.id ?? '');
           try {
             await local.publishAudioTrack(sound, publishOptions: _screenSoundOptions);
           } catch (e) {
@@ -1798,12 +1927,16 @@ class VoiceController extends ChangeNotifier {
         }
         sharingFrom = label;
         if (inH265) _checkH265Screen(track, (sourceId: sourceId, cameraId: cameraId, label: label));
+        // Nothing else of yours goes out beside it (see _dropLostScreens).
+        await _dropLostScreens(local);
         // At most what the call's limit allows (see ScreenLimit).
         unawaited(_applyScreenLimit());
       } catch (_) {
         _forgetLiveQuality();
         await track.stop();
         await sound?.stop();
+        // A publish that failed halfway can leave its sender going out.
+        await _dropLostScreens(local);
         if (isAndroid) await _stopScreenService();
         rethrow;
       }
@@ -1833,10 +1966,65 @@ class VoiceController extends ChangeNotifier {
         debugPrint('Unpublishing screen: $e');
       }
     }
+    await _dropLostScreens(local);
   }
 
-  /// A shared screen or window with its sound (the Windows app and the website). Windows: a whole screen sends
-  /// everything you hear except this app (so the call's voices don't go back out), a window only its app's sound.
+  /// The screen sounds you've shared (their track ids), to find one left sending (see [_dropLostScreens]).
+  static final _screenSoundIds = <String>{};
+
+  /// Stops and takes down any screen still being sent that LiveKit no longer lists as yours. LiveKit only takes down
+  /// what's in its list, but a share can fall out of it and keep going out (a publish that failed halfway, or a
+  /// reconnect while switching): viewers then see your screen twice, and still see it after you stop, even after
+  /// they leave and rejoin. Every video you send is a screen (a camera goes out as one), so any video sender no
+  /// publication owns is such a leftover; sounds only when they were a screen's.
+  static Future<void> _dropLostScreens(LocalParticipant local) async {
+    // ignore: invalid_use_of_internal_member
+    final engine = local.room.engine;
+    // ignore: invalid_use_of_internal_member
+    final pc = engine.publisher?.pc;
+    if (pc == null) return;
+    final owned = <String>{};
+    for (final pub in local.trackPublications.values) {
+      final track = pub.track;
+      if (track == null) continue;
+      if (track.mediaStreamTrack.id case final id?) owned.add(id);
+      if (track is LocalVideoTrack) {
+        for (final backup in track.simulcastCodecs.values) {
+          if (backup.mediaStreamTrack.id case final id?) owned.add(id);
+        }
+      }
+    }
+    var dropped = false;
+    try {
+      for (final sender in await pc.getSenders()) {
+        final media = sender.track;
+        if (media == null || media.id == null || owned.contains(media.id)) continue;
+        if (media.kind != 'video' && !_screenSoundIds.contains(media.id)) continue;
+        debugPrint('Screen: taking down a leftover ${media.kind} that was still being sent');
+        try {
+          await media.stop();
+        } catch (_) {
+          // Already stopped.
+        }
+        try {
+          await pc.removeTrack(sender);
+          dropped = true;
+        } catch (e) {
+          debugPrint('Leftover screen: $e');
+        }
+        _screenSoundIds.remove(media.id);
+      }
+      // ignore: invalid_use_of_internal_member
+      if (dropped) await engine.negotiate();
+    } catch (e) {
+      debugPrint('Leftover screens: $e');
+    }
+  }
+
+  /// A shared screen or window with its sound (the Windows app and the website). Windows: a whole screen sends the
+  /// sound of the apps playing on the call's output device, except this app (so the call's voices don't go back out,
+  /// nor your microphone where a mixer like Elgato Wave Link plays it back; native/flutter_webrtc), a window only its
+  /// app's sound.
   /// Browsers ask in their own "choose what to share" (a tab's sound, or on Windows the whole computer's for a
   /// screen), and leave this page's own sound out where they can. Without sound (none chosen, or it can't be
   /// captured, or [withSound] off), just the picture.
@@ -2170,7 +2358,10 @@ class VoiceController extends ChangeNotifier {
       connecting = false;
       notifyListeners();
       onJoined?.call(roomId);
-      if (kIsWeb) await room.startAudio();
+      if (kIsWeb) {
+        silenceVideoPlayers();
+        await room.startAudio();
+      }
       _applyListening();
       unawaited(_useChosenOutput());
       // The silentPush fix: iPhone notifications come without a sound while you're in voice (renewed every minute).

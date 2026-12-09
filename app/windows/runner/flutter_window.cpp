@@ -182,6 +182,11 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "defaultDeviceId") {
           const bool input = IntArgument(args, "input") != 0;
           result->Success(flutter::EncodableValue(Utf8FromUtf16(desktop::DefaultDeviceId(input).c_str())));
+        } else if (method == "screenSoundDevice") {
+          // Read by our screen-sound capture in flutter_webrtc (native/flutter_webrtc), in this same process.
+          const std::wstring id = WideArgument(args, "id");
+          SetEnvironmentVariableW(L"DESTINOVA_SCREEN_SOUND_DEVICE", id.empty() ? nullptr : id.c_str());
+          result->Success();
         } else if (method == "windowsDucking") {
           result->Success(flutter::EncodableValue(desktop::WindowsDucking()));
         } else if (method == "setWindowsDucking") {
