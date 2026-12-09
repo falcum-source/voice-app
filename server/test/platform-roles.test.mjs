@@ -1,4 +1,4 @@
-// Platform roles: which app people use is noted; a site admin can turn on Windows/Android/Browser roles in a server,
+// Platform roles: which app people use is noted; a site admin can turn on Windows/Android/iPhone/Browser roles in a server,
 // which fill themselves, and only a site admin's @Android pings everyone in that role.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,7 +9,7 @@ import { liveKit } from '../livekit.mjs';
 let server, base;
 before(async () => {
   server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000,
-    adminEmails: ['boss@example.com'] }).listen(0);
+    adminEmails: ['boss@example.com', 'boss2@example.com'] }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -40,7 +40,7 @@ test('platform roles fill themselves and only a site admin can ping them', async
   const on = await api('PUT', `/api/groups/${group.id}/platform-roles`, { token: boss.token, body: { on: true } });
   assert.equal(on.status, 200);
   const roles = on.body.group.roles.filter(r => r.platform);
-  assert.deepEqual(roles.map(r => r.name).sort(), ['Android', 'Browser', 'Windows']);
+  assert.deepEqual(roles.map(r => r.name).sort(), ['Android', 'Browser', 'Windows', 'iPhone']);
   const android = roles.find(r => r.platform === 'android'), windows = roles.find(r => r.platform === 'windows');
   const member = (g, who) => g.members.find(m => m.id === who.id);
   let g = await rolesOf(group, boss);
@@ -51,6 +51,11 @@ test('platform roles fill themselves and only a site admin can ping them', async
   await api('GET', '/api/me', { token: ben.token, platform: 'windows' });
   g = await rolesOf(group, boss);
   assert.ok(member(g, ben).roleIds.includes(windows.id));
+
+  // And the iPhone app: the iPhone role.
+  const iphone = roles.find(r => r.platform === 'ios');
+  await api('GET', '/api/me', { token: ben.token, platform: 'ios' });
+  assert.ok(member(await rolesOf(group, boss), ben).roleIds.includes(iphone.id));
 
   // They can't be deleted, and setting someone's roles doesn't take them away.
   assert.equal((await api('DELETE', `/api/roles/${android.id}`, { token: ana.token })).status, 403);
@@ -66,10 +71,24 @@ test('platform roles fill themselves and only a site admin can ping them', async
   assert.equal(await mentionsIn(group, ben), 0);
 
   const stats = await api('GET', '/api/admin/platforms', { token: boss.token });
-  assert.deepEqual(stats.body.people.filter(p => p.username !== 'boss').map(p => [shownName(p.username), p.platform]), [['pana', 'android'], ['pben', 'windows']]);
+  assert.deepEqual(stats.body.people.filter(p => p.username !== 'boss').map(p => [shownName(p.username), p.platform]), [['pana', 'android'], ['pben', 'ios'], ['pben', 'windows']]);
   assert.equal((await api('GET', '/api/admin/platforms', { token: ana.token })).status, 403);
 
   // Off again: the roles go.
   const off = await api('PUT', `/api/groups/${group.id}/platform-roles`, { token: boss.token, body: { on: false } });
   assert.equal(off.body.group.roles.filter(r => r.platform).length, 0);
+});
+
+test('turning platform roles on again adds none twice, and an iPhone user is in the iPhone role', async () => {
+  const boss = await person('boss2'), cat = await person('pcat');
+  await api('GET', '/api/me', { token: cat.token, platform: 'ios' });
+  const group = (await api('POST', '/api/groups', { token: boss.token, body: { name: 'Old' } })).body.group;
+  await api('POST', '/api/groups/join', { token: cat.token, body: { code: group.inviteCode } });
+  await api('PUT', `/api/groups/${group.id}/platform-roles`, { token: boss.token, body: { on: true } });
+  const before = (await rolesOf(group, boss)).roles.filter(r => r.platform);
+  const again = await api('PUT', `/api/groups/${group.id}/platform-roles`, { token: boss.token, body: { on: true } });
+  const roles = again.body.group.roles.filter(r => r.platform);
+  assert.equal(roles.length, before.length);
+  const iphone = roles.find(r => r.platform === 'ios');
+  assert.ok(again.body.group.members.find(m => m.id === cat.id).roleIds.includes(iphone.id));
 });

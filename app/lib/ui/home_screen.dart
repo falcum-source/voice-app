@@ -2516,7 +2516,7 @@ class MembersView extends StatelessWidget {
   /// The owner is above every role, so they come first: under their highest role when that's the server's highest
   /// role anyway, else under "Owner".
   List<(String, Color?, List<User>, Role?)> _sections() {
-    // Platform roles (Windows, Android, browser) say which app someone uses, not who they are: not a section. Nor are
+    // Platform roles (Windows, Android, iPhone, browser) say which app someone uses, not who they are: not a section. Nor are
     // roles kept off profiles (hidden).
     final roles = group.roles.where((r) => r.platform == null && !r.hidden).toList();
     Color? colorOf(Role role) => role.plain || role.color == 0 ? null : Color(0xFF000000 | role.color);

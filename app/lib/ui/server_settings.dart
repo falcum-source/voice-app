@@ -505,7 +505,7 @@ class _RoleSettings extends StatelessWidget {
               },
             ),
           ]),
-        // Site admins only: Windows, Android and Browser roles, given to whoever uses that app, which only a site
+        // Site admins only: Windows, Android, iPhone and Browser roles, given to whoever uses that app, which only a site
         // admin's @Android (etc.) pings.
         if (state.admin)
           SettingsSection('Site admin', [
@@ -513,7 +513,7 @@ class _RoleSettings extends StatelessWidget {
               secondary: const Icon(Icons.devices_outlined),
               title: const Text('Platform roles'),
               subtitle: const Text(
-                'Windows, Android and Browser roles, given automatically to everyone here who uses that app. '
+                'Windows, Android, iPhone and Browser roles, given automatically to everyone here who uses that app. '
                 'Only site admins can @mention them.',
               ),
               value: group.roles.any((r) => r.platform != null),
@@ -1343,6 +1343,7 @@ class _RewardDialogState extends State<_RewardDialog> {
 String _platformLabel(String platform) => switch (platform) {
   'windows' => 'the Windows app',
   'android' => 'the Android app',
+  'ios' => 'the iPhone app',
   _ => 'the website',
 };
 
