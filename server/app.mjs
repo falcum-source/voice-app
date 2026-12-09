@@ -1254,10 +1254,23 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   });
 
   // ---------- Servers ----------
-  app.get('/api/groups', auth, route(req => ({
-    groups: q.groupsOf.all(req.user.id).map(g => ({ id: g.id, name: g.name, isOwner: g.owner_id === req.user.id,
-      ...(g.icon_at && { icon: g.icon_at.toString(36) }), ...chat.unreadOf(g.id, req.user.id) })),
-  })));
+  app.get('/api/groups', auth, route(async req => {
+    const rows = q.groupsOf.all(req.user.id);
+    // Each server's voice rooms you can see, so the server list can show where people are in voice (one LiveKit
+    // request for all of them, and its answers are reused for two seconds).
+    const roomsOf = new Map(rows.map(g => [g.id,
+      q.rooms.all(g.id).filter(room => chat.seesPlace(room, { ...g, kind: 'server' }, req.user.id)).map(room => voiceRoom(room.id))]));
+    const inRooms = await liveKit.occupants([...roomsOf.values()].flat());
+    return {
+      groups: rows.map(g => {
+        const voice = roomsOf.get(g.id).reduce((n, room) => n + (inRooms.get(room)?.length ?? 0), 0);
+        return { id: g.id, name: g.name, isOwner: g.owner_id === req.user.id,
+          ...(g.icon_at && { icon: g.icon_at.toString(36) }), ...chat.unreadOf(g.id, req.user.id),
+          // How many people are in its voice rooms (only when someone is).
+          ...(voice > 0 && { voice }) };
+      }),
+    };
+  }));
 
   app.post('/api/groups', auth, route(async req => {
     const name = text(req.body.name, { max: 40, name: 'Group name' });
