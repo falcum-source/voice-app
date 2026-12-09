@@ -4,6 +4,13 @@
   #define AppVersion "0.1.0"
 #endif
 ; /DTestApp makes the test app: a separate app ("Destinova Test") that installs next to the normal one.
+; The address the website opens invite and friend links with (destinova://invite/CODE), see
+; runner/links_windows.h.
+#ifdef TestApp
+  #define Scheme "destinova-test"
+#else
+  #define Scheme "destinova"
+#endif
 #ifdef TestApp
   #define Name "Destinova Test"
   #define Id "{{B2E7C41D-5A93-4F08-8C6E-71D9A3F0E2B5}"
@@ -44,6 +51,13 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; The logo on its own, for the shortcuts: a file Windows hasn't seen yet, so it reads the current logo.
 Source: "runner\resources\app_icon.ico"; DestDir: "{app}"; DestName: "destinova.ico"; Flags: ignoreversion
+
+[Registry]
+; destinova:// links open the app (the website's invite and friend pages offer them, like Discord's).
+Root: HKCU; Subkey: "Software\Classes\{#Scheme}"; ValueType: string; ValueName: ""; ValueData: "URL:{#Name}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#Scheme}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\{#Scheme}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\destinova.exe"",0"
+Root: HKCU; Subkey: "Software\Classes\{#Scheme}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\destinova.exe"" ""%1"""
 
 [Icons]
 Name: "{group}\{#Name}"; Filename: "{app}\destinova.exe"; IconFilename: "{app}\destinova.ico"
