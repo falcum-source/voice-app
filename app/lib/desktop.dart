@@ -123,7 +123,9 @@ class Desktop {
 
   /// How much the app uses now (windows/runner/usage.cpp): read every 2 seconds while asked for. Keys: ready, cpu
   /// (of the whole processor), systemCpu, cores, memoryMb, gpuMemoryMb, gpu (a list of {adapter, engine, percent}).
-  static Future<Map<Object?, Object?>?> usage() => _call<Map<Object?, Object?>>('usage');
+  /// Throws when the Windows side failed (so the report can say why there are no numbers).
+  static Future<Map<Object?, Object?>?> usage() async =>
+      available ? await _channel.invokeMethod<Map<Object?, Object?>>('usage') : null;
 
   /// The processor's name and the graphics cards' ({processor, graphicsCards}).
   static Future<Map<Object?, Object?>?> machine() => _call<Map<Object?, Object?>>('machine');

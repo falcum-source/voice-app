@@ -73,6 +73,9 @@ class MachineInfo {
 /// The app's use since the reading before; null where it can't be read (or on the first reading).
 Future<AppUsage?> readAppUsage() => impl.readAppUsage();
 
+/// Why the last reading had nothing (Windows only); null when it had something, or on other devices.
+String? get usageProblem => impl.usageProblem;
+
 Future<MachineInfo> readMachine() => impl.readMachine();
 
 /// The operating system, as this device names it.
