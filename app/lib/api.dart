@@ -2997,7 +2997,7 @@ class Api {
   /// first; [beforeSeq] gets the next page.
   Future<InboxPage> inbox({String? groupId, int? beforeSeq}) async {
     final params = {
-      if (groupId != null) 'groupId': groupId,
+      'groupId': ?groupId,
       if (beforeSeq != null) 'beforeSeq': '$beforeSeq',
     };
     return InboxPage.fromJson(await _send('GET', '/api/me/mentions?${Uri(queryParameters: params).query}'));
