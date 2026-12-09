@@ -678,6 +678,10 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'no_embeds')) {
     db.exec('ALTER TABLE messages ADD COLUMN no_embeds INTEGER NOT NULL DEFAULT 0');
   }
+  // A voice room's people limit (user_limit): how many can be in it at once; 0 is no limit (see the token in app.mjs).
+  if (!db.prepare('PRAGMA table_info(rooms)').all().some(c => c.name === 'user_limit')) {
+    db.exec('ALTER TABLE rooms ADD COLUMN user_limit INTEGER NOT NULL DEFAULT 0');
+  }
   // Everyone's name ends in # and 4 digits (ana#4821): the name is what people see, and the whole thing is how they're
   // added as a friend, so names don't have to be unique. Accounts from before get theirs here. The two accounts with
   // an .invalid email (Deleted user, the app review account) keep a plain name.

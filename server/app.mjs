@@ -173,7 +173,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     setNickname: db.prepare('UPDATE members SET nickname = ? WHERE group_id = ? AND user_id = ?'),
     banned: db.prepare('SELECT 1 FROM bans WHERE group_id = ? AND user_id = ?'),
     insertBan: db.prepare('INSERT OR IGNORE INTO bans (group_id, user_id) VALUES (?, ?)'),
-    rooms: db.prepare('SELECT id, name, category_id, position FROM rooms WHERE group_id = ? ORDER BY position IS NULL, position, created_at, id'),
+    rooms: db.prepare('SELECT id, name, category_id, position, user_limit FROM rooms WHERE group_id = ? ORDER BY position IS NULL, position, created_at, id'),
     categories: db.prepare('SELECT id, name FROM categories WHERE group_id = ? ORDER BY position, created_at, id'),
     category: db.prepare('SELECT * FROM categories WHERE id = ?'),
     categoryCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), -1) AS top FROM categories WHERE group_id = ?'),
@@ -194,6 +194,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(p), -1) + 1 FROM (SELECT position AS p FROM rooms WHERE group_id = ?5
         UNION ALL SELECT position FROM channels WHERE group_id = ?5)))`),
     renameRoom: db.prepare('UPDATE rooms SET name = ? WHERE id = ?'),
+    setRoomLimit: db.prepare('UPDATE rooms SET user_limit = ? WHERE id = ?'),
     deleteRoom: db.prepare('DELETE FROM rooms WHERE id = ?'),
     roomsOwnedBy: db.prepare('SELECT r.id FROM rooms r JOIN groups g ON g.id = r.group_id WHERE g.owner_id = ?'),
     blocks: db.prepare(`SELECT u.id, u.username FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ?
@@ -627,6 +628,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const inRooms = await liveKit.occupants(roomRows.map(room => voiceRoom(room.id)));
     const rooms = roomRows.map(room => ({
       id: room.id, name: room.name, position: room.position ?? 0, ...(room.category_id && { categoryId: room.category_id }),
+      // At most this many people in it at once (only when it has a limit; apps from before ignore it).
+      ...(room.user_limit > 0 && { userLimit: room.user_limit }),
       // With how each is doing (microphone off, deafened, sharing their screen), for those who aren't in the room.
       inVoice: inRooms.get(voiceRoom(room.id)).filter(id => names.has(id)).map(id => ({
         id, username: names.get(id),
@@ -2539,9 +2542,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.patch('/api/rooms/:roomId', auth, route(async req => {
     const { room, group } = roomFor(req);
     allowedGroup(req, 'manage_channels', group.id);
-    // { name } renames it, { categoryId } moves it into a category (null: into none). Either can be left out.
+    // { name } renames it, { categoryId } moves it into a category (null: into none), { userLimit } sets how many
+    // people can be in it at once (0 or null: no limit). Any can be left out.
+    const limit = 'userLimit' in req.body ? roomLimit(req.body.userLimit) : null;
     if (req.body.name != null) q.renameRoom.run(text(req.body.name, { max: 32, name: 'Room name' }), room.id);
     if ('categoryId' in req.body) q.roomCategory.run(chat.categoryOf(group.id, req.body.categoryId), room.id);
+    if (limit != null && limit !== (room.user_limit ?? 0)) {
+      q.setRoomLimit.run(limit, room.id);
+      audit(group, req, limit ? `set the people limit of ${room.name} to ${limit}` : `removed the people limit of ${room.name}`);
+    }
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -2560,9 +2569,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // The pass for joining a room's voice: valid for a few hours, only for this room and this person.
   // The app sends an id for the device it runs on, so a call left behind by a closed app can be cleared later.
   const deviceId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : undefined;
-  app.post('/api/rooms/:roomId/token', auth, route(req => {
+  app.post('/api/rooms/:roomId/token', auth, route(async req => {
     const { room, group } = roomFor(req);
     if (!liveKit.ready) fail(503, 'Voice is not set up on this server yet.');
+    // A room with a people limit that's full: no pass (someone already in it, coming back, isn't counted twice).
+    if (room.user_limit > 0 && !passesLimit(group, room, req.user.id)) {
+      const vr = voiceRoom(room.id);
+      liveKit.forget(vr);
+      const others = ((await liveKit.occupants([vr])).get(vr) ?? []).filter(id => id !== req.user.id);
+      if (others.length >= room.user_limit) fail(409, roomFullMessage(room));
+    }
     // Muted: in, but listening only.
     const muted = mutedUntil(group.id, req.user.id) != null;
     const token = liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username, deviceId(req.body?.device), { canPublish: !muted });
@@ -2598,11 +2614,51 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }));
 
   // The app has just connected to a room's voice: everyone with the group open sees you there at once.
-  app.post('/api/rooms/:roomId/joined', auth, route(req => {
+  // In a room with a people limit, someone who got in past it (with a pass fetched ahead, while there was still
+  // space, as apps do; or two joining at once) is taken out again: the ones who were there first stay.
+  app.post('/api/rooms/:roomId/joined', auth, route(async req => {
     const { room, group } = roomFor(req);
-    liveKit.forget(voiceRoom(room.id));
+    const vr = voiceRoom(room.id);
+    liveKit.forget(vr);
+    if (room.user_limit > 0 && !passesLimit(group, room, req.user.id)) {
+      const ids = (await liveKit.occupants([vr])).get(vr) ?? [];
+      if (ids.includes(req.user.id) && ids.length > room.user_limit) {
+        const described = liveKit.described?.(vr) ?? new Map();
+        const joinedAt = id => {
+          const p = described.get(id);
+          const ms = Number(p?.joined_at_ms ?? p?.joinedAtMs ?? NaN);
+          return Number.isFinite(ms) && ms > 0 ? ms : Number(p?.joined_at ?? p?.joinedAt ?? NaN) * 1000;
+        };
+        const mine = joinedAt(req.user.id);
+        // Those not known to have come in after you count as there before you.
+        const before = ids.filter(id => id !== req.user.id && !(Number.isFinite(mine) && joinedAt(id) > mine)).length;
+        if (before >= room.user_limit) {
+          await liveKit.removeParticipant(vr, req.user.id);
+          groupChanged(group.id);
+          fail(409, roomFullMessage(room));
+        }
+      }
+    }
     groupChanged(group.id);
   }));
+
+  // ---------- People limits of voice rooms ----------
+  const MAX_ROOM_LIMIT = 99;
+  function roomLimit(value) {
+    const limit = value == null || value === '' ? 0 : Number(value);
+    if (!Number.isInteger(limit) || limit < 0 || limit > MAX_ROOM_LIMIT) {
+      fail(400, `The people limit is a whole number from 1 to ${MAX_ROOM_LIMIT}, or 0 for no limit.`);
+    }
+    return limit;
+  }
+  const roomFullMessage = room => `${room.name} is full (${room.user_limit}/${room.user_limit}). Try again when someone leaves.`;
+  // Who may still go into a full room: whoever can move people between rooms (the owner, admins, Move members), and
+  // someone a moderator just moved into it.
+  function passesLimit(group, room, userId) {
+    if (powers(group, userId).perms.has('move')) return true;
+    const move = userLives.entry(userId).move;
+    return Boolean(move && move.roomId === room.id && now() - move.at < 60e3);
+  }
 
   // ---------- What apps in a voice room wait on for soundboard plays (see room-sounds.mjs) ----------
   const roomSounds = createRoomSounds({ now });
