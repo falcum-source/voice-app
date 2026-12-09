@@ -618,7 +618,7 @@ class PerformanceRecorder extends ChangeNotifier {
     }
     final look = Appearance.instance;
     b.writeln(
-      'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on' : 'off'}',
+      'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on (${look.snowQuality})' : 'off'}',
     );
     b.writeln('Sharing settings: ${_shareSettings(voice)}');
     final webrtc = WebRtcLibrary.reportLine;

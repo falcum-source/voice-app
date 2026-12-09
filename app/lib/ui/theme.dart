@@ -119,6 +119,18 @@ class Appearance extends ChangeNotifier {
   double snowSpeed = 1; // how fast the snow falls: 1 the usual (see [snowRange])
   double snowAmount = 1; // how much of it falls: 1 the usual
   double snowSize = 1; // how big the flakes are: 1 the usual
+  // How much the snow may cost: 'low', 'medium' (the usual) or 'high' (see [snowQualities]). Kept per device, not on
+  // the account: a phone and a gaming PC want different ones.
+  String snowQuality = 'medium';
+  bool snowPauseSharing = true; // the snow stops while you share your screen (it competes with the encoder)
+
+  /// The snow's quality choices: id, name and what it does.
+  static const snowQualities = [
+    ('low', 'Low', 'Fewer flakes, drawn less often, nothing settles on the bars. Stops as soon as the app isn\'t the focused window.'),
+    ('medium', 'Medium', 'The usual. Stops when the app is hidden or minimised.'),
+    ('high', 'High', 'The best look: smoother movement, soft glowing flakes, a few big ones up close and gusts of wind. Uses the most.'),
+  ];
+  static String _knownQuality(Object? v) => snowQualities.any((q) => q.$1 == v) ? v as String : 'medium';
 
   /// The lowest and highest each snow slider goes, as a multiple of the usual.
   static const snowRange = (min: .25, max: 3.0);
@@ -173,6 +185,8 @@ class Appearance extends ChangeNotifier {
     snowSpeed = _snowValue(prefs.getDouble('appearance.snowSpeed'));
     snowAmount = _snowValue(prefs.getDouble('appearance.snowAmount'));
     snowSize = _snowValue(prefs.getDouble('appearance.snowSize'));
+    snowQuality = _knownQuality(prefs.getString('appearance.snowQuality'));
+    snowPauseSharing = prefs.getBool('appearance.snowPauseSharing') ?? true;
     _apply();
     if (seeThrough) unawaited(setSeeThrough(true, style: glassStyle));
   }
@@ -249,6 +263,18 @@ class Appearance extends ChangeNotifier {
     _changed(byUser: true);
   }
 
+  void setSnowQuality(String quality) {
+    snowQuality = _knownQuality(quality);
+    unawaited(_prefs?.setString('appearance.snowQuality', snowQuality));
+    _changed(byUser: false); // kept on this device only
+  }
+
+  void setSnowPauseSharing(bool on) {
+    snowPauseSharing = on;
+    unawaited(_prefs?.setBool('appearance.snowPauseSharing', on));
+    _changed(byUser: false); // kept on this device only
+  }
+
   void setTextScale(double scale) {
     textScale = scale.clamp(minTextScale, maxTextScale);
     unawaited(_prefs?.setDouble('appearance.textScale', textScale));
@@ -315,7 +341,9 @@ class Appearance extends ChangeNotifier {
     snowSpeed = 1;
     snowAmount = 1;
     snowSize = 1;
-    for (final key in ['appearance.season', 'appearance.snow', 'appearance.snowAlone', 'appearance.seasonSounds', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
+    snowQuality = 'medium';
+    snowPauseSharing = true;
+    for (final key in ['appearance.snowQuality', 'appearance.snowPauseSharing', 'appearance.season', 'appearance.snow', 'appearance.snowAlone', 'appearance.seasonSounds', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
       unawaited(_prefs?.remove(key));
     }
     _changed(byUser: byUser);

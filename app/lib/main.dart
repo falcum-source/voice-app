@@ -272,6 +272,7 @@ class DestinovaApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    SeasonalOverlay.sharingScreen = () => state.voice.sharingScreen;
     return AppScope(
       state: state,
       child: _Restyle(builder: (context) => MaterialApp(
