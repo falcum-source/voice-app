@@ -948,6 +948,7 @@ class VoiceController extends ChangeNotifier {
           received[r.id] = ((v['packetsReceived'] as num?) ?? 0, lost);
       }
     }
+    _checkMicGoesOut(room, reports);
     final before = _lossTotals;
     _lossTotals = (sent: sent, sentLost: sentLost, received: received);
     if (before == null) return;
@@ -965,6 +966,76 @@ class VoiceController extends ChangeNotifier {
     }
     _receiveLoss = best;
   }
+
+  // The microphone's sound stopped going out with the app still showing it on: sometimes, after someone else left and
+  // came back into the call (an app update), nobody heard you until you rejoined. Every [_lossEvery] the packets
+  // your microphone sent are counted; an open microphone always sends some (silence too, a few a second), so none in
+  // two checks in a row means it's stuck, and it's opened and published again, as rejoining did.
+  Room? _micWatchRoom;
+  num? _micPackets;
+  int _micStuckChecks = 0;
+  bool _micCounted = false; // this call's reports have shown the microphone's packets (judged only then)
+  DateTime _micReopened = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void _checkMicGoesOut(Room room, List<rtc.StatsReport> reports) {
+    if (_micWatchRoom != room) {
+      _micWatchRoom = room;
+      _micPackets = null;
+      _micStuckChecks = 0;
+      _micCounted = false;
+    }
+    final local = room.localParticipant;
+    final publication = local?.getTrackPublicationBySource(TrackSource.microphone);
+    final mic = publication?.track;
+    // Only while it should be live: not muted (a muted one may be closed), not reconnecting, not a phone's screen sound.
+    if (local == null || mic == null || publication!.muted || !sending || reconnecting || _screenSoundOn) {
+      _micPackets = null;
+      _micStuckChecks = 0;
+      return;
+    }
+    // Its packets: the outbound stream fed by its media source. Neither there counts as none sent.
+    final source = _report(reports, 'media-source', mic.mediaStreamTrack.id);
+    num packets = 0;
+    var found = false;
+    for (final r in reports) {
+      if (source != null &&
+          r.type == 'outbound-rtp' &&
+          r.values['kind'] == 'audio' &&
+          r.values['mediaSourceId'] == source.id) {
+        packets += (r.values['packetsSent'] as num?) ?? 0;
+        found = true;
+      }
+    }
+    // A platform whose reports don't tie the packets to the microphone isn't judged; once this call's have, none is
+    // stuck.
+    _micCounted |= found;
+    if (!_micCounted) return;
+    final before = _micPackets;
+    _micPackets = packets;
+    if (before == null) return;
+    _micStuckChecks = packets > before ? 0 : _micStuckChecks + 1;
+    if (_micStuckChecks < 2 || DateTime.now().difference(_micReopened) < const Duration(seconds: 30)) return;
+    debugPrint('Microphone: nothing sent for ${_micStuckChecks * _lossEvery.inSeconds} s; opening it again');
+    _micReopened = DateTime.now();
+    _micPackets = null;
+    _micStuckChecks = 0;
+    unawaited(_reopenMic(room));
+  }
+
+  /// Takes the microphone off and publishes it again, freshly opened (see [_checkMicGoesOut]).
+  Future<void> _reopenMic(Room room) => _micChange = _micChange.then((_) async {
+    final local = room.localParticipant;
+    if (_room != room || local == null || !sending || serverMuted) return;
+    try {
+      final old = local.getTrackPublicationBySource(TrackSource.microphone);
+      if (old != null) await local.removePublishedTrack(old.sid);
+      if (_room != room || !sending) return;
+      await _publishMic(room, local, live: true);
+      _micStopped = false;
+    } catch (e) {
+      debugPrint('Microphone (opening again): $e');
+    }
+  });
 
   set blocked(Set<String> ids) {
     _blocked = ids;
