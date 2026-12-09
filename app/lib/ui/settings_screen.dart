@@ -309,8 +309,9 @@ class VoiceSettings extends StatelessWidget {
         SettingsSection('Microphone', [
           // The Windows app sets the microphone's own level in Windows (the browser has its own input volume below).
           if (Desktop.available) WindowsMicLevelTile(deviceName: state.audioDeviceName(input: true)),
-          // The browser version has its own clean-up with strengths; the apps' built-in one is only on or off.
-          if (kIsWeb)
+          // The browser version and the iPhone app have their own clean-up (RNNoise) with strengths; the other apps'
+          // built-in one is only on or off.
+          if (kIsWeb || isIOS)
             ListTile(
               leading: const Icon(Icons.graphic_eq),
               title: const Text('Noise suppression'),
@@ -349,8 +350,8 @@ class VoiceSettings extends StatelessWidget {
               secondary: const Icon(Icons.graphic_eq),
               title: const Text('Noise suppression'),
               subtitle: const Text(
-                'Filters out background noise like fans, keyboards, hiss and hum (and on iPhone, your hands moving on '
-                'the phone). The app’s voice engine only offers it on or off; the website also has strengths.',
+                'Filters out background noise like fans, keyboards, hiss and hum. The app’s voice engine only offers it '
+                'on or off; the website and the iPhone app also have strengths.',
               ),
             ),
           micBoostTile(state, processing),

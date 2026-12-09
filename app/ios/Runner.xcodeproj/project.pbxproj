@@ -12,6 +12,7 @@
 		331C808B294A63AB00263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C807B294A618700263BE5 /* RunnerTests.swift */; };
 		3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */ = {isa = PBXBuildFile; fileRef = 3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */; };
 		4D1C0A102F0E000100A1B2C3 /* MicCleanup.m in Sources */ = {isa = PBXBuildFile; fileRef = 4D1C0A112F0E000100A1B2C3 /* MicCleanup.m */; };
+		4D1C0A132F0E000100A1B2C3 /* RNNoise.c in Sources */ = {isa = PBXBuildFile; fileRef = 4D1C0A142F0E000100A1B2C3 /* RNNoise.c */; };
 		6620B9EEFC8A8208D9AC425D /* ReplayKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F551D81F4D9F6184C14A43F9 /* ReplayKit.framework */; };
 		74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74858FAE1ED2DC5600515810 /* AppDelegate.swift */; };
 		7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */; };
@@ -79,6 +80,7 @@
 		3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = AppFrameworkInfo.plist; path = Flutter/AppFrameworkInfo.plist; sourceTree = "<group>"; };
 		4D1C0A112F0E000100A1B2C3 /* MicCleanup.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MicCleanup.m; sourceTree = "<group>"; };
 		4D1C0A122F0E000100A1B2C3 /* MicCleanup.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MicCleanup.h; sourceTree = "<group>"; };
+		4D1C0A142F0E000100A1B2C3 /* RNNoise.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = RNNoise.c; sourceTree = "<group>"; };
 		536F81AFDE7A7688E18FF50F /* SocketConnection.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SocketConnection.swift; sourceTree = "<group>"; };
 		6E5BE9DF19DD6B4890E3BDCC /* Broadcast.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Broadcast.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Runner-Bridging-Header.h"; sourceTree = "<group>"; };
@@ -202,6 +204,7 @@
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
 				4D1C0A122F0E000100A1B2C3 /* MicCleanup.h */,
 				4D1C0A112F0E000100A1B2C3 /* MicCleanup.m */,
+				4D1C0A142F0E000100A1B2C3 /* RNNoise.c */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 				A34FD21FF93584E55E59620E /* Runner.entitlements */,
 			);
@@ -401,6 +404,7 @@
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
 				4D1C0A102F0E000100A1B2C3 /* MicCleanup.m in Sources */,
+				4D1C0A132F0E000100A1B2C3 /* RNNoise.c in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

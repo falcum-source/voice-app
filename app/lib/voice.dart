@@ -146,7 +146,8 @@ class MicProcessing {
   (double, double, double) get eqValues => eqProfiles[eqProfile] ?? (eqLow, eqMid, eqHigh);
   (double, double) get compValues => compProfiles[compProfile] ?? (compThreshold, compRatio);
 
-  /// Noise suppression: 0 off, 1 light, 2 normal, 3 strong. The apps' own suppression is only on or off.
+  /// Noise suppression: 0 off, 1 light, 2 normal, 3 strong. The website and the iPhone app use the strength (RNNoise);
+  /// the Android and Windows apps' own suppression is only on or off.
   final int noiseStrength;
   bool get noiseSuppression => noiseStrength > 0;
   final bool echoCancellation;
@@ -1881,7 +1882,7 @@ class VoiceController extends ChangeNotifier {
       final results = await Future.wait<Object?>([
         if (isPhone) Permission.microphone.request(),
         applyAudioMode(gameAudio: gameAudio).then((_) => null),
-        setPhoneMicCleanup(processing.noiseSuppression).then((_) => null),
+        setPhoneMicCleanup(processing.noiseStrength).then((_) => null),
         setMicChain(processing).then((_) => null),
         _refreshWindowsMic().then((_) => null),
         loadPass != null ? loadPass() : _passFor(api, roomId),
@@ -2249,7 +2250,7 @@ class VoiceController extends ChangeNotifier {
     final before = processing;
     processing = next;
     notifyListeners();
-    if (before.noiseSuppression != next.noiseSuppression) unawaited(setPhoneMicCleanup(next.noiseSuppression));
+    if (before.noiseStrength != next.noiseStrength) unawaited(setPhoneMicCleanup(next.noiseStrength));
     // The sound chain changes live (in the apps; the browser's is part of its filter, below).
     unawaited(setMicChain(next));
     final track = _localMic(_room?.localParticipant);

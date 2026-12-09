@@ -4,10 +4,14 @@
 //
 // It runs on every 10 ms block of the microphone, after the voice engine's clean-up and before it's sent:
 //  1. A low cut at 120 Hz: thumps and knocks are mostly below the voice.
-//  2. A noise gate that only opens for voice: sound that lasts (30 ms in a row), is loud enough in the voice's range
-//     (200 Hz to 4 kHz), and has most of its energy there. A bump is mostly low rumble and rubbing is mostly hiss, so
-//     neither opens it. Once open it stays open while you talk, and closes 300 ms after you stop.
-//  3. The sound is held back 20 ms, so the gate can open before the start of a word and nothing gets cut.
+//  2. RNNoise, the small neural network the website uses too (native/mic_denoise.h): takes out typing, clicks, fingers
+//     on the screen, fans and hiss, while keeping the voice. The voice engine's own suppression only takes out steady
+//     noise. Light runs it once, normal and strong twice, as on the website.
+//  3. A noise gate that only opens for voice: sound that lasts (30 ms in a row), is loud enough in the voice's range
+//     (200 Hz to 4 kHz), has most of its energy there, and that RNNoise takes for a voice (normal and strong). A bump
+//     is mostly low rumble and rubbing is mostly hiss, so neither opens it. Once open it stays open while you talk,
+//     and closes 300 ms after you stop. Strong opens only for louder sound.
+//  4. The sound is held back 20 ms, so the gate can open before the start of a word and nothing gets cut.
 //
 // It also picks which of the iPhone's microphones is used (pickMic, below).
 //
@@ -33,6 +37,7 @@
 #import <string.h>
 
 #include "../../native/mic_chain.h"
+#include "../../native/mic_denoise.h"
 
 /// The sound chain on the microphone's first channel (others get the same sound).
 @interface MicChainProcessor : NSObject <ExternalAudioProcessingDelegate>
@@ -229,6 +234,10 @@ enum {
 
 static const float kOpenDb = -46;   // the voice's range, in dB below a full-scale 16-bit signal
 static const float kCloseDb = -54;
+static const float kStrongOpenDb = -40; // strong noise suppression: only louder sound opens the gate
+static const float kStrongCloseDb = -50;
+// How sure RNNoise must be that a block is voice before the gate opens, for each strength (light: not asked).
+static const float kVoiceChance[4] = {0, 0, 0.3f, 0.5f};
 static const float kVoiceShare = 0.4f; // of the sound's energy that must be in the voice's range to open
 
 typedef struct {
@@ -428,6 +437,9 @@ static void setAppleDucking(void) {
 @implementation MicCleanup {
   atomic_bool _on;
   atomic_bool _reset;
+  atomic_int _strength; // 0 off, 1 light, 2 normal, 3 strong (set from Dart)
+  int _usedStrength;    // what the gate and RNNoise were last set up for (on the audio thread)
+  MicDenoise _denoise;
   size_t _rate;
   Biquad _lowCut, _voiceLow, _voiceHigh;
   BiquadState _lowCutState[kMaxChannels], _voiceLowState, _voiceHighState;
@@ -467,7 +479,11 @@ static void setAppleDucking(void) {
   [channel setMethodCallHandler:^(FlutterMethodCall *call, FlutterResult result) {
     if ([call.method isEqualToString:@"set"]) {
       NSNumber *on = call.arguments[@"on"];
+      NSNumber *strength = call.arguments[@"strength"];
       BOOL next = [on isKindOfClass:[NSNumber class]] && on.boolValue;
+      // An app from before strengths only sends on or off: normal.
+      int level = !next ? 0 : [strength isKindOfClass:[NSNumber class]] ? MAX(1, MIN(3, strength.intValue)) : 2;
+      atomic_store(&cleanup->_strength, level);
       if (atomic_exchange(&cleanup->_on, next) != next) atomic_store(&cleanup->_reset, YES);
       result(nil);
     } else if ([call.method isEqualToString:@"chain"]) {
@@ -519,6 +535,8 @@ static void setAppleDucking(void) {
   if (self = [super init]) {
     atomic_init(&_on, NO);
     atomic_init(&_reset, YES);
+    atomic_init(&_strength, 0);
+    mic_denoise_init(&_denoise);
   }
   return self;
 }
@@ -539,9 +557,17 @@ static void setAppleDucking(void) {
   _gain = 0;
   _attack = 1 - expf(-1 / (0.003f * rate));
   _release = 1 - expf(-1 / (0.06f * rate));
+  [self setUpForStrength:atomic_load(&_strength)];
+}
+
+// RNNoise (fresh) and the gate's levels for a strength. On the audio thread.
+- (void)setUpForStrength:(int)strength {
+  _usedStrength = strength;
+  mic_denoise_set(&_denoise, 0);
+  mic_denoise_set(&_denoise, strength);
   // The voice engine's samples are 16-bit values held as floats.
-  _openLevel = 32768 * powf(10, kOpenDb / 20);
-  _closeLevel = 32768 * powf(10, kCloseDb / 20);
+  _openLevel = 32768 * powf(10, (strength >= 3 ? kStrongOpenDb : kOpenDb) / 20);
+  _closeLevel = 32768 * powf(10, (strength >= 3 ? kStrongCloseDb : kCloseDb) / 20);
 }
 
 - (void)audioProcessingInitializeWithSampleRate:(size_t)sampleRateHz channels:(size_t)channels {
@@ -559,28 +585,36 @@ static void setAppleDucking(void) {
   if (frames == 0 || frames > kMaxBlock || channels == 0) return;
   const size_t rate = frames * 100; // blocks are 10 ms
   if (atomic_exchange(&_reset, NO) || rate != _rate) [self setUpForRate:rate];
+  if (atomic_load(&_strength) != _usedStrength) [self setUpForStrength:atomic_load(&_strength)];
 
   float *data[kMaxChannels];
   for (size_t c = 0; c < channels; c++) data[c] = [audioBuffer rawBufferForChannel:c];
 
-  // 1. The low cut, and how much of what's left is in the voice's range (measured on the first channel).
-  double all = 0, voice = 0;
+  // 1. The low cut.
   for (size_t c = 0; c < channels; c++) {
     float *x = data[c];
-    for (size_t i = 0; i < frames; i++) {
-      const float y = run(&_lowCut, &_lowCutState[c], x[i]);
-      x[i] = y;
-      if (c == 0) {
-        const float v = run(&_voiceHigh, &_voiceHighState, run(&_voiceLow, &_voiceLowState, y));
-        all += (double)y * y;
-        voice += (double)v * v;
-      }
-    }
+    for (size_t i = 0; i < frames; i++) x[i] = run(&_lowCut, &_lowCutState[c], x[i]);
+  }
+
+  // 2. RNNoise, on the first channel (the others get the same sound).
+  const BOOL denoised = mic_denoise_process(&_denoise, data[0], (int)frames);
+  if (denoised) {
+    for (size_t c = 1; c < channels; c++) memcpy(data[c], data[0], frames * sizeof(float));
+  }
+
+  // How much of what's left is in the voice's range (on the first channel).
+  double all = 0, voice = 0;
+  for (size_t i = 0; i < frames; i++) {
+    const float y = data[0][i];
+    const float v = run(&_voiceHigh, &_voiceHighState, run(&_voiceLow, &_voiceLowState, y));
+    all += (double)y * y;
+    voice += (double)v * v;
   }
   const float voiceLevel = sqrtf((float)(voice / frames));
-  const BOOL voiceLike = voiceLevel > _openLevel && all > 0 && voice / all > kVoiceShare;
+  const BOOL voiceLike = voiceLevel > _openLevel && all > 0 && voice / all > kVoiceShare &&
+                         (!denoised || _denoise.vad >= kVoiceChance[_usedStrength]);
 
-  // 2. The gate.
+  // 3. The gate.
   _above = voiceLike ? _above + 1 : 0;
   if (!_open) {
     if (_above >= kNeedBlocks) {
@@ -593,7 +627,7 @@ static void setAppleDucking(void) {
     _open = NO;
   }
 
-  // 3. Into the delay line; out comes the block from 20 ms ago, faded in or out.
+  // 4. Into the delay line; out comes the block from 20 ms ago, faded in or out.
   const size_t size = frames * (kDelayBlocks + 1);
   const size_t read = (_write + size - kDelayBlocks * frames) % size;
   const float target = _open ? 1 : 0;
