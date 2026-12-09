@@ -62,6 +62,8 @@ const app = createApp({
   trustProxy: env.TRUST_PROXY === '1',
   // On the test site: the live site's address, so people can sign in there with their live account (see app.mjs).
   accountsFrom: env.ACCOUNTS_FROM?.trim() || null,
+  // Join as a guest: on for the test site (it has ACCOUNTS_FROM) unless GUESTS=0; GUESTS=1 turns it on anywhere.
+  guests: env.GUESTS?.trim() ? env.GUESTS.trim() === '1' : Boolean(env.ACCOUNTS_FROM?.trim()),
   // Checks pictures and videos for sexual content before they're shown (see scanner.mjs); only with SCAN_PICTURES=1.
   scanner,
   updateNotes: readUpdateNotes,

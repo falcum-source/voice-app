@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../main.dart';
+import 'dialogs.dart';
 import 'password_field.dart';
 import 'theme.dart';
 
@@ -31,10 +32,50 @@ class _AuthScreenState extends State<AuthScreen> {
 
   final _linkTaps = <String, TapGestureRecognizer>{};
 
+  /// Whether the server lets people join as a guest (the test site), and for which server address that was asked.
+  bool guests = false;
+  String? _guestsAskedOf;
+
+  void _askGuests(String server) {
+    if (server.isEmpty || server == _guestsAskedOf) return;
+    _guestsAskedOf = server;
+    guests = false;
+    AppScope.of(context).api.guestsAllowed().then(
+      (allowed) {
+        if (mounted && _guestsAskedOf == server) setState(() => guests = allowed);
+      },
+      onError: (Object _) {
+        if (_guestsAskedOf == server) _guestsAskedOf = null;
+      },
+    );
+  }
+
+  /// Joins as a guest: asks only for a name.
+  Future<void> joinAsGuest() async {
+    if (busy) return;
+    final name = await askText(context, title: 'Join as guest', label: 'Name', action: 'Join');
+    if (name == null || !mounted) return;
+    final state = AppScope.of(context);
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await state.joinAsGuest(name);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => error = e.message);
+    } catch (_) {
+      if (mounted) setState(() => error = 'Something went wrong. Check your connection and the server address, then try again.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final state = AppScope.of(context);
+    _askGuests(state.server);
     if (state.signInNote != null) {
       notice = state.signInNote;
       state.signInNote = null;
@@ -138,7 +179,7 @@ class _AuthScreenState extends State<AuthScreen> {
       )),
     );
     if (address != null) await state.setServer(address);
-    if (mounted) setState(() {});
+    if (mounted) setState(() => _askGuests(state.server));
   }
 
   @override
@@ -276,6 +317,10 @@ class _AuthScreenState extends State<AuthScreen> {
                             ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
                             : Text(button),
                       ),
+                      if (guests && (step == _Step.signIn || step == _Step.signUp)) ...[
+                        const SizedBox(height: 8),
+                        OutlinedButton(onPressed: busy ? null : joinAsGuest, child: const Text('Join as guest (test site)')),
+                      ],
                       const SizedBox(height: 8),
                       ...switch (step) {
                         _Step.signIn => [

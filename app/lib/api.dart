@@ -1930,6 +1930,13 @@ class Api {
     return _session(json);
   }
 
+  /// Whether this server lets people join as a guest (the test site), without an email or code.
+  Future<bool> guestsAllowed() async => (await _send('GET', '/api/health'))['guests'] == true;
+
+  /// Makes a guest account with only a name (where [guestsAllowed]).
+  Future<(String, User)> joinAsGuest(String username, String password) async =>
+      _session(await _send('POST', '/api/guest', {'username': username, 'password': password}));
+
   Future<(String, User)> verifySignUp(String email, String code) async =>
       _session(await _send('POST', '/api/signup/verify', {'email': email, 'code': code}));
 

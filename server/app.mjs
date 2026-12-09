@@ -89,7 +89,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -1003,6 +1003,18 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     q.deleteOldSessions.run(now() - SESSION_DAYS * 864e5);
     if (reviewAccounts.some(a => user.username.toLowerCase() === a.username.toLowerCase())) noteReviewLogin(req);
     return { token: startSession(user.id), user: publicUser(user) };
+  }));
+
+  // Join as a guest (the test site only, `guests`): no email and no code, only a name. The app makes up the password
+  // and keeps the sign-in; signing out loses the account. The email is a placeholder that can't get mail (.test).
+  app.post('/api/guest', signLimit, sendLimit, route(async req => {
+    if (!guests) fail(404, 'Not found.');
+    const username = validName(req.body.username);
+    const password = validPassword(req.body.password);
+    const id = randomUUID();
+    q.insertUser.run(id, `guest-${id}@guest.test`, newHandle(username), await hashPassword(password), now(), now());
+    joinEveryoneServer(id, { welcome: true });
+    return { token: startSession(id), user: publicUser(q.userById.get(id)) };
   }));
 
   app.post('/api/logout', auth, route(req => { q.deleteSession.run(req.tokenHash); }));
@@ -3139,7 +3151,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     };
   }
 
-  app.get('/api/health', async (_req, res) => res.json({ ok: true, voice: await liveKit.status(), email: mail.ready,
+  app.get('/api/health', async (_req, res) => res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests,
     pictureCheck: scanner ? scanner.status ?? Boolean(scanner.enabled) : false }));
   app.use('/api', (_req, _res, next) => next(new ApiError(404, 'Not found.')));
 

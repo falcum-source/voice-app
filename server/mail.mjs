@@ -14,16 +14,36 @@ export function mailer(env) {
   const user = env.SMTP_USER?.trim();
   const pass = env.SMTP_PASS?.trim();
   if (!user || !pass) return { ready: false, send: async () => { throw new Error('Email is not set up on this server.'); } };
-  const port = Number(env.SMTP_PORT) || 465;
-  const transport = nodemailer.createTransport({
-    host: env.SMTP_HOST?.trim() || 'smtp.hostinger.com',
+  const host = env.SMTP_HOST?.trim() || 'smtp.hostinger.com';
+  const transportFor = port => nodemailer.createTransport({
+    host,
     port,
     secure: port === 465,
+    requireTLS: port !== 465,
     auth: { user, pass },
     connectionTimeout: 10000,
   });
   const from = env.MAIL_FROM?.trim() || `Destinova <${user}>`;
-  return { ready: true, send: message => transport.sendMail({ from, ...message }) };
+  let port = Number(env.SMTP_PORT) || 465;
+  let transport = transportFor(port);
+  // Some hosts (Hetzner Cloud, for one) block outgoing port 465. When it can't even connect there, send through 587
+  // (STARTTLS) instead, and keep using 587 from then on.
+  const unreachable = error => ['ETIMEDOUT', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ESOCKET', 'ECONNECTION']
+    .includes(error?.code);
+  const send = async message => {
+    try {
+      return await transport.sendMail({ from, ...message });
+    } catch (error) {
+      if (port !== 465 || !unreachable(error)) throw error;
+      console.error(`SMTP port 465 unreachable (${error.code}): trying 587.`);
+      const fallback = transportFor(587);
+      const result = await fallback.sendMail({ from, ...message });
+      port = 587;
+      transport = fallback;
+      return result;
+    }
+  };
+  return { ready: true, send };
 }
 
 /// A short email with one code in it.

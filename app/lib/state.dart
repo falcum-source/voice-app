@@ -443,6 +443,14 @@ class AppState extends ChangeNotifier {
     return false;
   }
 
+  /// Joins as a guest (test site): only a name. The password is made up here and not shown, so signing out loses
+  /// the account.
+  Future<void> joinAsGuest(String username) {
+    final random = Random.secure();
+    final password = base64Url.encode(List.generate(24, (_) => random.nextInt(256)));
+    return _signedIn(api.joinAsGuest(username, password), password);
+  }
+
   Future<void> verifySignUp(String email, String code, String password) =>
       _signedIn(api.verifySignUp(email, code), password);
   Future<void> resetPassword(String email, String code, String password) =>
