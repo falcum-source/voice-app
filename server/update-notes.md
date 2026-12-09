@@ -1,29 +1,49 @@
-<!-- id: 2026-12-09-release -->
+<!-- id: 2026-12-09-voice-rooms -->
 ## Added
-- Change your stream's quality while you're live; H.265 is now a choice in Go Live.
-- LIVE shows in the call bar while you share your screen, with whether the graphics card or processor does the work.
-- Soft, Middle, Hard and Custom strengths for automatic volume, equaliser and compressor.
-- iPhone: better noise suppression (typing, clicks, room noise), with strengths.
-- iPhone: extra sound fixes to try under Voice & audio.
-- Chat videos: a volume slider next to the sound button.
-- GIF links show just the GIF.
-- Moderators can delete level-up messages.
-- Sexual pictures and videos are removed from servers; the sender can appeal.
-- Moderators can remove a flagged profile picture and block it from coming back.
+
+### Voice rooms
+- Private voice rooms and categories, only for the roles you pick.
+- An optional people limit; a full room says so straight away.
+- Drag yourself to another voice room.
+- Right-click or hold a channel, room or category for its settings.
+
+### Streaming
+- Stream health and Start/Stop streaming in the voice panel.
+- Settings, Performance: a live processor and graphics card graph.
+
+### Sound
+- Phones: choose speaker, earpiece, headphones or Bluetooth, and the microphone.
+- Echo cancellation turns itself off with headphones or a headset.
+
+### Look and feel
+- New card styles: Storm, Smoke, Inferno, Waves and Lucky dice.
+- Snow has Low, Medium and High quality, and stops while you share your screen.
+- Windows: a speaking ring on your own picture in the bottom-left bar.
+
+### Chat and links
+- Your typed message and reply are kept per chat when you switch away.
+- Invite and friend links open the app when it's installed.
+- The download page has the iPhone beta.
 
 ## Fixed
-- Windows: sharing a game no longer makes it feel laggy; screen sharing now runs on the graphics card.
-- Windows: watched streams play on the graphics card, and H.265 streams play on every PC.
-- Windows: the mouse pointer is left out of a shared screen while a game hides it.
-- Windows: calls use your usual mic and sound device, and other sounds no longer get quieter.
-- Windows: push-to-talk no longer delays the mouse and keys in games.
-- The home icon's badge only counts friend requests.
-- A shared screen's sound no longer plays for a moment when you join before watching it.
-- The connection dots, "Connection lost" and dragging the mini player work better.
+- Voice:
+  - Much less hiss when someone joins, speakers change or you switch mic. Some may still come through; we're still improving it.
+  - Moved people show in their new room straight away.
+  - iPhone: without headphones, calls work like a normal phone call.
+- Streaming:
+  - Windows: shared screen sound only takes apps on the call's sound device, including Wave Link and Voicemeeter.
+  - H.265 streams no longer show black for late viewers, and play on the website.
+  - Changing stream settings while live no longer leaves old screens up.
+- App:
+  - The app uses much less memory.
+  - Small chat and right-click fixes.
+
+## Removed
+- The Fast games screen-share option.
 
 ## To test
-- Windows: share a game window, then your whole screen, and play. Does the game stay smooth?
-- Change your stream's quality while you're live.
-- Try the Soft, Middle and Hard strengths for your mic.
-- iPhone: talk while typing or tapping. Is the noise gone?
-- Post a normal picture in a server and check it stays up.
+- Make a private voice room for a role and set a people limit.
+- Join and leave a call while others talk. Any hiss?
+- Phones: switch between speaker, earpiece and Bluetooth.
+- Windows: share your screen with sound while using Wave Link or Voicemeeter.
+- Try the new card styles.
