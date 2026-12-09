@@ -437,6 +437,11 @@ export function openDatabase(dataDir) {
       db.prepare('UPDATE rooms SET category_id = ? WHERE group_id = ?').run(voice, id);
     }
   }
+  // Private voice rooms and categories, like private text channels (view_roles above): role ids, comma-separated; NULL
+  // is everyone. A channel or room in a private category is private to its roles too (see seesPlace in chat.mjs).
+  for (const table of ['rooms', 'categories']) {
+    if (!db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === 'view_roles')) db.exec(`ALTER TABLE ${table} ADD COLUMN view_roles TEXT`);
+  }
   // A message sent on with "Forward": shown as forwarded, so it isn't taken for the sender's own words.
   if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'forwarded')) {
     db.exec('ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0');
@@ -677,6 +682,10 @@ export function openDatabase(dataDir) {
   }
   if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'no_embeds')) {
     db.exec('ALTER TABLE messages ADD COLUMN no_embeds INTEGER NOT NULL DEFAULT 0');
+  }
+  // A voice room's people limit (user_limit): how many can be in it at once; 0 is no limit (see the token in app.mjs).
+  if (!db.prepare('PRAGMA table_info(rooms)').all().some(c => c.name === 'user_limit')) {
+    db.exec('ALTER TABLE rooms ADD COLUMN user_limit INTEGER NOT NULL DEFAULT 0');
   }
   // Everyone's name ends in # and 4 digits (ana#4821): the name is what people see, and the whole thing is how they're
   // added as a friend, so names don't have to be unique. Accounts from before get theirs here. The two accounts with
