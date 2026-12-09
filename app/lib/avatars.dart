@@ -18,7 +18,13 @@ class Avatars {
   Api? api;
 
   static const _fresh = Duration(minutes: 5);
-  final _pictures = <String, ValueNotifier<Uint8List?>>{};
+
+  /// How many people's pictures are kept (and how many bytes in all), besides the ones on screen: the ones used
+  /// longest ago that nothing shows are forgotten, and fetched again if they show again.
+  static const _keep = 200;
+  static const _keepBytes = 25 << 20;
+  final _pictures = <String, _Picture>{}; // in the order they were last asked for
+  int _bytes = 0; // of the pictures in [_pictures]
   final _fetchedAt = <String, DateTime>{};
   final _loading = <String>{};
   final _versions = <String, String?>{};
@@ -27,12 +33,33 @@ class Avatars {
   /// again once it's a few minutes old, so other people's changes show up.
   ValueListenable<Uint8List?> of(String username) {
     final key = username.toLowerCase();
-    final picture = _pictures.putIfAbsent(key, () => ValueNotifier(null));
+    final picture = _used(key);
     final at = _fetchedAt[key];
     if (api != null && !_loading.contains(key) && (at == null || DateTime.now().difference(at) > _fresh)) {
       unawaited(_load(key, picture));
     }
     return picture;
+  }
+
+  /// [key]'s picture, now the last used, and the oldest unshown ones forgotten past [_keep] or [_keepBytes].
+  _Picture _used(String key) {
+    final picture = _pictures.remove(key) ?? _Picture();
+    _pictures[key] = picture;
+    if (_pictures.length <= _keep && _bytes <= _keepBytes) return picture;
+    for (final old in _pictures.keys.toList()) {
+      if (_pictures.length <= _keep && _bytes <= _keepBytes) break;
+      final p = _pictures[old]!;
+      if (old == key || p.shown) continue;
+      _pictures.remove(old);
+      p.value = null; // counted out of [_bytes]
+      _forget(old);
+    }
+    return picture;
+  }
+
+  void _forget(String key) {
+    _fetchedAt.remove(key);
+    _versions.remove(key);
   }
 
   Future<void> _load(String key, ValueNotifier<Uint8List?> picture) async {
@@ -56,7 +83,7 @@ class Avatars {
   /// fresh, else fetched (waiting a few seconds at most). Null when they have none or it can't be had.
   Future<Uint8List?> still(String username) async {
     final key = username.toLowerCase();
-    final picture = _pictures.putIfAbsent(key, () => ValueNotifier(null));
+    final picture = _used(key);
     final at = _fetchedAt[key];
     if (api != null && (at == null || DateTime.now().difference(at) > _fresh) && !_loading.contains(key)) {
       await _load(key, picture).timeout(const Duration(seconds: 5), onTimeout: () {});
@@ -75,7 +102,7 @@ class Avatars {
   void put(String username, Uint8List? bytes) {
     final key = username.toLowerCase();
     _versions.remove(key);
-    _pictures.putIfAbsent(key, () => ValueNotifier(null)).value = bytes;
+    _used(key).value = bytes;
     _fetchedAt[key] = DateTime.now();
   }
 
@@ -84,8 +111,21 @@ class Avatars {
     for (final picture in _pictures.values) {
       picture.value = null;
     }
+    _pictures.removeWhere((_, picture) => !picture.shown); // (each already emptied, so [_bytes] is 0)
     _fetchedAt.clear();
     _versions.clear();
+  }
+}
+
+/// A picture, and whether anything on screen is showing it.
+class _Picture extends ValueNotifier<Uint8List?> {
+  _Picture() : super(null);
+  bool get shown => hasListeners;
+
+  @override
+  set value(Uint8List? bytes) {
+    Avatars.instance._bytes += (bytes?.length ?? 0) - (value?.length ?? 0);
+    super.value = bytes;
   }
 }
 

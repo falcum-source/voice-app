@@ -124,7 +124,14 @@ class RoleIcon extends StatelessWidget {
     final version = role.iconPicture;
     Widget image(Uint8List bytes) => ClipRRect(
       borderRadius: BorderRadius.circular(size * .2),
-      child: Image.memory(bytes, width: size, height: size, fit: BoxFit.cover, gaplessPlayback: true),
+      child: Image.memory(
+        bytes,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        cacheWidth: (size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+      ),
     );
     if (picture != null) return image(picture!);
     if (emoji != null) {
@@ -136,7 +143,13 @@ class RoleIcon extends StatelessWidget {
     }
     if (version == null) return const SizedBox.shrink();
     final api = AppScope.of(context).api;
-    final bytes = _iconCache.putIfAbsent('${role.id}:$version', () => api.roleIcon(role.id).catchError((Object _) => null));
+    final key = '${role.id}:$version';
+    // The newest 100 are kept (a role's older versions go first, as they're no longer asked for).
+    final bytes = _iconCache.remove(key) ?? api.roleIcon(role.id).catchError((Object _) => null);
+    _iconCache[key] = bytes;
+    while (_iconCache.length > 100) {
+      _iconCache.remove(_iconCache.keys.first);
+    }
     return Tooltip(
       message: role.name,
       child: FutureBuilder(
