@@ -4,7 +4,6 @@
 
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:livekit_client/livekit_client.dart' show RemoteVideoTrack, VideoTrack;
 import 'package:material_ui/material_ui.dart';
 
@@ -65,20 +64,21 @@ class _BoxState extends State<_Box> {
     try {
       final reports = await receiver.getStats();
       final byId = {for (final r in reports) r.id: r};
-      Map<String, Object?>? v;
+      Map<String, Object?>? found;
       for (final r in reports) {
         if (r.type != 'inbound-rtp') continue;
         final kind = r.values['kind'] ?? r.values['mediaType'];
         if (kind != 'video') continue;
-        v = Map<String, Object?>.from(r.values);
-        v['timestamp'] = _millis(_num(r.values['timestamp']) ?? r.timestamp);
+        found = Map<String, Object?>.from(r.values)
+          ..['timestamp'] = _millis(_num(r.values['timestamp']) ?? r.timestamp);
         break;
       }
-      if (v == null || !mounted) return;
+      if (found == null || !mounted) return;
+      final v = found;
       final before = _before;
       _before = v;
       double? delta(String key) {
-        final a = _num(before?[key]), b = _num(v![key]);
+        final a = _num(before?[key]), b = _num(v[key]);
         return a == null || b == null ? null : b - a;
       }
 
