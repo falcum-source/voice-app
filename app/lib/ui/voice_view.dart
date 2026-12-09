@@ -682,6 +682,12 @@ class VoiceStatusCard extends StatelessWidget {
                   tooltip: 'Stop streaming',
                   onPressed: () => voice.setScreenShare(false),
                   icon: const Icon(Icons.stop_screen_share_outlined, color: danger),
+                )
+              else if (VoiceController.canShareScreen && voice.connected)
+                IconButton(
+                  tooltip: 'Start streaming',
+                  onPressed: () => toggleScreenShare(context, voice),
+                  icon: const Icon(Icons.screen_share_outlined),
                 ),
               IconButton(
                 tooltip: 'Leave voice',
