@@ -1,12 +1,11 @@
-<!-- id: 2026-12-09-airpods-mic -->
+<!-- id: 2026-12-09-ios-noise -->
 ## Added
-- iPhone: use your AirPods or Bluetooth headset microphone. Pick it under Microphone in the call's sound menu.
-- iPhone: a "Game audio on the speaker too" fix, to compare mic sound without Apple's call processing.
+- Noise removal choice under Noise suppression: Standard (DeepFilterNet 3), Speed or Test.
 
 ## Fixed
-- iPhone: voices no longer sound watery from too much noise removal.
-- iPhone: Strong noise suppression takes out button clicks and taps, and turns the mic down while your finger is on the screen.
+- Clearer mic: noise is now cleaned out from under your voice too, not only between words.
+- iPad: uses the top microphone in game audio mode when there's no front or bottom one.
+- iPad: colours reach under the status bar and home indicator.
 
 ## To test
-- iPhone with AirPods: pick the AirPods microphone in a call. Do friends hear you clearly, and how loud is the game?
-- iPhone: Strong noise suppression while tapping the screen.
+- Standard, Speed and Test noise removal: which one sounds best to your friends?
