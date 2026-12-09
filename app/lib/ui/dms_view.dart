@@ -10,6 +10,7 @@ import 'chat_view.dart';
 import 'custom_status.dart';
 import 'dialogs.dart';
 import 'home_screen.dart' show openFriendsScreen;
+import 'inbox_view.dart';
 import 'theme.dart';
 import 'swipe_back.dart';
 
@@ -39,12 +40,28 @@ class HomeSidebar extends StatelessWidget {
       children: [
         Container(
           height: 56,
-          padding: const EdgeInsets.only(left: 16),
+          padding: const EdgeInsets.only(left: 16, right: 8),
           alignment: Alignment.centerLeft,
           decoration: const BoxDecoration(
             border: Border(bottom: BorderSide(color: Colors.black26)),
           ),
-          child: const Text('Home', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+          child: Row(
+            children: [
+              const Expanded(child: Text('Home', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16))),
+              // The inbox: messages that tagged you in your servers; its count is those not read yet.
+              IconButton(
+                tooltip: 'Inbox: messages that tagged you',
+                onPressed: () => showInbox(context, state),
+                icon: Badge(
+                  isLabelVisible: inboxCount(state) > 0,
+                  label: Text(inboxCount(state) > 99 ? '99+' : '${inboxCount(state)}'),
+                  backgroundColor: danger,
+                  textColor: Colors.white,
+                  child: const Icon(Icons.alternate_email),
+                ),
+              ),
+            ],
+          ),
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(8, 10, 8, 4),
