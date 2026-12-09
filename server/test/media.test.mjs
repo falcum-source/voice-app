@@ -72,3 +72,42 @@ test('videos are kept as files, play in parts, through links, and get smaller', 
   // The old link still plays the copy it was made for.
   assert.equal((await fetch(base + url, { headers: { range: 'bytes=0-9' } })).status, 206);
 });
+
+test('videos get smaller as they get older: 720p after two weeks, 480p after two months', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
+  const { createMedia } = await import('../media.mjs');
+  const db = openDatabase(':memory:');
+  db.exec('PRAGMA foreign_keys = OFF');
+  const folder = mkdtempSync(join(tmpdir(), 'destinova-media-age-'));
+  let clock = Date.now();
+  const media = createMedia({ db, dir: folder, fail: () => {}, now: () => clock, compress: true, log: { error() {} } });
+  const source = join(folder, 'clip-0000-0000-0000-000000000000-00000000');
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=30',
+    '-t', '2', '-c:v', 'libx264', '-crf', '8', '-f', 'mp4', source]);
+  const name = source.split('/').pop();
+  db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, video, file, size)
+    VALUES ('clip', 'c', 'u', X'', 'video/mp4', 1920, 1080, ?, 1, ?, 1)`).run(clock, name);
+  const row = () => db.prepare('SELECT file, step FROM pictures WHERE id = ?').get('clip');
+  const height = () => Number(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=height',
+    '-of', 'csv=p=0', join(folder, row().file)]).toString());
+  const settle = async () => {
+    while (!media.idle()) await new Promise(resolve => setTimeout(resolve, 50));
+  };
+  media.compressLater('clip');
+  await settle();
+  assert.equal(row().step, 1);
+  assert.equal(height(), 1080);
+  media.age(); // too new yet
+  await settle();
+  assert.equal(row().step, 1);
+  clock += 15 * 24 * 3600e3;
+  media.age();
+  await settle();
+  assert.equal(row().step, 2);
+  assert.equal(height(), 720);
+  clock += 50 * 24 * 3600e3;
+  media.age();
+  await settle();
+  assert.equal(row().step, 3);
+  assert.equal(height(), 480);
+  rmSync(folder, { recursive: true, force: true });
+});

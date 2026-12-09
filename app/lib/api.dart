@@ -1347,6 +1347,53 @@ class SearchPage {
   );
 }
 
+/// A message in the inbox: one that tagged you (an @, a role or @everyone ping) or replied to you, in one of your
+/// servers. [unread]: you haven't read that far in its channel yet.
+class InboxHit {
+  InboxHit(
+    this.message, {
+    required this.groupId,
+    required this.groupName,
+    required this.channelId,
+    required this.channelName,
+    this.reply = false,
+    this.unread = false,
+  });
+  final ChatMessage message;
+  final String groupId;
+  final String groupName;
+  final String channelId;
+  final String channelName;
+
+  /// Here because it replies to you (not because it names you).
+  final bool reply;
+  final bool unread;
+}
+
+/// A page of the inbox, newest first. [nextBeforeSeq]: where the next (older) page starts, when there's more.
+class InboxPage {
+  InboxPage(this.hits, {this.nextBeforeSeq});
+  final List<InboxHit> hits;
+  final int? nextBeforeSeq;
+  bool get more => nextBeforeSeq != null;
+
+  factory InboxPage.fromJson(Map<String, dynamic> json) => InboxPage(
+    [
+      for (final m in json['messages'] as List? ?? const [])
+        InboxHit(
+          ChatMessage.fromJson(m as Map<String, dynamic>),
+          groupId: m['groupId'] as String,
+          groupName: m['groupName'] as String? ?? '',
+          channelId: m['channelId'] as String,
+          channelName: m['channelName'] as String? ?? '',
+          reply: m['reason'] == 'reply',
+          unread: m['unread'] == true,
+        ),
+    ],
+    nextBeforeSeq: json['more'] == true ? (json['nextBeforeSeq'] as num?)?.toInt() : null,
+  );
+}
+
 /// A picture sent in a chat, and its size (to save its space before it has loaded).
 class ChatPicture {
   ChatPicture(this.id, this.width, this.height, {this.chatId, this.enc, this.video = false});
@@ -2944,6 +2991,16 @@ class Api {
     };
     final where = groupId != null ? '/api/groups/$groupId' : '/api/channels/$channelId';
     return SearchPage.fromJson(await _send('GET', '$where/search?${Uri(queryParameters: params).query}'));
+  }
+
+  /// The inbox: messages that tagged you or replied to you, in all your servers ([groupId]: only that one), newest
+  /// first; [beforeSeq] gets the next page.
+  Future<InboxPage> inbox({String? groupId, int? beforeSeq}) async {
+    final params = {
+      'groupId': ?groupId,
+      if (beforeSeq != null) 'beforeSeq': '$beforeSeq',
+    };
+    return InboxPage.fromJson(await _send('GET', '/api/me/mentions?${Uri(queryParameters: params).query}'));
   }
 
   // ---------- Profile cards ----------

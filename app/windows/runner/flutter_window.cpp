@@ -162,12 +162,22 @@ bool FlutterWindow::OnCreate() {
             }
           });
           result->Success();
+        } else if (method == "toggleKeys") {
+          desktop::SetToggleKeys(static_cast<int>(IntArgument(args, "mute")), static_cast<int>(IntArgument(args, "deafen")),
+                                 [this](int which) {
+                                   if (desktop_channel_) {
+                                     desktop_channel_->InvokeMethod("toggleKey",
+                                                                    std::make_unique<flutter::EncodableValue>(which));
+                                   }
+                                 });
+          result->Success();
         } else if (method == "captureKey") {
           // Answered when the next key is pressed.
           std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> waiting(std::move(result));
-          desktop::CaptureKey([waiting](int key, const std::wstring& name) {
+          desktop::CaptureKey(IntArgument(args, "combo") != 0, [waiting](int key, int mods, const std::wstring& name) {
             waiting->Success(flutter::EncodableValue(flutter::EncodableMap{
                 {flutter::EncodableValue("key"), flutter::EncodableValue(key)},
+                {flutter::EncodableValue("mods"), flutter::EncodableValue(mods)},
                 {flutter::EncodableValue("name"), flutter::EncodableValue(Utf8FromUtf16(name.c_str()))},
             }));
           });
