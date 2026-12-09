@@ -1,0 +1,144 @@
+// Stream stats: a box over a shared screen you watch with what arrives (size, frame rate, bitrate, codec, decoder,
+// losses), read once a second while it's shown. Turned on and off from the stream's right-click menu; one switch for
+// every stream, until the app restarts.
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:livekit_client/livekit_client.dart' show RemoteVideoTrack, VideoTrack;
+import 'package:material_ui/material_ui.dart';
+
+import '../voice.dart';
+
+/// Whether stream stats are shown over the streams you watch.
+final streamStatsShown = ValueNotifier<bool>(false);
+
+double? _num(Object? v) => v is num ? v.toDouble() : (v is String ? double.tryParse(v) : null);
+
+/// Stats milliseconds: Windows' WebRTC gives stats times in microseconds.
+double _millis(double t) => t > 1e14 ? t / 1000 : t;
+
+/// The stats box for [track] (someone else's shared screen), while [streamStatsShown] is on.
+class StreamStatsBox extends StatelessWidget {
+  const StreamStatsBox(this.track, {super.key});
+  final VideoTrack track;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: streamStatsShown,
+    builder: (context, shown, _) =>
+        shown && track is RemoteVideoTrack ? _Box(track as RemoteVideoTrack) : const SizedBox.shrink(),
+  );
+}
+
+class _Box extends StatefulWidget {
+  const _Box(this.track);
+  final RemoteVideoTrack track;
+
+  @override
+  State<_Box> createState() => _BoxState();
+}
+
+class _BoxState extends State<_Box> {
+  Timer? _timer;
+  Map<String, Object?>? _before;
+  List<String> _lines = const ['Reading…'];
+  bool _reading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_read());
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => unawaited(_read()));
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _read() async {
+    final receiver = widget.track.receiver;
+    if (receiver == null || _reading) return;
+    _reading = true;
+    try {
+      final reports = await receiver.getStats();
+      final byId = {for (final r in reports) r.id: r};
+      Map<String, Object?>? v;
+      for (final r in reports) {
+        if (r.type != 'inbound-rtp') continue;
+        final kind = r.values['kind'] ?? r.values['mediaType'];
+        if (kind != 'video') continue;
+        v = Map<String, Object?>.from(r.values);
+        v['timestamp'] = _millis(_num(r.values['timestamp']) ?? r.timestamp);
+        break;
+      }
+      if (v == null || !mounted) return;
+      final before = _before;
+      _before = v;
+      double? delta(String key) {
+        final a = _num(before?[key]), b = _num(v![key]);
+        return a == null || b == null ? null : b - a;
+      }
+
+      final ms = delta('timestamp');
+      final codecReport = byId[v['codecId']]?.values;
+      final mime = codecReport?['mimeType'] as String?;
+      final fmtp = codecReport?['sdpFmtpLine'] as String?;
+      final decoder = v['decoderImplementation'] as String?;
+      final place = VoiceController.onGraphicsCard(decoder);
+      final w = _num(v['frameWidth'])?.round(), h = _num(v['frameHeight'])?.round();
+      final fps = _num(v['framesPerSecond']);
+      final bytes = delta('bytesReceived');
+      final kbps = bytes != null && ms != null && ms > 0 ? bytes * 8 / ms : null;
+      final decoded = delta('framesDecoded');
+      final decodeSeconds = delta('totalDecodeTime');
+      final dropped = delta('framesDropped');
+      final received = delta('packetsReceived');
+      final lost = delta('packetsLost');
+      final jitter = _num(v['jitter']);
+      final bufferDelay = delta('jitterBufferDelay');
+      final emitted = delta('jitterBufferEmittedCount');
+      final qpSum = delta('qpSum');
+      String rate(double k) => k >= 1000 ? '${(k / 1000).toStringAsFixed(1)} Mbit/s' : '${k.round()} kbit/s';
+      setState(() {
+        _lines = [
+          '${w == null || h == null ? '?' : '${w}x$h'}  ${fps == null ? '?' : fps.round()} fps'
+              '${kbps == null ? '' : '  ${rate(kbps)}'}',
+          'Codec: ${mime == null ? '?' : mime.split('/').last}${fmtp == null || fmtp.isEmpty ? '' : ' ($fmtp)'}',
+          'Decoder: ${decoder ?? '?'}'
+              '${place == null ? '' : place ? ' (graphics card)' : ' (processor)'}',
+          if (decoded != null && decoded > 0 && decodeSeconds != null)
+            'Decode: ${(decodeSeconds / decoded * 1000).toStringAsFixed(1)} ms/frame'
+                '${qpSum != null ? '  QP ${(qpSum / decoded).round()}' : ''}',
+          'Dropped frames: ${dropped?.round() ?? '?'}/s (${_num(v['framesDropped'])?.round() ?? '?'} in all)'
+              '  freezes: ${_num(v['freezeCount'])?.round() ?? '?'}',
+          'Packets lost: ${lost == null ? '?' : lost.round()}'
+              '${lost != null && received != null && received + lost > 0 ? ' (${(lost / (received + lost) * 100).toStringAsFixed(1)}%)' : ''}'
+              '  jitter ${jitter == null ? '?' : '${(jitter * 1000).round()} ms'}',
+          if (bufferDelay != null && emitted != null && emitted > 0)
+            'Buffer: ${(bufferDelay / emitted * 1000).round()} ms',
+          'Key frames: ${_num(v['keyFramesDecoded'])?.round() ?? '?'}'
+              '  PLI ${_num(v['pliCount'])?.round() ?? '?'}  NACK ${_num(v['nackCount'])?.round() ?? '?'}',
+        ];
+      });
+    } catch (e) {
+      debugPrint('Stream stats: $e');
+    } finally {
+      _reading = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(color: Colors.black.withValues(alpha: .7), borderRadius: BorderRadius.circular(6)),
+      child: Text(
+        _lines.join('\n'),
+        style: const TextStyle(fontSize: 11, height: 1.35, color: Colors.white, fontFamily: 'monospace'),
+      ),
+    ),
+  );
+}
