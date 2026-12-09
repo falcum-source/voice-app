@@ -214,6 +214,7 @@ class PhoneAudio extends ChangeNotifier {
     await manager.setSpeakerOutputPreferred(preferred, force: force);
     // The appleVoice fix: Apple's ducking setting goes with the audio session's setup, made again just now.
     if (isIOS && iphoneGameAudio.value && iphoneFix('appleVoice')) unawaited(appleDuckingAgain());
+    if (isIOS && iphoneBluetoothMic) unawaited(bluetoothHQAgain());
   }
 
   Future<void> _applyOutput() async {
@@ -285,6 +286,8 @@ class PhoneAudio extends ChangeNotifier {
           chosen = found;
           notifyListeners();
         }
+        // LiveKit may have set the session up again since: AirPods' high-quality recording goes back on.
+        if (iphoneBluetoothMic) await bluetoothHQAgain();
         await _iphone.invokeMethod<bool>('setInput', chosen?.address);
       }
     } catch (e) {
@@ -361,6 +364,8 @@ class PhoneAudio extends ChangeNotifier {
     'USBAudio' => PhoneAudioKind.usb,
     'CarAudio' => PhoneAudioKind.car,
     'AirPlay' => PhoneAudioKind.airplay,
+    // Newer Bluetooth ports (such as AirPods' high-quality recording on iOS 26).
+    _ when type.contains('Bluetooth') => PhoneAudioKind.bluetooth,
     _ => PhoneAudioKind.other,
   };
 
@@ -413,7 +418,9 @@ class PhoneAudio extends ChangeNotifier {
       inputs.add(
         PhoneAudioDevice(id: '$_bluetoothMicId${music.name}', name: music.name, kind: PhoneAudioKind.bluetooth),
       );
-      inputNote = 'Using a Bluetooth headset’s microphone switches it to call sound, which sounds less clear.';
+      inputNote =
+          'Most Bluetooth headsets switch to call sound when their microphone is used, which sounds less clear. '
+          'Newer AirPods on iOS 26 keep full sound where Apple allows it (not yet in the EU).';
     }
     return PhoneAudioChoices(
       outputs: outputs,
