@@ -351,6 +351,29 @@ class VoiceController extends ChangeNotifier {
         if (call.method == 'stopped' && sharingScreen) await setScreenShare(false);
       });
     }
+    watchIphoneHeadset(_headsetChanged);
+  }
+
+  /// iPhone: whether game audio mode was on when you joined. It's then used only while headphones are in, so the
+  /// call switches between game audio and call mode when they go in or out ([_headsetChanged]).
+  bool _gameAudioAsked = false;
+  Timer? _headsetTimer;
+
+  void _headsetChanged(bool headset) {
+    if ((_room == null && !connecting) || !_gameAudioAsked || iphoneFix('callMode')) return;
+    if (headset == iphoneGameAudio.value) return;
+    // Routes change several times while Bluetooth connects (and while the mode itself is switched): wait for it to
+    // settle, then look again.
+    _headsetTimer?.cancel();
+    _headsetTimer = Timer(const Duration(milliseconds: 800), () async {
+      if ((_room == null && !connecting) || !_gameAudioAsked) return;
+      if (await iphoneHeadset() == iphoneGameAudio.value) return;
+      await applyAudioMode(gameAudio: true);
+      if (iphoneGameAudio.value && iphoneFix('appleVoice')) {
+        unawaited(Future<void>.delayed(const Duration(seconds: 1), appleDuckingAgain));
+      }
+      notifyListeners();
+    });
   }
 
   MicProcessing processing = const MicProcessing();
@@ -1904,6 +1927,7 @@ class VoiceController extends ChangeNotifier {
     if (this.roomId == roomId && (connected || connecting)) return;
     await leave();
     this.dmCall = dmCall;
+    _gameAudioAsked = gameAudio;
     connecting = true;
     error = null;
     _leftRoom = null;
@@ -2038,7 +2062,7 @@ class VoiceController extends ChangeNotifier {
         _quietApi = api;
       }
       // The appleVoice fix: Apple's voice processing is set up as the mic starts, so its ducking is set again now.
-      if (gameAudio && iphoneFix('appleVoice') && !iphoneFix('callMode')) {
+      if (iphoneGameAudio.value && iphoneFix('appleVoice')) {
         unawaited(Future<void>.delayed(const Duration(seconds: 1), appleDuckingAgain));
       }
       // Who's talking is read from WebRTC's stats. On a phone that's done half as often (each read builds the whole
@@ -2099,6 +2123,9 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp() {
+    _headsetTimer?.cancel();
+    _headsetTimer = null;
+    iphoneGameAudio.value = false;
     _quietTimer?.cancel();
     _quietTimer = null;
     unawaited(_quietApi?.quietPushes(0).catchError((Object e) => debugPrint('Quiet pushes: $e')));

@@ -195,8 +195,11 @@ class VoiceSettings extends StatelessWidget {
               },
               secondary: const Icon(Icons.sports_esports_outlined),
               title: const Text('Game audio mode'),
-              subtitle: const Text(
-                'Your game’s sound keeps playing at full volume while you’re in voice. Use headphones, or friends may hear your game.',
+              subtitle: Text(
+                isIOS
+                    ? 'With headphones, your game’s sound keeps playing at full volume while you’re in voice. Without '
+                          'them, voice works like a normal call, with the iPhone’s echo and noise removal.'
+                    : 'Your game’s sound keeps playing at full volume while you’re in voice. Use headphones, or friends may hear your game.',
               ),
               isThreeLine: true,
             ),

@@ -1017,11 +1017,19 @@ class _CallCamera extends StatelessWidget {
 class GameAudioChip extends StatelessWidget {
   const GameAudioChip({super.key});
   @override
-  Widget build(BuildContext context) => const Chip(
-    avatar: Icon(Icons.sports_esports, size: 16),
-    label: Text('Game audio on'),
-    visualDensity: VisualDensity.compact,
-  );
+  Widget build(BuildContext context) {
+    const chip = Chip(
+      avatar: Icon(Icons.sports_esports, size: 16),
+      label: Text('Game audio on'),
+      visualDensity: VisualDensity.compact,
+    );
+    if (!isIOS) return chip;
+    // iPhone: game audio only while headphones are in (audio_mode.dart).
+    return ValueListenableBuilder<bool>(
+      valueListenable: iphoneGameAudio,
+      builder: (context, on, _) => on ? chip : const SizedBox.shrink(),
+    );
+  }
 }
 
 /// Muting someone for yourself and how loud they are for you: in their right-click menu in the call and on their

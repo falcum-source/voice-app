@@ -311,6 +311,20 @@ static void pickMic(void) {
 }
 
 // On the main queue, one at a time (route changes arrive on other threads).
+// Headphones in use (wired, Bluetooth, USB): then voice can play as media (game audio). Without them the call goes
+// through Apple's call processing (echo and noise removal), or friends would hear the speaker. A car or AirPlay
+// counts as no headphones.
+static BOOL headsetInUse(void) {
+  NSArray<NSString *> *headsets = @[
+    AVAudioSessionPortHeadphones, AVAudioSessionPortBluetoothA2DP, AVAudioSessionPortBluetoothHFP,
+    AVAudioSessionPortBluetoothLE, AVAudioSessionPortUSBAudio
+  ];
+  for (AVAudioSessionPortDescription *port in AVAudioSession.sharedInstance.currentRoute.outputs) {
+    if ([headsets containsObject:port.portType]) return YES;
+  }
+  return NO;
+}
+
 static void pickMicSoon(void) {
   dispatch_async(dispatch_get_main_queue(), ^{
     pickMic();
@@ -519,6 +533,8 @@ static void setAppleDucking(void) {
     } else if ([call.method isEqualToString:@"pickMic"]) {
       pickMicSoon();
       result(nil);
+    } else if ([call.method isEqualToString:@"headset"]) {
+      result(@(headsetInUse()));
     } else {
       result(FlutterMethodNotImplemented);
     }
@@ -528,6 +544,10 @@ static void setAppleDucking(void) {
                                                    queue:nil
                                               usingBlock:^(NSNotification *note) {
                                                 pickMicSoon();
+                                                // Headphones in or out: Dart switches between game audio and call mode.
+                                                dispatch_async(dispatch_get_main_queue(), ^{
+                                                  [channel invokeMethod:@"headset" arguments:@(headsetInUse())];
+                                                });
                                               }];
 }
 
