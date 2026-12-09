@@ -32,7 +32,7 @@
   - iPhone: without headphones, calls work like a normal phone call.
 - Streaming:
   - Windows: shared screen sound only takes apps on the call's sound device, including Wave Link and Voicemeeter.
-  - H.265 streams no longer show black for late viewers, and play on the website.
+  - The website plays H.265 streams from the Windows app.
   - Changing stream settings while live no longer leaves old screens up.
 - App:
   - The app uses much less memory.
