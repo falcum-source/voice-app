@@ -4,6 +4,8 @@
 //
 // It runs on every 10 ms block of the microphone, after the voice engine's clean-up and before it's sent:
 //  1. A low cut at 120 Hz: thumps and knocks are mostly below the voice.
+//  1b. Strong only: the declicker (native/mic_declick.h) takes out clicks and taps (buttons, a nail or finger on the
+//     screen) before RNNoise smears them; see gTouchUntil below.
 //  2. RNNoise, the small neural network the website uses too (native/mic_denoise.h): takes out typing, clicks, fingers
 //     on the screen, fans and hiss, while keeping the voice. The voice engine's own suppression only takes out steady
 //     noise. Light and normal run it once, strong twice.
@@ -25,6 +27,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AVKit/AVKit.h>
 #import <UIKit/UIKit.h>
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import <flutter_webrtc/AudioManager.h>
 #import <flutter_webrtc/AudioProcessingAdapter.h>
 #import <flutter_webrtc/FlutterWebRTCPlugin.h>
@@ -39,7 +42,16 @@
 #import <string.h>
 
 #include "../../native/mic_chain.h"
+#include "../../native/mic_declick.h"
 #include "../../native/mic_denoise.h"
+
+// Strong noise suppression also takes out clicks and taps (button presses, a nail or finger on the screen): the
+// declicker (native/mic_declick.h) runs first, before RNNoise, and the sound is held back 15 ms more for it. A finger on
+// the screen or a volume button pressed makes it quicker to call something a click, and while you aren't talking
+// (RNNoise hears no voice) the microphone is turned down as long as a finger is on the screen: sliding a finger over
+// the glass makes a rubbing sound that's no click. Touches are only seen while Destinova is in front.
+static _Atomic uint64_t gTouchUntil; // uptime in nanoseconds
+static void noteTouch(double seconds);
 
 // Call mode (no headphones, or the callMode fix): Apple's call processing does the clean-up (echo and steady noise).
 // It lets taps on the screen and button clicks through, so RNNoise still runs on its sound, at the noise
@@ -550,6 +562,7 @@ enum { kFixDelayBlocks = 5, kFixChannels = 2, kFixMaxBlock = 960 };
                         change:(NSDictionary *)change
                        context:(void *)context {
   if (atomic_load(&gVolumeKeys)) hushFor(0.35);
+  noteTouch(0.4); // the button's click comes with it
 }
 @end
 
@@ -594,6 +607,73 @@ static BOOL showMicModes(void) {
   return NO;
 }
 
+static void noteTouch(double seconds) {
+  const uint64_t until = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)(seconds * 1e9);
+  uint64_t now = atomic_load(&gTouchUntil);
+  while (until > now && !atomic_compare_exchange_weak(&gTouchUntil, &now, until)) {
+  }
+}
+
+static BOOL touching(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < atomic_load(&gTouchUntil); }
+
+// Sees every touch on the app's window (fingers down, sliding and lifted) without taking any of them: it never
+// recognises a gesture and lets the touches through to the app at once.
+@interface TouchHint : UIGestureRecognizer <UIGestureRecognizerDelegate>
+@end
+
+@implementation TouchHint
+- (instancetype)init {
+  if (self = [super initWithTarget:nil action:nil]) {
+    self.cancelsTouchesInView = NO;
+    self.delaysTouchesBegan = NO;
+    self.delaysTouchesEnded = NO;
+    self.delegate = self;
+  }
+  return self;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)a shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)b {
+  return YES;
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  [super touchesBegan:touches withEvent:event];
+  noteTouch(0.15);
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  [super touchesMoved:touches withEvent:event];
+  noteTouch(0.15);
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  [super touchesEnded:touches withEvent:event];
+  noteTouch(0.15); // lifting the finger can click too
+  [self finishIfDone:event];
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  [super touchesCancelled:touches withEvent:event];
+  [self finishIfDone:event];
+}
+- (void)finishIfDone:(UIEvent *)event {
+  for (UITouch *touch in event.allTouches) {
+    if (touch.phase != UITouchPhaseEnded && touch.phase != UITouchPhaseCancelled) return;
+  }
+  self.state = UIGestureRecognizerStateFailed; // ready for the next touch
+}
+@end
+
+// Puts the touch watcher on the app's window (once). On the main queue.
+static void watchTouches(void) {
+  static TouchHint *hint;
+  if (hint != nil && hint.view != nil) return;
+  for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+    if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+    for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+      if (!window.isKeyWindow && window != ((UIWindowScene *)scene).windows.firstObject) continue;
+      if (hint == nil) hint = [[TouchHint alloc] init];
+      [window addGestureRecognizer:hint];
+      return;
+    }
+  }
+}
+
 @interface MicCleanup () <ExternalAudioProcessingDelegate>
 @end
 
@@ -612,6 +692,9 @@ static BOOL showMicModes(void) {
   BOOL _open;
   float _gain, _attack, _release, _openLevel, _closeLevel;
   BOOL _wasCall; // the last block was in call mode (on the audio thread)
+  MicDeclick _declick; // strong: clicks and taps out, before RNNoise
+  int _voiceLeft;      // 10 ms blocks RNNoise is still taken to hear a voice (it heard one in the last 200 ms)
+  float _touchGain;    // strong, call mode: turned down while a finger is on the screen and you aren't talking
 }
 
 + (instancetype)shared {
@@ -648,6 +731,11 @@ static BOOL showMicModes(void) {
       // An app from before strengths only sends on or off: normal.
       int level = !next ? 0 : [strength isKindOfClass:[NSNumber class]] ? MAX(1, MIN(3, strength.intValue)) : 2;
       atomic_store(&cleanup->_strength, level);
+      if (level >= 3) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          watchTouches();
+        });
+      }
       if (atomic_exchange(&cleanup->_on, next) != next) atomic_store(&cleanup->_reset, YES);
       result(nil);
     } else if ([call.method isEqualToString:@"callMode"]) {
@@ -756,6 +844,8 @@ static BOOL showMicModes(void) {
   _gain = 0;
   _attack = 1 - expf(-1 / (0.003f * rate));
   _release = 1 - expf(-1 / (0.06f * rate));
+  _voiceLeft = 0;
+  _touchGain = 1;
   [self setUpForStrength:atomic_load(&_strength)];
 }
 
@@ -763,6 +853,7 @@ static BOOL showMicModes(void) {
 // RNNoise runs once at light and normal, twice only at strong: two passes (as on the website) on top of the iPhone's
 // own processing made voices sound watery. In call mode, on Apple's call processing, it always runs once.
 - (void)setUpForStrength:(int)strength {
+  if (strength >= 3 && (_usedStrength < 3 || _declick.rate != (int)_rate)) mic_declick_init(&_declick, (int)_rate);
   _usedStrength = strength;
   mic_denoise_set(&_denoise, 0);
   mic_denoise_set(&_denoise, strength >= 3 && !atomic_load(&gCallMode) ? 3 : MIN(strength, 1));
@@ -795,9 +886,27 @@ static BOOL showMicModes(void) {
   float *data[kMaxChannels];
   for (size_t c = 0; c < channels; c++) data[c] = [audioBuffer rawBufferForChannel:c];
 
-  // Call mode: RNNoise alone, on what Apple's call processing leaves (taps, clicks, fingers on the screen).
+  const BOOL strong = _usedStrength >= 3;
+  const BOOL touch = strong && touching();
+
+  // Call mode: RNNoise alone, on what Apple's call processing leaves (taps, clicks, fingers on the screen); at strong
+  // the declicker before it, and the microphone turned down while a finger is on the screen and you aren't talking.
   if (call) {
-    if (mic_denoise_process(&_denoise, data[0], (int)frames)) {
+    if (strong) mic_declick_process(&_declick, data[0], (int)frames, _voiceLeft > 0, touch);
+    const BOOL denoised = mic_denoise_process(&_denoise, data[0], (int)frames);
+    if (denoised) _voiceLeft = _denoise.vad > 0.5f ? 20 : MAX(0, _voiceLeft - 1);
+    if (strong) {
+      const float target = touch && _voiceLeft == 0 ? 0.05f : 1;
+      if (target != 1 || _touchGain != 1) {
+        float gain = _touchGain;
+        for (size_t i = 0; i < frames; i++) {
+          gain += (target - gain) * (target < gain ? _attack : _release);
+          data[0][i] *= gain;
+        }
+        _touchGain = fabsf(gain - 1) < 1e-3f ? 1 : gain;
+      }
+    }
+    if (denoised || strong) {
       for (size_t c = 1; c < audioBuffer.channels; c++) {
         memcpy([audioBuffer rawBufferForChannel:c], data[0], frames * sizeof(float));
       }
@@ -811,9 +920,13 @@ static BOOL showMicModes(void) {
     for (size_t i = 0; i < frames; i++) x[i] = run(&_lowCut, &_lowCutState[c], x[i]);
   }
 
+  // 1b. Strong: the declicker (clicks and taps), on the first channel.
+  if (strong) mic_declick_process(&_declick, data[0], (int)frames, _voiceLeft > 0, touch);
+
   // 2. RNNoise, on the first channel (the others get the same sound).
   const BOOL denoised = mic_denoise_process(&_denoise, data[0], (int)frames);
-  if (denoised) {
+  if (denoised) _voiceLeft = _denoise.vad > 0.5f ? 20 : MAX(0, _voiceLeft - 1);
+  if (denoised || strong) {
     for (size_t c = 1; c < channels; c++) memcpy(data[c], data[0], frames * sizeof(float));
   }
 

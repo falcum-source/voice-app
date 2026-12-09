@@ -1,0 +1,127 @@
+// Checks native/mic_declick.h with RNNoise after it, as the iPhone app runs them at Strong (ios/Runner/MicCleanup.m):
+// taps (a nail on the screen, a button's click) between words and during them are taken out, and the voice alone is
+// left as it was. The voice is a recording given as raw 16-bit mono at that rate. Run (from app/native):
+//   cc -O2 -I. -Irnnoise test/run_declick.c rnnoise_all.c -lm -o /tmp/run_declick
+//   espeak-ng -w /tmp/speech.wav "Hello, can you hear me? I'm talking while I tap on the screen. Stop it, kick the ball."
+//   for r in 48000 16000 44100; do
+//     ffmpeg -loglevel error -y -i /tmp/speech.wav -ar $r -ac 1 -f s16le /tmp/speech.raw && /tmp/run_declick /tmp/speech.raw $r
+//   done
+// Exits 1 if something is off.
+#include <stdio.h>
+#include <stdlib.h>
+#include "../mic_declick.h"
+#include "../mic_denoise.h"
+
+static unsigned seed = 3;
+static float noise(void) { seed = seed * 1664525u + 1013904223u; return ((seed >> 8) / 16777216.0f) * 2 - 1; }
+
+enum { kTapEvery = 370 }; // ms
+// A tap: a sharp crack (1.5 ms) and a small knock under it, every 370 ms; every third one a button's double click.
+static float tap(int i, float rate) {
+  const float t = fmodf(i / rate, kTapEvery / 1000.0f);
+  const int n = (int)(i / rate / (kTapEvery / 1000.0f));
+  float v = 0;
+  const float starts[2] = {0, 0.03f};
+  for (int k = 0; k < (n % 3 == 2 ? 2 : 1); k++) {
+    const float s = t - starts[k];
+    if (s >= 0 && s < 0.012f) v += 0.25f * noise() * expf(-s / 0.0015f) + 0.08f * sinf(2 * 3.14159265f * 180 * s) * expf(-s / 0.004f);
+  }
+  return v * 32768;
+}
+
+static int inTap(int i, float rate) {
+  const float t = fmodf(i / rate, kTapEvery / 1000.0f);
+  return t < 0.015f || (t > 0.03f && t < 0.045f); // the clicks themselves
+}
+
+// RNNoise once (light, normal, call mode) and twice (strong).
+// Runs the chain on x (n samples) the way MicCleanup.m does: per 10 ms block, the declicker (if on) told whether
+// RNNoise heard a voice in the last 200 ms, then RNNoise.
+static void chain(float *x, int n, int rate, int declick, int strength) {
+  const int block = rate / 100;
+  MicDeclick d;
+  mic_declick_init(&d, rate);
+  MicDenoise r;
+  mic_denoise_init(&r);
+  mic_denoise_set(&r, strength);
+  int voiceLeft = 0;
+  for (int i = 0; i + block <= n; i += block) {
+    if (declick) mic_declick_process(&d, x + i, block, voiceLeft > 0, 0);
+    mic_denoise_process(&r, x + i, block);
+    voiceLeft = r.vad > 0.5f ? 20 : voiceLeft - 1;
+  }
+  mic_denoise_free(&r);
+}
+
+static double db(double e) { return 10 * log10(e + 1e-20); }
+
+int main(int argc, char **argv) {
+  if (argc < 3) {
+    fprintf(stderr, "usage: run_declick speech.raw rate\n");
+    return 2;
+  }
+  const int rate = atoi(argv[2]);
+  FILE *file = fopen(argv[1], "rb");
+  if (file == NULL || rate / 100 > MIC_DENOISE_MAX_BLOCK) return 2;
+  fseek(file, 0, SEEK_END);
+  const int words = (int)(ftell(file) / 2);
+  fseek(file, 0, SEEK_SET);
+  short *raw = malloc(sizeof(short) * words);
+  if (fread(raw, 2, words, file) != (size_t)words) return 2;
+  fclose(file);
+  const int lead = rate, n = lead + words, lag = rate / 1000 * MIC_DECLICK_AHEAD_MS; // as mic_declick_init holds it back
+  float *voice = calloc(n, sizeof(float));
+  double peak = 1;
+  for (int i = 0; i < words; i++) peak = fmax(peak, abs(raw[i]));
+  for (int i = 0; i < words; i++) voice[lead + i] = raw[i] / peak * 0.3f * 32768 + 30 * noise();
+  for (int i = 0; i < lead; i++) voice[i] = 30 * noise();
+  float *plain = malloc(sizeof(float) * n), *declicked = malloc(sizeof(float) * n);
+  float *tapsPlain = malloc(sizeof(float) * n), *tapsDeclicked = malloc(sizeof(float) * n);
+  for (int i = 0; i < n; i++) {
+    plain[i] = declicked[i] = voice[i];
+    tapsPlain[i] = tapsDeclicked[i] = voice[i] + tap(i, (float)rate);
+  }
+  int bad = 0;
+  for (int strength = 1; strength <= 3; strength += 2) {
+    // Without the declicker the sound goes in 4 ms later, so both reach RNNoise at the same moment.
+    for (int i = 0; i < n; i++) {
+      declicked[i] = voice[i];
+      tapsDeclicked[i] = voice[i] + tap(i, (float)rate);
+      plain[i] = i >= lag ? voice[i - lag] : 0;
+      tapsPlain[i] = i >= lag ? voice[i - lag] + tap(i - lag, (float)rate) : 0;
+    }
+    chain(plain, n, rate, 0, strength);
+    chain(declicked, n, rate, 1, strength);
+    chain(tapsPlain, n, rate, 0, strength);
+    chain(tapsDeclicked, n, rate, 1, strength);
+    // The voice alone: how far the declicker changed it (it should do nothing), as the error's level under the voice.
+    double sig = 0, err = 0;
+    for (int i = lead; i < n; i++) {
+      sig += (double)plain[i] * plain[i];
+      const double e = declicked[i] - plain[i];
+      err += e * e;
+    }
+    // The taps: what's left of them (the output with taps less the output without) between words and in words.
+    double gapPlain = 0, gapDeclick = 0, wordPlain = 0, wordDeclick = 0;
+    for (int i = rate / 4 + lag; i < n; i++) {
+      const int at = i - lag; // where in the input this sample came from
+      if (!inTap(at, (float)rate)) continue;
+      const int talking = fabsf(voice[at]) > 300 || fabsf(voice[at - 400]) > 300;
+      const double p = tapsPlain[i] - plain[i], q = tapsDeclicked[i] - declicked[i];
+      if (talking) wordPlain += p * p, wordDeclick += q * q;
+      else gapPlain += p * p, gapDeclick += q * q;
+    }
+    const double change = db(err) - db(sig);
+    // Each as its level under the voice's (the taps, in the 15 ms of each click; in words that includes the voice
+    // turned down under the tap).
+    const double gapBefore = db(gapPlain) - db(sig), gapAfter = db(gapDeclick) - db(sig);
+    const double wordBefore = db(wordPlain) - db(sig), wordAfter = db(wordDeclick) - db(sig);
+    // What it does here: the voice alone is left as it was (under -40 dB of change), taps between words go 4 to 15 dB
+    // lower, and taps in words are no louder than without it.
+    const int ok = change < -40 && gapAfter < gapBefore - 3 && wordAfter < wordBefore + 1.5;
+    if (!ok) bad = 1;
+    printf("RNNoise %d, %5d Hz: voice changed %6.1f dB; taps between words %6.1f -> %6.1f dB, in words %6.1f -> %6.1f dB"
+           "  %s\n", strength == 1 ? 1 : 2, rate, change, gapBefore, gapAfter, wordBefore, wordAfter, ok ? "ok" : "FAIL");
+  }
+  return bad;
+}

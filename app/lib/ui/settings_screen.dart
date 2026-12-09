@@ -322,6 +322,9 @@ class VoiceSettings extends StatelessWidget {
                     Text(switch (processing.noiseStrength) {
                       0 => 'Off: friends hear everything your microphone picks up.',
                       1 => 'Light: takes out steady noise like fans and hiss.',
+                      3 when isIOS =>
+                        'Strong: also takes out button clicks, taps on the screen and a finger sliding over it. Speak '
+                            'up a little if words get cut.',
                       3 => 'Strong: also keeps out loud typing and clicks. Speak up a little if words get cut.',
                       _ => 'Normal: takes out fans, hiss and typing, and stays silent between your words.',
                     }),
