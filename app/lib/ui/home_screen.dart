@@ -2784,7 +2784,15 @@ class UserBar extends StatelessWidget {
                   message: 'Your profile and status',
                   child: InkWell(
                     borderRadius: BorderRadius.circular(8),
-                    onTap: state.user == null ? null : () => personMenu(context, state, state.user!, server: state.group),
+                    // Your roles only while you're in a server (Home keeps the last server open behind it).
+                    onTap: state.user == null
+                        ? null
+                        : () => personMenu(
+                            context,
+                            state,
+                            state.user!,
+                            server: state.showFriends ? null : state.group,
+                          ),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 4),
                       child: Row(
