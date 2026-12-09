@@ -498,6 +498,7 @@ class GroupSummary {
     this.mentions = 0,
     this.tags = 0,
     this.updates = 0,
+    this.voice = 0,
     this.icon,
     this.latestFrom,
     this.latestFromName,
@@ -526,6 +527,9 @@ class GroupSummary {
 
   /// Updates channels you follow with an update you haven't read (one each, however many).
   final int updates;
+
+  /// How many people are in its voice rooms right now (that you can see).
+  final int voice;
   factory GroupSummary.fromJson(Map<String, dynamic> json) => GroupSummary(
     json['id'] as String,
     json['name'] as String,
@@ -534,6 +538,7 @@ class GroupSummary {
     mentions: (json['mentions'] as num?)?.toInt() ?? 0,
     tags: (json['tags'] as num?)?.toInt() ?? 0,
     updates: (json['updates'] as num?)?.toInt() ?? 0,
+    voice: (json['voice'] as num?)?.toInt() ?? 0,
     icon: json['icon'] as String?,
     latestFrom: (json['latest'] as Map?)?['username'] as String?,
     latestFromName: (json['latest'] as Map?)?['displayName'] as String?,

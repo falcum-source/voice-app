@@ -71,6 +71,11 @@ test('private voice rooms and categories', async () => {
   assert.equal((await api('POST', `/api/rooms/${room.id}/token`, { token: ben.token, body: {} })).status, 200);
   const forBen = await detail(group, ben);
   assert.deepEqual(forBen.rooms.find(r => r.id === room.id).inVoice.map(u => u.id), [ben.id]);
+  // The server list shows people in voice only to those who can see the room they're in.
+  const listed = async who => (await api('GET', '/api/groups', { token: who.token })).body.groups.find(g => g.id === group.id);
+  assert.equal((await listed(ben)).voice, 1);
+  assert.equal((await listed(ana)).voice, 1);
+  assert.equal((await listed(cy)).voice, undefined);
   for (const who of [mod, ana]) {
     const seen = (await detail(group, who)).rooms.find(r => r.id === room.id);
     assert.deepEqual(seen.viewRoles, [crew]);

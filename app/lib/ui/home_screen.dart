@@ -419,6 +419,20 @@ class GroupRail extends StatelessWidget {
                                 child: Icon(Icons.volume_up, size: 12, color: accentInk),
                               ),
                             ),
+                          // Others in one of its voice rooms (and you aren't): the same icon, greyed out.
+                          if (state.voice.groupId != g.id && g.voice > 0 && state.mentionsIn(g) == 0)
+                            Positioned(
+                              right: -2,
+                              bottom: -2,
+                              child: Tooltip(
+                                message: g.voice == 1 ? '1 person in voice' : '${g.voice} people in voice',
+                                child: CircleAvatar(
+                                  radius: 9,
+                                  backgroundColor: cardColor,
+                                  child: const Icon(Icons.volume_up, size: 12, color: mutedText),
+                                ),
+                              ),
+                            ),
                         ],
                       ),
                     ],
