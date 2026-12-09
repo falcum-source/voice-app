@@ -6,8 +6,8 @@ import { createGifs } from '../gifs.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
-async function start(gifs) {
-  const server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, gifs }).listen(0);
+async function start(gifs, links) {
+  const server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, gifs, ...(links && { links }) }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const api = async (method, path, { token, body } = {}) => {
@@ -131,7 +131,7 @@ test('favourite GIFs follow your account, in folders you name', async () => {
     const cat = 'https://media1.giphy.com/media/abc/giphy.gif';
     const dog = 'https://media2.giphy.com/media/v1.Y2lk/def/giphy.gif';
     assert.deepEqual((await api('GET', '/api/me/gif-favourites', { token })).body, { folders: [], gifs: [] });
-    assert.equal((await api('POST', '/api/me/gif-favourites', { token, body: { url: 'https://example.com/a.gif' } })).status, 400);
+    assert.equal((await api('POST', '/api/me/gif-favourites', { token, body: { url: 'not a link' } })).status, 400);
     let r = await api('POST', '/api/me/gif-favourites', { token, body: { url: cat, preview: 'https://media1.giphy.com/media/abc/200w.gif', title: 'Cat' } });
     assert.deepEqual(r.body.gifs, [{ url: cat, preview: 'https://media1.giphy.com/media/abc/200w.gif', title: 'Cat', folder: null }]);
 
@@ -164,5 +164,27 @@ test('favourite GIFs follow your account, in folders you name', async () => {
     assert.ok(r.body.gifs.every(g => g.folder === null));
     r = await api('POST', '/api/me/gif-favourites/remove', { token, body: { url: cat } });
     assert.deepEqual(r.body.gifs.map(g => g.url), [dog]);
+  } finally { server.close(); }
+});
+
+test('any GIF link sent in a chat can be a favourite, its picture through the server', async () => {
+  // Link cards as the chat shows them: a .gif link is its own picture; a Tenor page's is its GIF; a web page has none.
+  const cards = {
+    'https://example.com/a.gif': { imageOnly: true, image: 'https://example.com/a.gif' },
+    'https://tenor.com/view/cat-123': { imageOnly: true, image: 'https://media.tenor.com/x/cat.gif' },
+    'https://example.com/page': { imageOnly: false, image: 'https://example.com/og.png' },
+  };
+  const links = { routes() {}, preview: async url => cards[url] ?? null, proxied: url => `/api/links/image?u=${encodeURIComponent(url)}&s=sig` };
+  const { server, api, token } = await start(createGifs(), links);
+  try {
+    let r = await api('POST', '/api/me/gif-favourites', { token, body: { url: 'https://example.com/a.gif' } });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.gifs, [{ url: 'https://example.com/a.gif', preview: '/api/links/image?u=https%3A%2F%2Fexample.com%2Fa.gif&s=sig', title: '', folder: null }]);
+    r = await api('POST', '/api/me/gif-favourites', { token, body: { url: 'https://tenor.com/view/cat-123', preview: 'https://evil.example/x.gif' } });
+    assert.equal(r.body.gifs[0].preview, '/api/links/image?u=https%3A%2F%2Fmedia.tenor.com%2Fx%2Fcat.gif&s=sig');
+    assert.equal((await api('POST', '/api/me/gif-favourites', { token, body: { url: 'https://example.com/page' } })).status, 400);
+    assert.equal((await api('POST', '/api/me/gif-favourites', { token, body: { url: 'https://example.com/gone.gif' } })).status, 400);
+    r = await api('POST', '/api/me/gif-favourites/remove', { token, body: { url: 'https://example.com/a.gif' } });
+    assert.deepEqual(r.body.gifs.map(g => g.url), ['https://tenor.com/view/cat-123']);
   } finally { server.close(); }
 });

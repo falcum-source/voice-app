@@ -1582,7 +1582,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (!message.deleted) _HoldAction.forward,
         if (message.text.isNotEmpty) isLoneGifLink(message.text) ? _HoldAction.copyGif : _HoldAction.copy,
         if (_copyablePicture(message)) _HoldAction.copyPicture,
-        if (!message.deleted && isGiphyFile(message.text)) _HoldAction.favouriteGif,
+        if (!message.deleted && isLoneGifLink(message.text)) _HoldAction.favouriteGif,
         if (!message.deleted && isGifLink(message.text)) _HoldAction.gifEmoji,
         if (_canPin(message)) message.pinned ? _HoldAction.unpin : _HoldAction.pin,
         if (message.mine && !message.deleted) _HoldAction.edit,

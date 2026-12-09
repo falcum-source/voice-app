@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../main.dart' show AppScope;
 import 'dialogs.dart' show askText, confirm;
+import 'link_card.dart' show LinkPicture;
 import 'theme.dart';
 
 /// Whether [text] is only a GIPHY GIF's link (sent from the picker): the chat shows the GIF, not the link.
@@ -86,14 +87,10 @@ String _emojiName(String? title) {
   return name.length < 2 ? 'gif' : name;
 }
 
-/// Whether [text] is only a link to one of GIPHY's GIF files, which can be a favourite.
-bool isGiphyFile(String text) => _giphyFile.hasMatch(text.trim());
-final _giphyFile = RegExp(r'^https://(?:media\d*|i)\.giphy\.com/[A-Za-z0-9_./=-]+\.(?:gif|webp)$');
-
-/// Adds the GIF [url] (a GIPHY link, as the picker sends it) to your favourite GIFs, from a message.
+/// Adds the GIF [url] (a message's lone GIF link: GIPHY's, Tenor's, any .gif) to your favourite GIFs, from a message.
 Future<void> favouriteGifFrom(BuildContext context, Api api, String url) async {
   try {
-    _favourites = await api.favouriteGif(url);
+    _favourites.value = await api.favouriteGif(url);
     if (context.mounted) showMessage(context, 'Added to your favourite GIFs');
   } catch (e) {
     if (context.mounted) showError(context, e);
@@ -102,8 +99,94 @@ Future<void> favouriteGifFrom(BuildContext context, Api api, String url) async {
 
 // Your favourite GIFs as last loaded, so the picker shows them at once; and the tab it was last on (null: GIPHY,
 // '' all favourites, else a folder's id).
-FavouriteGifs _favourites = FavouriteGifs.empty;
+final _favourites = ValueNotifier(FavouriteGifs.empty);
 String? _lastTab;
+Future<void>? _favouritesLoad; // loaded once for the stars on GIFs in messages; the picker loads them each time
+
+/// A GIF in a message ([url]: its link, any GIF's) with a star at its top right while the pointer is on it, to add it
+/// to your favourite GIFs or take it out.
+class GifFavouriteStar extends StatefulWidget {
+  const GifFavouriteStar({super.key, required this.api, required this.url, required this.child});
+  final Api api;
+  final String url;
+  final Widget child;
+
+  @override
+  State<GifFavouriteStar> createState() => _GifFavouriteStarState();
+}
+
+class _GifFavouriteStarState extends State<GifFavouriteStar> {
+  bool hover = false;
+  bool busy = false;
+
+  void _hover(bool value) {
+    if (value) _favouritesLoad ??= _loadOnce(widget.api);
+    if (mounted) setState(() => hover = value);
+  }
+
+  Future<void> _toggle(bool starred) async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      _favourites.value = starred ? await widget.api.unfavouriteGif(widget.url) : await widget.api.favouriteGif(widget.url);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+    if (mounted) setState(() => busy = false);
+  }
+
+  static Future<void> _loadOnce(Api api) async {
+    try {
+      _favourites.value = await api.favouriteGifs();
+    } catch (_) {
+      _favouritesLoad = null; // tried again on the next hover
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      onEnter: (_) => _hover(true),
+      onExit: (_) => _hover(false),
+      child: Stack(
+        children: [
+          widget.child,
+          if (hover)
+            Positioned(
+              top: 6,
+              right: 6,
+              child: ValueListenableBuilder(
+                valueListenable: _favourites,
+                builder: (context, favourites, _) {
+                  final starred = favourites.of(widget.url) != null;
+                  return Tooltip(
+                    message: starred ? 'Remove from favourite GIFs' : 'Add to favourite GIFs',
+                    child: Material(
+                      color: Colors.black54,
+                      shape: const CircleBorder(),
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: () => _toggle(starred),
+                        child: Padding(
+                          padding: const EdgeInsets.all(6),
+                          child: Icon(
+                            starred ? Icons.star_rounded : Icons.star_border_rounded,
+                            size: 20,
+                            color: starred ? const Color(0xFFFFC83D) : Colors.white,
+                            semanticLabel: starred ? 'Remove from favourite GIFs' : 'Add to favourite GIFs',
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
 
 /// Opens the picker; gives the link of the GIF picked, or null. Holding (or right-clicking) a GIF makes it a
 /// favourite, moves it to one of your folders, or makes it an emoji, yours or [server]'s.
@@ -148,7 +231,7 @@ class _GifPickerState extends State<_GifPicker> {
   int _asked = 0;
   // What the GIPHY GIFs shown were searched for.
   String _searched = '';
-  FavouriteGifs favourites = _favourites;
+  FavouriteGifs favourites = _favourites.value;
   String? tab = _lastTab;
 
   bool get onGiphy => tab == null;
@@ -181,7 +264,7 @@ class _GifPickerState extends State<_GifPicker> {
   }
 
   void _show(FavouriteGifs value) {
-    _favourites = value;
+    _favourites.value = value;
     if (!mounted) return;
     setState(() {
       favourites = value;
@@ -296,7 +379,8 @@ class _GifPickerState extends State<_GifPicker> {
       items: [
         PopupMenuItem(value: 'star', child: Text(favourite == null ? 'Add to favourites' : 'Remove from favourites')),
         const PopupMenuItem(value: 'move', child: Text('Move to folder…')),
-        const PopupMenuItem(value: 'emoji', child: Text('Make it an emoji')),
+        // Only GIPHY's GIFs can be made emojis; any other favourite's preview comes through the server.
+        if (!gif.preview.startsWith('/')) const PopupMenuItem(value: 'emoji', child: Text('Make it an emoji')),
       ],
     );
     if (!mounted || picked == null) return;
@@ -510,11 +594,14 @@ class _GifPickerState extends State<_GifPicker> {
                               children: [
                                 ColoredBox(
                                   color: surfaceColor,
-                                  child: Image.network(
-                                    gif.preview,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined, color: mutedText),
-                                  ),
+                                  // GIPHY's straight from GIPHY; any other GIF through the server.
+                                  child: gif.preview.startsWith('/')
+                                      ? LinkPicture(api: widget.api, path: gif.preview)
+                                      : Image.network(
+                                          gif.preview,
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined, color: mutedText),
+                                        ),
                                 ),
                                 Positioned(
                                   top: 2,
