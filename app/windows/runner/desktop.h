@@ -5,6 +5,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 // What the Windows app does outside its own window: the unread number on its taskbar button, flashing the button,
 // the push-to-talk key (heard even while a game has the keyboard) and the microphone's level in Windows.
@@ -66,6 +67,31 @@ void DontDuckOtherSoundsSoon();
 // (libwebrtc.dll, from flutter_webrtc) draws its default arrow when Windows reports the pointer hidden, so its
 // GetCursorInfo is answered here: a hidden pointer comes back as "suppressed", which it leaves out.
 void LeaveHiddenPointerOutOfShares();
+
+// How much the app uses, for the performance report (Settings → Performance). Read on a thread of its own every
+// 2 seconds while asked for (it stops 15 seconds after the last ask), so asking never waits on Windows' counters.
+struct GpuEngineUse {
+  std::string adapter;  // the graphics card's name
+  std::string engine;   // Windows' engine type: "3D", "VideoEncode", "VideoDecode", "Copy", ...
+  double percent;       // the busiest of this app's engines of that type on that card
+};
+struct Usage {
+  bool ready = false;            // false until two readings have been taken (usage is the change between them)
+  double cpu_percent = -1;       // this app, of the whole processor (every core busy = 100)
+  double system_cpu_percent = -1;  // the whole computer, the same way
+  int cores = 0;                 // logical processors
+  double memory_mb = -1;         // this app's own memory (private bytes)
+  double gpu_memory_mb = -1;     // this app's memory on graphics cards (dedicated)
+  std::vector<GpuEngineUse> gpu;  // empty where Windows has no GPU counters (before Windows 10 1709)
+};
+Usage ReadUsage();
+
+// The processor's name ("AMD Ryzen 7 5800X 8-Core Processor") and the graphics cards' ("NVIDIA GeForce RTX 3070").
+std::string ProcessorName();
+std::vector<std::string> GraphicsCards();
+
+// Ends the usage thread (from Stop).
+void StopUsage();
 
 // Takes the hooks away (when the window closes).
 void Stop();

@@ -2249,6 +2249,12 @@ class VoiceController extends ChangeNotifier {
     return reports;
   }
 
+  /// The call's stats reports, for the performance report (performance.dart); none outside a call.
+  Future<List<rtc.StatsReport>> callStats() async {
+    final room = _room;
+    return room == null ? const [] : _allStats(room);
+  }
+
   static rtc.StatsReport? _report(List<rtc.StatsReport> reports, String type, String? trackId) {
     for (final r in reports) {
       if (r.type == type && trackId != null && r.values['kind'] == 'audio' && r.values['trackIdentifier'] == trackId) return r;

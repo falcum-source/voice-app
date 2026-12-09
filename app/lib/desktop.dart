@@ -82,4 +82,11 @@ class Desktop {
 
   static Future<bool> setMicLevel(String? name, double level) async =>
       await _call<bool>('setMicLevel', {'name': name ?? '', 'level': level}) ?? false;
+
+  /// How much the app uses now (windows/runner/usage.cpp): read every 2 seconds while asked for. Keys: ready, cpu
+  /// (of the whole processor), systemCpu, cores, memoryMb, gpuMemoryMb, gpu (a list of {adapter, engine, percent}).
+  static Future<Map<Object?, Object?>?> usage() => _call<Map<Object?, Object?>>('usage');
+
+  /// The processor's name and the graphics cards' ({processor, graphicsCards}).
+  static Future<Map<Object?, Object?>?> machine() => _call<Map<Object?, Object?>>('machine');
 }

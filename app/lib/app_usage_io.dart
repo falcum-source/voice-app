@@ -1,0 +1,79 @@
+// The apps' own use (see app_usage.dart): Windows from its counters, Android from /proc.
+import 'dart:io';
+
+import 'app_usage.dart';
+import 'desktop.dart';
+
+double? _number(Object? value) => value is num && value >= 0 ? value.toDouble() : null;
+
+Future<AppUsage?> readAppUsage() async {
+  if (Platform.isWindows) {
+    final got = await Desktop.usage();
+    if (got == null || got['ready'] != true) return null;
+    return AppUsage(
+      cpu: _number(got['cpu']),
+      systemCpu: _number(got['systemCpu']),
+      cores: (got['cores'] as num?)?.toInt() ?? Platform.numberOfProcessors,
+      memoryMb: _number(got['memoryMb']),
+      gpuMemoryMb: _number(got['gpuMemoryMb']),
+      gpu: [
+        for (final e in (got['gpu'] as List<Object?>?) ?? const [])
+          if (e is Map)
+            GpuUse(e['adapter'] as String? ?? '', e['engine'] as String? ?? '', _number(e['percent']) ?? 0),
+      ],
+    );
+  }
+  if (Platform.isAndroid || Platform.isLinux) return _fromProc();
+  return null;
+}
+
+// The app's processor time from /proc/self/stat (in clock ticks of 1/100 s, Android's and Linux's), since the reading
+// before.
+({int ticks, DateTime at})? _lastProc;
+
+Future<AppUsage?> _fromProc() async {
+  try {
+    final stat = await File('/proc/self/stat').readAsString();
+    // The fields after the program's name (which is in brackets and may hold spaces): state, then 10 more, then
+    // utime and stime.
+    final fields = stat.substring(stat.lastIndexOf(')') + 2).split(' ');
+    final ticks = int.parse(fields[11]) + int.parse(fields[12]);
+    final now = DateTime.now();
+    final before = _lastProc;
+    _lastProc = (ticks: ticks, at: now);
+    if (before == null) return null;
+    final seconds = now.difference(before.at).inMicroseconds / 1e6;
+    if (seconds <= 0) return null;
+    final cores = Platform.numberOfProcessors;
+    double? memoryMb;
+    final status = await File('/proc/self/status').readAsLines();
+    for (final line in status) {
+      if (line.startsWith('VmRSS:')) {
+        final kb = int.tryParse(line.split(RegExp(r'\s+'))[1]);
+        if (kb != null) memoryMb = kb / 1024;
+      }
+    }
+    return AppUsage(
+      cpu: (ticks - before.ticks) / 100 / seconds / cores * 100,
+      cores: cores,
+      memoryMb: memoryMb,
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<MachineInfo> readMachine() async {
+  if (Platform.isWindows) {
+    final got = await Desktop.machine();
+    final processor = got?['processor'] as String?;
+    return MachineInfo(
+      processor: processor == null || processor.isEmpty ? null : processor,
+      cores: Platform.numberOfProcessors,
+      graphicsCards: [for (final c in (got?['graphicsCards'] as List<Object?>?) ?? const []) if (c is String) c],
+    );
+  }
+  return MachineInfo(cores: Platform.numberOfProcessors);
+}
+
+String get operatingSystem => Platform.operatingSystemVersion;
