@@ -27,9 +27,14 @@ bool IsFocused(HWND window);
 // [on_change] hears it go down (true) and up (false), from anywhere in Windows.
 void SetPushToTalkKey(int key, std::function<void(bool)> on_change);
 
-// Waits for the next key or mouse button (not the left or right button) pressed anywhere and gives its code and
-// name. Escape cancels it (code 0).
-void CaptureKey(std::function<void(int, const std::wstring&)> on_key);
+// The mute ([0]) and deafen ([1]) shortcuts: each a virtual-key code | modifiers << 16 (Ctrl 1, Shift 2, Alt 4), or 0
+// for none. [on_press] hears which one was pressed, from anywhere in Windows (once per press, not while held).
+void SetToggleKeys(int mute, int deafen, std::function<void(int)> on_press);
+
+// Waits for the next key or mouse button (not the left or right button) pressed anywhere and gives its code, the
+// modifiers held with it (Ctrl 1, Shift 2, Alt 4) and its name. Escape alone cancels it (code 0). With [combo],
+// Ctrl, Shift, Alt and Windows on their own are skipped: they only count as held with the key.
+void CaptureKey(bool combo, std::function<void(int, int, const std::wstring&)> on_key);
 
 // The name of a virtual-key code, as Windows writes it ("F", "Caps Lock", "Mouse 4").
 std::wstring KeyName(int key);

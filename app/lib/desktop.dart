@@ -13,11 +13,13 @@ class Desktop {
   static bool get available => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
 
   static void Function(bool down)? _onPushToTalk;
+  static void Function(int which)? _onToggleKey;
   static void Function()? _onPerfGraphClosed;
 
   // What the Windows side sends: push to talk going down or up, the performance graph window closed.
   static void _listen() => _channel.setMethodCallHandler((call) async {
     if (call.method == 'pushToTalk') _onPushToTalk?.call(call.arguments == true);
+    if (call.method == 'toggleKey') _onToggleKey?.call((call.arguments as num?)?.toInt() ?? -1);
     if (call.method == 'perfGraphClosed') _onPerfGraphClosed?.call();
   });
 
@@ -54,6 +56,15 @@ class Desktop {
     await _call('pushToTalkKey', {'key': key});
   }
 
+  /// The mute and deafen shortcuts (each a Windows key code | modifiers << 16, Ctrl 1, Shift 2, Alt 4; 0 for none),
+  /// heard anywhere in Windows: [onPress] hears 0 for mute, 1 for deafen.
+  static Future<void> setToggleKeys(int mute, int deafen, void Function(int which)? onPress) async {
+    if (!available) return;
+    _onToggleKey = onPress;
+    _listen();
+    await _call('toggleKeys', {'mute': mute, 'deafen': deafen});
+  }
+
   /// Opens the performance graph's own window (windows/runner/perf_graph.cpp), or brings it forward; [onClosed]
   /// hears when it's closed.
   static Future<void> openPerfGraph(void Function() onClosed) async {
@@ -74,12 +85,13 @@ class Desktop {
     required String detail,
   }) => _call('perfGraphUpdate', {'readings': readings, 'hasGpu': hasGpu, 'status': status, 'detail': detail});
 
-  /// Waits for the next key or mouse button pressed (Escape cancels): its code and name.
-  static Future<(int, String)?> captureKey() async {
-    final got = await _call<Map<Object?, Object?>>('captureKey');
+  /// Waits for the next key or mouse button pressed (Escape cancels): its code, the modifiers held with it (Ctrl 1,
+  /// Shift 2, Alt 4) and its name. With [combo], Ctrl, Shift and Alt alone don't count: they're held with a key.
+  static Future<(int, int, String)?> captureKey({bool combo = false}) async {
+    final got = await _call<Map<Object?, Object?>>('captureKey', {'combo': combo ? 1 : 0});
     final key = (got?['key'] as num?)?.toInt() ?? 0;
     if (key == 0) return null;
-    return (key, got?['name'] as String? ?? 'Key $key');
+    return (key, (got?['mods'] as num?)?.toInt() ?? 0, got?['name'] as String? ?? 'Key $key');
   }
 
   /// The level of the microphone named [name] in Windows (the default one if none has that name), 0 to 1.

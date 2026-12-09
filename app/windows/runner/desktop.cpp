@@ -114,29 +114,53 @@ std::string Hex(HRESULT result) {
 // that made the mouse lag in games. So the hooks live on a thread of their own that does nothing else, answer at once,
 // and only post the presses that matter to the window's thread. The mouse hook goes in only while push-to-talk is a
 // mouse button (or a key is being picked): mouse movement isn't held up at all otherwise.
+// Besides push to talk, the mute and deafen shortcuts: a key (or mouse button) with Ctrl, Shift and Alt as held when
+// it's pressed, each packed as key | modifiers << 16.
 
 int talk_key = 0;
 bool talk_down = false;
 std::function<void(bool)> on_talk;
-std::function<void(int, const std::wstring&)> on_capture;
+std::function<void(int, int, const std::wstring&)> on_capture;
+bool capture_combo = false;
+int toggle_keys[2] = {0, 0};
+std::function<void(int)> on_toggle;
 
 // What the hook thread listens for (set on the window's thread).
 std::atomic<int> hooked_talk_key{0};
 std::atomic<bool> hooked_capture{false};
+std::atomic<bool> hooked_capture_combo{false};
+std::atomic<int> hooked_toggles[2] = {0, 0};
+bool toggle_held[2] = {false, false};  // on the hook thread: a held key repeats, but toggles only once
 DWORD hook_thread = 0;
 HWND presses_window = nullptr;  // on the window's thread: gets the presses from the hook thread
 constexpr UINT kPressMessage = WM_APP + 0x51;
 constexpr UINT kUpdateHooksMessage = WM_APP + 0x52;
+constexpr UINT kToggleMessage = WM_APP + 0x53;
 
 bool IsMouseKey(int key) { return key == VK_MBUTTON || key == VK_XBUTTON1 || key == VK_XBUTTON2; }
 
+bool IsModifier(int key) {
+  return key == VK_SHIFT || key == VK_CONTROL || key == VK_MENU || key == VK_LWIN || key == VK_RWIN;
+}
+
+// Ctrl (1), Shift (2) and Alt (4) held right now.
+int HeldModifiers() {
+  int mods = 0;
+  if (GetAsyncKeyState(VK_CONTROL) & 0x8000) mods |= 1;
+  if (GetAsyncKeyState(VK_SHIFT) & 0x8000) mods |= 2;
+  if (GetAsyncKeyState(VK_MENU) & 0x8000) mods |= 4;
+  return mods;
+}
+
 void UpdateHooks();
 
-void Pressed(int key, bool down) {
+void Pressed(int key, bool down, int mods) {
   if (on_capture && down) {
+    if (capture_combo && IsModifier(key)) return;
     auto done = std::move(on_capture);
     on_capture = nullptr;
-    done(key == VK_ESCAPE ? 0 : key, key == VK_ESCAPE ? std::wstring() : KeyName(key));
+    const bool cancel = key == VK_ESCAPE && mods == 0;
+    done(cancel ? 0 : key, cancel ? 0 : mods, cancel ? std::wstring() : KeyName(key));
     UpdateHooks();  // nothing may listen any more (no push-to-talk key)
     return;
   }
@@ -165,8 +189,24 @@ int Plain(int key) {
 
 // On the hook thread: passes a press on to the window's thread only if something listens for it.
 void Heard(int key, bool down) {
-  if (hooked_capture.load(std::memory_order_relaxed) ? down : key == hooked_talk_key.load(std::memory_order_relaxed)) {
+  if (hooked_capture.load(std::memory_order_relaxed)) {
+    if (down && !(hooked_capture_combo.load(std::memory_order_relaxed) && IsModifier(key))) {
+      PostMessageW(presses_window, kPressMessage, static_cast<WPARAM>(key), 1 | (HeldModifiers() << 1));
+    }
+    return;
+  }
+  if (key == hooked_talk_key.load(std::memory_order_relaxed)) {
     PostMessageW(presses_window, kPressMessage, static_cast<WPARAM>(key), down ? 1 : 0);
+  }
+  for (int i = 0; i < 2; i++) {
+    const int toggle = hooked_toggles[i].load(std::memory_order_relaxed);
+    if (toggle == 0 || key != (toggle & 0xffff)) continue;
+    if (!down) {
+      toggle_held[i] = false;
+    } else if (!toggle_held[i] && HeldModifiers() == (toggle >> 16)) {
+      toggle_held[i] = true;
+      PostMessageW(presses_window, kToggleMessage, static_cast<WPARAM>(i), 0);
+    }
   }
 }
 
@@ -212,9 +252,16 @@ void HookThread(HANDLE ready) {
   HHOOK mouse = nullptr;
   auto update = [&] {
     const bool capture = hooked_capture.load();
-    const int key = hooked_talk_key.load();
-    const bool want_keyboard = capture || (key != 0 && !IsMouseKey(key));
-    const bool want_mouse = capture || IsMouseKey(key);
+    bool want_keyboard = capture;
+    bool want_mouse = capture;
+    for (const int key : {hooked_talk_key.load(), hooked_toggles[0].load() & 0xffff, hooked_toggles[1].load() & 0xffff}) {
+      if (key == 0) continue;
+      if (IsMouseKey(key)) {
+        want_mouse = true;
+      } else {
+        want_keyboard = true;
+      }
+    }
     if (want_keyboard && !keyboard) {
       keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHook, GetModuleHandleW(nullptr), 0);
     } else if (!want_keyboard && keyboard) {
@@ -241,7 +288,11 @@ void HookThread(HANDLE ready) {
 
 LRESULT CALLBACK PressesProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
   if (message == kPressMessage) {
-    Pressed(static_cast<int>(wparam), lparam != 0);
+    Pressed(static_cast<int>(wparam), (lparam & 1) != 0, static_cast<int>(lparam >> 1));
+    return 0;
+  }
+  if (message == kToggleMessage) {
+    if (on_toggle && !on_capture) on_toggle(static_cast<int>(wparam));
     return 0;
   }
   return DefWindowProcW(window, message, wparam, lparam);
@@ -251,7 +302,10 @@ LRESULT CALLBACK PressesProc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 void UpdateHooks() {
   hooked_talk_key = talk_key;
   hooked_capture = static_cast<bool>(on_capture);
-  const bool wanted = talk_key != 0 || on_capture;
+  hooked_capture_combo = capture_combo;
+  hooked_toggles[0] = toggle_keys[0];
+  hooked_toggles[1] = toggle_keys[1];
+  const bool wanted = talk_key != 0 || toggle_keys[0] != 0 || toggle_keys[1] != 0 || on_capture;
   if (!wanted && !hook_thread) return;
   if (!presses_window) {
     WNDCLASSW type = {};
@@ -474,9 +528,17 @@ void SetPushToTalkKey(int key, std::function<void(bool)> on_change) {
   UpdateHooks();
 }
 
-void CaptureKey(std::function<void(int, const std::wstring&)> on_key) {
-  if (on_capture) on_capture(0, std::wstring());
+void SetToggleKeys(int mute, int deafen, std::function<void(int)> on_press) {
+  toggle_keys[0] = mute;
+  toggle_keys[1] = deafen;
+  on_toggle = std::move(on_press);
+  UpdateHooks();
+}
+
+void CaptureKey(bool combo, std::function<void(int, int, const std::wstring&)> on_key) {
+  if (on_capture) on_capture(0, 0, std::wstring());
   on_capture = std::move(on_key);
+  capture_combo = combo;
   UpdateHooks();
 }
 

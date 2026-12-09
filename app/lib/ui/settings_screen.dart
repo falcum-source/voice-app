@@ -262,6 +262,7 @@ class VoiceSettings extends StatelessWidget {
             ),
           ]),
         pushToTalkSection(context, state.voice),
+        if (!onPhone) toggleKeysSection(context, state.voice),
         if (VoiceController.canShareScreen)
           ListenableBuilder(
             listenable: state.voice,
