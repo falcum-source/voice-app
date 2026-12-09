@@ -1495,21 +1495,15 @@ class VoiceController extends ChangeNotifier {
   );
 
   /// How the iPhone's and iPad's shared screen goes out: in H.264, which they encode in hardware (VP8, LiveKit's
-  /// default, is encoded on the processor and made iPads overheat while sharing in a call), with smaller copies as
-  /// on Android.
+  /// default, is encoded on the processor and made iPads overheat while sharing in a call), as one full copy. No
+  /// smaller copies: the broadcast frames reach WebRTC as "native" frames, which its simulcast adapter hands to every
+  /// copy's encoder unscaled, and the H.264 encoder then wrote each full frame into a 720p- or 360p-sized buffer,
+  /// overwriting memory until the app crashed (in CopyVideoFrameToNV12PixelBuffer). The one copy must also keep its
+  /// full size (scale 1, see [_limitOwnScreen]) for the same reason.
   static const _iPhonePublish = VideoPublishOptions(
     videoCodec: 'h264',
     screenShareEncoding: VideoEncoding(maxBitrate: 5000 * 1000, maxFramerate: 30),
-    screenShareSimulcastLayers: [
-      VideoParameters(
-        dimensions: VideoDimensionsPresets.h720_169,
-        encoding: VideoEncoding(maxBitrate: 2500 * 1000, maxFramerate: 30),
-      ),
-      VideoParameters(
-        dimensions: VideoDimensionsPresets.h360_169,
-        encoding: VideoEncoding(maxBitrate: 800 * 1000, maxFramerate: 30),
-      ),
-    ],
+    simulcast: false,
     degradationPreference: DegradationPreference.maintainFramerate,
   );
 
@@ -2004,9 +1998,9 @@ class VoiceController extends ChangeNotifier {
     final source = _sourceSize ?? _guessSourceSize(shared.height * base.scale);
     final limit = screenLimit;
     final maxShort = min(shared.height, limit.height).toDouble();
-    // A phone's full copy also keeps its long side within 1080p's (see _phoneCopies). The iPhone's copies keep the
-    // sizes they started at: its H.264 encoder crashed the app (writing past its frame) when a live copy was resized,
-    // e.g. a 884x1920 screen's 720p copy to an odd 589x1280. Its lower limit then comes from bitrate and frame rate.
+    // A phone's full copy also keeps its long side within 1080p's (see _phoneCopies). The iPhone's one copy keeps its
+    // full size: its H.264 encoder is handed the full frame whatever the copy's size, and wrote past a smaller copy's
+    // buffer until the app crashed (see _iPhonePublish). Its lower limit then comes from bitrate and frame rate.
     final scale = _iPhone
         ? base.scale
         : base.scale *
