@@ -1465,15 +1465,10 @@ class VoiceController extends ChangeNotifier {
         _liveSource = (sourceId: sourceId, cameraId: cameraId, label: label);
       }
       try {
-        final gpu = codec == 'h265';
         await local.publishVideoTrack(
           track,
           publishOptions: VideoPublishOptions(
             videoCodec: codec,
-            // H.265 on the graphics card (the Windows app, see _screenCodec): one full copy, and an H.264 one with
-            // its smaller copies for whoever can't play H.265.
-            simulcast: !gpu,
-            backupVideoCodec: gpu ? const BackupVideoCodec(codec: 'h264') : VideoPublishOptions.defualtBackupVideoCodec,
             screenShareEncoding: isAndroid
                 ? _phoneScreen.encoding
                 : VideoEncoding(maxBitrate: kbpsFor(q.kbps) * 1000, maxFramerate: q.fps),
@@ -1513,7 +1508,6 @@ class VoiceController extends ChangeNotifier {
           }
         }
         sharingFrom = label;
-        if (gpu) _checkGpuScreen(track, (sourceId: sourceId, cameraId: cameraId, label: label));
         // At most what the call's limit allows (see ScreenLimit).
         unawaited(_applyScreenLimit());
       } catch (_) {
@@ -1599,71 +1593,20 @@ class VoiceController extends ChangeNotifier {
   /// browsers encode it on the graphics card where they can. Anyone who can't watch it gets a VP8 copy (LiveKit's
   /// backup codec).
   ///
-  /// The Windows app: its video engine encodes and decodes H.264 and VP8 only on the processor, but H.265 on the
-  /// graphics card (through Windows' Media Foundation, on NVIDIA, AMD and Intel), and offers H.265 only where the
-  /// graphics card can encode it. So there the screen goes out in H.265, as one full copy (that encoder makes no
-  /// smaller ones), and viewers who can't play H.265 get an H.264 copy, made only while someone needs it. If the
-  /// graphics card's encoder sends nothing (see [_checkGpuScreen]), this computer goes back to H.264 for good.
+  /// Not H.265 (tried in the Windows app on the graphics card): viewers on Windows saw a black screen, as Windows
+  /// plays H.265 only with its HEVC extension installed.
   static String? _screenCodecFound;
-  static bool? _gpuScreenFailed;
-  static const _gpuScreenFailedKey = 'screenGpuEncodeFailed';
-  static bool get _windowsApp => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
 
   static Future<String> _screenCodec() async {
     if (_screenCodecFound != null) return _screenCodecFound!;
     var codec = 'vp8';
     try {
       final caps = await rtc.getRtpSenderCapabilities('video');
-      final mimes = {for (final c in caps.codecs ?? const []) c.mimeType.toLowerCase()};
-      if (mimes.contains('video/h264')) codec = 'h264';
-      if (_windowsApp && mimes.contains('video/h265')) {
-        _gpuScreenFailed ??= await SharedPreferences.getInstance()
-            .then((p) => p.getBool(_gpuScreenFailedKey) ?? false)
-            .catchError((_) => false);
-        if (!_gpuScreenFailed!) codec = 'h265';
-      }
+      if ((caps.codecs ?? const []).any((c) => c.mimeType.toLowerCase() == 'video/h264')) codec = 'h264';
     } catch (e) {
       debugPrint('Video codecs: $e');
     }
     return _screenCodecFound = codec;
-  }
-
-  /// Your screen going out in H.265 on the graphics card (see [_screenCodec]): checked every couple of seconds until
-  /// it's seen sending. While someone watches (the copy is turned on), the encoder has to produce frames within a few
-  /// seconds; if it doesn't, this computer stops using it and shares again in H.264, the same screen and quality.
-  Timer? _gpuCheck;
-
-  void _checkGpuScreen(LocalVideoTrack track, ({String? sourceId, String? cameraId, String? label}) source) {
-    _gpuCheck?.cancel();
-    DateTime? onSince;
-    _gpuCheck = Timer.periodic(const Duration(seconds: 2), (timer) async {
-      final sender = track.sender;
-      final stillLive = _room?.localParticipant?.videoTrackPublications.any((p) => identical(p.track, track)) ?? false;
-      if (sender == null || !stillLive) return timer.cancel();
-      try {
-        final on = sender.parameters.encodings?.any((e) => e.active) ?? true;
-        if (!on) {
-          onSince = null; // nobody watches: nothing is encoded, as it should be
-          return;
-        }
-        onSince ??= DateTime.now();
-        num frames = 0;
-        for (final r in await sender.getStats()) {
-          if (r.type == 'outbound-rtp') frames += (r.values['framesEncoded'] as num?) ?? 0;
-        }
-        if (frames > 0) return timer.cancel(); // it works
-        if (DateTime.now().difference(onSince!) < const Duration(seconds: 6)) return;
-        timer.cancel();
-        debugPrint('Screen: the graphics card’s H.265 encoder sent nothing; sharing in H.264 instead');
-        _gpuScreenFailed = true;
-        _screenCodecFound = null;
-        unawaited(SharedPreferences.getInstance().then((p) => p.setBool(_gpuScreenFailedKey, true)).catchError((_) => false));
-        if (source.sourceId == null && source.cameraId == null) return;
-        await setScreenShare(true, sourceId: source.sourceId, cameraId: source.cameraId, label: source.label);
-      } catch (e) {
-        debugPrint('Screen check: $e');
-      }
-    });
   }
 
   /// The screens being shared in the call: yours first, then the others' (not people you blocked).
@@ -1971,8 +1914,6 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp() {
-    _gpuCheck?.cancel();
-    _gpuCheck = null;
     _levelTimer?.cancel();
     _levelTimer = null;
     _lossTimer?.cancel();
