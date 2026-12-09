@@ -4,6 +4,7 @@
 
 #include "desktop.h"
 #include "flutter_window.h"
+#include "links_windows.h"
 #include "utils.h"
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
@@ -22,6 +23,15 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
+
+  // Opened with an invite or friend link (destinova://…, from the website) while the app is already open: the open
+  // app takes it and comes forward, and this copy closes (see links_windows.h).
+  const std::string link = links::LinkArgument(command_line_arguments);
+  if (!link.empty() && links::PassToRunningApp(link)) {
+    ::CoUninitialize();
+    return EXIT_SUCCESS;
+  }
+  links::Keep(link);
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 

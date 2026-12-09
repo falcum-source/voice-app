@@ -12,11 +12,13 @@ import 'android_update.dart';
 import 'audio_mode.dart';
 import 'background_warning.dart';
 import 'crash_reports.dart';
+import 'incoming_links.dart';
 import 'idle.dart';
 import 'sounds.dart';
 import 'state.dart';
 import 'updater.dart';
 import 'web_address.dart';
+import 'ui/app_links.dart' show OpenInAppBar, offerStartLinkInApp;
 import 'ui/auth_screen.dart';
 import 'ui/call_banner.dart';
 import 'ui/download_screen.dart';
@@ -30,6 +32,8 @@ import 'ui/window_frame.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Invite and friend links that opened the app (kept until the home screen takes them, see incoming_links.dart).
+  IncomingLinks.instance.start();
   // On the website, right-click opens the app's own menus (a message's reactions and actions, a room's options)
   // instead of the browser's.
   if (kIsWeb) await BrowserContextMenu.disableContextMenu();
@@ -81,6 +85,8 @@ void launch(AppState state) {
   // Android: looks for a newer version in the background and offers to install it once it's downloaded. With none, asks
   // once (the first start) to allow Destinova to install its updates.
   unawaited(checkForAndroidUpdate(state.api.baseUrl, state.prefs, app.showUpdate, app.askForInstallPermission));
+  // The website opened with an invite or friend link on a Windows PC: offers it to the Windows app, like Discord.
+  if (kIsWeb) offerStartLinkInApp();
   // destinovacall.com/download opens straight on the download page, signed in or not.
   if (kIsWeb && Uri.base.path == '/download') {
     WidgetsBinding.instance.addPostFrameCallback((_) => app.openDownloads());
@@ -278,6 +284,7 @@ class DestinovaApp extends StatelessWidget {
                 listenable: state,
                 builder: (context, _) => OverlayHost(child: Column(
                   children: [
+                    const OpenInAppBar(),
                     if (!state.downloadBarClosed)
                       DownloadBar(
                         onOpen: openDownloads,

@@ -9,6 +9,7 @@
 
 #include "desktop.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "links_windows.h"
 #include "mic_chain_windows.h"
 #include "utils.h"
 
@@ -114,6 +115,7 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   StartMicChain(flutter_controller_->engine()->messenger());
+  links::Start(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   glass_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
@@ -237,6 +239,7 @@ void FlutterWindow::ReapplyGlass() {
 void FlutterWindow::OnDestroy() {
   desktop::SavePlacementNow();
   desktop::Stop();
+  links::Stop();
   desktop_channel_ = nullptr;
   glass_channel_ = nullptr;
   if (flutter_controller_) {
@@ -253,6 +256,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   // Remembered for the next launch (before the plugins, which may keep some of these messages to themselves).
   if (message == WM_WINDOWPOSCHANGED || message == WM_SIZE || message == WM_EXITSIZEMOVE) {
     desktop::PlacementChanged(hwnd);
+  }
+
+  // An invite or friend link from another copy of the app (see links_windows.h).
+  if (message == WM_COPYDATA && links::Received(hwnd, lparam)) {
+    return TRUE;
   }
 
   // Give Flutter, including plugins, an opportunity to handle window messages.

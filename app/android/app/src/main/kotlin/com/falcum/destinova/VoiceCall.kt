@@ -35,6 +35,14 @@ object VoiceCall {
     /// Called when the call is ended from outside the app (a headset's button, a car, Android's call screen).
     var onEndedElsewhere: (() -> Unit)? = null
 
+    /// The call's sound route changed (AudioRoutes.kt tells Dart, so an open device list is refreshed).
+    var onRouteChanged: (() -> Unit)? = null
+
+    /// Where you chose the call's sound to play ("speaker", "earpiece", "wired", "bluetooth"; null: automatic), and
+    /// on which Bluetooth device: used when Android makes the call (AudioRoutes.kt).
+    var wantedRoute: String? = null
+    var wantedBluetooth: String? = null
+
     private fun handle(context: Context) =
         PhoneAccountHandle(ComponentName(context, VoiceConnectionService::class.java), ACCOUNT_ID)
 
@@ -150,8 +158,12 @@ class VoiceConnection : Connection() {
     // Bluetooth still come first).
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onCallAudioStateChanged(state: CallAudioState?) {
+        VoiceCall.onRouteChanged?.invoke()
         if (routeSet || state == null) return
         routeSet = true
+        // Chosen in the app (lib/phone_audio.dart): that, where this phone has it.
+        val wanted = VoiceCall.wantedRoute
+        if (wanted != null && AudioRoutes.applyTelecom(this, state, wanted, VoiceCall.wantedBluetooth)) return
         if (state.route == CallAudioState.ROUTE_EARPIECE && state.supportedRouteMask and CallAudioState.ROUTE_SPEAKER != 0) {
             @Suppress("DEPRECATION")
             setAudioRoute(CallAudioState.ROUTE_SPEAKER)

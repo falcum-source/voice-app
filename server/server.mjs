@@ -85,6 +85,11 @@ const app = createApp({
   // iPhone push notifications through Apple (see push.mjs): the key made on Apple's developer site (Keys → APNs).
   apns: apnsSender({ keyId: env.APNS_KEY_ID, teamId: env.APNS_TEAM_ID, key: env.APNS_KEY, keyFile: env.APNS_KEY_FILE,
     topic: env.APNS_TOPIC?.trim() || undefined }),
+  // Invite and friend links open the apps (see app-links.mjs). Android: the SHA-256 fingerprint of the key the APK is
+  // signed with (comma-separated for more than one); the Android build also leaves it in downloads/ by itself.
+  // iPhone: the Apple team ID (APNS_TEAM_ID's is the same team).
+  androidCerts: (env.ANDROID_CERT_SHA256 ?? '').split(',').map(s => s.trim()).filter(Boolean),
+  appleTeamId: env.APPLE_TEAM_ID?.trim() || env.APNS_TEAM_ID?.trim() || null,
 });
 const port = Number(env.PORT) || 8080;
 app.listen(port, () => {

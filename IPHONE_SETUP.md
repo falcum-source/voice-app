@@ -70,6 +70,19 @@ If a build made the ID before this was done, open it in the list instead, tick *
 same way, then **Save**. Without it, an iPhone build stops early with "The app group is missing on:
 com.destinovacall.app.notifications".
 
+## Step 3d: Invite links open the app (Associated Domains)
+
+So that pressing an invite or friend link (`destinovacall.com/invite/…`, `…/add/…`) opens Destinova instead of
+Safari, the app's ID needs one more capability. On **https://developer.apple.com/account/resources/identifiers/list**:
+
+1. Click `com.destinovacall.app`.
+2. Tick **Associated Domains** (it has nothing to configure), click **Save** (and **Confirm** if it warns about
+   profiles; builds make new ones).
+
+The server must also know your Team ID (Step 2): set `APPLE_TEAM_ID` in the server's `.env` (or `APNS_TEAM_ID`, which
+push notifications already use). It then serves `/.well-known/apple-app-site-association`. Until both are done,
+builds still work (they warn "Associated Domains is off") and links open in Safari.
+
 ## Step 4: Create the app in App Store Connect
 
 1. Go to **https://appstoreconnect.apple.com/apps**.

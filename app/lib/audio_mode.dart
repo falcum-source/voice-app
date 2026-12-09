@@ -80,8 +80,13 @@ void watchIphoneHeadset(void Function(bool headset) changed) {
   if (!isIOS) return;
   _mic.setMethodCallHandler((call) async {
     if (call.method == 'headset') changed(call.arguments == true);
+    // The devices to choose from changed (lib/phone_audio.dart); true when a new one was connected.
+    if (call.method == 'routes') onIphoneRoutes?.call(call.arguments == true);
   });
 }
+
+/// iPhone: called when the sound's route changes, with whether a device was just connected (see [watchIphoneHeadset]).
+void Function(bool newDevice)? onIphoneRoutes;
 
 /// Called just before joining voice (after microphone permission is granted), and on an iPhone again when
 /// headphones go in or out. On an iPhone game audio is only used with headphones.
@@ -91,6 +96,9 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
     await sendIphoneFixes();
     final game = gameAudio && !iphoneFix('callMode') && await iphoneHeadset();
     iphoneGameAudio.value = game;
+    // For now, call mode is Apple's call processing alone: the app's own mic clean-up, sound chain and fixes are
+    // left out (ios/Runner/MicCleanup.m, gCallMode), as on top of Apple's they broke the sound.
+    await _mic.invokeMethod('callMode', !game);
     if (game) {
       final apple = iphoneFix('appleVoice');
       if (apple) await _mic.invokeMethod('appleDucking');

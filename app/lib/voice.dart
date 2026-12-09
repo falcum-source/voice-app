@@ -23,6 +23,7 @@ import 'audio_mode.dart';
 import 'desktop.dart';
 import 'mic_chain.dart';
 import 'noise_filter.dart';
+import 'phone_audio.dart';
 import 'sounds.dart';
 import 'track_volume.dart';
 
@@ -369,6 +370,8 @@ class VoiceController extends ChangeNotifier {
       if ((_room == null && !connecting) || !_gameAudioAsked) return;
       if (await iphoneHeadset() == iphoneGameAudio.value) return;
       await applyAudioMode(gameAudio: true);
+      // The microphone picked in the app (phone_audio.dart) is set again in the new mode.
+      await PhoneAudio.instance.modeChanged();
       if (iphoneGameAudio.value && iphoneFix('appleVoice')) {
         unawaited(Future<void>.delayed(const Duration(seconds: 1), appleDuckingAgain));
       }
@@ -1156,7 +1159,10 @@ class VoiceController extends ChangeNotifier {
     degradationPreference: DegradationPreference.maintainFramerate,
   );
 
-  bool get sharingScreen => _room?.localParticipant?.isScreenShareEnabled() ?? false;
+  /// Whether you're live: any screen you publish, as the others see it (LiveKit's isScreenShareEnabled looks only at
+  /// the first, and calls a muted one off, while viewers still see it as live).
+  bool get sharingScreen =>
+      _room?.localParticipant?.videoTrackPublications.any((p) => p.source == TrackSource.screenShareVideo) ?? false;
 
   /// Phones: your shared screen's sound is going out, mixed into the microphone's stream (a phone's voice engine
   /// sends one recorded stream; see setScreenSound). The microphone then stays on while you share (see [_applyMic]).
@@ -1627,8 +1633,15 @@ class VoiceController extends ChangeNotifier {
       }
       return;
     }
+    // One change at a time: a second change while the first is still capturing or publishing (another quality, the
+    // Go live dialog, the share button) would otherwise publish a second screen next to the first.
+    final previous = _screenShareChange;
+    final done = Completer<void>();
+    _screenShareChange = done.future;
+    await previous;
     try {
-      if (local.isScreenShareEnabled()) await local.setScreenShareEnabled(false);
+      if (_room?.localParticipant != local) return;
+      await _unpublishOwnScreens(local);
       if (!on) {
         sharingFrom = null;
         _forgetLiveQuality();
@@ -1740,7 +1753,27 @@ class VoiceController extends ChangeNotifier {
       // Cancelling the browser's "choose what to share" (or Android's prompt) lands here too.
       debugPrint('Screen share: $e');
     } finally {
+      done.complete();
       notifyListeners();
+    }
+  }
+
+  Future<void> _screenShareChange = Future.value();
+
+  /// Takes down every screen (and screen sound) you publish. LiveKit's setScreenShareEnabled(false) takes down only
+  /// the first, and only when it isn't muted, so a screen left over from an earlier share would stay up beside the
+  /// new one (viewers then see your screen twice or more).
+  static Future<void> _unpublishOwnScreens(LocalParticipant local) async {
+    final screens = local.trackPublications.values
+        .where((p) => p.source == TrackSource.screenShareVideo || p.source == TrackSource.screenShareAudio)
+        .map((p) => p.sid)
+        .toList();
+    for (final sid in screens) {
+      try {
+        await local.removePublishedTrack(sid);
+      } catch (e) {
+        debugPrint('Unpublishing screen: $e');
+      }
     }
   }
 
@@ -2102,6 +2135,8 @@ class VoiceController extends ChangeNotifier {
       );
       await _applyMic();
       await _keepAliveInBackground(true);
+      // Phones: the speaker, earpiece or headset and microphone picked in the app (phone_audio.dart).
+      unawaited(PhoneAudio.instance.joined());
     } catch (e) {
       if (this.roomId == roomId) {
         error = e is ApiException ? e.message : 'Couldn’t join voice: $e';
@@ -2151,6 +2186,7 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp() {
+    PhoneAudio.instance.left();
     _headsetTimer?.cancel();
     _headsetTimer = null;
     iphoneGameAudio.value = false;

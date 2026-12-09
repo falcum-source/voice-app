@@ -388,8 +388,24 @@ jobs:
         # Read by android/app/build.gradle.kts: the test app gets its own app id and name.
         env: { ORG_GRADLE_PROJECT_testApp: '${{ env.TEST_APP }}' }
       - run: cp build/app/outputs/flutter-apk/app-release.apk build/Destinova.apk
+      # The signing key's SHA-256 fingerprint goes out next to the APK (the site's downloads/): the site vouches for the
+      # app with it, so invite and friend links open the app on Android (/.well-known/assetlinks.json, see
+      # server/app-links.mjs). Not a secret: anyone can read it from the APK.
+      - name: Signing key fingerprint
+        if: env.ANDROID_KEYSTORE_PATH != ''
+        run: |
+          set -euo pipefail
+          keytool -exportcert -keystore "$ANDROID_KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias destinova \
+            | sha256sum | cut -d' ' -f1 | tr a-f A-F | sed 's/../&:/g; s/:$//' > build/android-cert-sha256.txt
+          echo "Android signing key SHA-256: $(cat build/android-cert-sha256.txt)"
+          echo "Android signing key SHA-256 (for ANDROID_CERT_SHA256): \`$(cat build/android-cert-sha256.txt)\`" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
-        with: { name: destinova-android, path: app/build/Destinova.apk }
+        with:
+          name: destinova-android
+          path: |
+            app/build/Destinova.apk
+            app/build/android-cert-sha256.txt
+          if-no-files-found: warn
 
   windows:
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.apps)
@@ -756,6 +772,7 @@ jobs:
           shopt -u nullglob
           if [ ${#profiles[@]} -eq 0 ]; then echo "::error::No signing profiles were saved."; exit 1; fi
           missing=""
+          links=false
           for f in "${profiles[@]}"; do
             security cms -D -i "$f" > "$RUNNER_TEMP/profile.plist"
             if ! grep -q 'group.com.destinovacall.app' "$RUNNER_TEMP/profile.plist"; then
@@ -769,7 +786,21 @@ jobs:
               echo "::error::Push Notifications is off on the App ID com.destinovacall.app. On Apple's site (Certificates, IDs & Profiles → Identifiers), tick Push Notifications on it, save, then build again."
               exit 1
             fi
+            # Associated Domains on the App ID: invite and friend links can open the app (Universal Links).
+            if [ "$id" = com.destinovacall.app ] && grep -q 'com.apple.developer.associated-domains' "$RUNNER_TEMP/profile.plist"; then links=true; fi
           done
+          # Invite and friend links (…/invite/CODE, …/add/CODE) of this build's site open the app instead of Safari: the
+          # site vouches for it in /.well-known/apple-app-site-association (server/app-links.mjs). Only added when the
+          # App ID has Associated Domains (IPHONE_SETUP.md, step 3d), or Apple would refuse to sign the build.
+          if [ "$links" = true ]; then
+            host=$(printf '%s' "$API_URL" | sed -E 's#^[a-z]+://##; s#[/:].*$##')
+            /usr/libexec/PlistBuddy -c "Delete :com.apple.developer.associated-domains" ios/Runner/Runner.entitlements 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :com.apple.developer.associated-domains array" \
+              -c "Add :com.apple.developer.associated-domains:0 string applinks:$host" ios/Runner/Runner.entitlements
+            echo "Invite and friend links of $host open the app."
+          else
+            echo "::warning::Associated Domains is off on the App ID com.destinovacall.app, so invite links open Safari instead of the app. On Apple's site (Certificates, IDs & Profiles → Identifiers → com.destinovacall.app), tick Associated Domains, save, then build again (IPHONE_SETUP.md, step 3d)."
+          fi
           if [ -n "$missing" ]; then
             echo "::error::The app group is missing on:$missing. On Apple's site, give each of these App IDs the App Group group.com.destinovacall.app (steps 3b and 3c in IPHONE_SETUP.md), then build again."
             exit 1
