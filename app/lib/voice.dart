@@ -1138,7 +1138,11 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// What someone's shared screen is decoded on here (see [onGraphicsCard]); null when it can't be told.
-  Future<bool?> streamOnGraphicsCard(String userId) async {
+  Future<bool?> streamOnGraphicsCard(String userId) async => onGraphicsCard(await streamDecoder(userId));
+
+  /// The decoder playing someone's shared screen here, as WebRTC names it (e.g. WMF_H265, FFmpeg_H265 in the Windows
+  /// app); null when it can't be told.
+  Future<String?> streamDecoder(String userId) async {
     final person = _room?.remoteParticipants.values.where((p) => p.identity == userId).firstOrNull;
     final track = person?.videoTrackPublications
         .where((p) => p.source == TrackSource.screenShareVideo)
@@ -1146,7 +1150,7 @@ class VoiceController extends ChangeNotifier {
         ?.track;
     if (track == null) return null;
     try {
-      return onGraphicsCard((await track.getReceiverStats())?.decoderImplementation);
+      return (await track.getReceiverStats())?.decoderImplementation;
     } catch (_) {
       return null;
     }

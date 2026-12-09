@@ -11,7 +11,10 @@ import sys
 lib = sys.argv[1]
 here = os.path.dirname(os.path.abspath(__file__))
 
-for name in ('wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc'):
+# Our H.264 encoder, and our H.265 decoder in place of the library's (which showed shared screens black or at about
+# a frame a second; see wmf_h265_decoder.h).
+for name in ('wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
+             'wmf_h265_decoder.h', 'wmf_h265_decoder.cc'):
     shutil.copy2(os.path.join(here, 'src', name), os.path.join(lib, 'src', 'win', name))
 
 
@@ -46,6 +49,37 @@ replace_once(factory,
              '            webrtc::CreateBuiltinVideoEncoderFactory()),\n',
              '        webrtc::CreateWmfH265EncoderFactory(webrtc::CreateWmfH264EncoderFactory(\n'
              '            webrtc::CreateBuiltinVideoEncoderFactory())),\n')
+# The library's H.265 encoder (shared screens from the Windows app): the real-time settings our H.264 encoder uses,
+# set before its media types as some encoders only take them then. Without them the graphics card's encoder held
+# frames back (B-frames, no low-latency mode) and sent a key frame every second or two, which at a screen's bitrate
+# made the picture blocky.
+h265_encoder = os.path.join(lib, 'src', 'win', 'wmf_h265_encoder.cc')
+replace_once(h265_encoder,
+             'HRESULT WmfH265Encoder::ConfigureOutputType() {\n'
+             '  HRESULT hr = MFCreateMediaType(&output_type_);\n',
+             'HRESULT WmfH265Encoder::ConfigureOutputType() {\n'
+             '  {\n'
+             '    // Destinova: real-time settings, as in wmf_h264_encoder.cc. Each is optional.\n'
+             '    Microsoft::WRL::ComPtr<ICodecAPI> api;\n'
+             '    if (SUCCEEDED(encoder_.As(&api))) {\n'
+             '      VARIANT var;\n'
+             '      VariantInit(&var);\n'
+             '      var.vt = VT_UI4;\n'
+             '      var.ulVal = eAVEncCommonRateControlMode_CBR;\n'
+             '      api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &var);\n'
+             '      var.ulVal = std::max<UINT32>(target_bitrate_bps_, 100000);\n'
+             '      api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var);\n'
+             '      var.ulVal = 0;\n'
+             '      api->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &var);\n'
+             '      var.ulVal = 60 * 60;  // key frames only when WebRTC asks: they are big\n'
+             '      api->SetValue(&CODECAPI_AVEncMPVGOPSize, &var);\n'
+             '      var.vt = VT_BOOL;\n'
+             '      var.boolVal = VARIANT_TRUE;\n'
+             '      api->SetValue(&CODECAPI_AVLowLatencyMode, &var);\n'
+             '    }\n'
+             '  }\n'
+             '  HRESULT hr = MFCreateMediaType(&output_type_);\n')
+
 # Microphone clean-up in WebRTC's own code, never Windows' (the Voice Capture DSP). With these on and left to
 # "automatic", WebRTC hands echo cancelling to Windows' DSP, which opens the microphone and speakers itself as a phone
 # call (so Windows turns other sounds down) and polls the device at top priority every 10 ms in 16 kHz mono: with some

@@ -1,0 +1,113 @@
+// Destinova: H.265 decoding through Windows Media Foundation, in place of the library's wmf_h265_decoder (made
+// from webrtc-sdk/libwebrtc's, BSD-3-Clause). Shared screens from the Windows app come in H.265, and the library's
+// decoder showed them black:
+// - it took the first HEVC decoder Windows listed, hardware ones first, and drove it the synchronous way; hardware
+//   decoders are asynchronous and refuse that;
+// - it never gave the decoder the graphics card, and read the picture with the wrong size (H.265 decoders pad it,
+//   e.g. 1080 to 1088 rows) and stride.
+// This one uses the synchronous decoder (Microsoft's, from the HEVC Video Extensions), lets it decode on the graphics
+// card (DXVA) where it can and on the processor where not, and asks for a new key frame whenever it loses its place.
+// Same class and functions as the library's, so wmf_h265_factory.cc uses it unchanged.
+
+#ifndef LIB_WEBRTC_WIN_WMF_H265_DECODER_H_
+#define LIB_WEBRTC_WIN_WMF_H265_DECODER_H_
+
+#include <d3d11.h>
+#include <mfapi.h>
+#include <mferror.h>
+#include <mfidl.h>
+#include <mftransform.h>
+#include <wrl/client.h>
+
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <vector>
+
+#include "api/video/encoded_image.h"
+#include "api/video/video_frame.h"
+#include "api/video_codecs/video_codec.h"
+#include "api/video_codecs/video_decoder.h"
+
+namespace webrtc {
+
+class WmfH265Decoder : public VideoDecoder {
+ public:
+  WmfH265Decoder();
+  ~WmfH265Decoder() override;
+
+  static std::unique_ptr<WmfH265Decoder> Create();
+  // Whether this computer has a decoder that takes H.265 (checked once).
+  static bool IsSupported();
+
+  bool Configure(const Settings& settings) override;
+  int32_t Decode(const EncodedImage& input_image, bool missing_frames,
+                 int64_t render_time_ms) override;
+  int32_t RegisterDecodeCompleteCallback(
+      DecodedImageCallback* callback) override;
+  int32_t Release() override;
+  DecoderInfo GetDecoderInfo() const override;
+  const char* ImplementationName() const override;
+
+ private:
+  struct Pending {
+    int64_t sample_time;
+    uint32_t rtp_timestamp;
+    int64_t ntp_time_ms;
+  };
+
+  HRESULT Start(bool use_gpu);
+  // FFmpeg's decoder (its DLLs next to the app), when Windows has none.
+  HRESULT StartFfmpeg();
+  int32_t DecodeFfmpeg(const EncodedImage& input_image);
+  void Stop();
+  HRESULT SetUpGpu();
+  HRESULT SetOutputType();
+  HRESULT Feed(const uint8_t* data, size_t size, int64_t sample_time, bool key);
+  // Takes out one decoded picture and hands it on. MF_E_TRANSFORM_NEED_MORE_INPUT when there is none.
+  HRESULT Drain();
+  void DeliverPicture(IMFSample* sample);
+  // Logs, flushes and asks for a key frame; after a few failures on the graphics card, the processor from then on.
+  int32_t Fail(HRESULT hr, const char* where);
+
+  DecodedImageCallback* callback_ = nullptr;
+  bool com_initialized_ = false;
+  bool mf_started_ = false;
+  bool started_ = false;
+  bool gpu_ = false;           // the decoder has the graphics card
+  bool gpu_failed_ = false;    // it didn't work there: on the processor from now on
+  bool need_key_frame_ = true;
+  int errors_ = 0;
+  int frames_without_picture_ = 0;
+  int64_t next_sample_time_ = 0;
+  std::deque<Pending> pending_;
+
+  // The picture as the decoder gives it: the padded size it's stored in, and the part to show.
+  UINT32 coded_width_ = 0;
+  UINT32 coded_height_ = 0;
+  UINT32 visible_width_ = 0;
+  UINT32 visible_height_ = 0;
+  LONG default_stride_ = 0;
+  bool provides_samples_ = false;
+  DWORD output_size_ = 0;
+
+  Microsoft::WRL::ComPtr<IMFTransform> decoder_;
+  Microsoft::WRL::ComPtr<ID3D11Device> device_;
+  Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> staging_;  // a decoded picture, copied where the processor can read it
+  Microsoft::WRL::ComPtr<IMFDXGIDeviceManager> device_manager_;
+  UINT reset_token_ = 0;
+  DWORD input_stream_id_ = 0;
+  DWORD output_stream_id_ = 0;
+
+  // FFmpeg (AVCodecContext, AVPacket, AVFrame), when software_.
+  bool software_ = false;
+  void* ff_context_ = nullptr;
+  void* ff_packet_ = nullptr;
+  void* ff_frame_ = nullptr;
+  std::vector<uint8_t> ff_input_;
+};
+
+}  // namespace webrtc
+
+#endif  // LIB_WEBRTC_WIN_WMF_H265_DECODER_H_
