@@ -665,19 +665,7 @@ class _ScreenTile extends StatelessWidget {
                   : VideoTrackRenderer(screen.track, fit: VideoViewFit.contain),
             ),
           ),
-          if (!screen.isYou && voice.streamMuted(screen.id))
-            Positioned(
-              left: 10,
-              top: 10,
-              child: Tooltip(
-                message: 'Stream muted (right-click to change)',
-                child: Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(6)),
-                  child: const Icon(Icons.volume_off_rounded, size: 16, color: Colors.white),
-                ),
-              ),
-            ),
+          if (!screen.isYou) Positioned(left: 6, top: 6, child: StreamVolumeButton(voice, screen.id)),
           Positioned(
             left: 10,
             bottom: 10,
@@ -694,8 +682,8 @@ class _ScreenTile extends StatelessWidget {
             ),
           ),
           if (!screen.isYou && !kIsWeb && defaultTargetPlatform == TargetPlatform.windows)
-            Positioned(left: 10, right: 60, top: 10, child: _HevcHint(voice, screen.id)),
-          if (!screen.isYou) Positioned(left: 10, top: 44, child: StreamStatsBox(screen.track)),
+            Positioned(left: 60, right: 60, top: 10, child: _HevcHint(voice, screen.id)),
+          if (!screen.isYou) Positioned(left: 10, top: 60, child: StreamStatsBox(screen.track)),
           // Stop watching: the screen goes back to a Watch bar.
           Positioned(
             right: 6,
@@ -721,6 +709,96 @@ class _ScreenTile extends StatelessWidget {
       ),
     ),
   ));
+}
+
+/// The sound button on someone's stream: a click mutes it (or turns it back on), and while the pointer is on it a
+/// slider for how loud it plays for you. Right-click (or press and hold) on the stream still opens its menu.
+class StreamVolumeButton extends StatefulWidget {
+  const StreamVolumeButton(this.voice, this.userId, {super.key});
+  final VoiceController voice;
+  final String userId;
+
+  @override
+  State<StreamVolumeButton> createState() => _StreamVolumeButtonState();
+}
+
+class _StreamVolumeButtonState extends State<StreamVolumeButton> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.voice,
+    builder: (context, _) {
+      final voice = widget.voice;
+      final id = widget.userId;
+      final muted = voice.streamMuted(id);
+      final volume = voice.streamVolumeOf(id);
+      return MouseRegion(
+        onEnter: (_) => setState(() => _open = true),
+        onExit: (_) => setState(() => _open = false),
+        child: Container(
+          decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(24)),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                tooltip: muted ? 'Unmute stream' : 'Mute stream',
+                icon: Icon(
+                  muted
+                      ? Icons.volume_off_rounded
+                      : volume < .5
+                      ? Icons.volume_down_rounded
+                      : Icons.volume_up_rounded,
+                  color: muted ? Colors.redAccent : Colors.white,
+                ),
+                onPressed: () => voice.setStreamMuted(id, !muted),
+              ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 160),
+                child: _open
+                    ? Padding(
+                        padding: const EdgeInsets.only(right: 12),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              width: 110,
+                              child: SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  trackHeight: 3,
+                                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                                  activeTrackColor: accent,
+                                  thumbColor: accent,
+                                  inactiveTrackColor: Colors.white.withValues(alpha: .2),
+                                ),
+                                child: Slider(
+                                  value: muted ? 0 : volume,
+                                  max: maxPersonVolume,
+                                  divisions: (maxPersonVolume * 20).round(),
+                                  onChanged: (v) => voice.setStreamVolume(id, v),
+                                ),
+                              ),
+                            ),
+                            SizedBox(
+                              width: 40,
+                              child: Text(
+                                muted ? 'Muted' : '${(volume * 100).round()}%',
+                                textAlign: TextAlign.right,
+                                style: const TextStyle(fontSize: 12, color: Colors.white),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
 }
 
 /// On a stream in H.265 that this computer plays on the processor (FFmpeg's decoder, as Windows' HEVC Video Extensions
@@ -1014,6 +1092,7 @@ class _FullScreen extends StatelessWidget {
                     ),
                     const SizedBox(width: 10),
                     Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                    if (stream != null) ...[const SizedBox(width: 10), StreamVolumeButton(voice, stream!.id)],
                   ],
                 ),
               ),
