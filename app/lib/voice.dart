@@ -146,7 +146,8 @@ class MicProcessing {
   (double, double, double) get eqValues => eqProfiles[eqProfile] ?? (eqLow, eqMid, eqHigh);
   (double, double) get compValues => compProfiles[compProfile] ?? (compThreshold, compRatio);
 
-  /// Noise suppression: 0 off, 1 light, 2 normal, 3 strong. The apps' own suppression is only on or off.
+  /// Noise suppression: 0 off, 1 light, 2 normal, 3 strong. The website and the iPhone app use the strength (RNNoise);
+  /// the Android and Windows apps' own suppression is only on or off.
   final int noiseStrength;
   bool get noiseSuppression => noiseStrength > 0;
   final bool echoCancellation;
@@ -350,6 +351,29 @@ class VoiceController extends ChangeNotifier {
         if (call.method == 'stopped' && sharingScreen) await setScreenShare(false);
       });
     }
+    watchIphoneHeadset(_headsetChanged);
+  }
+
+  /// iPhone: whether game audio mode was on when you joined. It's then used only while headphones are in, so the
+  /// call switches between game audio and call mode when they go in or out ([_headsetChanged]).
+  bool _gameAudioAsked = false;
+  Timer? _headsetTimer;
+
+  void _headsetChanged(bool headset) {
+    if ((_room == null && !connecting) || !_gameAudioAsked || iphoneFix('callMode')) return;
+    if (headset == iphoneGameAudio.value) return;
+    // Routes change several times while Bluetooth connects (and while the mode itself is switched): wait for it to
+    // settle, then look again.
+    _headsetTimer?.cancel();
+    _headsetTimer = Timer(const Duration(milliseconds: 800), () async {
+      if ((_room == null && !connecting) || !_gameAudioAsked) return;
+      if (await iphoneHeadset() == iphoneGameAudio.value) return;
+      await applyAudioMode(gameAudio: true);
+      if (iphoneGameAudio.value && iphoneFix('appleVoice')) {
+        unawaited(Future<void>.delayed(const Duration(seconds: 1), appleDuckingAgain));
+      }
+      notifyListeners();
+    });
   }
 
   MicProcessing processing = const MicProcessing();
@@ -1183,6 +1207,14 @@ class VoiceController extends ChangeNotifier {
   /// null until it's known (see [_limitOwnScreen]).
   bool? screenOnGraphicsCard;
 
+  /// What's holding your live screen back right now, from what's being sent (WebRTC's own verdict): 'upload' when your
+  /// internet can't send it all, 'computer' when the encoder can't keep up, null when nothing is.
+  String? screenHeldBack;
+
+  /// Whether your live screen (Fast games, on the graphics card) is told to keep its sharpness and frame rate (see
+  /// [_keepGameWhole]); null until set.
+  bool? _gameKeptWhole;
+
   /// Whether a video encoder or decoder (WebRTC's name for it, as its stats give it) runs on the graphics card: ours on
   /// Windows (WMF_…), Android's (MediaCodec, c2.… that isn't Android's software one) and Apple's (VideoToolbox);
   /// OpenH264, libvpx and FFmpeg run on the processor, as does one that fell back to them.
@@ -1422,6 +1454,15 @@ class VoiceController extends ChangeNotifier {
             screenOnGraphicsCard = gpu;
             notifyListeners();
           }
+          final heldBack = switch (s.qualityLimitationReason) {
+            'bandwidth' => 'upload',
+            'cpu' => 'computer',
+            _ => null,
+          };
+          if (heldBack != screenHeldBack) {
+            screenHeldBack = heldBack;
+            notifyListeners();
+          }
           final w = (s.frameWidth ?? 0).toDouble(), h = (s.frameHeight ?? 0).toDouble();
           if (w <= 0 || h <= 0) continue;
           final seen = _sourceSize;
@@ -1431,6 +1472,7 @@ class VoiceController extends ChangeNotifier {
           );
         }
       } catch (_) {}
+      await _keepGameWhole(track);
     }
     final source = _sourceSize ?? _guessSourceSize(shared.height * base.scale);
     final limit = screenLimit;
@@ -1473,6 +1515,21 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
+  /// Fast games encoded on the graphics card keep their sharpness and frame rate (the Windows app; see
+  /// .github/whole-game-share.ps1). WebRTC counts the time a frame spends in the graphics card's encoder as processor
+  /// load, so while a game kept the card busy it took that for an overloaded processor and dropped the shared game to
+  /// a fraction of its size within seconds. Your upload still sets the bitrate, and viewers move to the smaller copies
+  /// when it runs short. Encoded on the processor, it lowers the sharpness when the processor can't keep up, as before.
+  Future<void> _keepGameWhole(LocalVideoTrack track) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows || _sharedUse != ScreenUse.games) return;
+    final whole = screenOnGraphicsCard == true;
+    if (whole == (_gameKeptWhole ?? false)) return;
+    _gameKeptWhole = whole;
+    await track.setDegradationPreference(
+      whole ? DegradationPreference.maintainFramerateAndResolution : DegradationPreference.maintainFramerate,
+    );
+  }
+
   static double _phoneCopyScale(({double short, double long}) source, ({double short, double long}) copy) =>
       max(1.0, max(source.short / copy.short, source.long / copy.long));
 
@@ -1495,6 +1552,8 @@ class VoiceController extends ChangeNotifier {
     _senderBase = null;
     _sourceSize = null;
     _limitChanged = DateTime(0);
+    _gameKeptWhole = null;
+    screenHeldBack = null;
   }
 
   /// Whether you see your own shared screen in the call (off by default: a picture of your own screen is rarely
@@ -1868,6 +1927,7 @@ class VoiceController extends ChangeNotifier {
     if (this.roomId == roomId && (connected || connecting)) return;
     await leave();
     this.dmCall = dmCall;
+    _gameAudioAsked = gameAudio;
     connecting = true;
     error = null;
     _leftRoom = null;
@@ -1881,7 +1941,7 @@ class VoiceController extends ChangeNotifier {
       final results = await Future.wait<Object?>([
         if (isPhone) Permission.microphone.request(),
         applyAudioMode(gameAudio: gameAudio).then((_) => null),
-        setPhoneMicCleanup(processing.noiseSuppression).then((_) => null),
+        setPhoneMicCleanup(processing.noiseStrength).then((_) => null),
         setMicChain(processing).then((_) => null),
         _refreshWindowsMic().then((_) => null),
         loadPass != null ? loadPass() : _passFor(api, roomId),
@@ -2002,7 +2062,7 @@ class VoiceController extends ChangeNotifier {
         _quietApi = api;
       }
       // The appleVoice fix: Apple's voice processing is set up as the mic starts, so its ducking is set again now.
-      if (gameAudio && iphoneFix('appleVoice') && !iphoneFix('callMode')) {
+      if (iphoneGameAudio.value && iphoneFix('appleVoice')) {
         unawaited(Future<void>.delayed(const Duration(seconds: 1), appleDuckingAgain));
       }
       // Who's talking is read from WebRTC's stats. On a phone that's done half as often (each read builds the whole
@@ -2063,6 +2123,9 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp() {
+    _headsetTimer?.cancel();
+    _headsetTimer = null;
+    iphoneGameAudio.value = false;
     _quietTimer?.cancel();
     _quietTimer = null;
     unawaited(_quietApi?.quietPushes(0).catchError((Object e) => debugPrint('Quiet pushes: $e')));
@@ -2249,7 +2312,7 @@ class VoiceController extends ChangeNotifier {
     final before = processing;
     processing = next;
     notifyListeners();
-    if (before.noiseSuppression != next.noiseSuppression) unawaited(setPhoneMicCleanup(next.noiseSuppression));
+    if (before.noiseStrength != next.noiseStrength) unawaited(setPhoneMicCleanup(next.noiseStrength));
     // The sound chain changes live (in the apps; the browser's is part of its filter, below).
     unawaited(setMicChain(next));
     final track = _localMic(_room?.localParticipant);

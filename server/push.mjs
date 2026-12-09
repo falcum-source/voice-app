@@ -131,7 +131,9 @@ export function createPush({ db, now, sender, fail }) {
     return n?.choices?.[kind]?.notify !== false;
   }
 
-  /// Tells each of [recipients] ({ userId, kind, title, body, subtitle, target, groupId }) on their iPhones.
+  /// Tells each of [recipients] ({ userId, kind, title, body, subtitle, target, groupId, sealed }) on their iPhones.
+  /// `sealed`: an encrypted message for the iPhone to open itself ({ c: chat, v: key version, m: the scrambled words,
+  /// k: the chat key locked for them }); iOS then runs the app's notification extension before showing it.
   function tell(recipients) {
     if (!sender) return;
     for (const r of recipients) {
@@ -147,8 +149,10 @@ export function createPush({ db, now, sender, fail }) {
             alert: { title: r.title, ...(r.subtitle && { subtitle: r.subtitle }), body: r.body },
             ...(sound && { sound: 'default' }),
             'thread-id': r.target,
+            ...(r.sealed && { 'mutable-content': 1 }),
           },
           target: r.target,
+          ...(r.sealed && { e: r.sealed }),
         };
         sender.send(d.token, d.sandbox === 1, payload).then(({ status, reason }) => {
           // The app was deleted, or the token is no longer good: no more sends to it.

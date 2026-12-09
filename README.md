@@ -62,6 +62,10 @@ family chat:
   own noise suppression, which leaves hiss and makes voices sound flat. Settings → Voice & audio has its strength (off,
   light, normal: RNNoise twice, strong: also a stricter gate) and the input volume; both change live. Automatic mic
   volume is off by default: it turns microphones (even the system's own level) up, which makes them hiss.
+- **Microphone clean-up on iPhone:** the same RNNoise, built from its C source (`app/native/rnnoise/`, through
+  `app/native/mic_denoise.h`), after a low cut and before a noise gate that only opens for voice
+  (`app/ios/Runner/MicCleanup.m`), with the same strengths. It runs in game audio mode too, where Apple's own processing
+  is off. `app/native/test/run_denoise.c` checks it takes out room noise and keeps a voice.
 - **Status:** a dot on people's pictures (members, DMs, friends, profile cards): green online, red do not disturb,
   grey offline. Press your name at the bottom left to choose; "Offline" makes you look offline while you keep using
   the app. Anyone whose app hasn't been in touch for a minute shows as offline.

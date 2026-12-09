@@ -33,6 +33,19 @@ import UserNotifications
             DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
           }
           result(nil)
+        case "shareKey":
+          // Your encryption key, for the notification extension (NotificationService) to open encrypted messages in
+          // pushes; nil on signing out. Kept in the app group, as the app keeps it in its own settings.
+          let shared = UserDefaults(suiteName: "group.com.destinovacall.app")
+          let key = call.arguments as? [String: String]
+          if let key, let mine = key["private"], let pub = key["public"] {
+            shared?.set(mine, forKey: "e2ee.private")
+            shared?.set(pub, forKey: "e2ee.public")
+          } else {
+            shared?.removeObject(forKey: "e2ee.private")
+            shared?.removeObject(forKey: "e2ee.public")
+          }
+          result(nil)
         case "takeOpened":
           result(self?.pendingTarget)
           self?.pendingTarget = nil

@@ -5,6 +5,8 @@
 //  * Android: normal (not in-call) audio mode, the media stream, and no audio focus taken, so the game keeps playing.
 //  * iPhone: the audio session mixes with other apps, and Apple's call processing (which lowers other audio) is off.
 // The trade-off: without the phone's call echo cancelling, use headphones, or friends may hear your game.
+// So on an iPhone, game audio is only used with headphones (wired, Bluetooth, USB): without them voice is a normal
+// call (Apple's echo and noise removal, other audio turned down), and it switches when headphones go in or out.
 // Out of call mode an iPhone records from its back microphone (by the cameras, under your hand), which sounds muffled;
 // ios/Runner/MicCleanup.m switches to the front or bottom microphone.
 // LiveKit marks its audio-session controls experimental; they are the only way to choose these modes.
@@ -58,12 +60,38 @@ Future<void> startAudioEngine({required bool gameAudio}) async {
   }
 }
 
-/// Called just before joining voice (after microphone permission is granted).
+/// iPhone: whether voice is in game audio mode right now (game audio on and headphones in). Shown as the
+/// "Game audio on" chip.
+final iphoneGameAudio = ValueNotifier<bool>(false);
+
+/// iPhone: whether headphones (wired, Bluetooth, USB) are what sound plays on.
+Future<bool> iphoneHeadset() async {
+  if (!isIOS) return false;
+  try {
+    return await _mic.invokeMethod<bool>('headset') ?? false;
+  } catch (error) {
+    debugPrint('Headset check: $error');
+    return false;
+  }
+}
+
+/// iPhone: [changed] is called with whether headphones are in use whenever the sound's route changes.
+void watchIphoneHeadset(void Function(bool headset) changed) {
+  if (!isIOS) return;
+  _mic.setMethodCallHandler((call) async {
+    if (call.method == 'headset') changed(call.arguments == true);
+  });
+}
+
+/// Called just before joining voice (after microphone permission is granted), and on an iPhone again when
+/// headphones go in or out. On an iPhone game audio is only used with headphones.
 Future<void> applyAudioMode({required bool gameAudio}) async {
   if (!isIOS) return;
   try {
     await sendIphoneFixes();
-    if (gameAudio && !iphoneFix('callMode')) {
+    final game = gameAudio && !iphoneFix('callMode') && await iphoneHeadset();
+    iphoneGameAudio.value = game;
+    if (game) {
       final apple = iphoneFix('appleVoice');
       if (apple) await _mic.invokeMethod('appleDucking');
       await AudioManager.instance.setPlatformVoiceProcessingAllowed(apple);
@@ -81,12 +109,12 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
 
 const _mic = MethodChannel('destinova/mic');
 
-/// iPhone: the app's own clean-up against handling noise (fingers on the phone, bumps; ios/Runner/MicCleanup.m),
-/// on together with noise suppression.
-Future<void> setPhoneMicCleanup(bool on) async {
+/// iPhone: the app's own clean-up (RNNoise and a noise gate against typing, fingers on the phone, bumps;
+/// ios/Runner/MicCleanup.m), at the noise suppression's strength (0 off, 1 light, 2 normal, 3 strong).
+Future<void> setPhoneMicCleanup(int strength) async {
   if (!isIOS) return;
   try {
-    await _mic.invokeMethod('set', {'on': on});
+    await _mic.invokeMethod('set', {'on': strength > 0, 'strength': strength});
   } catch (error) {
     debugPrint('Mic clean-up: $error');
   }
@@ -122,7 +150,7 @@ const iphoneFixes = [
   IphoneFix(
     'callMode',
     'Full call mode, like Discord',
-    'As if game audio mode were off: Apple’s call processing, and your game goes quieter while in voice.',
+    'As if game audio mode were off, even with headphones: Apple’s call processing, and your game goes quieter.',
     rejoin: true,
   ),
   IphoneFix('hissCut', 'Cut hiss', 'Takes out the highest sounds (above 6.5 kHz), where hiss is.'),
