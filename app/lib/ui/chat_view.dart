@@ -542,6 +542,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   // had been clicked first.
   bool _typedAnywhere(KeyEvent event) {
     if (!_hasKeyboard || event is! KeyDownEvent || focus.hasFocus || !mounted || _isTickets) return false;
+    // The mute and deafen shortcuts mute and deafen; they don't start a message.
+    if (context.getInheritedWidgetOfExactType<AppScope>()?.state.voice.isToggleShortcut(event) ?? false) return false;
     if (_isPaste(event)) {
       // Ctrl+V with nothing else taking the keys: a copied picture goes into the message box.
       if (_open.lastOrNull == this && (ModalRoute.of(context)?.isCurrent ?? true) && !_anotherTextBox) {

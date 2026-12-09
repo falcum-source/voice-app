@@ -592,6 +592,47 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
+  /// Whether [event] is the mute or deafen shortcut, with the same Ctrl, Shift and Alt held. Typing anywhere in the
+  /// app leaves these keys alone: otherwise the first press would put the cursor in the message box, and every press
+  /// after it would count as typing there instead of muting or unmuting.
+  bool isToggleShortcut(KeyEvent event) {
+    if (muteKey == null && deafenKey == null) return false;
+    final keyboard = HardwareKeyboard.instance;
+    final mods =
+        (keyboard.isControlPressed ? ToggleKey.ctrl : 0) |
+        (keyboard.isShiftPressed ? ToggleKey.shift : 0) |
+        (keyboard.isAltPressed ? ToggleKey.alt : 0);
+    // The Windows app keeps Windows key codes; elsewhere Flutter's key ids.
+    final code = Desktop.available ? _windowsKeyCode(event.logicalKey) : event.logicalKey.keyId;
+    if (code == null) return false;
+    return [muteKey, deafenKey].any((key) => key != null && key.code == code && key.mods == mods);
+  }
+
+  /// The Windows key code of a key that types something or is a function key (the ones typing could catch).
+  static int? _windowsKeyCode(LogicalKeyboardKey key) {
+    final id = key.keyId;
+    if (id >= 0x61 && id <= 0x7a) return id - 0x20; // a-z: VK 'A'-'Z'
+    if (id >= 0x30 && id <= 0x39) return id; // 0-9
+    if (id == 0x20) return 0x20; // Space
+    final f = _functionKeys.indexOf(key);
+    return f < 0 ? null : 0x70 + f; // VK_F1 onwards
+  }
+
+  static final _functionKeys = [
+    LogicalKeyboardKey.f1,
+    LogicalKeyboardKey.f2,
+    LogicalKeyboardKey.f3,
+    LogicalKeyboardKey.f4,
+    LogicalKeyboardKey.f5,
+    LogicalKeyboardKey.f6,
+    LogicalKeyboardKey.f7,
+    LogicalKeyboardKey.f8,
+    LogicalKeyboardKey.f9,
+    LogicalKeyboardKey.f10,
+    LogicalKeyboardKey.f11,
+    LogicalKeyboardKey.f12,
+  ];
+
   static bool _typingHere() {
     final context = FocusManager.instance.primaryFocus?.context;
     return context != null &&
