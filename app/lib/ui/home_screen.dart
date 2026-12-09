@@ -13,6 +13,7 @@ import '../audio_mode.dart';
 import '../incoming_links.dart';
 import '../main.dart';
 import '../state.dart';
+import '../voice.dart' show VoiceController;
 import '../web_address.dart';
 import 'app_links.dart';
 import 'chat_view.dart';
@@ -2638,6 +2639,53 @@ class NoGroupView extends StatelessWidget {
   }
 }
 
+/// Your picture in [UserBar] (Windows app): the green ring while you talk. It listens to who's talking and redraws
+/// only when you start or stop.
+class _MyPicture extends StatefulWidget {
+  const _MyPicture(this.voice, {required this.name, required this.status});
+  final VoiceController voice;
+  final String name;
+  final String status;
+
+  @override
+  State<_MyPicture> createState() => _MyPictureState();
+}
+
+class _MyPictureState extends State<_MyPicture> {
+  late bool _speaking = widget.voice.youSpeaking;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.voice.speakers.addListener(_check);
+  }
+
+  @override
+  void didUpdateWidget(_MyPicture old) {
+    super.didUpdateWidget(old);
+    if (old.voice != widget.voice) {
+      old.voice.speakers.removeListener(_check);
+      widget.voice.speakers.addListener(_check);
+    }
+    _speaking = widget.voice.youSpeaking;
+  }
+
+  @override
+  void dispose() {
+    widget.voice.speakers.removeListener(_check);
+    super.dispose();
+  }
+
+  void _check() {
+    final speaking = widget.voice.youSpeaking;
+    if (speaking != _speaking) setState(() => _speaking = speaking);
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      Avatar(widget.name, size: 44, status: widget.status, statusRing: railColor, speaking: _speaking);
+}
+
 /// You, at the bottom: mute, deafen, settings.
 class UserBar extends StatelessWidget {
   const UserBar(this.state, {super.key});
@@ -2674,17 +2722,11 @@ class UserBar extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(vertical: 4),
                       child: Row(
                         children: [
-                          // The green ring while you talk in voice (redrawn on its own as you start and stop).
-                          ListenableBuilder(
-                            listenable: voice.speakers,
-                            builder: (context, _) => Avatar(
-                              name,
-                              size: 44,
-                              status: status,
-                              statusRing: railColor,
-                              speaking: voice.connected && voice.members.any((m) => m.isYou && m.speaking),
-                            ),
-                          ),
+                          // On Windows, the green ring while you talk in voice.
+                          if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows)
+                            _MyPicture(voice, name: name, status: status)
+                          else
+                            Avatar(name, size: 44, status: status, statusRing: railColor),
                           const SizedBox(width: 10),
                           Expanded(
                             child: Column(
