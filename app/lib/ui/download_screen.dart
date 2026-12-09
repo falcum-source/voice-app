@@ -7,6 +7,9 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'theme.dart';
 
+/// Public TestFlight link for the iPhone beta.
+const testFlightUrl = 'https://testflight.apple.com/join/WqpY9mzN';
+
 /// The thin bar along the top of the website: "Get Destinova …  [Download]  ✕".
 class DownloadBar extends StatefulWidget {
   const DownloadBar({super.key, required this.onOpen, required this.onClose});
@@ -50,7 +53,7 @@ class _DownloadBarState extends State<DownloadBar> {
                     children: [
                       Flexible(
                         child: Text(
-                          narrow ? 'Get the Destinova app' : 'Get Destinova for Windows and Android',
+                          narrow ? 'Get the Destinova app' : 'Get Destinova for Windows, Android and iPhone',
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                         ),
@@ -172,14 +175,18 @@ class _DownloadScreenState extends State<DownloadScreen> {
                         'Tap Install, then Open.',
                       ],
                     ),
-                    const _PlatformCard(
+                    _PlatformCard(
                       icon: Icons.phone_iphone,
                       name: 'iPhone',
-                      detail: 'Coming to the App Store.',
-                      button: 'Coming soon',
-                      steps: [
-                        'Until then, open destinovacall.com in Safari and sign in.',
-                        'Tap Share, then Add to Home Screen, to keep it one tap away.',
+                      detail: 'Beta, through Apple’s TestFlight app.',
+                      button: 'Join the iPhone beta',
+                      onDownload: () => launchUrl(Uri.parse(testFlightUrl)),
+                      steps: const [
+                        'On your iPhone, install TestFlight from the App Store (it’s Apple’s free app for beta apps).',
+                        'Open this page on your iPhone and tap Join the iPhone beta.',
+                        'In TestFlight, tap Accept, then Install.',
+                        'Open Destinova from your home screen and sign in.',
+                        'Had the beta before? In TestFlight, open Destinova, tap Stop Testing, then join again with the button.',
                       ],
                     ),
                   ],
