@@ -535,6 +535,7 @@ class PerformanceRecorder extends ChangeNotifier {
     final lowered = voice.screenLoweredTo;
     return [
       q.label,
+      if (voice.screenKbps != null) 'bitrate set to ${voice.screenKbps} kbit/s',
       if (lowered != null) 'lowered to $lowered by the call',
       if (voice.shareInH265) 'H.265' else 'H.264',
       if (voice.sharingFrom != null) 'from ${voice.sharingFrom}',

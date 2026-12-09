@@ -251,10 +251,32 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             ),
             const SizedBox(height: 6),
             Text(
-              '${_quality.hint} About ${_quality.uploadMbps} Mbit/s upload. '
+              '${_quality.hint} About ${_uploadMbps(widget.voice, _quality)} Mbit/s upload. '
               'Viewers with slower internet get a smaller copy.',
               style: const TextStyle(color: mutedText, fontSize: 12),
             ),
+            if (VoiceController.choosesWhatToShare) ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  const Text('Bitrate', style: TextStyle(fontWeight: FontWeight.w600)),
+                  const SizedBox(width: 12),
+                  DropdownButton<int?>(
+                    value: widget.voice.screenKbps,
+                    isDense: true,
+                    items: [
+                      DropdownMenuItem<int?>(value: null, child: Text('Automatic (${_mbps(_quality.kbps)})')),
+                      for (final k in VoiceController.screenBitrates)
+                        DropdownMenuItem<int?>(value: k, child: Text(_mbps(k))),
+                    ],
+                    onChanged: (k) async {
+                      await widget.voice.setScreenKbps(k);
+                      if (mounted) setState(() {});
+                    },
+                  ),
+                ],
+              ),
+            ],
             if (_canH265)
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
@@ -550,7 +572,15 @@ class SharedScreens extends StatelessWidget {
   }
 }
 
-/// Changes your live screen's quality while you're live (see VoiceController.setLiveScreenQuality).
+/// A bitrate in kbit/s, as Mbit/s.
+String _mbps(int kbps) => '${kbps % 1000 == 0 ? kbps ~/ 1000 : (kbps / 1000).toStringAsFixed(1)} Mbit/s';
+
+/// About how much upload sharing at [q] takes with the bitrate picked (see VoiceController.screenKbps), in Mbit/s.
+int _uploadMbps(VoiceController voice, ScreenQuality q) =>
+    ((voice.kbpsFor(q) + q.copyKbps.fold(0, (a, k) => a + k)) / 1000).round();
+
+/// Changes your live screen's quality and bitrate while you're live (see VoiceController.setLiveScreenQuality and
+/// VoiceController.setScreenKbps).
 class _LiveQualityButton extends StatelessWidget {
   const _LiveQualityButton(this.voice);
   final VoiceController voice;
@@ -558,24 +588,40 @@ class _LiveQualityButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final current = voice.liveScreenQuality;
-    return PopupMenuButton<ScreenQuality>(
+    final hint = TextStyle(fontSize: 12, color: Theme.of(context).hintColor);
+    Widget check(bool on) => SizedBox(width: 26, child: on ? const Icon(Icons.check_rounded, size: 18) : null);
+    return PopupMenuButton<Object>(
       tooltip: 'Stream quality',
-      onSelected: voice.setLiveScreenQuality,
+      onSelected: (picked) => switch (picked) {
+        ScreenQuality q => voice.setLiveScreenQuality(q),
+        (int? kbps,) => voice.setScreenKbps(kbps),
+        _ => null,
+      },
       itemBuilder: (context) => [
         for (final q in ScreenQuality.values)
-          PopupMenuItem<ScreenQuality>(
+          PopupMenuItem<Object>(
             value: q,
             child: Row(
               children: [
-                SizedBox(width: 26, child: q == current ? const Icon(Icons.check_rounded, size: 18) : null),
+                check(q == current),
                 Text(q.label),
                 const SizedBox(width: 12),
-                Text(
-                  '~${q.uploadMbps} Mbit/s',
-                  style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
-                ),
+                Text('~${_uploadMbps(voice, q)} Mbit/s', style: hint),
               ],
             ),
+          ),
+        const PopupMenuDivider(),
+        PopupMenuItem<Object>(enabled: false, height: 32, child: Text('Bitrate', style: hint)),
+        PopupMenuItem<Object>(
+          value: const (null,),
+          height: 36,
+          child: Row(children: [check(voice.screenKbps == null), Text('Automatic (${_mbps(current.kbps)})')]),
+        ),
+        for (final k in VoiceController.screenBitrates)
+          PopupMenuItem<Object>(
+            value: (k,),
+            height: 36,
+            child: Row(children: [check(voice.screenKbps == k), Text(_mbps(k))]),
           ),
       ],
       child: Padding(
