@@ -416,8 +416,33 @@ static BOOL showRoutePicker(void) {
   return NO;
 }
 
+// A Bluetooth headset's microphone chosen in game audio mode (lib/audio_mode.dart, iphoneBluetoothMic). On iOS 26
+// AirPods that support it then record in high quality and keep their full-quality sound, instead of switching to call
+// sound (HFP, which stays the fallback for other headsets). Apple: only in the session's default mode, and not in the
+// EU for now. LiveKit sets the session up again at times and doesn't know this option, so it's added back after it.
+static atomic_bool gBluetoothHQ;
+
+static void ensureBluetoothHQ(void) {
+#if defined(__IPHONE_26_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_26_0
+  if (@available(iOS 26.0, *)) {
+    if (!atomic_load(&gBluetoothHQ)) return;
+    AVAudioSession *session = AVAudioSession.sharedInstance;
+    if (![session.category isEqualToString:AVAudioSessionCategoryPlayAndRecord]) return;
+    if (![session.mode isEqualToString:AVAudioSessionModeDefault]) return;
+    const AVAudioSessionCategoryOptions options = session.categoryOptions;
+    const AVAudioSessionCategoryOptions want = options | AVAudioSessionCategoryOptionBluetoothHighQualityRecording;
+    if (want == options) return;
+    NSError *error = nil;
+    if (![session setCategory:session.category mode:session.mode options:want error:&error]) {
+      NSLog(@"Bluetooth high quality: %@", error);
+    }
+  }
+#endif
+}
+
 static void pickMicSoon(void) {
   dispatch_async(dispatch_get_main_queue(), ^{
+    ensureBluetoothHQ();
     pickMic();
   });
 }
@@ -657,6 +682,11 @@ static BOOL showMicModes(void) {
       dispatch_async(dispatch_get_main_queue(), ^{
         setAppleDucking();
       });
+      result(nil);
+    } else if ([call.method isEqualToString:@"bluetoothHQ"]) {
+      const BOOL on = [call.arguments isKindOfClass:[NSNumber class]] && [call.arguments boolValue];
+      atomic_store(&gBluetoothHQ, on);
+      pickMicSoon();
       result(nil);
     } else if ([call.method isEqualToString:@"pickMic"]) {
       pickMicSoon();
