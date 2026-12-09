@@ -1829,9 +1829,13 @@ class VoiceController extends ChangeNotifier {
     final source = _sourceSize ?? _guessSourceSize(shared.height * base.scale);
     final limit = screenLimit;
     final maxShort = min(shared.height, limit.height).toDouble();
-    // A phone's full copy also keeps its long side within 1080p's (see _phoneCopies).
-    final scale = base.scale *
-        max(1.0, max(source.short / base.scale / maxShort, isPhone ? source.long / base.scale / (maxShort * 16 / 9) : 0));
+    // A phone's full copy also keeps its long side within 1080p's (see _phoneCopies). The iPhone's copies keep the
+    // sizes they started at: its H.264 encoder crashed the app (writing past its frame) when a live copy was resized,
+    // e.g. a 884x1920 screen's 720p copy to an odd 589x1280. Its lower limit then comes from bitrate and frame rate.
+    final scale = _iPhone
+        ? base.scale
+        : base.scale *
+            max(1.0, max(source.short / base.scale / maxShort, isPhone ? source.long / base.scale / (maxShort * 16 / 9) : 0));
     // The frame rate and bitrate of the quality it goes out at (see setLiveScreenQuality), within the limit.
     final fps = min(isPhone ? base.fps ?? shared.fps : shared.fps, limit.fps);
     // A bitrate picked by hand (screenKbps) may go above the quality's own while yours is the only screen live.
@@ -1843,7 +1847,9 @@ class VoiceController extends ChangeNotifier {
     // only, so a tall phone screen's "720p" copy was 720x1600).
     final smaller = <double>[
       for (var i = 0; i < encodings.length - 1; i++)
-        isPhone ? _phoneCopyScale(source, _phoneCopies[_phoneCopies.length - 1 - i]) : encodings[i].scaleResolutionDownBy ?? 1,
+        isPhone && !_iPhone
+            ? _phoneCopyScale(source, _phoneCopies[_phoneCopies.length - 1 - i])
+            : encodings[i].scaleResolutionDownBy ?? 1,
     ];
     var changed = (top.scaleResolutionDownBy ?? 1) != scale || top.maxFramerate != fps || top.maxBitrate != kbps;
     for (var i = 0; i < smaller.length; i++) {
