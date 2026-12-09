@@ -47,6 +47,12 @@ target_link_libraries(${BINARY_NAME} PRIVATE "gdiplus.lib")
 # mic_chain_windows.cpp reaches flutter_webrtc's voice engine: build its headers the way the plugin itself does.
 target_compile_definitions(${BINARY_NAME} PRIVATE "LIB_WEBRTC_API_DLL" "RTC_DESKTOP_DEVICE")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+# RNNoise (native/rnnoise/, plain C) for mic_chain_windows.cpp: its own library, built without the app's
+# warnings-as-errors settings, as it's someone else's code.
+enable_language(C)
+add_library(rnnoise STATIC "rnnoise.c")
+target_compile_options(rnnoise PRIVATE /W0)
+target_link_libraries(${BINARY_NAME} PRIVATE rnnoise)
 
 # webrtc_library.cpp: the plugins that use the WebRTC library load when RegisterPlugins first calls them, not when the
 # app starts, so a test app can load another libwebrtc.dll in their place first.
