@@ -989,8 +989,9 @@ class DmCallPanel extends StatelessWidget {
                       Padding(
                         padding: const EdgeInsets.only(bottom: 12),
                         child: SizedBox(
-                          // A screen you watch is big; otherwise only the notes (yours, and Watch for each other).
-                          height: voice.screens.any((s) => !s.isYou && voice.isWatching(s.id))
+                          // A screen you watch (yours too) is big; otherwise only the notes (yours, and Watch for
+                          // each other).
+                          height: voice.screens.any((s) => s.isYou ? voice.watchingOwnScreen : voice.isWatching(s.id))
                               ? (MediaQuery.sizeOf(context).height * .45).clamp(180.0, 520.0)
                               : 56.0 * voice.screens.length,
                           child: SharedScreens(voice),
