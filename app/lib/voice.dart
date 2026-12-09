@@ -1423,6 +1423,18 @@ class VoiceController extends ChangeNotifier {
 
   static bool? _h265Found;
 
+  /// Whether the voice server takes H.265 (its LiveKit config lists it; see vps/setup.sh). When it doesn't, LiveKit
+  /// quietly sends the screen in the server's first codec instead (VP8, on the processor), so the share goes out in
+  /// H.264 on the graphics card. Unknown (an older server that doesn't say) counts as yes.
+  static bool _serverTakesH265(LocalParticipant local) {
+    // ignore: invalid_use_of_internal_member
+    final codecs = local.room.engine.enabledPublishCodecs;
+    if (codecs == null || codecs.isEmpty) return true;
+    final takes = codecs.any((c) => c.mime.toLowerCase() == 'video/h265');
+    if (!takes) debugPrint('Screen: the voice server doesn’t take H.265; sharing in H.264 instead');
+    return takes;
+  }
+
   /// Set when the graphics card's H.265 encoder sent nothing (see [_checkH265Screen]): shares go out in H.264 until
   /// the app is opened again. Your H.265 choice is kept.
   static bool _h265Failed = false;
@@ -1952,7 +1964,7 @@ class VoiceController extends ChangeNotifier {
           withSound: shareScreenSound,
         );
       }
-      final inH265 = shareInH265 && !_h265Failed && await canShareH265();
+      final inH265 = shareInH265 && !_h265Failed && _serverTakesH265(local) && await canShareH265();
       final codec = inH265 ? 'h265' : await _screenCodec();
       screenOnGraphicsCard = null;
       final sharedFps = isAndroid ? 30 : q.fps;
