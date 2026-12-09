@@ -77,10 +77,11 @@ class _ProfilePicker extends StatelessWidget {
   );
 }
 
-/// Mic boost: 100% (as it comes) to 200%.
+/// Microphone level (the app's boost): 100% (as it comes) to 200%. The Windows app has it in its own 0–200% slider
+/// instead (WindowsMicLevelTile).
 Widget micBoostTile(AppState state, MicProcessing p) => _SliderTile(
   icon: Icons.mic_none_rounded,
-  title: 'Mic boost',
+  title: 'Microphone level',
   text: 'Turns your microphone up if friends hear you too quietly. The limiter keeps loud sounds from distorting.',
   value: p.inputVolume,
   min: 1,

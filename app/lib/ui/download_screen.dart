@@ -10,6 +10,10 @@ import 'theme.dart';
 /// Public TestFlight link for the iPhone beta.
 const testFlightUrl = 'https://testflight.apple.com/join/WqpY9mzN';
 
+/// Destinova's Microsoft Store page. The Store copy gets new versions later than the download (each one goes
+/// through Microsoft's review first).
+const microsoftStoreUrl = 'https://apps.microsoft.com/detail/9MZLQPJ8DD1Z';
+
 /// The thin bar along the top of the website: "Get Destinova …  [Download]  ✕".
 class DownloadBar extends StatefulWidget {
   const DownloadBar({super.key, required this.onOpen, required this.onClose});
@@ -157,6 +161,9 @@ class _DownloadScreenState extends State<DownloadScreen> {
                       detail: 'Windows 10 and 11. Updates itself.',
                       button: 'Download for Windows',
                       onDownload: () => open(windowsUrl),
+                      secondButton: 'Get it from the Microsoft Store',
+                      onSecond: () => launchUrl(Uri.parse(microsoftStoreUrl)),
+                      secondNote: 'The Microsoft Store version gets updates later than the download above.',
                       steps: const [
                         'Open DestinovaSetup.exe from your downloads.',
                         'If Windows says “Windows protected your PC”, click More info, then Run anyway.',
@@ -208,6 +215,9 @@ class _PlatformCard extends StatelessWidget {
     required this.button,
     required this.steps,
     this.onDownload,
+    this.secondButton,
+    this.onSecond,
+    this.secondNote,
   });
   final IconData icon;
   final String name;
@@ -215,6 +225,10 @@ class _PlatformCard extends StatelessWidget {
   final String button;
   final List<String> steps;
   final VoidCallback? onDownload;
+  // Another way to get it (the Microsoft Store), with a short note under it.
+  final String? secondButton;
+  final VoidCallback? onSecond;
+  final String? secondNote;
 
   @override
   Widget build(BuildContext context) {
@@ -232,6 +246,14 @@ class _PlatformCard extends StatelessWidget {
           Text(detail, style: const TextStyle(color: mutedText, fontSize: 13)),
           const SizedBox(height: 18),
           FilledButton(onPressed: onDownload, child: Text(button)),
+          if (secondButton != null) ...[
+            const SizedBox(height: 8),
+            OutlinedButton(onPressed: onSecond, child: Text(secondButton!)),
+            if (secondNote != null) ...[
+              const SizedBox(height: 6),
+              Text(secondNote!, style: const TextStyle(color: mutedText, fontSize: 12, height: 1.35)),
+            ],
+          ],
           const SizedBox(height: 18),
           for (final (i, step) in steps.indexed)
             Padding(

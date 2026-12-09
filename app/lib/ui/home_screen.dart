@@ -1743,6 +1743,17 @@ class _RoomTile extends StatelessWidget {
                   deafened: room.states[u.id]?.deafened ?? false,
                   sharing: room.states[u.id]?.sharing ?? false,
                 ),
+            // Joining it: you show in the room at once (with a small spinner until the sound is through), as on
+            // Discord, instead of after the connection is made.
+            if (current && voice.connecting && state.user != null && !room.inVoice.any((u) => u.id == state.user!.id))
+              (
+                id: state.user!.id,
+                name: state.user!.username,
+                speaking: false,
+                muted: !voice.micOn,
+                deafened: voice.deafened,
+                sharing: false,
+              ),
           ];
     final me = state.user?.id ?? '';
     // On a PC, people who can move someone drag them onto another room (see canMoveIn), and anyone can drag
@@ -1906,6 +1917,11 @@ class _RoomTile extends StatelessWidget {
                           ),
                   ),
                   if (p.sharing) ...[const LiveBadge(small: true), const SizedBox(width: 4)],
+                  // You, still connecting (see people above).
+                  if (current && voice.connecting && p.id == me) ...[
+                    const SizedBox.square(dimension: 12, child: CircularProgressIndicator(strokeWidth: 1.5)),
+                    const SizedBox(width: 4),
+                  ],
                   // You muted them for yourself.
                   if (current && voice.isMutedForMe(p.id)) ...[
                     const Icon(Icons.volume_off_rounded, size: 15, color: danger),

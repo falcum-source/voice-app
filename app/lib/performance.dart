@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 
 import 'api.dart';
 import 'app_usage.dart';
+import 'device_heat.dart';
 import 'ui/theme.dart' show Appearance;
 import 'updater.dart' show appVersion;
 import 'voice.dart';
@@ -471,7 +472,14 @@ class PerformanceRecorder extends ChangeNotifier {
     if (events.length > 500) events.removeAt(0);
   }
 
+  int? _lastHeat;
+
   void _noteChanges(PerfSample s, VoiceController voice) {
+    final heat = s.usage?.heat;
+    if (heat != null && heat != _lastHeat) {
+      if (_lastHeat != null || heat > 0) _event(s.time, 'Device heat: ${DeviceHeat.nameOf(heat)}');
+      _lastHeat = heat;
+    }
     final sharing = s.sent.isNotEmpty;
     if (_wasSharing != null && sharing != _wasSharing) {
       _event(s.time, sharing ? 'Started sharing (${_shareSettings(voice)})' : 'Stopped sharing');
@@ -686,6 +694,16 @@ class PerformanceRecorder extends ChangeNotifier {
       if (gpuMemory != null) {
         b.writeln('  App graphics memory: ${gpuMemory.avg.round()} MB average, ${gpuMemory.top.round()} MB highest');
       }
+    }
+    // iPhone and iPad: how hot iOS said the device was (from "hot" on, the app does less: device_heat.dart).
+    final heats = list.map((s) => s.usage?.heat).whereType<int>().toList();
+    if (heats.isNotEmpty) {
+      final hottest = heats.reduce((a, b) => a > b ? a : b);
+      final hot = heats.where((h) => h >= 2).length;
+      b.writeln(
+        '  Device heat: hottest ${DeviceHeat.nameOf(hottest)}; ${(hot * 100 / heats.length).round()}% of readings hot'
+        ' or hotter (the app does less then)',
+      );
     }
     // The same while sharing, while watching, and while doing neither.
     void part(String label, bool Function(PerfSample) when) {
