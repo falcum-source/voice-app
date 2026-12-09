@@ -89,6 +89,69 @@ replace_once(h265_encoder,
              '    }\n'
              '  }\n'
              '  HRESULT hr = MFCreateMediaType(&output_type_);\n')
+# The library's H.265 encoder: every key frame carries the stream's parameter sets (VPS, SPS, PPS). Graphics card
+# encoders (NVIDIA's) put them only before the first key frame, so whoever started watching later got key frames they
+# couldn't decode and saw black, while those watching from the start (or after the encoder restarted) saw it fine.
+# Done as in wmf_h264_encoder.cc: the last ones seen are kept and put before a key frame that comes without them.
+replace_once(os.path.join(lib, 'src', 'win', 'wmf_h265_encoder.h'),
+             '  H265BitstreamParser bitstream_parser_;\n',
+             '  H265BitstreamParser bitstream_parser_;\n'
+             '  // Destinova: the last parameter sets (without start codes), for key frames that come without them.\n'
+             '  std::vector<uint8_t> vps_, sps_, pps_, with_params_;\n')
+replace_once(h265_encoder,
+             '    // Create encoded image\n'
+             '    EncodedImage encoded_image;\n'
+             '    encoded_image.SetEncodedData(\n'
+             '        EncodedImageBuffer::Create(data, data_length));\n',
+             '    // Destinova: parameter sets before every key frame (see apply.py).\n'
+             '    const uint8_t* payload = data;\n'
+             '    size_t payload_size = data_length;\n'
+             '    {\n'
+             '      std::vector<size_t> code_at, nalu_at;\n'
+             '      size_t pos = 0;\n'
+             '      uint8_t code = 0;\n'
+             '      while (pos < data_length) {\n'
+             '        int found = NextNaluPosition(data + pos, data_length - pos, &code);\n'
+             '        if (found < 0) break;\n'
+             '        code_at.push_back(pos + found);\n'
+             '        nalu_at.push_back(pos + found + code);\n'
+             '        pos += found + code;\n'
+             '      }\n'
+             '      bool has_vps = false, has_sps = false, has_pps = false;\n'
+             '      for (size_t i = 0; i < nalu_at.size(); i++) {\n'
+             '        const size_t start = nalu_at[i];\n'
+             '        const size_t end = i + 1 < nalu_at.size() ? code_at[i + 1] : data_length;\n'
+             '        if (start >= end) continue;\n'
+             '        const uint8_t type = (data[start] >> 1) & 0x3F;\n'
+             '        if (type == 32) {\n'
+             '          has_vps = true;\n'
+             '          vps_.assign(data + start, data + end);\n'
+             '        } else if (type == 33) {\n'
+             '          has_sps = true;\n'
+             '          sps_.assign(data + start, data + end);\n'
+             '        } else if (type == 34) {\n'
+             '          has_pps = true;\n'
+             '          pps_.assign(data + start, data + end);\n'
+             '        }\n'
+             '      }\n'
+             '      if (is_keyframe && !(has_vps && has_sps && has_pps) && !vps_.empty() &&\n'
+             '          !sps_.empty() && !pps_.empty()) {\n'
+             '        static const uint8_t kStartCode[] = {0, 0, 0, 1};\n'
+             '        with_params_.clear();\n'
+             '        for (const std::vector<uint8_t>* set : {&vps_, &sps_, &pps_}) {\n'
+             '          with_params_.insert(with_params_.end(), kStartCode, kStartCode + 4);\n'
+             '          with_params_.insert(with_params_.end(), set->begin(), set->end());\n'
+             '        }\n'
+             '        with_params_.insert(with_params_.end(), data, data + data_length);\n'
+             '        payload = with_params_.data();\n'
+             '        payload_size = with_params_.size();\n'
+             '      }\n'
+             '    }\n'
+             '\n'
+             '    // Create encoded image\n'
+             '    EncodedImage encoded_image;\n'
+             '    encoded_image.SetEncodedData(\n'
+             '        EncodedImageBuffer::Create(payload, payload_size));\n')
 
 # Microphone clean-up in WebRTC's own code, never Windows' (the Voice Capture DSP). With these on and left to
 # "automatic", WebRTC hands echo cancelling to Windows' DSP, which opens the microphone and speakers itself as a phone
