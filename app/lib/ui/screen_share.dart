@@ -34,6 +34,7 @@ Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
     quality: choice.quality,
     use: choice.use,
     withSound: choice.sound,
+    h265: choice.h265,
   );
 }
 
@@ -46,8 +47,11 @@ class ShareChoice {
     required this.quality,
     required this.use,
     this.sound,
+    this.h265,
   });
   final String? sourceId;
+  /// Whether it goes out in H.265 (null where that can't be chosen).
+  final bool? h265;
   /// Whether the screen's sound goes too (null for a camera, which has none).
   final bool? sound;
   final String? cameraId;
@@ -72,6 +76,8 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   late ScreenQuality _quality = widget.voice.screenQuality;
   late ScreenUse _use = widget.voice.screenUse;
   late bool _sound = widget.voice.shareScreenSound;
+  late bool _h265 = widget.voice.shareInH265;
+  bool _canH265 = false;
   _ShareKind _kind = _ShareKind.screen;
   final _sources = <String, DesktopCapturerSource>{};
   List<MediaDevice>? _cameras;
@@ -94,6 +100,9 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
         ..add(desktopCapturer.onNameChanged.stream.listen(changed));
       unawaited(_loadSources());
     }
+    unawaited(VoiceController.canShareH265().then((can) {
+      if (mounted && can) setState(() => _canH265 = true);
+    }));
   }
 
   @override
@@ -162,13 +171,21 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
           label: camera.label.isEmpty ? 'Camera' : camera.label,
           quality: _quality,
           use: _use,
+          h265: _canH265 ? _h265 : null,
         );
       case _ShareKind.screen:
       case _ShareKind.window:
         if (kIsWeb) return ShareChoice(label: 'your screen', quality: _quality, use: _use, sound: _sound);
         final source = _sources[_selected];
         if (source == null) return null;
-        return ShareChoice(sourceId: source.id, label: source.name, quality: _quality, use: _use, sound: _sound);
+        return ShareChoice(
+          sourceId: source.id,
+          label: source.name,
+          quality: _quality,
+          use: _use,
+          sound: _sound,
+          h265: _canH265 ? _h265 : null,
+        );
     }
   }
 
@@ -250,6 +267,20 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             ),
             const SizedBox(height: 6),
             Text(_use.hint, style: const TextStyle(color: mutedText, fontSize: 12)),
+            if (_canH265)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                dense: true,
+                value: _h265,
+                onChanged: (on) => setState(() => _h265 = on ?? false),
+                title: const Text('Share in H.265'),
+                subtitle: const Text(
+                  'Sharper at the same bitrate, made on your graphics card. Anyone who can’t play H.265 gets H.264, '
+                  'which your computer makes too while they watch.',
+                  style: TextStyle(color: mutedText, fontSize: 12),
+                ),
+              ),
             if (_limitNote() case final note?) ...[
               const SizedBox(height: 6),
               Text(note, style: const TextStyle(color: mutedText, fontSize: 12)),
@@ -484,6 +515,11 @@ class SharedScreens extends StatelessWidget {
                     VoiceController.choosesWhatToShare
                         ? 'You’re live: ${voice.sharingFrom ?? 'your screen'} · '
                               '${voice.screenLoweredTo ?? voice.liveScreenQuality.label} · ${voice.screenUse.label}'
+                              '${switch (voice.screenOnGraphicsCard) {
+                                true => ' · Graphics card',
+                                false => ' · Processor',
+                                null => '',
+                              }}'
                         : 'You’re live: your screen',
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.w600),
@@ -709,6 +745,22 @@ Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedS
           },
         ),
       ),
+      if (!kIsWeb)
+        PopupMenuItem<String>(
+          enabled: false,
+          height: 32,
+          child: FutureBuilder<bool?>(
+            future: voice.streamOnGraphicsCard(id),
+            builder: (context, gpu) => Text(
+              switch (gpu.data) {
+                true => 'Playing on your graphics card',
+                false => 'Playing on your processor',
+                null => '',
+              },
+              style: const TextStyle(color: mutedText, fontSize: 12),
+            ),
+          ),
+        ),
       PopupMenuItem(value: 'mute', child: Text(voice.streamMuted(id) ? 'Unmute stream' : 'Mute stream')),
       const PopupMenuItem(value: 'reset', child: Text('Reset stream volume')),
       const PopupMenuDivider(),
