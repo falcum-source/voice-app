@@ -1977,6 +1977,7 @@ class VoiceController extends ChangeNotifier {
   static Future<void> _dropLostScreens(LocalParticipant local) async {
     // ignore: invalid_use_of_internal_member
     final engine = local.room.engine;
+    // ignore: invalid_use_of_internal_member
     final pc = engine.publisher?.pc;
     if (pc == null) return;
     final owned = <String>{};
@@ -2010,6 +2011,7 @@ class VoiceController extends ChangeNotifier {
         }
         _screenSoundIds.remove(media.id);
       }
+      // ignore: invalid_use_of_internal_member
       if (dropped) await engine.negotiate();
     } catch (e) {
       debugPrint('Leftover screens: $e');
