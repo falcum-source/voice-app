@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <cwctype>
 #include <iterator>
 #include <iostream>
 #include <map>
@@ -337,17 +338,15 @@ void ApplicationLoopbackCapturer::Stop() {
 // ---------------------------------------------------------------------------
 // Which processes have sound on the output device
 // ---------------------------------------------------------------------------
-bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_id, std::vector<DWORD>* result) {
-  std::set<DWORD> playing;
-  IMMDeviceEnumerator* devices = nullptr;
-  IMMDevice* device = nullptr;
+namespace {
+
+// Adds the processes with sound on one output device (not Windows' system sounds) to *playing; false if its sessions
+// can't be read.
+bool SessionsOn(IMMDevice* device, std::set<DWORD>* playing) {
   IAudioSessionManager2* manager = nullptr;
   IAudioSessionEnumerator* sessions = nullptr;
   bool listed = false;
-  if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices))) &&
-      SUCCEEDED(device_id.empty() ? devices->GetDefaultAudioEndpoint(eRender, eConsole, &device)
-                                  : devices->GetDevice(device_id.c_str(), &device)) &&
-      SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
+  if (SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
                                  reinterpret_cast<void**>(&manager))) &&
       SUCCEEDED(manager->GetSessionEnumerator(&sessions))) {
     int count = 0;
@@ -361,7 +360,7 @@ bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_i
         if (SUCCEEDED(sessions->GetSession(i, &session)) && SUCCEEDED(session->QueryInterface(IID_PPV_ARGS(&session2))) &&
             session2->IsSystemSoundsSession() != S_OK && SUCCEEDED(session2->GetState(&state)) &&
             state != AudioSessionStateExpired && session2->GetProcessId(&pid) == S_OK && pid != 0) {
-          playing.insert(pid);
+          playing->insert(pid);
         }
         Release(session2);
         Release(session);
@@ -370,14 +369,39 @@ bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_i
   }
   Release(sessions);
   Release(manager);
-  Release(device);
-  Release(devices);
+  return listed;
+}
+
+// Mixers that play your microphone back to your headphones (with the call and the apps routed through them): Elgato
+// Wave Link and Voicemeeter. Their sound is never captured; the apps playing into them are, from their own devices.
+bool IsMixer(std::wstring exe) {
+  std::transform(exe.begin(), exe.end(), exe.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+  return exe.find(L"wavelink") != std::wstring::npos || exe.find(L"voicemeeter") != std::wstring::npos;
+}
+
+}  // namespace
+
+bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_id, std::vector<DWORD>* result) {
   result->clear();
-  if (!listed) return false;
+  std::set<DWORD> playing;
+  IMMDeviceEnumerator* devices = nullptr;
+  IMMDevice* device = nullptr;
+  bool listed = false;
+  if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices))) &&
+      SUCCEEDED(device_id.empty() ? devices->GetDefaultAudioEndpoint(eRender, eConsole, &device)
+                                  : devices->GetDevice(device_id.c_str(), &device))) {
+    listed = SessionsOn(device, &playing);
+  }
+  Release(device);
+  if (!listed) {
+    Release(devices);
+    return false;
+  }
 
   // Each process is captured with its child processes. Leave out this app, any process that started it (its
   // capture would include this app's sound: the call), and any whose parent is already captured (heard twice).
   std::map<DWORD, DWORD> parent;
+  std::map<DWORD, std::wstring> exe;
   HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if (snapshot != INVALID_HANDLE_VALUE) {
     PROCESSENTRY32W entry = {};
@@ -385,10 +409,36 @@ bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_i
     if (Process32FirstW(snapshot, &entry)) {
       do {
         parent[entry.th32ProcessID] = entry.th32ParentProcessID;
+        exe[entry.th32ProcessID] = entry.szExeFile;
       } while (Process32NextW(snapshot, &entry));
     }
     CloseHandle(snapshot);
   }
+
+  // A mixer on the call's output device (the Wave's own headphones picked in Settings, say) plays the microphone
+  // there: leave it out, and take the apps playing into it instead, from the other output devices (its channels).
+  bool mixer = false;
+  for (DWORD pid : playing) {
+    if (IsMixer(exe[pid])) mixer = true;
+  }
+  if (mixer) {
+    IMMDeviceCollection* all = nullptr;
+    UINT count = 0;
+    if (devices && SUCCEEDED(devices->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &all)) &&
+        SUCCEEDED(all->GetCount(&count))) {
+      for (UINT i = 0; i < count; i++) {
+        IMMDevice* other = nullptr;
+        if (SUCCEEDED(all->Item(i, &other))) SessionsOn(other, &playing);
+        Release(other);
+      }
+    }
+    Release(all);
+    for (auto it = playing.begin(); it != playing.end();) {
+      it = IsMixer(exe[*it]) ? playing.erase(it) : std::next(it);
+    }
+  }
+  Release(devices);
+
   auto ancestors = [&parent](DWORD pid) {
     std::set<DWORD> found;
     for (int depth = 0; depth < 64; depth++) {
