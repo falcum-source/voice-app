@@ -1189,7 +1189,7 @@ class VoiceController extends ChangeNotifier {
   static bool? onGraphicsCard(String? implementation) {
     if (implementation == null || implementation.isEmpty) return null;
     final name = implementation.toLowerCase();
-    if (name.contains('fallback') || name.contains('openh264') || name.contains('libvpx') || name.contains('ffmpeg')) {
+    if (name.contains('fallback') || name.contains('processor') || name.contains('openh264') || name.contains('libvpx') || name.contains('ffmpeg')) {
       return false;
     }
     if (name.contains('c2.android') || name.contains('omx.google')) return false;
