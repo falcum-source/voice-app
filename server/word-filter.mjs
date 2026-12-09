@@ -114,7 +114,7 @@ export function muteMinutesFor(p, nth) {
 }
 
 // ---------- The profanity filter (Server settings → Word filter → Profanity filter) ----------
-// A built-in list of common English swearing and slurs, so a server can block them with one switch instead of typing
+// A built-in list of common English and Turkish swearing and slurs, so a server can block them with one switch instead of typing
 // them all. Same rules as the server's own list: whole words, and a * at the end also stops longer words ("fuck*"
 // stops "fucking"). On top of that, each letter matches the usual stand-ins (sh1t, @ss, $hit), repeats (fuuuck) and a
 // dot, dash or underscore between letters (f.u.c.k), so the easy ways round it don't work. Kept to words that are
@@ -130,10 +130,22 @@ export const PROFANITY = [
   'retard', 'retards', 'retarded', 'nigger*', 'nigga*', 'faggot*', 'fag', 'fags', 'dyke', 'dykes', 'tranny',
   'trannies', 'spic', 'spics', 'kike*', 'wetback*', 'coon', 'coons', 'gook*', 'raghead*', 'towelhead*', 'beaner*',
   'paki', 'pakis',
+  // Turkish. Each plain letter also matches its Turkish one (an s matches ş, a c ç, a g ğ, an o ö, a u ü, an i İ), as
+  // people type both ways; an ı in the list matches i too (amcık: amcik), but a plain i doesn't match ı, so "sık" and
+  // "sıkıştı" get through. A word that would be an ordinary English word without its Turkish letters keeps them, and
+  // only matches with them (göt, not "got"; piç, not "pic"; oç). Left out: words that are also everyday ones (am, meme,
+  // kaşar, mk).
+  'amk', 'amq', 'amına koy*', 'amınakoy*', 'amına kod*', 'amınakod*', 'amcık*',
+  'sik', 'sikt*', 'siker*', 'sikey*', 'sikim*', 'sikik*', 'sikis*', 'siksin', 'sikko',
+  'orospu*', 'orosbu*', 'oç', 'piç', 'piçler*', 'piçlik*',
+  'yarak*', 'yarag*', 'yarram*', 'dalyarak*', 'tasak*', 'göt', 'götü', 'götün', 'götveren*', 'gotveren*', 'götlek*',
+  'ibne*', 'pezevenk*', 'kahpe*', 'kaltak*', 'yavsak*', 'pust', 'gavat*', 'serefsiz*',
 ];
 
-// What each letter may also be written as.
-const STAND_INS = { a: 'a4@', e: 'e3', i: 'i1!', l: 'l1', o: 'o0', s: 's5$', t: 't7', g: 'g9', b: 'b8' };
+// What each letter may also be written as (Turkish letters too: an s also matches ş, and so on).
+const STAND_INS = {
+  a: 'a4@', e: 'e3', i: 'i1!İ', ı: 'ıi1!İ', l: 'l1', o: 'o0ö', s: 's5$ş', t: 't7', g: 'g9ğ', b: 'b8', c: 'cç', u: 'uü',
+};
 const letter = ch => {
   const set = STAND_INS[ch];
   return set ? `[${set.replace(/[\]\\^-]/g, '\\$&')}]+` : `${escape(ch)}+`;

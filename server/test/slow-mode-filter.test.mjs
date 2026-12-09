@@ -161,6 +161,14 @@ test('profanity filter: catches swearing and its usual disguises, not ordinary w
     'pass it', 'the therapist', 'analysis', '']) assert.equal(hasProfanity(text), false, text);
 });
 
+test('profanity filter: catches Turkish swearing, with or without Turkish letters, not ordinary words', () => {
+  for (const text of ['amk', 'AMK ya', 'siktir git', 'SİKTİR', 'S1KT1R', 'orospu çocuğu', 'orospucocugu', 'piç',
+    'PİÇ', 'göt', 'yarrak', 'yarağım', 'amcık', 'amına koyayım', 'aminakoyim', 'ibne', 'yavşak', 'şerefsiz', 's1kt1r',
+    'pezevenk', 'puşt', 'oç']) assert.equal(hasProfanity(text), true, text);
+  for (const text of ['I got it', 'nice pic', 'Amina', 'merhaba', 'teşekkürler', 'oc', 'pustule', 'sikh', 'am I late',
+    'kaşar peyniri', 'Got it', 'sıkıldım', 'sık sık', 'sıkıştı', 'şık', 'çok güzel', 'öğretmen']) assert.equal(hasProfanity(text), false, text);
+});
+
 test('profanity filter: a switch in server settings, blocks swearing for everyone when on', async () => {
   const { owner, member, mod, group, general } = await server3('swear');
   assert.equal((await detail(group, owner)).settings.profanityFilter, false);
