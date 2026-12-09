@@ -1865,6 +1865,9 @@ class Api {
   /// Push notifications turned off on this iPhone.
   Future<void> removePushToken(String token) => _send('DELETE', '/api/me/push', {'token': token});
 
+  /// iPhone pushes without a sound for [seconds] (0 ends it): the silentPush fix, while in voice (audio_mode.dart).
+  Future<void> quietPushes(int seconds) => _send('POST', '/api/me/push/quiet', {'seconds': seconds});
+
   /// A new username: [name] and, if given, the 4 numbers after the # ([tag]). Gives you as you are now: without a
   /// [tag] the #tag stays unless someone else has the new name with it.
   Future<User> setName(String name, {String? tag}) async => User.fromJson(

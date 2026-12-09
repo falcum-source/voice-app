@@ -97,6 +97,10 @@ export function createPush({ db, now, sender, fail }) {
       JOIN sessions s ON s.token_hash = d.session JOIN users u ON u.id = d.user_id WHERE d.user_id = ?`),
   };
 
+  // People whose pushes come without a sound for now (user id → until when): an iPhone in a voice room with the
+  // "silent notifications in voice" fix asks for this, renewing it every minute, as friends heard the sound through its mic.
+  const quietUntil = new Map();
+
   function routes(app, { auth, route, limiter }) {
     // { token: the hex device token, sandbox: true for a development build }
     app.post('/api/me/push', auth, limiter(30, 600e3, req => req.user.id), route(req => {
@@ -104,6 +108,13 @@ export function createPush({ db, now, sender, fail }) {
       if (!/^[0-9a-f]{32,200}$/.test(token)) fail(400, 'Bad request.');
       q.save.run(token, req.user.id, req.tokenHash, req.body?.sandbox === true ? 1 : 0, now());
       return { ok: true, on: Boolean(sender) };
+    }));
+    // { seconds: how long pushes stay silent, at most 10 minutes; 0 ends it }
+    app.post('/api/me/push/quiet', auth, limiter(60, 600e3, req => req.user.id), route(req => {
+      const seconds = Math.min(600, Math.max(0, Number(req.body?.seconds) || 0));
+      if (seconds > 0) quietUntil.set(req.user.id, now() + seconds * 1000);
+      else quietUntil.delete(req.user.id);
+      return { ok: true };
     }));
     app.delete('/api/me/push', auth, route(req => {
       q.remove.run(String(req.body?.token ?? req.query.token ?? '').toLowerCase(), req.user.id);
@@ -129,8 +140,8 @@ export function createPush({ db, now, sender, fail }) {
       try { devices = q.devices.all(r.userId); } catch { continue; }
       for (const d of devices) {
         if (!wants(d, r.kind, r.groupId)) continue;
-        let sound = true;
-        try { sound = JSON.parse(d.settings ?? '{}')?.notifications?.choices?.[r.kind]?.sound !== false; } catch {}
+        let sound = !((quietUntil.get(r.userId) ?? 0) > now());
+        if (sound) try { sound = JSON.parse(d.settings ?? '{}')?.notifications?.choices?.[r.kind]?.sound !== false; } catch {}
         const payload = {
           aps: {
             alert: { title: r.title, ...(r.subtitle && { subtitle: r.subtitle }), body: r.body },
