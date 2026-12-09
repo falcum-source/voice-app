@@ -34,6 +34,10 @@
 - A release that keeps the last release's version (the user may ask for this, e.g. "same version"): add
   `-f 'inputs[same_version]=true'` to the release command. No new 0.1.x and no new tag; the apps still update (by
   build number). Update posts only go out for a new notes id, so unchanged notes post nothing.
+- **"Build on Windows only"** (the user wants this every time): keep the last release's version and only add a new
+  build (build number) to it, no new 0.1.x and no tag, Windows app only (Android download stays as it is):
+  `gh api -X POST repos/falcum-source/voice-app/actions/workflows/build.yml/dispatches -f ref=main -f 'inputs[release]=true' -f 'inputs[apps]=true' -f 'inputs[same_version]=true' -f 'inputs[android]=false'`
+  As with any release, this also puts the site and server from `main` live.
 - Going back to an older release's app for everyone (e.g. when a new release made streaming worse), while the test
   app keeps following `main`: add `-f 'inputs[app_tag]=v0.1.11'` to the release command (with `apps`). It rebuilds
   that release's Android and Windows app code (with its own WebRTC library) under a new build number, so installed
