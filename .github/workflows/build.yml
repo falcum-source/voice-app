@@ -399,6 +399,10 @@ jobs:
       - name: Shorter screen sound delay
         shell: pwsh
         run: ../.github/shorter-screen-sound-delay.ps1
+      # Watching a stream: frames drawn without holding up the decoder (see the script).
+      - name: Lighter video drawing
+        shell: pwsh
+        run: ../.github/lighter-video-drawing.ps1
       # Keeps the C++ build (Flutter's plugins, LiveKit's WebRTC download) between runs: only what changed is redone.
       - uses: actions/cache@v4
         with:
@@ -479,6 +483,10 @@ jobs:
       - name: Shorter screen sound delay
         shell: pwsh
         run: ../.github/shorter-screen-sound-delay.ps1
+      # Watching a stream: frames drawn without holding up the decoder (see the script).
+      - name: Lighter video drawing
+        shell: pwsh
+        run: ../.github/lighter-video-drawing.ps1
       - run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=false --dart-define=STORE_APP=true
       - name: Add the C++ runtime
         shell: pwsh
