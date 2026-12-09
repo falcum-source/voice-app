@@ -24,6 +24,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api.dart';
 import 'audio_mode.dart';
 import 'desktop.dart';
+import 'headphones.dart';
 import 'mic_chain.dart';
 import 'noise_filter.dart';
 import 'phone_audio.dart';
@@ -417,6 +418,55 @@ class VoiceController extends ChangeNotifier {
       });
     }
     watchIphoneHeadset(_headsetChanged);
+    // Echo cancellation follows whether you use headphones ([checkHeadphones]): looked at again when sound devices
+    // come or go, and on phones when where sound plays changes.
+    Hardware.instance.onDeviceChange.stream.listen((_) => _headphonesSoon());
+    if (isPhone) PhoneAudio.instance.addListener(_headphonesSoon);
+    _headphonesSoon();
+  }
+
+  /// Whether sound plays on headphones or a headset (headphones.dart). Echo cancellation is off then (the microphone
+  /// can't hear the call, and the canceller only spoils your voice), on otherwise. It isn't a setting.
+  bool headphones = false;
+  Timer? _headphonesTimer;
+  Timer? _headphonesPoll;
+  Future<void>? _headphonesCheck;
+  bool _headphonesAgain = false;
+
+  /// Looks again (soon: devices change several times while one connects) whether you use headphones.
+  void _headphonesSoon() {
+    _headphonesTimer?.cancel();
+    _headphonesTimer = Timer(const Duration(milliseconds: 700), () => unawaited(checkHeadphones()));
+  }
+
+  /// Looks whether you use headphones now, and turns echo cancellation off with them and on without (straight away
+  /// if you're in voice).
+  Future<void> checkHeadphones() async {
+    // One look at a time; asked again meanwhile (a device was just picked), it looks once more afterwards.
+    final running = _headphonesCheck;
+    if (running != null) {
+      _headphonesAgain = true;
+      await running;
+      return;
+    }
+    final done = Completer<void>();
+    _headphonesCheck = done.future;
+    try {
+      do {
+        _headphonesAgain = false;
+        final now = await usingHeadphones(outputId: outputId, inputId: inputId);
+        if (now != headphones) {
+          headphones = now;
+          notifyListeners();
+        }
+        if (processing.echoCancellation != !now) await setProcessing(processing.copyWith(echoCancellation: !now));
+      } while (_headphonesAgain);
+    } catch (e) {
+      debugPrint('Headphones: $e');
+    } finally {
+      _headphonesCheck = null;
+      done.complete();
+    }
   }
 
   /// iPhone: whether game audio mode was on when you joined. It's then used only while headphones are in, so the
@@ -739,6 +789,7 @@ class VoiceController extends ChangeNotifier {
     } else if (mic != null) {
       _unsilenceMic(room!, mic);
     }
+    unawaited(checkHeadphones()); // echo cancellation follows the new device
   }
 
   /// Silences [mic] again (a reopened one starts on) and turns it back on after [_micSettle], unless you left, muted
@@ -2155,6 +2206,7 @@ class VoiceController extends ChangeNotifier {
     final pass = roomIds.map((id) => _passes[id]?.$1).nonNulls.firstOrNull;
     if (pass == null) return;
     await _refreshWindowsMic();
+    await checkHeadphones();
     if (connected || connecting) return;
     final room = _newRoom();
     _discardPrepared();
@@ -2257,6 +2309,7 @@ class VoiceController extends ChangeNotifier {
         setPhoneMicCleanup(processing.noiseStrength).then((_) => null),
         setMicChain(processing).then((_) => null),
         _refreshWindowsMic().then((_) => null),
+        checkHeadphones().then((_) => null),
         loadPass != null ? loadPass() : _passFor(api, roomId),
       ]);
       if (isPhone && !(results.first as PermissionStatus).isGranted) {
@@ -2398,6 +2451,10 @@ class VoiceController extends ChangeNotifier {
       await _keepAliveInBackground(true);
       // Phones: the speaker, earpiece or headset and microphone picked in the app (phone_audio.dart).
       unawaited(PhoneAudio.instance.joined());
+      // The Windows app: the default output can be changed in Windows without any device coming or going.
+      if (Desktop.available) {
+        _headphonesPoll = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(checkHeadphones()));
+      }
     } catch (e) {
       if (this.roomId == roomId) {
         error = e is ApiException ? e.message : 'Couldn’t join voice: $e';
@@ -2447,6 +2504,8 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp() {
+    _headphonesPoll?.cancel();
+    _headphonesPoll = null;
     _h265Check?.cancel();
     _h265Check = null;
     PhoneAudio.instance.left();

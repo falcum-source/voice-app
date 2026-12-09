@@ -98,6 +98,14 @@ class Desktop {
     return id == null || id.isEmpty ? null : id;
   }
 
+  /// The sound output with the id [id] (as the voice engine lists it; null: Windows' default): its form factor as
+  /// Windows knows it (3 headphones, 5 headset, 1 speakers, ...; -1 unknown) and its name. Null where it can't be read.
+  static Future<(int, String)?> outputDevice(String? id) async {
+    final got = await _call<Map<Object?, Object?>>('outputDevice', {'id': id ?? ''});
+    if (got == null) return null;
+    return ((got['formFactor'] as num?)?.toInt() ?? -1, got['name'] as String? ?? '');
+  }
+
   /// The sound output the call plays on ([id] as the voice engine lists it; null: Windows' default). A whole shared
   /// screen sends the sound of the apps playing there, not this app's (native/flutter_webrtc), so mixers such as
   /// Elgato Wave Link that play your microphone and the call back on another device aren't heard twice.

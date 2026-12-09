@@ -182,6 +182,12 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "defaultDeviceId") {
           const bool input = IntArgument(args, "input") != 0;
           result->Success(flutter::EncodableValue(Utf8FromUtf16(desktop::DefaultDeviceId(input).c_str())));
+        } else if (method == "outputDevice") {
+          const desktop::OutputKind kind = desktop::OutputDevice(WideArgument(args, "id"));
+          result->Success(flutter::EncodableValue(flutter::EncodableMap{
+              {flutter::EncodableValue("formFactor"), flutter::EncodableValue(kind.form_factor)},
+              {flutter::EncodableValue("name"), flutter::EncodableValue(Utf8FromUtf16(kind.name.c_str()))},
+          }));
         } else if (method == "screenSoundDevice") {
           // Read by our screen-sound capture in flutter_webrtc (native/flutter_webrtc), in this same process.
           const std::wstring id = WideArgument(args, "id");

@@ -363,12 +363,14 @@ class VoiceSettings extends StatelessWidget {
               ),
             ),
           micBoostTile(state, processing),
-          SwitchListTile(
-            value: processing.echoCancellation,
-            onChanged: (on) => state.setMicProcessing(processing.copyWith(echoCancellation: on)),
-            secondary: const Icon(Icons.surround_sound_outlined),
+          // Not a setting: it follows whether you use headphones (VoiceController.checkHeadphones).
+          ListTile(
+            leading: const Icon(Icons.surround_sound_outlined),
             title: const Text('Echo cancellation'),
-            subtitle: const Text('Stops friends hearing themselves through your speakers. Leave on unless you use headphones.'),
+            subtitle: Text(
+              'Automatic: off with headphones or a headset, on with speakers. '
+              '${processing.echoCancellation ? 'On now.' : 'Off now (headphones).'}',
+            ),
           ),
           ...autoVolumeTiles(state, processing),
         ]),

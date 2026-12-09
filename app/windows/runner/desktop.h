@@ -59,6 +59,15 @@ bool SetWindowsDucking(int setting);
 // uses these instead (voice.dart, _defaultOutput and _windowsMic).
 std::wstring DefaultDeviceId(bool input);
 
+// The sound output with the id [id] (as the voice engine lists it), or Windows' default one for "": its form factor
+// (PKEY_AudioEndpoint_FormFactor: 3 headphones, 5 headset, 1 speakers, ...; -1 if unknown) and its name. Echo
+// cancellation is turned off on headphones and headsets (voice.dart, headphones.dart).
+struct OutputKind {
+  int form_factor = -1;
+  std::wstring name;
+};
+OutputKind OutputDevice(const std::wstring& id);
+
 // The same, on a thread of its own (at startup, so the window doesn't wait for the sound devices); and from then on,
 // each new session of the app's (on any device, plugged in later too) is opted out as it opens.
 void DontDuckOtherSoundsSoon();
