@@ -1,0 +1,130 @@
+// Private voice rooms and categories: only some roles see them (and the channels and rooms in a private category),
+// with who is in them; the others can't join, read or write, and lose their place in voice when they lose access.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../app.mjs';
+import { openDatabase } from '../db.mjs';
+
+// A LiveKit stand-in: who is in which room, and who was taken out.
+const inRoom = new Map(); // LiveKit room → Set(user ids)
+const removed = [];
+const fakeLiveKit = {
+  ready: true,
+  url: 'ws://livekit.test',
+  status: async () => 'ok',
+  joinToken: () => 'token',
+  occupants: async rooms => new Map(rooms.map(room => [room, [...(inRoom.get(room) ?? [])]])),
+  described: () => new Map(),
+  forget() {},
+  inVoice: async () => ({ people: 0, rooms: 0 }),
+  removeAll: async () => {},
+  removeDevice: async () => {},
+  setCanPublish: async () => {},
+  async removeParticipant(room, identity) { removed.push([room, identity]); inRoom.get(room)?.delete(identity); },
+};
+const put = (roomId, userId) => inRoom.set('room_' + roomId, (inRoom.get('room_' + roomId) ?? new Set()).add(userId));
+
+let server, base;
+before(async () => {
+  server = createApp({ db: openDatabase(':memory:'), liveKit: fakeLiveKit, attemptsPerMinute: 1000, messagesPer10s: 1000 }).listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => { server.closeAllConnections(); server.close(); });
+
+async function api(method, path, { token, body } = {}) {
+  const response = await fetch(base + path, {
+    method, headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) },
+    ...(body && { body: JSON.stringify(body) }),
+  });
+  return { status: response.status, body: await response.json().catch(() => ({})) };
+}
+async function person(username) {
+  const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
+  return { token: body.token, id: body.user.id, username: body.user.username };
+}
+const detail = async (group, who) => (await api('GET', `/api/groups/${group.id}`, { token: who.token })).body.group;
+
+test('private voice rooms and categories', async () => {
+  const [ana, ben, cy, mod] = [await person('ppana'), await person('ppben'), await person('ppcy'), await person('ppmod')];
+  let group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Private' } })).body.group;
+  for (const who of [ben, cy, mod]) await api('POST', '/api/groups/join', { token: who.token, body: { code: group.inviteCode } });
+  group = (await api('POST', `/api/groups/${group.id}/roles`, { token: ana.token, body: { name: 'Crew' } })).body.group;
+  group = (await api('POST', `/api/groups/${group.id}/roles`, { token: ana.token, body: { name: 'Mods', permissions: ['manage_channels', 'move'] } })).body.group;
+  const crew = group.roles.find(r => r.name === 'Crew').id;
+  const mods = group.roles.find(r => r.name === 'Mods').id;
+  await api('PUT', `/api/groups/${group.id}/members/${ben.id}/roles`, { token: ana.token, body: { roleIds: [crew] } });
+  await api('PUT', `/api/groups/${group.id}/members/${mod.id}/roles`, { token: ana.token, body: { roleIds: [mods] } });
+  const lobby = group.rooms[0];
+
+  // A private room: only Crew (and Mods, the owner) see it, its people, and can join it.
+  group = (await api('POST', `/api/groups/${group.id}/rooms`, { token: ana.token, body: { name: 'Crew room' } })).body.group;
+  const room = group.rooms.find(r => r.name === 'Crew room');
+  assert.equal((await api('PATCH', `/api/rooms/${room.id}`, { token: ben.token, body: { viewRoles: [] } })).status, 403);
+  assert.equal((await api('PATCH', `/api/rooms/${room.id}`, { token: ana.token, body: { viewRoles: [crew, 'nonsense'] } })).status, 200);
+  put(room.id, ben.id);
+  const forCy = await detail(group, cy);
+  assert.deepEqual(forCy.rooms.map(r => r.name), [lobby.name]);
+  assert.equal(forCy.rooms[0].viewRoles, undefined);
+  assert.equal((await api('POST', `/api/rooms/${room.id}/token`, { token: cy.token, body: {} })).status, 404);
+  assert.equal((await api('POST', `/api/rooms/${room.id}/state`, { token: cy.token, body: {} })).status, 404);
+  assert.equal((await api('POST', `/api/rooms/${room.id}/token`, { token: ben.token, body: {} })).status, 200);
+  const forBen = await detail(group, ben);
+  assert.deepEqual(forBen.rooms.find(r => r.id === room.id).inVoice.map(u => u.id), [ben.id]);
+  for (const who of [mod, ana]) {
+    const seen = (await detail(group, who)).rooms.find(r => r.id === room.id);
+    assert.deepEqual(seen.viewRoles, [crew]);
+    assert.equal((await detail(group, who)).rooms.find(r => r.id === lobby.id).viewRoles, null);
+  }
+
+  // Nobody is moved into a room they can't see.
+  put(lobby.id, cy.id);
+  const move = await api('POST', `/api/groups/${group.id}/members/${cy.id}/move`, { token: mod.token, body: { roomId: room.id } });
+  assert.equal(move.status, 403);
+
+  // Taking Ben's role takes him out of the room's voice.
+  await api('PUT', `/api/groups/${group.id}/members/${ben.id}/roles`, { token: ana.token, body: { roleIds: [] } });
+  assert.deepEqual(removed, [['room_' + room.id, ben.id]]);
+  await api('PUT', `/api/groups/${group.id}/members/${ben.id}/roles`, { token: ana.token, body: { roleIds: [crew] } });
+
+  // A private category: its channels and rooms are private too, even ones open to everyone themselves.
+  group = (await api('POST', `/api/groups/${group.id}/categories`, { token: ana.token, body: { name: 'Staff' } })).body.group;
+  const staff = group.categories.find(c => c.name === 'Staff').id;
+  const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: ana.token, body: { name: 'staff-chat', categoryId: staff } })).body.channel.id;
+  group = (await api('POST', `/api/groups/${group.id}/rooms`, { token: ana.token, body: { name: 'Staff room', categoryId: staff } })).body.group;
+  const staffRoom = group.rooms.find(r => r.name === 'Staff room').id;
+  await api('POST', `/api/channels/${channel}/messages`, { token: ana.token, body: { text: 'staff only' } });
+  put(staffRoom, cy.id);
+  const made = await api('PATCH', `/api/categories/${staff}`, { token: ana.token, body: { viewRoles: [crew] } });
+  assert.equal(made.status, 200);
+  assert.equal(made.body.group.categories.find(c => c.id === staff).name, 'Staff'); // the name stays
+  assert.deepEqual(made.body.group.categories.find(c => c.id === staff).viewRoles, [crew]);
+  assert.deepEqual(removed.at(-1), ['room_' + staffRoom, cy.id]); // Cy was in its room
+
+  const cyNow = await detail(group, cy);
+  assert.equal(cyNow.categories.some(c => c.id === staff), false);
+  assert.equal(cyNow.channels.some(c => c.id === channel), false);
+  assert.equal(cyNow.rooms.some(r => r.id === staffRoom), false);
+  assert.equal((await api('GET', `/api/channels/${channel}/messages`, { token: cy.token })).status, 404);
+  assert.equal((await api('POST', `/api/channels/${channel}/messages`, { token: cy.token, body: { text: 'hi' } })).status, 404);
+  assert.equal((await api('POST', `/api/rooms/${staffRoom}/token`, { token: cy.token, body: {} })).status, 404);
+
+  const benNow = await detail(group, ben);
+  assert.equal(benNow.categories.some(c => c.id === staff), true);
+  assert.equal(benNow.categories.find(c => c.id === staff).viewRoles, undefined);
+  assert.equal(benNow.channels.some(c => c.id === channel), true);
+  assert.equal((await api('POST', `/api/rooms/${staffRoom}/token`, { token: ben.token, body: {} })).status, 200);
+  // Inside a private category, a channel private to another role is for people with both.
+  await api('PATCH', `/api/channels/${channel}`, { token: ana.token, body: { viewRoles: [mods] } });
+  assert.equal((await api('GET', `/api/channels/${channel}/messages`, { token: ben.token })).status, 404);
+  assert.equal((await api('GET', `/api/channels/${channel}/messages`, { token: mod.token })).status, 200);
+
+  // Open to everyone again (a rename alone leaves it private).
+  await api('PATCH', `/api/categories/${staff}`, { token: ana.token, body: { name: 'Team' } });
+  assert.equal((await detail(group, cy)).categories.some(c => c.id === staff), false);
+  await api('PATCH', `/api/categories/${staff}`, { token: ana.token, body: { viewRoles: null } });
+  await api('PATCH', `/api/rooms/${room.id}`, { token: ana.token, body: { viewRoles: null } });
+  const open = await detail(group, cy);
+  assert.equal(open.categories.find(c => c.id === staff).name, 'Team');
+  assert.equal(open.rooms.length, 3);
+});
