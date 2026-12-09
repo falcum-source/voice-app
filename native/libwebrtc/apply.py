@@ -165,6 +165,46 @@ replace_once(factory,
              '  rtc_options.echo_cancellation_mode = webrtc::AudioProcessingMode::kSoftware;\n'
              '  rtc_options.noise_suppression_mode = webrtc::AudioProcessingMode::kSoftware;\n'
              '  rtc_options.auto_gain_control_mode = webrtc::AudioProcessingMode::kSoftware;\n')
+# The modes above weren't always enough: the voice engine turns Windows' DSP on at startup (its default options), and
+# the microphone's own options only turn it off if they arrive before the microphone opens; once it's open the switch
+# is refused, and the whole call went through the DSP (other sounds turned down, though Discord didn't do it on the same
+# computer). So the sound device says the DSP isn't there at all, and nothing can turn it on.
+replace_once(factory,
+             'void RTCPeerConnectionFactoryImpl::CreateAudioDeviceModule_w() {\n'
+             '  if (!audio_device_module_) {\n',
+             '#if defined(WEBRTC_WIN)\n'
+             'namespace {\n'
+             '// Destinova: the sound device without the Windows Voice Capture DSP (echo cancelling, noise suppression and\n'
+             '// gain): WebRTC\'s own clean-up always does it, so calls never open the devices as a phone call.\n'
+             'class NoPlatformEffectsAudioDevice : public webrtc::AudioDeviceModuleImpl {\n'
+             ' public:\n'
+             '  using webrtc::AudioDeviceModuleImpl::AudioDeviceModuleImpl;\n'
+             '  bool BuiltInAECIsAvailable() const override { return false; }\n'
+             '  bool BuiltInAGCIsAvailable() const override { return false; }\n'
+             '  bool BuiltInNSIsAvailable() const override { return false; }\n'
+             '  int32_t EnableBuiltInAEC(bool enable) override {\n'
+             '    return enable ? -1 : webrtc::AudioDeviceModuleImpl::EnableBuiltInAEC(false);\n'
+             '  }\n'
+             '  int32_t EnableBuiltInAGC(bool enable) override { return enable ? -1 : 0; }\n'
+             '  int32_t EnableBuiltInNS(bool enable) override { return enable ? -1 : 0; }\n'
+             '};\n'
+             '}  // namespace\n'
+             '#endif\n'
+             '\n'
+             'void RTCPeerConnectionFactoryImpl::CreateAudioDeviceModule_w() {\n'
+             '#if defined(WEBRTC_WIN)\n'
+             '  // Destinova: as AudioDeviceModuleImpl::Create does, with the DSP left out (see above).\n'
+             '  if (!audio_device_module_) {\n'
+             '    auto device = webrtc::make_ref_counted<NoPlatformEffectsAudioDevice>(\n'
+             '        env_, webrtc::AudioDeviceModule::kPlatformDefaultAudio, false);\n'
+             '    if (device->CheckPlatform() == 0 && device->CreatePlatformSpecificObjects(env_) == 0 &&\n'
+             '        device->AttachAudioBuffer() == 0) {\n'
+             '      audio_device_module_ = device;\n'
+             '      audio_device_module_->Init();\n'
+             '    }\n'
+             '  }\n'
+             '#endif\n'
+             '  if (!audio_device_module_) {\n')
 
 # Shared windows and screens, lighter on games (a game felt laggy while shared, at the same frame rate):
 # - A window is captured with Windows.Graphics.Capture where Windows has it (10 1903 and newer), not with
