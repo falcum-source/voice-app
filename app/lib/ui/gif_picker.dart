@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../main.dart' show AppScope;
-import 'dialogs.dart' show askText;
+import 'dialogs.dart' show askText, confirm;
 import 'theme.dart';
 
 /// Whether [text] is only a GIPHY GIF's link (sent from the picker): the chat shows the GIF, not the link.
@@ -86,8 +86,27 @@ String _emojiName(String? title) {
   return name.length < 2 ? 'gif' : name;
 }
 
-/// Opens the picker; gives the link of the GIF picked, or null. Holding (or right-clicking) a GIF makes it an emoji,
-/// yours or [server]'s.
+/// Whether [text] is only a link to one of GIPHY's GIF files, which can be a favourite.
+bool isGiphyFile(String text) => _giphyFile.hasMatch(text.trim());
+final _giphyFile = RegExp(r'^https://(?:media\d*|i)\.giphy\.com/[A-Za-z0-9_./=-]+\.(?:gif|webp)$');
+
+/// Adds the GIF [url] (a GIPHY link, as the picker sends it) to your favourite GIFs, from a message.
+Future<void> favouriteGifFrom(BuildContext context, Api api, String url) async {
+  try {
+    _favourites = await api.favouriteGif(url);
+    if (context.mounted) showMessage(context, 'Added to your favourite GIFs');
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}
+
+// Your favourite GIFs as last loaded, so the picker shows them at once; and the tab it was last on (null: GIPHY,
+// '' all favourites, else a folder's id).
+FavouriteGifs _favourites = FavouriteGifs.empty;
+String? _lastTab;
+
+/// Opens the picker; gives the link of the GIF picked, or null. Holding (or right-clicking) a GIF makes it a
+/// favourite, moves it to one of your folders, or makes it an emoji, yours or [server]'s.
 Future<String?> pickGif(BuildContext context, Api api, {Group? server}) => showAppDialog<String>(
   context: context,
   builder: (context) => Dialog(
@@ -97,6 +116,9 @@ Future<String?> pickGif(BuildContext context, Api api, {Group? server}) => showA
     child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 520, maxHeight: 600), child: _GifPicker(api, server: server)),
   ),
 );
+
+// One GIF in the grid: from GIPHY ([id] for its pings) or one of your favourites.
+typedef _Tile = ({String? id, String url, String preview, String title});
 
 class _GifPicker extends StatefulWidget {
   const _GifPicker(this.api, {this.server});
@@ -117,14 +139,22 @@ class _GifPickerState extends State<_GifPicker> {
   Timer? _typing;
   // Which search the shown GIFs are for: an answer for an older one is dropped.
   int _asked = 0;
+  // What the GIPHY GIFs shown were searched for.
+  String _searched = '';
+  FavouriteGifs favourites = _favourites;
+  String? tab = _lastTab;
+
+  bool get onGiphy => tab == null;
 
   @override
   void initState() {
     super.initState();
+    if (tab != null && tab!.isNotEmpty && !favourites.folders.any((f) => f.id == tab)) tab = '';
     scroll.addListener(() {
-      if (scroll.position.extentAfter < 400) _more();
+      if (onGiphy && scroll.position.extentAfter < 400) _more();
     });
-    _more();
+    if (onGiphy) _more();
+    unawaited(_loadFavourites());
   }
 
   @override
@@ -135,18 +165,58 @@ class _GifPickerState extends State<_GifPicker> {
     super.dispose();
   }
 
-  // Waits for typing to pause before searching, so each key press isn't a search.
+  Future<void> _loadFavourites() async {
+    try {
+      _show(await widget.api.favouriteGifs());
+    } catch (_) {
+      // Shown as last loaded; GIPHY still works.
+    }
+  }
+
+  void _show(FavouriteGifs value) {
+    _favourites = value;
+    if (!mounted) return;
+    setState(() {
+      favourites = value;
+      if (tab != null && tab!.isNotEmpty && !value.folders.any((f) => f.id == tab)) tab = '';
+    });
+  }
+
+  Future<void> _change(Future<FavouriteGifs> Function() change) async {
+    try {
+      _show(await change());
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  void _open(String? to) {
+    if (to == tab) return;
+    _lastTab = to;
+    setState(() => tab = to);
+    if (scroll.hasClients) scroll.jumpTo(0);
+    // Back on GIPHY after typing in your favourites: search for what's typed now.
+    if (to == null && (gifs.isEmpty || search.text.trim() != _searched)) _research();
+  }
+
+  // Waits for typing to pause before searching, so each key press isn't a search. Favourites are filtered as you type.
   void _changed(String _) {
     _typing?.cancel();
-    _typing = Timer(const Duration(milliseconds: 350), () {
-      setState(() {
-        gifs = [];
-        next = 0;
-        error = null;
-        loading = false;
-      });
-      _more();
+    if (!onGiphy) {
+      setState(() {});
+      return;
+    }
+    _typing = Timer(const Duration(milliseconds: 350), _research);
+  }
+
+  void _research() {
+    setState(() {
+      gifs = [];
+      next = 0;
+      error = null;
+      loading = false;
     });
+    _more();
   }
 
   Future<void> _more() async {
@@ -154,6 +224,7 @@ class _GifPickerState extends State<_GifPicker> {
     if (loading || offset == null) return;
     final asked = ++_asked;
     setState(() => loading = true);
+    _searched = search.text.trim();
     try {
       final (found, after) = await widget.api.gifs(search.text, offset: offset);
       if (!mounted || asked != _asked) return;
@@ -169,81 +240,284 @@ class _GifPickerState extends State<_GifPicker> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) => Column(
-    mainAxisSize: MainAxisSize.min,
-    children: [
+  List<_Tile> get _tiles {
+    if (onGiphy) return [for (final g in gifs) (id: g.id, url: g.url, preview: g.preview, title: g.title)];
+    final words = search.text.trim().toLowerCase();
+    return [
+      for (final g in favourites.gifs)
+        if ((tab!.isEmpty || g.folder == tab) && (words.isEmpty || g.title.toLowerCase().contains(words)))
+          (id: null, url: g.url, preview: g.preview, title: g.title),
+    ];
+  }
+
+  void _pick(_Tile gif) {
+    unawaited(widget.api.gifEvent('clicked', [gif.id ?? gif.url]));
+    Navigator.pop(context, gif.url);
+  }
+
+  Future<void> _toggleFavourite(_Tile gif) => _change(
+    () => favourites.of(gif.url) != null
+        ? widget.api.unfavouriteGif(gif.url)
+        : widget.api.favouriteGif(
+            gif.url,
+            preview: gif.preview,
+            title: gif.title,
+            // Starred while looking at a folder: it goes in that folder.
+            folder: tab != null && tab!.isNotEmpty ? tab : null,
+          ),
+  );
+
+  RelativeRect _at(Offset position) {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    return RelativeRect.fromRect(position & const Size(1, 1), Offset.zero & overlay.size);
+  }
+
+  Future<void> _gifMenu(_Tile gif, Offset position) async {
+    final favourite = favourites.of(gif.url);
+    final picked = await showMenu<String>(
+      context: context,
+      position: _at(position),
+      items: [
+        PopupMenuItem(value: 'star', child: Text(favourite == null ? 'Add to favourites' : 'Remove from favourites')),
+        const PopupMenuItem(value: 'move', child: Text('Move to folder…')),
+        const PopupMenuItem(value: 'emoji', child: Text('Make it an emoji')),
+      ],
+    );
+    if (!mounted || picked == null) return;
+    switch (picked) {
+      case 'star':
+        await _toggleFavourite(gif);
+      case 'emoji':
+        await addGifAsEmoji(context, gif.url, server: widget.server, title: gif.title);
+      case 'move':
+        final current = favourite?.folder;
+        final to = await showMenu<String>(
+          context: context,
+          position: _at(position),
+          items: [
+            for (final f in favourites.folders)
+              CheckedPopupMenuItem(value: f.id, checked: favourite != null && current == f.id, child: Text(f.name)),
+            CheckedPopupMenuItem(value: '', checked: favourite != null && current == null, child: const Text('No folder')),
+            const PopupMenuDivider(),
+            const PopupMenuItem(value: '+', child: Text('New folder…')),
+          ],
+        );
+        if (!mounted || to == null) return;
+        var folder = to.isEmpty ? null : to;
+        if (to == '+') {
+          folder = await _newFolder(open: false);
+          if (folder == null) return;
+        }
+        await _change(
+          () => widget.api.favouriteGif(gif.url, preview: gif.preview, title: gif.title, folder: folder, move: true),
+        );
+    }
+  }
+
+  /// Asks for a name and makes the folder; gives its id.
+  Future<String?> _newFolder({bool open = true}) async {
+    final name = await askText(context, title: 'New GIF folder', label: 'Name', action: 'Make', capitalize: true);
+    if (name == null || !mounted) return null;
+    try {
+      final (value, id) = await widget.api.addGifFolder(name);
+      _show(value);
+      if (open) _open(id);
+      return id;
+    } catch (e) {
+      if (mounted) showError(context, e);
+      return null;
+    }
+  }
+
+  Future<void> _folderMenu(GifFolder folder, Offset position) async {
+    final picked = await showMenu<String>(
+      context: context,
+      position: _at(position),
+      items: const [
+        PopupMenuItem(value: 'rename', child: Text('Rename')),
+        PopupMenuItem(value: 'delete', child: Text('Delete folder')),
+      ],
+    );
+    if (!mounted || picked == null) return;
+    if (picked == 'rename') {
+      final name = await askText(
+        context,
+        title: 'Rename folder',
+        label: 'Name',
+        action: 'Rename',
+        initial: folder.name,
+        capitalize: true,
+      );
+      if (name != null) await _change(() => widget.api.renameGifFolder(folder.id, name));
+    } else {
+      final sure = await confirm(
+        context,
+        title: 'Delete ${folder.name}?',
+        message: 'Its GIFs stay in your favourites.',
+        action: 'Delete',
+      );
+      if (sure) await _change(() => widget.api.deleteGifFolder(folder.id));
+    }
+  }
+
+  Widget _chip(String label, {IconData? icon, required bool selected, required VoidCallback onTap, void Function(Offset)? onMenu}) =>
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-        child: TextField(
-          controller: search,
-          autofocus: true,
-          onChanged: _changed,
-          decoration: const InputDecoration(
-            prefixIcon: Icon(Icons.search),
-            hintText: 'Search GIPHY',
-            isDense: true,
+        padding: const EdgeInsets.only(right: 6),
+        child: GestureDetector(
+          onLongPressStart: onMenu == null ? null : (d) => onMenu(d.globalPosition),
+          onSecondaryTapUp: onMenu == null ? null : (d) => onMenu(d.globalPosition),
+          child: ChoiceChip(
+            avatar: icon == null ? null : Icon(icon, size: 16),
+            label: Text(label),
+            selected: selected,
+            showCheckmark: false,
+            visualDensity: VisualDensity.compact,
+            onSelected: (_) => onTap(),
           ),
         ),
-      ),
-      Flexible(
-        child: error != null && gifs.isEmpty
-            ? Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text(error!, textAlign: TextAlign.center, style: const TextStyle(color: mutedText)),
-              )
-            : gifs.isEmpty && !loading
-            ? const Padding(
-                padding: EdgeInsets.all(24),
-                child: Text('No GIFs found.', style: TextStyle(color: mutedText)),
-              )
-            : GridView.builder(
-                controller: scroll,
-                shrinkWrap: true,
-                padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                  maxCrossAxisExtent: 170,
-                  mainAxisSpacing: 6,
-                  crossAxisSpacing: 6,
-                  childAspectRatio: 1.3,
+      );
+
+  String get _empty {
+    if (onGiphy) return 'No GIFs found.';
+    if (search.text.trim().isNotEmpty) return 'No favourites match that.';
+    if (tab!.isEmpty) return 'No favourites yet. Tap the star on a GIF to keep it here.';
+    return 'Nothing in this folder yet. Star a GIF while you’re here, or hold (right-click) a favourite to move it in.';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tiles = _tiles;
+    final showLoading = onGiphy && loading;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
+          child: TextField(
+            controller: search,
+            autofocus: true,
+            onChanged: _changed,
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search),
+              hintText: onGiphy ? 'Search GIPHY' : 'Search your favourites',
+              isDense: true,
+            ),
+          ),
+        ),
+        SizedBox(
+          height: 40,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+            children: [
+              _chip('GIPHY', icon: Icons.gif_box_outlined, selected: onGiphy, onTap: () => _open(null)),
+              _chip('Favourites', icon: Icons.star_rounded, selected: tab == '', onTap: () => _open('')),
+              for (final f in favourites.folders)
+                _chip(
+                  f.name,
+                  icon: Icons.folder_outlined,
+                  selected: tab == f.id,
+                  onTap: () => _open(f.id),
+                  onMenu: (at) => _folderMenu(f, at),
                 ),
-                itemCount: gifs.length + (loading ? 1 : 0),
-                itemBuilder: (context, i) {
-                  if (i >= gifs.length) return const Center(child: CircularProgressIndicator(strokeWidth: 2));
-                  final gif = gifs[i];
-                  return Tooltip(
-                    message: gif.title,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(8),
-                      onTap: () {
-                        unawaited(widget.api.gifEvent('clicked', [gif.id]));
-                        Navigator.pop(context, gif.url);
-                      },
-                      onLongPress: () => addGifAsEmoji(context, gif.url, server: widget.server, title: gif.title),
-                      onSecondaryTap: () => addGifAsEmoji(context, gif.url, server: widget.server, title: gif.title),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: ColoredBox(
-                          color: surfaceColor,
-                          child: Image.network(
-                            gif.preview,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined, color: mutedText),
+              Tooltip(
+                message: 'New folder',
+                child: IconButton(
+                  icon: const Icon(Icons.create_new_folder_outlined, size: 20),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _newFolder,
+                ),
+              ),
+            ],
+          ),
+        ),
+        Flexible(
+          child: onGiphy && error != null && gifs.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(error!, textAlign: TextAlign.center, style: const TextStyle(color: mutedText)),
+                )
+              : tiles.isEmpty && !showLoading
+              ? Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(_empty, textAlign: TextAlign.center, style: const TextStyle(color: mutedText)),
+                )
+              : GridView.builder(
+                  controller: scroll,
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 170,
+                    mainAxisSpacing: 6,
+                    crossAxisSpacing: 6,
+                    childAspectRatio: 1.3,
+                  ),
+                  itemCount: tiles.length + (showLoading ? 1 : 0),
+                  itemBuilder: (context, i) {
+                    if (i >= tiles.length) return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+                    final gif = tiles[i];
+                    final starred = favourites.of(gif.url) != null;
+                    return Tooltip(
+                      message: gif.title,
+                      child: GestureDetector(
+                        onLongPressStart: (d) => _gifMenu(gif, d.globalPosition),
+                        onSecondaryTapUp: (d) => _gifMenu(gif, d.globalPosition),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () => _pick(gif),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                ColoredBox(
+                                  color: surfaceColor,
+                                  child: Image.network(
+                                    gif.preview,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined, color: mutedText),
+                                  ),
+                                ),
+                                Positioned(
+                                  top: 2,
+                                  right: 2,
+                                  child: Material(
+                                    color: Colors.black45,
+                                    shape: const CircleBorder(),
+                                    child: InkWell(
+                                      customBorder: const CircleBorder(),
+                                      onTap: () => _toggleFavourite(gif),
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(5),
+                                        child: Icon(
+                                          starred ? Icons.star_rounded : Icons.star_border_rounded,
+                                          size: 18,
+                                          color: starred ? const Color(0xFFFFC83D) : Colors.white,
+                                          semanticLabel: starred ? 'Remove from favourites' : 'Add to favourites',
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  );
-                },
-              ),
-      ),
-      const Padding(
-        padding: EdgeInsets.only(bottom: 10),
-        child: Text(
-          'Hold or right-click a GIF to make it an emoji · Powered by GIPHY',
-          style: TextStyle(fontSize: 11, color: mutedText),
+                    );
+                  },
+                ),
         ),
-      ),
-    ],
-  );
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Text(
+            onGiphy
+                ? 'Star a GIF to keep it · Hold or right-click for more · Powered by GIPHY'
+                : 'Hold or right-click a GIF to move it to a folder or make it an emoji',
+            style: const TextStyle(fontSize: 11, color: mutedText),
+          ),
+        ),
+      ],
+    );
+  }
 }
