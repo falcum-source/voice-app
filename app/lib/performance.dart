@@ -27,6 +27,8 @@ class SentCopy {
     this.encoder,
     this.limitedBy,
     this.encodeMs,
+    this.codec,
+    this.qp,
     required this.sending,
   });
 
@@ -45,6 +47,13 @@ class SentCopy {
 
   /// The average time to encode one frame since the reading before.
   final double? encodeMs;
+
+  /// The codec it goes out in, as agreed with the voice server (e.g. "H264", "H265", "VP8").
+  final String? codec;
+
+  /// The average QP of the frames since the reading before: how hard the encoder squeezes the picture (lower is
+  /// sharper; around 25 and under, a screen looks clean, so more bitrate wouldn't add much).
+  final double? qp;
 
   /// Whether frames went out since the reading before (copies nobody watches are paused).
   final bool sending;
@@ -308,6 +317,7 @@ class PerformanceRecorder extends ChangeNotifier {
   // The totals of each stream at the reading before, for the change since (by stats id).
   final _before = <String, Map<String, Object?>>{};
   final _lastEncoder = <String, String>{};
+  final _lastCodec = <String, String>{};
   final _lastDecoder = <String, String>{};
   final _lastLimit = <String, String>{};
   final _lastSending = <String, bool>{};
@@ -373,6 +383,8 @@ class PerformanceRecorder extends ChangeNotifier {
           }
           final frames = _delta(r.id, v, 'framesEncoded');
           final encodeSeconds = _delta(r.id, v, 'totalEncodeTime');
+          final qpSum = _delta(r.id, v, 'qpSum');
+          final mime = byId[v['codecId']]?.values['mimeType'] as String?;
           final bytesPerMs = _rate(r.id, v, 'bytesSent', ms);
           final reason = v['qualityLimitationReason'] as String?;
           sent.add(
@@ -385,6 +397,8 @@ class PerformanceRecorder extends ChangeNotifier {
               encoder: v['encoderImplementation'] as String?,
               limitedBy: reason == null || reason == 'none' ? null : reason,
               encodeMs: frames != null && frames > 0 && encodeSeconds != null ? encodeSeconds / frames * 1000 : null,
+              codec: mime == null ? null : mime.split('/').last,
+              qp: frames != null && frames > 0 && qpSum != null ? qpSum / frames : null,
               sending: v['active'] != false && (frames == null || frames > 0),
             ),
           );
@@ -480,6 +494,11 @@ class PerformanceRecorder extends ChangeNotifier {
           _lastEncoder[c.rid] = encoder;
         }
       }
+      final codec = c.codec;
+      if (codec != null && _lastCodec[c.rid] != codec) {
+        _event(s.time, '$name: goes out in $codec');
+        _lastCodec[c.rid] = codec;
+      }
       final limit = c.limitedBy ?? 'none';
       if ((_lastLimit[c.rid] ?? 'none') != limit) {
         _event(s.time, limit == 'none' ? '$name: no longer held back' : '$name: held back by ${_limitName(limit)}');
@@ -571,8 +590,10 @@ class PerformanceRecorder extends ChangeNotifier {
     return [
       '$name ${_size(c.width, c.height)} ${_fps(c.fps)}',
       if (c.kbps != null) _kbps(c.kbps),
+      if (c.codec != null) c.codec!,
       codecPlace(c.encoder),
       if (c.encodeMs != null) _ms(c.encodeMs),
+      if (c.qp != null) 'QP ${c.qp!.round()}',
       if (c.limitedBy != null) 'held back by ${_limitName(c.limitedBy!)}',
     ].join(', ');
   }
@@ -639,6 +660,8 @@ class PerformanceRecorder extends ChangeNotifier {
       'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on (${look.snowQuality})' : 'off'}',
     );
     b.writeln('Sharing settings: ${_shareSettings(voice)}');
+    final serverCodecs = voice.serverVideoCodecs;
+    if (serverCodecs != null) b.writeln('Voice server takes: $serverCodecs');
     final webrtc = WebRtcLibrary.reportLine;
     if (webrtc != null) b.writeln('WebRTC library: $webrtc');
     b.writeln();
@@ -694,10 +717,14 @@ class PerformanceRecorder extends ChangeNotifier {
         final fps = _stats(copies.map((c) => c.fps));
         final ms = _stats(copies.map((c) => c.encodeMs));
         final kbps = _stats(copies.map((c) => c.kbps));
+        final qp = _stats(copies.map((c) => c.qp));
+        final codec = copies.map((c) => c.codec).whereType<String>().lastOrNull;
         final held = copies.where((c) => c.limitedBy == 'cpu').length;
         b.writeln(
           '  ${_copyName(rid)}: ${_size(copies.last.width, copies.last.height)}, ${fps?.avg.round() ?? '?'} fps average'
           '${kbps == null ? '' : ', ${_kbps(kbps.avg)}'}'
+          '${codec == null ? '' : ', in $codec'}'
+          '${qp == null ? '' : ', QP ${qp.avg.round()} average (${qp.top.round()} highest)'}'
           '${ms == null ? '' : ', ${ms.avg.toStringAsFixed(1)} ms per frame average (${ms.top.toStringAsFixed(1)} highest)'}'
           ', encoded on ${codecPlace(copies.last.encoder)}'
           '${held == 0 ? '' : ', held back by the computer in $held of ${copies.length} readings'}',
