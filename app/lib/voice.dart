@@ -545,7 +545,7 @@ class VoiceController extends ChangeNotifier {
         // Back to the default: reopen the microphone without a device, or let the system choose the output again.
         if (input) {
           final track = _localMic(room?.localParticipant);
-          await track?.restartTrack(processing.captureOptions(filter: _filter));
+          await track?.restartTrack(processing.captureOptions(deviceId: await _refreshWindowsMic(), filter: _filter));
         } else {
           final fallback = await _defaultOutput() ?? (await devices(input: false)).firstOrNull;
           if (fallback != null) await (room?.setAudioOutputDevice(fallback) ?? Hardware.instance.selectAudioOutput(fallback));
@@ -568,10 +568,21 @@ class VoiceController extends ChangeNotifier {
   /// apps do. Null elsewhere, or where it isn't among the engine's devices.
   Future<MediaDevice?> _defaultOutput() async {
     if (!Desktop.available) return null;
-    final id = await Desktop.defaultOutputId();
+    final id = await Desktop.defaultDeviceId(input: false);
     if (id == null) return null;
     return (await Hardware.instance.audioOutputs()).where((d) => d.deviceId == id).firstOrNull;
   }
+
+  /// Windows' default microphone (see [_defaultOutput]): with "System default", the voice engine would otherwise
+  /// open the first microphone in its list, or with its own echo canceller Windows' *communications* one. Read before
+  /// joining; null elsewhere.
+  String? _windowsMic;
+
+  Future<String?> _refreshWindowsMic() async =>
+      _windowsMic = Desktop.available ? await Desktop.defaultDeviceId(input: true) : null;
+
+  /// The microphone to open: the one picked in Settings, else Windows' default (in the Windows app).
+  String? get _micId => inputId ?? _windowsMic;
 
   Future<void> _useChosenOutput() async {
     if (kIsWeb) return;
@@ -1618,6 +1629,8 @@ class VoiceController extends ChangeNotifier {
     if (_prepared != null && identical(_preparedWith, processing)) return;
     final pass = roomIds.map((id) => _passes[id]?.$1).nonNulls.firstOrNull;
     if (pass == null) return;
+    await _refreshWindowsMic();
+    if (connected || connecting) return;
     final room = _newRoom();
     _discardPrepared();
     _prepared = room;
@@ -1648,7 +1661,7 @@ class VoiceController extends ChangeNotifier {
     final filter = newNoiseFilter(strength: processing.noiseStrength, chain: processing.chain);
     final room = Room(
       roomOptions: RoomOptions(
-        defaultAudioCaptureOptions: processing.captureOptions(deviceId: inputId, filter: filter),
+        defaultAudioCaptureOptions: processing.captureOptions(deviceId: _micId, filter: filter),
         defaultAudioOutputOptions: AudioOutputOptions(deviceId: outputId),
         defaultAudioPublishOptions: const AudioPublishOptions(dtx: true),
         // Shared screens: each viewer gets them at the size they're shown, and nothing while they aren't on screen
@@ -1714,6 +1727,7 @@ class VoiceController extends ChangeNotifier {
         applyAudioMode(gameAudio: gameAudio).then((_) => null),
         setPhoneMicCleanup(processing.noiseSuppression).then((_) => null),
         setMicChain(processing).then((_) => null),
+        _refreshWindowsMic().then((_) => null),
         loadPass != null ? loadPass() : _passFor(api, roomId),
       ]);
       if (isPhone && !(results.first as PermissionStatus).isGranted) {
@@ -2080,7 +2094,7 @@ class VoiceController extends ChangeNotifier {
     } catch (_) {
       // Browsers (and any platform that can't change it live) reopen the microphone with the new settings.
       try {
-        await track.restartTrack(next.captureOptions(deviceId: inputId, filter: filter));
+        await track.restartTrack(next.captureOptions(deviceId: _micId, filter: filter));
       } catch (e) {
         debugPrint('Mic settings: $e');
       }

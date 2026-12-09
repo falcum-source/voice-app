@@ -176,8 +176,9 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "dontDuck") {
           desktop::DontDuckOtherSounds();
           result->Success();
-        } else if (method == "defaultOutputId") {
-          result->Success(flutter::EncodableValue(Utf8FromUtf16(desktop::DefaultOutputId().c_str())));
+        } else if (method == "defaultDeviceId") {
+          const bool input = IntArgument(args, "input") != 0;
+          result->Success(flutter::EncodableValue(Utf8FromUtf16(desktop::DefaultDeviceId(input).c_str())));
         } else if (method == "windowsDucking") {
           result->Success(flutter::EncodableValue(desktop::WindowsDucking()));
         } else if (method == "setWindowsDucking") {

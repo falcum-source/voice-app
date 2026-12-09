@@ -1,6 +1,7 @@
 """Adds Destinova's changes (src/) to a webrtc-sdk/libwebrtc checkout: python apply.py <libwebrtc dir>.
 
 - Hardware H.264 (Media Foundation; NVIDIA first) for shared screens: wmf_h264_*.
+- Microphone clean-up (echo, noise) always in WebRTC's own code, not Windows' Voice Capture DSP.
 - Shared screens and windows through the graphics card, so a shared game stays smooth: captured with
   Windows.Graphics.Capture where Windows has it, converted to NV12 and scaled for the smaller copies by the card's
   video processor, and read by the hardware encoder there (d3d11_video.*, rtc_desktop_capturer_impl.*). Each step
@@ -70,6 +71,19 @@ replace_once(factory,
              '            webrtc::CreateBuiltinVideoEncoderFactory()),\n',
              '        webrtc::CreateWmfH265EncoderFactory(webrtc::CreateWmfH264EncoderFactory(\n'
              '            webrtc::CreateBuiltinVideoEncoderFactory())),\n')
+
+# Microphone clean-up in WebRTC's own code, never Windows' (the Voice Capture DSP). With these on and left to
+# "automatic", WebRTC hands echo cancelling to Windows' DSP, which opens the microphone and speakers itself as a phone
+# call (so Windows turns other sounds down) and polls the device at top priority every 10 ms in 16 kHz mono: with some
+# USB headsets and mics (an Elgato Wave) other sounds went quieter and the mouse lagged in games during calls. Discord
+# and browsers use their own clean-up the same way.
+replace_once(factory,
+             '  rtc_options.highpass_filter = options.highpass_filter;\n',
+             '  rtc_options.highpass_filter = options.highpass_filter;\n'
+             '  // Destinova: WebRTC\'s own clean-up, never the Windows Voice Capture DSP.\n'
+             '  rtc_options.echo_cancellation_mode = webrtc::AudioProcessingMode::kSoftware;\n'
+             '  rtc_options.noise_suppression_mode = webrtc::AudioProcessingMode::kSoftware;\n'
+             '  rtc_options.auto_gain_control_mode = webrtc::AudioProcessingMode::kSoftware;\n')
 
 # The screen capturer: our copy of the library's (made from webrtc-sdk/libwebrtc 030d6cb).
 replace_file('rtc_desktop_capturer_impl.h', '073f456308425ea7')

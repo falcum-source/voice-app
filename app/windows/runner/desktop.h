@@ -51,11 +51,12 @@ void DontDuckOtherSounds(bool keep);
 int WindowsDucking();
 bool SetWindowsDucking(int setting);
 
-// The id of Windows' default sound output (the one other apps play on), "" if there's none. WebRTC plays a call on
-// Windows' default *communications* device unless told otherwise: on some PCs that's another device, or a Bluetooth
-// headset's call (hands-free) side, which turns the headset's sound down and worse for everything once someone joins,
-// or makes Windows turn other sounds down. The app plays on this one instead (voice.dart, _useChosenOutput).
-std::wstring DefaultOutputId();
+// The id of Windows' default microphone ([input]) or sound output, the ones other apps use; "" if there's none.
+// WebRTC otherwise plays a call on Windows' default *communications* device and records from the first microphone in
+// its list: on some PCs that's another device, or a Bluetooth headset's call (hands-free) side, which turns the
+// headset's sound down and worse for everything once someone joins, or makes Windows turn other sounds down. The app
+// uses these instead (voice.dart, _defaultOutput and _windowsMic).
+std::wstring DefaultDeviceId(bool input);
 
 // The same, on a thread of its own (at startup, so the window doesn't wait for the sound devices); and from then on,
 // each new session of the app's (on any device, plugged in later too) is opted out as it opens.

@@ -733,13 +733,14 @@ bool SetWindowsDucking(int setting) {
                          REG_DWORD, &value, sizeof(value)) == ERROR_SUCCESS;
 }
 
-std::wstring DefaultOutputId() {
+std::wstring DefaultDeviceId(bool input) {
   IMMDeviceEnumerator* devices = nullptr;
   IMMDevice* device = nullptr;
   LPWSTR id = nullptr;
   std::wstring found;
   if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices))) &&
-      SUCCEEDED(devices->GetDefaultAudioEndpoint(eRender, eConsole, &device)) && SUCCEEDED(device->GetId(&id))) {
+      SUCCEEDED(devices->GetDefaultAudioEndpoint(input ? eCapture : eRender, eConsole, &device)) &&
+      SUCCEEDED(device->GetId(&id))) {
     found = id;
   }
   if (id) CoTaskMemFree(id);

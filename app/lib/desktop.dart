@@ -66,10 +66,10 @@ class Desktop {
   /// Keeps Windows from turning other apps' sound down while in a voice channel (call before joining).
   static Future<void> dontDuckOtherSounds() => _call('dontDuck');
 
-  /// The id of Windows' default sound output (as the voice engine lists its devices), null where there's none. The
-  /// voice engine would otherwise play calls on Windows' default *communications* device (see voice.dart).
-  static Future<String?> defaultOutputId() async {
-    final id = await _call<String>('defaultOutputId');
+  /// The id of Windows' default microphone ([input]) or sound output (as the voice engine lists its devices), null
+  /// where there's none. The voice engine would otherwise use Windows' *communications* devices (see voice.dart).
+  static Future<String?> defaultDeviceId({required bool input}) async {
+    final id = await _call<String>('defaultDeviceId', {'input': input ? 1 : 0});
     return id == null || id.isEmpty ? null : id;
   }
 
