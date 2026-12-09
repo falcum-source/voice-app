@@ -88,3 +88,34 @@ test('moving people between voice rooms', async () => {
   const lines = (await api('GET', `/api/channels/${log}/messages`, { token: ana.token })).body.messages.map(m => `${shownName(m.username)} ${m.text}`);
   assert.deepEqual(lines.filter(l => l.includes('moved')), [`mvben moved mvcy from ${first.name} to Lounge`, 'mvana moved mvcy from Lounge to ' + first.name]);
 });
+
+test('someone just moved shows in the new room at once and can be moved again while switching', async () => {
+  const [ana, bo] = [await person('mvana2'), await person('mvbo2')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Switchers' } })).body.group;
+  await api('POST', '/api/groups/join', { token: bo.token, body: { code: group.inviteCode } });
+  await api('POST', `/api/groups/${group.id}/rooms`, { token: ana.token, body: { name: 'Two' } });
+  const rooms = (await api('POST', `/api/groups/${group.id}/rooms`, { token: ana.token, body: { name: 'Three' } })).body.group.rooms;
+  const [one, two, three] = rooms;
+  const move = roomId => api('POST', `/api/groups/${group.id}/members/${bo.id}/move`, { token: ana.token, body: { roomId } });
+  const where = async () => (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.rooms
+    .filter(r => r.inVoice.some(u => u.id === bo.id)).map(r => r.id);
+  const calls = async () => (await api('GET', '/api/calls', { token: bo.token })).body;
+
+  put(one.id, bo.id);
+  assert.deepEqual((await move(two.id)).body, { moved: true });
+  assert.deepEqual(await where(), [two.id]); // still in the old room in LiveKit, shown in the new one
+
+  // Their app left the old room and hasn't joined the new one yet: they can be moved on from there.
+  inRoom.get('room_' + one.id).delete(bo.id);
+  assert.deepEqual(await where(), [two.id]);
+  assert.deepEqual((await move(three.id)).body, { moved: true });
+  assert.deepEqual([(await calls()).move.from, (await calls()).move.roomId], [two.id, three.id]);
+  assert.deepEqual(await where(), [three.id]);
+  assert.deepEqual((await move(three.id)).body, { moved: false });
+
+  // Once in it, LiveKit's word stands; the first move's check takes no one out of their new room.
+  put(three.id, bo.id);
+  await wait(300);
+  assert.deepEqual(await where(), [three.id]);
+  assert.ok(!removed.some(([, id]) => id === bo.id));
+});

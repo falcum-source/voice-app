@@ -749,6 +749,37 @@ std::wstring DefaultDeviceId(bool input) {
   return found;
 }
 
+OutputKind OutputDevice(const std::wstring& id) {
+  // PKEY_AudioEndpoint_FormFactor
+  static const PROPERTYKEY kFormFactor = {
+      {0x1da5d803, 0xd492, 0x4edd, {0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e}}, 0};
+  OutputKind kind;
+  IMMDeviceEnumerator* devices = nullptr;
+  IMMDevice* device = nullptr;
+  IPropertyStore* properties = nullptr;
+  if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices)))) {
+    if (id.empty() || FAILED(devices->GetDevice(id.c_str(), &device))) {
+      device = nullptr;
+      devices->GetDefaultAudioEndpoint(eRender, eConsole, &device);
+    }
+  }
+  if (device && SUCCEEDED(device->OpenPropertyStore(STGM_READ, &properties))) {
+    PROPVARIANT value;
+    PropVariantInit(&value);
+    if (SUCCEEDED(properties->GetValue(kFormFactor, &value)) && value.vt == VT_UI4) {
+      kind.form_factor = static_cast<int>(value.ulVal);
+    }
+    PropVariantClear(&value);
+    PropVariantInit(&value);
+    if (SUCCEEDED(properties->GetValue(kFriendlyName, &value)) && value.vt == VT_LPWSTR) kind.name = value.pwszVal;
+    PropVariantClear(&value);
+  }
+  Release(properties);
+  Release(device);
+  Release(devices);
+  return kind;
+}
+
 void DontDuckOtherSoundsSoon() {
   // Opening each device's sessions can take seconds (Bluetooth headsets especially): on the window's thread that held
   // up the app's start, so it runs on a thread of its own.

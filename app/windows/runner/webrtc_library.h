@@ -1,0 +1,25 @@
+#ifndef RUNNER_WEBRTC_LIBRARY_H_
+#define RUNNER_WEBRTC_LIBRARY_H_
+
+// A test app can carry a second WebRTC library next to the usual one, to compare the two on the same computer
+// (build.yml's "webrtc_trial" input puts it in webrtc-trial\libwebrtc.dll). Settings → Performance picks one; it's used
+// from the next start.
+//
+// How: the two plugins that use the library (flutter_webrtc and livekit_client, which uses flutter_webrtc) are loaded
+// late (/DELAYLOAD in CMakeLists.txt), when RegisterPlugins first calls them. Before that, PickWebRtcLibrary loads the
+// trial libwebrtc.dll if it's chosen; Windows then gives the plugin that one, as a library of that name is already
+// loaded. Without the trial library, or when it isn't chosen, nothing changes: the plugin loads libwebrtc.dll from the
+// app's folder as before.
+//
+// The choice is kept in webrtc-library.txt in the app's folder: "trial" or "usual". A start with the trial library
+// writes "trial-starting", and the app writes "trial" back once it's up (lib/webrtc_library_io.dart); if the app
+// doesn't get that far, the next start takes the usual library again, so a trial library that breaks the app can't
+// keep it from starting.
+//
+// What it did goes to the app in the DESTINOVA_WEBRTC environment variable: "usual", "trial" or "usual-fallback" (the
+// trial library was chosen but the last start with it didn't finish, or it wouldn't load).
+
+// Call first thing in wWinMain, before anything loads the plugins.
+void PickWebRtcLibrary();
+
+#endif  // RUNNER_WEBRTC_LIBRARY_H_

@@ -5,6 +5,14 @@
 // frame on every screen refresh, 60-144 a second, and each one re-blurs any frosted glass), all flakes are drawn in
 // three calls (one per layer), and the pile along the bottom is only rebuilt when it changes.
 //
+// How much it may cost is up to the user (Settings → Appearance → Snow settings → Quality):
+// - low: half the flakes, 20 frames a second (10 on a phone), no snow on the bars, and it stops the moment the app
+//   isn't the focused window;
+// - medium: as described above, stopping once the app is hidden;
+// - high: 60 frames a second (30 on a phone), soft glowing flakes, a fourth layer of a few big flakes up close, and
+//   gentle gusts of wind.
+// Whatever the quality, it can stop while you share your screen, so it doesn't compete with the encoder.
+//
 // Optionally the snow piles up along the bottom edge, never more than a few pixels high so it hides nothing, and the
 // mouse (or a finger dragged over it) brushes it away. It also settles on top of things wrapped in [SnowLedge] (the
 // bar with your name, the message box, the server pictures): some of the flakes that fall onto one stay there.
@@ -54,6 +62,9 @@ class SeasonalOverlay extends StatelessWidget {
   }
 
   static void _sweep(Offset at) => _SnowfallState._active?._sweep(at);
+
+  /// Whether you're sharing your screen now (set by the app), for [Appearance.snowPauseSharing].
+  static ValueGetter<bool>? sharingScreen;
 }
 
 /// [child], with snow settling along its top while snow piles up (Settings → Appearance). [radius] is its corners'
@@ -256,10 +267,17 @@ class _Layer {
   final double radius, opacity, speed; // speed: pixels a second
 }
 
-const _layers = [_Layer(34, 1.1, .32, 18), _Layer(24, 1.7, .45, 28), _Layer(12, 2.5, .6, 40)];
+// The fourth, nearest layer: a few big flakes, only at high quality.
+const _layers = [_Layer(34, 1.1, .32, 18), _Layer(24, 1.7, .45, 28), _Layer(12, 2.5, .6, 40), _Layer(5, 3.6, .5, 58)];
+
+String get _quality => Appearance.instance.snowQuality;
 
 // Phones draw the snow half as often: each frame redraws the whole screen, which is what heats a phone up.
-final _fps = _onPhone ? 15 : 30;
+int get _fps => switch (_quality) {
+  'low' => _onPhone ? 10 : 20,
+  'high' => _onPhone ? 30 : 60,
+  _ => _onPhone ? 15 : 30,
+};
 // On a phone, after this long without a touch no new snow falls; once the last flakes are down it stops altogether
 // (no redrawing at all) until the next touch.
 const _restAfter = 60.0; // seconds
@@ -284,7 +302,10 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
   final _clock = Stopwatch();
   Timer? _timer;
   Timer? _resume; // after scrolling (on a phone)
-  bool _shown = true; // the app is on screen
+  bool _shown = true; // the app is on screen (at low quality: the focused window)
+  bool _paused = false; // stopped while you share your screen: nothing drawn
+  int _fpsNow = 0; // the timer's rate, to restart it when the quality changes
+  String _qualityNow = _quality;
   double _time = 0;
   Size _size = Size.zero;
   bool _ready = false; // whether the flakes have places yet (after the first tick that knows the size)
@@ -293,10 +314,15 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
   bool _resting = false; // no new flakes fall (a phone left alone); fallen ones wait above the top (y 2)
   bool _asleep = false; // resting with every flake down: stopped until a touch
 
-  // Room for the most flakes the "How much falls" slider asks for; only [_shownIn] of each layer's are used.
+  // Room for the most flakes the "How much falls" slider asks for; only [_shownIn] of each layer's are used: half at
+  // low quality, and the nearest layer only at high.
   static final _room = [for (final l in _layers) (l.count * Appearance.snowRange.max).ceil()];
-  static int _shownIn(int layer) =>
-      min(_room[layer], max(1, (_layers[layer].count * Appearance.instance.snowAmount).round()));
+  static int _shownIn(int layer) {
+    final quality = _quality;
+    if (layer == _layers.length - 1 && quality != 'high') return 0;
+    final share = quality == 'low' ? .5 : 1.0;
+    return min(_room[layer], max(1, (_layers[layer].count * Appearance.instance.snowAmount * share).round()));
+  }
 
   // Per flake, for all layers in a row: across (0..1), down (0..1), sway phase and speed, and speed jitter.
   late final int _count = _room.fold(0, (n, c) => n + c);
@@ -321,6 +347,7 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
     }
     _active = this;
     WidgetsBinding.instance.addObserver(this);
+    Appearance.instance.addListener(_lookChanged);
     _start();
   }
 
@@ -339,10 +366,42 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
     }
   }
 
+  AppLifecycleState? _lifecycle;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Still shown while another window has focus; stopped once hidden or in the background.
-    _shown = state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+    _lifecycle = state;
+    _applyLifecycle();
+  }
+
+  // Whether snow settles on the bars at this quality: not at low, and on a phone only at high (finding where they
+  // are, many times a second, is what costs).
+  static bool get _ledgesOn => _quality != 'low' && (!_onPhone || _quality == 'high');
+
+  // The quality changed: a new frame rate, and low quality also stops it while the app isn't focused.
+  void _lookChanged() {
+    if (_quality == _qualityNow) return;
+    _qualityNow = _quality;
+    if (!_ledgesOn) {
+      for (final ledge in _SnowLedgeState.all) {
+        ledge
+          ..clear()
+          ..rect = null;
+      }
+    }
+    _applyLifecycle();
+    if (_timer != null && _fpsNow != _fps) {
+      _stop();
+      _start();
+    }
+  }
+
+  void _applyLifecycle() {
+    final state = _lifecycle;
+    if (state == null) return;
+    // Still shown while another window has focus (inactive), except at low quality; stopped once hidden or in the
+    // background.
+    _shown = state == AppLifecycleState.resumed || (state == AppLifecycleState.inactive && _quality != 'low');
     if (_shown) {
       if (_onPhone) _woke(); // just opened: counts as a touch
       _start();
@@ -386,7 +445,8 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
   void _start() {
     if (_timer != null) return;
     _clock.start();
-    _timer = Timer.periodic(Duration(microseconds: 1000000 ~/ _fps), (_) => _tick());
+    _fpsNow = _fps;
+    _timer = Timer.periodic(Duration(microseconds: 1000000 ~/ _fpsNow), (_) => _tick());
   }
 
   void _stop() {
@@ -400,6 +460,7 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
     _resume?.cancel();
     _stop();
     WidgetsBinding.instance.removeObserver(this);
+    Appearance.instance.removeListener(_lookChanged);
     if (_active == this) _active = null;
     super.dispose();
   }
@@ -413,12 +474,34 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
       _repaint.ping(); // to learn the size
       return;
     }
+    // Sharing your screen: nothing drawn (one last frame clears it) and nothing moves, until you stop.
+    final paused = Appearance.instance.snowPauseSharing && (SeasonalOverlay.sharingScreen?.call() ?? false);
+    if (paused != _paused) {
+      _paused = paused;
+      _repaint.ping();
+    }
+    if (paused) {
+      // Checked a few times a second instead of every frame.
+      if (_fpsNow != 4) {
+        _timer?.cancel();
+        _fpsNow = 4;
+        _timer = Timer.periodic(const Duration(milliseconds: 250), (_) => _tick());
+      }
+      return;
+    }
+    if (_fpsNow != _fps) {
+      _stop();
+      _start();
+    }
+    final quality = _quality;
+    // At high quality the wind picks up now and then, pushing all the snow a little sideways.
+    final gust = quality == 'high' ? 10 * sin(now * .21) + 7 * sin(now * .067 + 1) : 0.0;
     if (_onPhone && !_resting && now - _touched > _restAfter) _resting = true;
     var falling = 0;
     final pile = widget.pile;
     // Where the ledges are now; only those shown take snow.
     final ledges = <_SnowLedgeState>[];
-    if (pile && !_onPhone) {
+    if (pile && _ledgesOn) {
       final snow = context.findRenderObject();
       if (snow is RenderBox && snow.attached && snow.hasSize) {
         final origin = snow.localToGlobal(Offset.zero);
@@ -446,7 +529,9 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
         falling++;
         final was = _y[i] * size.height;
         var y = _y[i] + layer.speed * speed * _jitter[i] * step / size.height;
-        final px = (_x[i] * size.width + sin(now * _swaySpeed[i] + _phase[i]) * 14) % size.width;
+        if (gust != 0) _x[i] = (_x[i] + gust * (.6 + .4 * l) * step / size.width) % 1.0;
+        final sway = quality == 'high' ? 10 + 8 * _jitter[i] : 14.0;
+        final px = (_x[i] * size.width + sin(now * _swaySpeed[i] + _phase[i]) * sway) % size.width;
         if (l > 0 && ledges.isNotEmpty && _onLedge(ledges, px, was, y * size.height, layer.radius)) {
           y = _again(i);
         } else if (pile && l > 0 && y * size.height >= size.height - _heightAt(px)) {
@@ -580,13 +665,18 @@ class _SnowPainter extends CustomPainter {
     ..style = PaintingStyle.stroke
     ..strokeCap = StrokeCap.round;
   static final _snow = Paint()..color = const Color(0xD9F4F8FF);
+  // At high quality: a soft glow around each flake, drawn first as a bigger, fainter dot.
+  static final _glow = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     state._resize(size);
+    if (state._paused) return;
     if (state.widget.pile && state._piled) canvas.drawPath(state._pilePath ??= state._outline(size), _snow);
-    if (state.widget.pile) {
+    if (state.widget.pile && _SnowfallState._ledgesOn) {
       for (final ledge in _SnowLedgeState.all) {
         final at = ledge.rect;
         if (at == null || !ledge.piled) continue;
@@ -599,13 +689,22 @@ class _SnowPainter extends CustomPainter {
     }
     if (!state._ready) return;
     final scale = Appearance.instance.snowSize;
+    final high = _quality == 'high';
     for (var l = 0; l < _layers.length; l++) {
+      final shown = _SnowfallState._shownIn(l);
+      if (shown == 0) continue;
       final layer = _layers[l];
+      final points = Float32List.sublistView(state._points[l], 0, shown * 2);
+      if (high) {
+        _glow
+          ..strokeWidth = layer.radius * 4.4 * scale
+          ..color = Color.fromRGBO(235, 244, 255, layer.opacity * .22);
+        canvas.drawRawPoints(ui.PointMode.points, points, _glow);
+      }
       _flake
         ..strokeWidth = layer.radius * 2 * scale
         ..color = Color.fromRGBO(255, 255, 255, layer.opacity);
-      final points = state._points[l];
-      canvas.drawRawPoints(ui.PointMode.points, Float32List.sublistView(points, 0, _SnowfallState._shownIn(l) * 2), _flake);
+      canvas.drawRawPoints(ui.PointMode.points, points, _flake);
     }
   }
 

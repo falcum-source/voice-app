@@ -7,10 +7,14 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <memory>
 #include <mutex>
 
 #include "../../native/mic_chain.h"
+#include "../../native/mic_denoise.h"
 
 namespace {
 
@@ -18,7 +22,10 @@ namespace {
 // the microphone this way; it doesn't touch the window (see CLAUDE.md, the see-through window).
 class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing {
  public:
-  MicChainProcessor() : settings_(mic_chain_defaults()) {}
+  MicChainProcessor() : settings_(mic_chain_defaults()) {
+    mic_denoise_init(&denoise_);
+    mic_denoise_set(&denoise_, 2);  // two passes, as the website's "normal"
+  }
 
   void SetSettings(const MicChainSettings& settings) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -26,9 +33,15 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     if (ready_) mic_chain_set(&chain_, &settings_);
   }
 
-  void Initialize(int sample_rate_hz, int num_channels) override { Forget(); }
-  void Reset(int new_rate) override { Forget(); }
-  void Release() override { Forget(); }
+  void Initialize(int sample_rate_hz, int num_channels) override { Forget(true); }
+  void Reset(int new_rate) override { Forget(true); }
+  void Release() override { Forget(false); }
+
+  // A microphone is being opened or switched: hold its sound back while the engine learns (see SettleLocked).
+  void Settle() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    SettleLocked();
+  }
 
   void Process(int num_bands, int num_frames, int buffer_size, float* buffer) override {
     if (!buffer || num_frames <= 0 || num_frames > 960 || num_frames > buffer_size) return;
@@ -38,19 +51,96 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
       mic_chain_init(&chain_, rate, 32768, &settings_);
       ready_ = true;
     }
+    Settle(buffer, num_frames);
     mic_chain_process(&chain_, buffer, num_frames);
   }
 
  private:
-  void Forget() {
+  void Forget(bool settle) {
     std::lock_guard<std::mutex> lock(mutex_);
     ready_ = false;
+    if (settle) SettleLocked();
+  }
+
+  // The engine starts its clean-up over (Initialize/Reset above) when the speakers start or change: when someone
+  // joins your call, when you join one, or when you pick other speakers/headphones; and a newly opened microphone
+  // (Settle, from Dart) starts it over too. Its noise suppression and echo cancelling then know nothing about your
+  // room and let a loud hiss through for about two seconds while they learn. RNNoise (native/mic_denoise.h, the
+  // website's and iPhone's noise suppression) needs no learning, so for those first 2 seconds it cleans the sound
+  // instead, with a gate that only opens for what it hears as voice (so the hiss and the join chime stay out), and
+  // over the next 0.5 s the engine's own clean-up takes over again. The track stays on throughout: turning it off
+  // stops the engine's learning, and the hiss came once it was back on. By the clock, so a muted microphone (whose
+  // sound isn't processed) doesn't keep it for later.
+  static constexpr double kDenoiseSeconds = 2.0;
+  static constexpr double kHandOverSeconds = 0.5;
+  // The gate (as in the iPhone app's MicCleanup.m): opens after 30 ms in a row that RNNoise hears as voice and that
+  // have most of their sound in the voice's range (hiss is spread over every pitch), closes 250 ms after the voice.
+  static constexpr float kVoiceChance = 0.6f;
+  static constexpr float kKeepChance = 0.3f;
+  static constexpr float kVoiceShare = 0.4f;
+  static constexpr int kNeedBlocks = 3;
+  static constexpr int kGateHoldBlocks = 25;
+
+  void SettleLocked() {
+    const bool was_settling = settle_until_ > Clock::now();
+    settle_until_ = Clock::now() + std::chrono::duration_cast<Clock::duration>(
+                                       std::chrono::duration<double>(kDenoiseSeconds + kHandOverSeconds));
+    if (!was_settling) {
+      gate_ = 0;
+      gate_hold_ = 0;
+      voice_blocks_ = 0;
+    }
+  }
+
+  void Settle(float* buffer, int num_frames) {
+    const double left = std::chrono::duration<double>(settle_until_ - Clock::now()).count();
+    if (left <= 0) return;
+    std::copy(buffer, buffer + num_frames, raw_);
+    if (!mic_denoise_process(&denoise_, buffer, num_frames)) return;
+    // How much of the cleaned-up sound is in the voice's range (roughly 300 to 3400 Hz).
+    const float rate = num_frames * 100.0f;
+    const float k_low = 1.0f - std::exp(-2.0f * 3.14159265f * 300.0f / rate);
+    const float k_high = 1.0f - std::exp(-2.0f * 3.14159265f * 3400.0f / rate);
+    double all = 0, voice = 0;
+    for (int i = 0; i < num_frames; i++) {
+      band_high_ += k_high * (buffer[i] - band_high_);  // below 3400 Hz
+      band_low_ += k_low * (band_high_ - band_low_);    // and of that, below 300 Hz
+      const float v = band_high_ - band_low_;
+      all += static_cast<double>(buffer[i]) * buffer[i];
+      voice += static_cast<double>(v) * v;
+    }
+    const bool voice_like = all > 0 && voice / all > kVoiceShare && denoise_.vad >= kVoiceChance;
+    voice_blocks_ = voice_like ? voice_blocks_ + 1 : 0;
+    if (voice_blocks_ >= kNeedBlocks || (gate_hold_ > 0 && denoise_.vad >= kKeepChance)) {
+      gate_hold_ = kGateHoldBlocks;
+    } else if (gate_hold_ > 0) {
+      gate_hold_--;
+    }
+    // Opens within a block, closes over about 50 ms.
+    const float gate_to = gate_hold_ > 0 ? 1.0f : 0.0f;
+    const float gate_step = (gate_to - gate_) / num_frames * (gate_to > gate_ ? 1.0f : 0.2f);
+    // How far the engine's own clean-up has taken over (0 to 1 over the last kHandOverSeconds).
+    const float from = left >= kHandOverSeconds ? 0.0f : static_cast<float>(1.0 - left / kHandOverSeconds);
+    const float step = left >= kHandOverSeconds ? 0.0f : static_cast<float>(0.01 / kHandOverSeconds) / num_frames;
+    for (int i = 0; i < num_frames; i++) {
+      gate_ += gate_step;
+      const float own = std::min(1.0f, from + step * i);
+      buffer[i] = buffer[i] * gate_ * (1.0f - own) + raw_[i] * own;
+    }
   }
 
   std::mutex mutex_;
   MicChainSettings settings_;
   MicChain chain_{};
   bool ready_ = false;
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point settle_until_{};
+  MicDenoise denoise_{};
+  float raw_[MIC_DENOISE_MAX_BLOCK] = {};
+  float gate_ = 0;
+  int gate_hold_ = 0;
+  int voice_blocks_ = 0;
+  float band_low_ = 0, band_high_ = 0;
 };
 
 MicChainProcessor* g_processor = nullptr;
@@ -94,6 +184,11 @@ void StartMicChain(flutter::BinaryMessenger* messenger) {
   g_channel = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       messenger, "destinova/mic", &flutter::StandardMethodCodec::GetInstance());
   g_channel->SetMethodCallHandler([](const auto& call, auto result) {
+    if (call.method_name() == "settle") {
+      g_processor->Settle();
+      result->Success(flutter::EncodableValue(Attach()));
+      return;
+    }
     if (call.method_name() != "chain") {
       result->NotImplemented();
       return;

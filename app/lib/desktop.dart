@@ -13,6 +13,13 @@ class Desktop {
   static bool get available => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
 
   static void Function(bool down)? _onPushToTalk;
+  static void Function()? _onPerfGraphClosed;
+
+  // What the Windows side sends: push to talk going down or up, the performance graph window closed.
+  static void _listen() => _channel.setMethodCallHandler((call) async {
+    if (call.method == 'pushToTalk') _onPushToTalk?.call(call.arguments == true);
+    if (call.method == 'perfGraphClosed') _onPerfGraphClosed?.call();
+  });
 
   static Future<T?> _call<T>(String method, [Map<String, Object?>? args]) async {
     if (!available) return null;
@@ -43,11 +50,29 @@ class Desktop {
   static Future<void> setPushToTalkKey(int key, void Function(bool down)? onChange) async {
     if (!available) return;
     _onPushToTalk = onChange;
-    _channel.setMethodCallHandler((call) async {
-      if (call.method == 'pushToTalk') _onPushToTalk?.call(call.arguments == true);
-    });
+    _listen();
     await _call('pushToTalkKey', {'key': key});
   }
+
+  /// Opens the performance graph's own window (windows/runner/perf_graph.cpp), or brings it forward; [onClosed]
+  /// hears when it's closed.
+  static Future<void> openPerfGraph(void Function() onClosed) async {
+    if (!available) return;
+    _onPerfGraphClosed = onClosed;
+    _listen();
+    await _call('perfGraphOpen');
+  }
+
+  static Future<void> closePerfGraph() => _call('perfGraphClose');
+
+  /// What the graph window shows: [readings] oldest first, 5 numbers each (app processor, whole computer, graphics
+  /// card 3D, encoding, decoding, in percent; -1 when unknown); [status] and [detail] are the text above the charts.
+  static Future<void> updatePerfGraph({
+    required Float64List readings,
+    required bool hasGpu,
+    required String status,
+    required String detail,
+  }) => _call('perfGraphUpdate', {'readings': readings, 'hasGpu': hasGpu, 'status': status, 'detail': detail});
 
   /// Waits for the next key or mouse button pressed (Escape cancels): its code and name.
   static Future<(int, String)?> captureKey() async {
@@ -72,6 +97,19 @@ class Desktop {
     final id = await _call<String>('defaultDeviceId', {'input': input ? 1 : 0});
     return id == null || id.isEmpty ? null : id;
   }
+
+  /// The sound output with the id [id] (as the voice engine lists it; null: Windows' default): its form factor as
+  /// Windows knows it (3 headphones, 5 headset, 1 speakers, ...; -1 unknown) and its name. Null where it can't be read.
+  static Future<(int, String)?> outputDevice(String? id) async {
+    final got = await _call<Map<Object?, Object?>>('outputDevice', {'id': id ?? ''});
+    if (got == null) return null;
+    return ((got['formFactor'] as num?)?.toInt() ?? -1, got['name'] as String? ?? '');
+  }
+
+  /// The sound output the call plays on ([id] as the voice engine lists it; null: Windows' default). A whole shared
+  /// screen sends the sound of the apps playing there, not this app's (native/flutter_webrtc), so mixers such as
+  /// Elgato Wave Link that play your microphone and the call back on another device aren't heard twice.
+  static Future<void> screenSoundDevice(String? id) => _call('screenSoundDevice', {'id': id ?? ''});
 
   /// Windows' own "Communications" setting (what it does to other sounds when a call starts): 0 mutes them, 1 makes
   /// them 80% quieter (Windows' default), 2 50% quieter, 3 does nothing. Null where it can't be read.

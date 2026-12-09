@@ -3,11 +3,12 @@
 // groups table, told apart by their kind.)
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
 import express from 'express';
-import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { codeEmail } from './mail.mjs';
 import { createMedia } from './media.mjs';
 import { createPieces } from './pieces.mjs';
@@ -624,6 +625,18 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     });
   }
 
+  // People in [groupId]'s voice rooms moved to another one a moment ago whose app hasn't joined it yet (by id). Past
+  // the grace time (and a little more for the app to connect), where LiveKit has them is where they are.
+  function pendingMoves(groupId, inRooms) {
+    const pending = new Map();
+    for (const [id, entry] of userLives.map) {
+      const move = entry.move;
+      if (!move || move.groupId !== groupId || now() - move.at > moveGraceMs + 5e3) continue;
+      if (!inRooms.get(voiceRoom(move.roomId))?.includes(id)) pending.set(id, move);
+    }
+    return pending;
+  }
+
   async function groupDetail(group, viewerId) {
     const members = q.members.all(group.id);
     const names = new Map(members.map(m => [m.id, m.username]));
@@ -631,6 +644,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const roomRows = q.rooms.all(group.id).filter(room => chat.seesPlace(room, group, viewerId));
     const managing = group.kind === 'server' && powers(group, viewerId).perms.has('manage_channels');
     const inRooms = await liveKit.occupants(roomRows.map(room => voiceRoom(room.id)));
+    // Someone just moved to another room shows there at once, before their app has left the old one and joined it.
+    for (const [id, move] of pendingMoves(group.id, inRooms)) {
+      if (!roomRows.some(room => room.id === move.roomId)) continue;
+      for (const room of roomRows) {
+        const ids = inRooms.get(voiceRoom(room.id)) ?? [];
+        const others = ids.filter(other => other !== id);
+        inRooms.set(voiceRoom(room.id), room.id === move.roomId ? [...others, id] : others);
+      }
+    }
     const rooms = roomRows.map(room => ({
       id: room.id, name: room.name, position: room.position ?? 0, ...(room.category_id && { categoryId: room.category_id }),
       // At most this many people in it at once (only when it has a limit; apps from before ignore it).
@@ -1541,19 +1563,28 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const rooms = q.rooms.all(group.id);
     for (const room of rooms) liveKit.forget(voiceRoom(room.id));
     const inRooms = await liveKit.occupants(rooms.map(room => voiceRoom(room.id)));
-    const from = rooms.find(room => room.id !== to.id && inRooms.get(voiceRoom(room.id))?.includes(target));
+    // Moved a moment ago and still switching (maybe between rooms, in none): they count as in the room they're going
+    // to, so they can be moved again straight away.
+    const pending = pendingMoves(group.id, inRooms).get(target);
+    const from = pending ? rooms.find(room => room.id === pending.roomId)
+      : rooms.find(room => room.id !== to.id && inRooms.get(voiceRoom(room.id))?.includes(target));
     if (!from) {
       if (inRooms.get(voiceRoom(to.id))?.includes(target)) return { moved: false };
       fail(409, `${nameOf(target)} isn’t in a voice room here.`);
     }
+    if (from.id === to.id) return { moved: false };
     audit(group, req, `moved ${nameOf(target)} from ${from.name} to ${to.name}`);
     const move = { id: randomBytes(6).toString('hex'), groupId: group.id, from: from.id, roomId: to.id, roomName: to.name, by: req.user.username, at: now() };
     userLives.entry(target).move = move;
     callsChanged(target);
+    // Still in another of the server's rooms after the grace time (an app from before moves): taken out of it. A
+    // newer move has its own check.
     const check = setTimeout(async () => {
-      liveKit.forget(voiceRoom(from.id));
-      const still = (await liveKit.occupants([voiceRoom(from.id)])).get(voiceRoom(from.id)) ?? [];
-      if (still.includes(target)) await liveKit.removeParticipant(voiceRoom(from.id), target);
+      if (userLives.entry(target).move !== move) return;
+      const others = q.rooms.all(group.id).filter(room => room.id !== to.id).map(room => voiceRoom(room.id));
+      for (const name of others) liveKit.forget(name);
+      const still = await liveKit.occupants(others);
+      await Promise.all(others.filter(name => still.get(name)?.includes(target)).map(name => liveKit.removeParticipant(name, target)));
       groupChanged(group.id);
     }, moveGraceMs);
     check.unref?.();
@@ -3115,6 +3146,80 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       })),
     };
   }));
+
+  // ---------- Performance reports, for Claude ----------
+  // While someone records in Settings → Performance, the app sends the report every minute and once more when they
+  // stop (PUT, with an id the app made, so each send replaces the one before). Kept compressed and encrypted with
+  // AES-256-GCM under a key made from TICKETS_KEY, so the database alone doesn't show them; read back as plain text
+  // with that key (like the tickets). Without TICKETS_KEY they aren't taken (404) and the app says so.
+  const MAX_PERF_REPORTS = 300;
+  const MAX_PERF_REPORT_BYTES = 4 * 1024 * 1024;
+  const perfKey = ticketsKeyHash ? createHash('sha256').update('destinova performance reports\0').update(ticketsKey).digest() : null;
+  const perfSeal = text => {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', perfKey, iv);
+    const sealed = Buffer.concat([cipher.update(gzipSync(Buffer.from(text, 'utf8'))), cipher.final()]);
+    return Buffer.concat([iv, cipher.getAuthTag(), sealed]);
+  };
+  const perfOpen = data => {
+    const bytes = Buffer.from(data);
+    const decipher = createDecipheriv('aes-256-gcm', perfKey, bytes.subarray(0, 12));
+    decipher.setAuthTag(bytes.subarray(12, 28));
+    return gunzipSync(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()])).toString('utf8');
+  };
+  const px = {
+    get: db.prepare('SELECT user_id FROM performance_reports WHERE id = ?'),
+    upsert: db.prepare(`INSERT INTO performance_reports (id, user_id, created_at, updated_at, platform, app_version, done, size, data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at,
+      platform = excluded.platform, app_version = excluded.app_version, done = excluded.done, size = excluded.size, data = excluded.data`),
+    trim: db.prepare('DELETE FROM performance_reports WHERE id NOT IN (SELECT id FROM performance_reports ORDER BY updated_at DESC LIMIT ?)'),
+    all: db.prepare(`SELECT p.id, p.created_at, p.updated_at, p.platform, p.app_version, p.done, p.size, u.username
+      FROM performance_reports p JOIN users u ON u.id = p.user_id ORDER BY p.updated_at DESC LIMIT 100`),
+    one: db.prepare('SELECT data FROM performance_reports WHERE id = ?'),
+  };
+  const perfBody = express.text({ type: () => true, limit: MAX_PERF_REPORT_BYTES });
+  const readPerfBody = (req, res, next) => perfBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'That report is too big to send.') : error));
+  const perfText = (value, max) => typeof value === 'string' && value ? value.slice(0, max) : null;
+  app.put('/api/performance-reports/:id', auth, limiter(40, 600e3, req => req.user.id), readPerfBody, route(req => {
+    if (!perfKey) fail(404, 'This server doesn’t take performance reports.');
+    if (!/^[a-f0-9]{16,64}$/.test(req.params.id)) fail(400, 'That report id isn’t right.');
+    const text = typeof req.body === 'string' ? req.body : '';
+    if (!text.trim()) fail(400, 'The report is empty.');
+    const owner = px.get.get(req.params.id)?.user_id;
+    if (owner && owner !== req.user.id) fail(404, 'That report was not found.');
+    transaction(() => {
+      px.upsert.run(req.params.id, req.user.id, now(), now(), perfText(req.query.platform, 20), perfText(req.query.version, 40),
+        req.query.done === '1' ? 1 : 0, Buffer.byteLength(text), perfSeal(text));
+      px.trim.run(MAX_PERF_REPORTS);
+    });
+  }));
+  app.get('/api/admin/performance-reports', limiter(30, 60e3, req => req.ip), route(req => {
+    ticketsKeyOk(req);
+    const iso = ms => new Date(ms).toISOString();
+    return {
+      reports: px.all.all().map(r => ({ id: r.id, author: r.username, platform: r.platform, appVersion: r.app_version,
+        finished: r.done === 1, bytes: r.size, startedAt: iso(r.created_at), updatedAt: iso(r.updated_at),
+        report: `/api/admin/performance-reports/${r.id}` })),
+    };
+  }));
+  app.get('/api/admin/performance-reports/:id', limiter(120, 60e3, req => req.ip), (req, res, next) => {
+    try {
+      ticketsKeyOk(req);
+      const row = px.one.get(req.params.id);
+      if (!row) fail(404, 'That report is gone.');
+      let text;
+      try {
+        text = perfOpen(row.data);
+      } catch {
+        fail(410, 'That report was saved with another TICKETS_KEY and can’t be read.');
+      }
+      res.set({ 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store' });
+      res.end(text);
+    } catch (error) {
+      next(error);
+    }
+  });
 
   // Reports, read and acted on by the app's admins (ADMIN_EMAILS).
   moderation.routes(app, { auth, route, limiter, raw: express.raw, removeMessage: message => chat.erase(message) });

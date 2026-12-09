@@ -47,6 +47,10 @@ ChangesAssociations=yes
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
 
+[InstallDelete]
+; A test app's trial WebRTC library (runner/webrtc_library.h) comes only with the build that has it.
+Type: filesandordirs; Name: "{app}\webrtc-trial"
+
 [Files]
 Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; The logo on its own, for the shortcuts: a file Windows hasn't seen yet, so it reads the current logo.

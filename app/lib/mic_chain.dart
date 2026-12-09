@@ -23,6 +23,22 @@ Future<void> setMicChain(MicProcessing processing) async {
   }
 }
 
+/// Windows and Android: for the microphone's next 2 seconds, while the voice engine's noise suppression and echo
+/// cancelling learn the room (the microphone stays on so they do learn), Windows cleans it with RNNoise and a voice
+/// gate instead, so you can talk straight away without the hiss; Android sends silence then fades in.
+/// False where the app's own sound chain isn't there or not running yet: then the caller silences the track instead.
+Future<bool> settleMic() async {
+  if (kIsWeb || (defaultTargetPlatform != TargetPlatform.windows && defaultTargetPlatform != TargetPlatform.android)) {
+    return false;
+  }
+  try {
+    return await _mic.invokeMethod<bool>('settle') ?? false;
+  } catch (error) {
+    debugPrint('Mic settle: $error');
+    return false;
+  }
+}
+
 bool get _phoneApp =>
     !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
 

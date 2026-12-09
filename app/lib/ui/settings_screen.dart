@@ -363,12 +363,14 @@ class VoiceSettings extends StatelessWidget {
               ),
             ),
           micBoostTile(state, processing),
-          SwitchListTile(
-            value: processing.echoCancellation,
-            onChanged: (on) => state.setMicProcessing(processing.copyWith(echoCancellation: on)),
-            secondary: const Icon(Icons.surround_sound_outlined),
+          // Not a setting: it follows whether you use headphones (VoiceController.checkHeadphones).
+          ListTile(
+            leading: const Icon(Icons.surround_sound_outlined),
             title: const Text('Echo cancellation'),
-            subtitle: const Text('Stops friends hearing themselves through your speakers. Leave on unless you use headphones.'),
+            subtitle: Text(
+              'Automatic: off with headphones or a headset, on with speakers. '
+              '${processing.echoCancellation ? 'On now.' : 'Off now (headphones).'}',
+            ),
           ),
           ...autoVolumeTiles(state, processing),
         ]),
@@ -436,56 +438,11 @@ class AppearanceSettings extends StatelessWidget {
               secondary: const Icon(Icons.ac_unit),
               title: const Text('Falling snow'),
               subtitle: const Text(
-                'Light snow drifting over the app. Performance hit: the app keeps redrawing the screen while it snows, '
-                'which uses more CPU, GPU and battery and can make slower devices lag. Works with or without a '
-                'seasonal theme.',
+                'Light snow drifting over the app. It keeps the app redrawing, which uses more CPU, GPU and battery; '
+                'pick how much under Snow settings. Works with or without a seasonal theme.',
               ),
             ),
-          if (look.snowing) ...[
-            _SnowSlider(
-              icon: Icons.speed,
-              title: 'How fast it falls',
-              low: 'Slow',
-              high: 'Fast',
-              value: look.snowSpeed,
-              onChanged: look.setSnowSpeed,
-            ),
-            _SnowSlider(
-              icon: Icons.grain,
-              title: 'How much falls',
-              low: 'A little',
-              high: 'A lot',
-              value: look.snowAmount,
-              onChanged: look.setSnowAmount,
-            ),
-            _SnowSlider(
-              icon: Icons.ac_unit,
-              title: 'Flake size',
-              low: 'Small',
-              high: 'Big',
-              value: look.snowSize,
-              onChanged: look.setSnowSize,
-            ),
-          ],
-          if (look.snowing)
-            SwitchListTile(
-              value: look.snowPile,
-              onChanged: look.setSnowPile,
-              secondary: const Icon(Icons.landscape_outlined),
-              title: const Text('Snow piles up'),
-              subtitle: const Text(
-                'A thin layer of snow builds up along the bottom and on top of the bars, the message box and server '
-                'pictures. It never gets in the way of clicks.',
-              ),
-            ),
-          if (look.snowing && look.snowPile)
-            SwitchListTile(
-              value: look.snowSweep,
-              onChanged: look.setSnowSweep,
-              secondary: const Icon(Icons.mouse_outlined),
-              title: const Text('Brush snow away'),
-              subtitle: const Text('Move the mouse (or drag a finger) over the piled-up snow to clear it.'),
-            ),
+          if (look.snowing) const _SnowSettings(),
         ]),
         SettingsSection('Accent colour', [
           Padding(
@@ -1804,6 +1761,97 @@ class _BannerSwatch extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// Everything about the snow but turning it on, folded away under one row (Settings → Appearance): its quality, how
+/// it falls, and whether it piles up.
+class _SnowSettings extends StatelessWidget {
+  const _SnowSettings();
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(listenable: Appearance.instance, builder: _build);
+
+  Widget _build(BuildContext context, Widget? _) {
+    final look = Appearance.instance;
+    final quality = Appearance.snowQualities.firstWhere((q) => q.$1 == look.snowQuality);
+    return ExpansionTile(
+      leading: const Icon(Icons.tune),
+      title: const Text('Snow settings'),
+      subtitle: Text('Quality: ${quality.$2}'),
+      shape: const Border(),
+      collapsedShape: const Border(),
+      childrenPadding: const EdgeInsets.only(bottom: 8),
+      children: [
+        ListTile(
+          leading: const Icon(Icons.speed_outlined),
+          title: const Text('Quality'),
+          subtitle: Text(quality.$3),
+          trailing: DropdownButton<String>(
+            value: look.snowQuality,
+            underline: const SizedBox.shrink(),
+            items: [
+              for (final (id, name, _) in Appearance.snowQualities) DropdownMenuItem(value: id, child: Text(name)),
+            ],
+            onChanged: (choice) {
+              if (choice != null) look.setSnowQuality(choice);
+            },
+          ),
+        ),
+        _SnowSlider(
+          icon: Icons.south,
+          title: 'How fast it falls',
+          low: 'Slow',
+          high: 'Fast',
+          value: look.snowSpeed,
+          onChanged: look.setSnowSpeed,
+        ),
+        _SnowSlider(
+          icon: Icons.grain,
+          title: 'How much falls',
+          low: 'A little',
+          high: 'A lot',
+          value: look.snowAmount,
+          onChanged: look.setSnowAmount,
+        ),
+        _SnowSlider(
+          icon: Icons.ac_unit,
+          title: 'Flake size',
+          low: 'Small',
+          high: 'Big',
+          value: look.snowSize,
+          onChanged: look.setSnowSize,
+        ),
+        SwitchListTile(
+          value: look.snowPile,
+          onChanged: look.setSnowPile,
+          secondary: const Icon(Icons.landscape_outlined),
+          title: const Text('Snow piles up'),
+          subtitle: Text(
+            look.snowQuality == 'low'
+                ? 'A thin layer of snow builds up along the bottom (on the bars too at Medium and High). It never gets in '
+                      'the way of clicks.'
+                : 'A thin layer of snow builds up along the bottom and on top of the bars, the message box and server '
+                      'pictures. It never gets in the way of clicks.',
+          ),
+        ),
+        if (look.snowPile)
+          SwitchListTile(
+            value: look.snowSweep,
+            onChanged: look.setSnowSweep,
+            secondary: const Icon(Icons.mouse_outlined),
+            title: const Text('Brush snow away'),
+            subtitle: const Text('Move the mouse (or drag a finger) over the piled-up snow to clear it.'),
+          ),
+        SwitchListTile(
+          value: look.snowPauseSharing,
+          onChanged: look.setSnowPauseSharing,
+          secondary: const Icon(Icons.screen_share_outlined),
+          title: const Text('Stop while sharing my screen'),
+          subtitle: const Text('Leaves the graphics card to your stream, so it stays smooth.'),
+        ),
+      ],
+    );
+  }
 }
 
 /// One of the snow's sliders (Settings → Appearance): from a quarter of the usual to three times it, 100% the usual.

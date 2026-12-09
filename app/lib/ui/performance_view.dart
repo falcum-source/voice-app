@@ -1,4 +1,6 @@
-// Settings → Performance: how much the app uses right now, and recording it for a report (see performance.dart).
+// Settings → Performance: how much the app uses right now (with a live graph, also in a window of its own on Windows),
+// and recording it for a report that's sent to us by itself (see performance.dart).
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
@@ -8,6 +10,9 @@ import '../app_usage.dart';
 import '../file_saver.dart';
 import '../main.dart';
 import '../performance.dart';
+import '../webrtc_library.dart';
+import 'perf_graph.dart';
+import 'perf_graph_window.dart';
 import 'settings_screen.dart' show SettingsPage, SettingsSection;
 import 'theme.dart';
 
@@ -39,6 +44,13 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
 
   void _say(String text) => ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
 
+  void _start() {
+    final state = AppScope.of(context);
+    recorder.start(state.voice, api: state.api);
+    // On Windows the graph opens in its own window, to keep an eye on next to a game.
+    if (PerfGraphWindow.available) unawaited(PerfGraphWindow.instance.open(state.voice));
+  }
+
   Future<void> _copy() async {
     await Clipboard.setData(ClipboardData(text: recorder.report(AppScope.of(context).voice)));
     _say('Report copied. Paste it in a ticket or a message to us.');
@@ -58,6 +70,53 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
     builder: (context, _) => SettingsPage(title: 'Performance', builder: _items),
   );
 
+  /// Test Windows apps with a trial WebRTC library: which one to use, to compare the two (see webrtc_library.dart).
+  Widget _webrtcLibrary() {
+    final trialNow = WebRtcLibrary.trialInUse;
+    final trialNext = WebRtcLibrary.trialChosen;
+    Widget option(bool trial, String title, String subtitle) => ListTile(
+      leading: Icon(trial == trialNext ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded),
+      title: Text(title + (trial == trialNow ? ' · in use now' : '')),
+      subtitle: Text(subtitle),
+      onTap: trial == trialNext
+          ? null
+          : () async {
+              await WebRtcLibrary.choose(trial: trial);
+              if (mounted) setState(() {});
+            },
+    );
+    return SettingsSection('WebRTC library (test app)', [
+      const Padding(
+        padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
+        child: Text(
+          'This test app has two versions of the library that sends and plays screens and voice. Try each one, '
+          'record a report with both, and tell us which looks better. A change is used when the app starts again.',
+          style: TextStyle(color: mutedText),
+        ),
+      ),
+      option(false, 'Usual', 'The one the app uses now'),
+      option(true, 'Trial', WebRtcLibrary.trialName!),
+      if (WebRtcLibrary.fellBack)
+        const ListTile(
+          dense: true,
+          leading: Icon(Icons.warning_amber_rounded, color: danger),
+          title: Text('The app didn’t start properly with the trial library last time, so it went back to the usual one.'),
+        ),
+      if (trialNext != trialNow)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton.icon(
+              onPressed: WebRtcLibrary.restart,
+              icon: const Icon(Icons.restart_alt_rounded),
+              label: const Text('Restart now to switch'),
+            ),
+          ),
+        ),
+    ]);
+  }
+
   List<Widget> _items() {
     final s = recorder.latest;
     final u = s?.usage;
@@ -70,8 +129,9 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
         padding: EdgeInsets.fromLTRB(4, 0, 4, 16),
         child: Text(
           'How much Destinova uses, updated every 2 seconds. To send us a report: start recording, share your screen '
-          'or watch a stream for a minute or two, then stop and copy or save the report. Recording goes on when you '
-          'leave this page.',
+          'or watch a stream for a minute or two, then stop. The report is sent to us by itself (encrypted) every '
+          'minute while recording and when you stop; you can also copy or save it. Recording goes on when you leave '
+          'this page.',
           style: TextStyle(color: mutedText),
         ),
       ),
@@ -89,10 +149,23 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
                 : 'Recorded ${_length(length)} · $count readings',
           ),
           trailing: FilledButton(
-            onPressed: () => recording ? recorder.stop() : recorder.start(AppScope.of(context).voice),
+            onPressed: () => recording ? recorder.stop() : _start(),
             child: Text(recording ? 'Stop' : (count == 0 ? 'Start recording' : 'Record again')),
           ),
         ),
+        if (count > 0 && (recorder.sentAt != null || recorder.sendError != null))
+          ListTile(
+            dense: true,
+            leading: Icon(
+              recorder.sendError == null ? Icons.cloud_done_outlined : Icons.cloud_off_outlined,
+              color: recorder.sendError == null ? null : danger,
+            ),
+            title: Text(
+              recorder.sendError == null
+                  ? 'Sent to Destinova at ${_clock(recorder.sentAt!)}${recording ? ' (sent again every minute)' : ''}'
+                  : 'Couldn’t send it: ${recorder.sendError}',
+            ),
+          ),
         if (count > 0)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
@@ -104,6 +177,25 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
                 OutlinedButton.icon(onPressed: _save, icon: const Icon(Icons.save_alt_rounded), label: const Text('Save report')),
                 TextButton(onPressed: recorder.clear, child: const Text('Clear')),
               ],
+            ),
+          ),
+      ]),
+      if (WebRtcLibrary.trialName != null) _webrtcLibrary(),
+      SettingsSection('Live graph', [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          child: PerfCharts(samples: recorder.recent),
+        ),
+        if (PerfGraphWindow.available)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: () => unawaited(PerfGraphWindow.instance.open(AppScope.of(context).voice)),
+                icon: const Icon(Icons.open_in_new_rounded),
+                label: const Text('Open graph in its own window'),
+              ),
             ),
           ),
       ]),
@@ -168,6 +260,8 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
   }
 
   static String _pct(double? v) => v == null ? '–' : '${v.round()}%';
+
+  static String _clock(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
   static String _length(Duration? d) {
     if (d == null) return '0 s';

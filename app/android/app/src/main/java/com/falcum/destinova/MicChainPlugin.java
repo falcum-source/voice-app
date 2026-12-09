@@ -45,6 +45,12 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
               result.success(false);
             }
             break;
+          case "settle":
+            synchronized (shared.lock) {
+              shared.settleLocked();
+            }
+            result.success(shared.attach());
+            break;
           case "voice":
             shared.voice = !Boolean.FALSE.equals(call.arguments());
             result.success(null);
@@ -102,10 +108,44 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
     return true;
   }
 
+  // The engine starts its clean-up over (initialize/reset below) when the speakers start or change: when someone joins
+  // your call, when you join one, or when you pick other speakers/headphones; and a newly opened microphone ("settle",
+  // from Dart) starts it over too. Its noise suppression and echo cancelling then know nothing about your room and let
+  // a loud hiss through for about two seconds while they learn. So for that time your voice is silent (1.5 s, then
+  // fades back in over 0.5 s) while the track stays on: turning the track off instead stops the engine's learning
+  // until it's back on, and the hiss came then. By the clock, so a muted microphone doesn't keep it for later. The
+  // shared screen's sound isn't held back.
+  private static final long SILENT_NANOS = 1_500_000_000L;
+  private static final long FADE_NANOS = 500_000_000L;
+  private long settleUntil = 0;
+  private boolean settling = false;
+
+  private void settleLocked() {
+    settleUntil = System.nanoTime() + SILENT_NANOS + FADE_NANOS;
+    settling = true;
+  }
+
+  private void settle(int numFrames) {
+    if (!settling) return;
+    final long left = settleUntil - System.nanoTime();
+    if (left <= 0) {
+      settling = false;
+      return;
+    }
+    if (left > FADE_NANOS) {
+      Arrays.fill(block, 0, numFrames, 0f);
+      return;
+    }
+    final float from = 1f - (float) left / FADE_NANOS;
+    final float step = (10_000_000f / FADE_NANOS) / numFrames; // a block is 10 ms
+    for (int i = 0; i < numFrames; i++) block[i] *= Math.min(1f, from + step * i);
+  }
+
   @Override
   public void initialize(int sampleRateHz, int numChannels) {
     synchronized (lock) {
       chain = null;
+      settleLocked();
     }
   }
 
@@ -113,6 +153,7 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
   public void reset(int newRate) {
     synchronized (lock) {
       chain = null;
+      settleLocked();
     }
   }
 
@@ -126,6 +167,7 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
       if (samples.capacity() < numFrames) return;
       samples.get(block, 0, numFrames);
       chain.process(block, numFrames);
+      settle(numFrames);
       if (!voice) Arrays.fill(block, 0, numFrames, 0f);
       screenSound.mixInto(block, numFrames, (int) rate);
       samples.position(0);

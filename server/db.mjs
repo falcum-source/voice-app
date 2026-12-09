@@ -491,6 +491,19 @@ export function openDatabase(dataDir) {
     description TEXT,
     trace TEXT
   )`);
+  // Performance reports the apps send while and after recording (Settings → Performance; see app.mjs). Stored
+  // compressed and encrypted (AES-256-GCM, with a key made from TICKETS_KEY): only that key reads them back.
+  db.exec(`CREATE TABLE IF NOT EXISTS performance_reports (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    platform TEXT,
+    app_version TEXT,
+    done INTEGER NOT NULL DEFAULT 0,
+    size INTEGER NOT NULL,
+    data BLOB NOT NULL
+  )`);
   // Someone muted in a server (the /mute command, Mute members): until then they can't write in its text channels or
   // talk in its voice rooms. Kept when they leave, so leaving and joining again doesn't lift it.
   db.exec(`CREATE TABLE IF NOT EXISTS mutes (

@@ -94,3 +94,13 @@ The user relies on it and it has broken before. When changing anything near it:
   add for it, or why you'd leave it (unclear, already done, a duplicate, not a good idea). **Ask which to do and wait
   for the OK.** Only then make the changes, following everything above (test site first, server tests, see-through
   window). Afterwards say which ticket numbers each change answers, so the user can set them to done in the app.
+
+## Performance reports (when the user says testing is done, e.g. "check the performance reports")
+- While someone records in Settings → Performance, the app sends the report every minute and when they stop. The
+  server keeps it gzipped and AES-256-GCM encrypted with a key made from `TICKETS_KEY` (changing that key makes older
+  reports unreadable: 410).
+- List: `curl -s https://test.destinovacall.com/api/admin/performance-reports` (and the same on destinovacall.com);
+  the same key as the tickets is added by the proxy. Each entry has `report`: the path to fetch the plain-text report
+  from the same site. Newest first; the server keeps the last 300.
+- Summarise for the user what the reports show (processor and graphics card use, encoder/decoder, held back by the
+  computer, dropped frames) and what you'd change; same rules as tickets for acting on it.

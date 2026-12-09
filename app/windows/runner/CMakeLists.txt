@@ -12,8 +12,10 @@ add_executable(${BINARY_NAME} WIN32
   "links_windows.cpp"
   "main.cpp"
   "mic_chain_windows.cpp"
+  "perf_graph.cpp"
   "usage.cpp"
   "utils.cpp"
+  "webrtc_library.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "Runner.rc"
@@ -40,9 +42,22 @@ target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 # usage.cpp: Windows' performance counters (GPU use) and the graphics cards' names.
 target_link_libraries(${BINARY_NAME} PRIVATE "pdh.lib" "dxgi.lib")
+# perf_graph.cpp: the performance graph window, drawn with GDI+.
+target_link_libraries(${BINARY_NAME} PRIVATE "gdiplus.lib")
 # mic_chain_windows.cpp reaches flutter_webrtc's voice engine: build its headers the way the plugin itself does.
 target_compile_definitions(${BINARY_NAME} PRIVATE "LIB_WEBRTC_API_DLL" "RTC_DESKTOP_DEVICE")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+# RNNoise (native/rnnoise/, plain C) for mic_chain_windows.cpp: its own library, built without the app's
+# warnings-as-errors settings, as it's someone else's code.
+enable_language(C)
+add_library(rnnoise STATIC "rnnoise.c")
+target_compile_options(rnnoise PRIVATE /W0)
+target_link_libraries(${BINARY_NAME} PRIVATE rnnoise)
+
+# webrtc_library.cpp: the plugins that use the WebRTC library load when RegisterPlugins first calls them, not when the
+# app starts, so a test app can load another libwebrtc.dll in their place first.
+target_link_options(${BINARY_NAME} PRIVATE "/DELAYLOAD:flutter_webrtc_plugin.dll" "/DELAYLOAD:livekit_client_plugin.dll")
+target_link_libraries(${BINARY_NAME} PRIVATE "delayimp.lib")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)

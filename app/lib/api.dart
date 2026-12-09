@@ -1996,6 +1996,22 @@ class Api {
 
   /// Why the app closed unexpectedly (see crash_reports.dart).
   Future<void> sendCrashReports(Map<String, dynamic> body) => _send('POST', '/api/crash-reports', body);
+  /// A performance report (Settings → Performance), sent while recording and when it stops; [id] is made by the app,
+  /// so each send replaces the one before. The server keeps it encrypted (see the server's app.mjs).
+  Future<void> sendPerformanceReport(String id, String report, {required bool done, String version = ''}) async {
+    final query = Uri(queryParameters: {
+      'platform': platformName,
+      if (version.isNotEmpty) 'version': version,
+      if (done) 'done': '1',
+    }).query;
+    await _bytes(
+      'PUT',
+      '/api/performance-reports/$id?$query',
+      body: utf8.encode(report),
+      type: 'text/plain; charset=utf-8',
+      timeout: const Duration(seconds: 60),
+    );
+  }
 
   /// Who you are and whether you're an admin, in one request.
   Future<(User, bool)> meAndAdmin() async {

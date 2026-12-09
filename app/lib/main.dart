@@ -18,6 +18,7 @@ import 'sounds.dart';
 import 'state.dart';
 import 'updater.dart';
 import 'web_address.dart';
+import 'webrtc_library.dart';
 import 'ui/app_links.dart' show OpenInAppBar, offerStartLinkInApp;
 import 'ui/auth_screen.dart';
 import 'ui/call_banner.dart';
@@ -76,6 +77,8 @@ void launch(AppState state) {
   Appearance.instance.addListener(state.alerts.refreshTitle);
   final app = DestinovaApp(state);
   runApp(app);
+  // A test Windows app started with its trial WebRTC library: it got this far, so the next start may use it again.
+  Timer(const Duration(seconds: 10), WebRtcLibrary.confirmStarted);
   // Android: says so when voice stopped in the background because Android limits the app there.
   watchBackgroundLimits(state, app.showBackgroundLimitWarning);
   // Android: if the app closed unexpectedly last time, says so, with the report to copy (and sends it to us).
@@ -269,6 +272,7 @@ class DestinovaApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    SeasonalOverlay.sharingScreen = () => state.voice.sharingScreen;
     return AppScope(
       state: state,
       child: _Restyle(builder: (context) => MaterialApp(

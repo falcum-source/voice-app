@@ -79,10 +79,11 @@ std::vector<std::pair<std::wstring, double>> Instances(PDH_HCOUNTER counter, DWO
   return out;
 }
 
-// Reads the app's usage: each reading gives the use since the one before.
-class Reader {
+// Reads the app's and the computer's processor use, and the app's memory: each reading gives the use since the one
+// before. Quick: nothing here waits on Windows' performance counters.
+class CpuReader {
  public:
-  Reader() : prefix_(L"pid_" + std::to_wstring(GetCurrentProcessId()) + L"_"), adapters_(Adapters()) {
+  CpuReader() {
     cores_ = static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
     if (cores_ <= 0) {
       SYSTEM_INFO info = {};
@@ -90,27 +91,7 @@ class Reader {
       cores_ = static_cast<int>(info.dwNumberOfProcessors);
     }
     if (cores_ <= 0) cores_ = 1;
-    // The same counters as Task Manager's GPU columns and Performance Monitor's "GPU Engine" (Windows 10 1709 and
-    // newer); without them, the report has no GPU numbers.
-    if (PdhOpenQueryW(nullptr, 0, &query_) != ERROR_SUCCESS) {
-      query_ = nullptr;
-      return;
-    }
-    if (PdhAddEnglishCounterW(query_, L"\\GPU Engine(*)\\Utilization Percentage", 0, &engines_) != ERROR_SUCCESS) {
-      engines_ = nullptr;
-    }
-    if (PdhAddEnglishCounterW(query_, L"\\GPU Process Memory(*)\\Dedicated Usage", 0, &gpu_memory_) != ERROR_SUCCESS) {
-      gpu_memory_ = nullptr;
-    }
-    PdhCollectQueryData(query_);
   }
-
-  ~Reader() {
-    if (query_) PdhCloseQuery(query_);
-  }
-
-  Reader(const Reader&) = delete;
-  Reader& operator=(const Reader&) = delete;
 
   Usage Read() {
     Usage usage;
@@ -147,30 +128,70 @@ class Reader {
                              sizeof(memory))) {
       usage.memory_mb = static_cast<double>(memory.PrivateUsage) / (1024.0 * 1024.0);
     }
-
-    if (query_ && PdhCollectQueryData(query_) == ERROR_SUCCESS) {
-      // Instances are named like pid_36916_luid_0x00000000_0x00015812_phys_0_eng_5_engtype_VideoEncode.
-      std::map<std::pair<std::wstring, std::wstring>, double> busiest;
-      for (const auto& [name, percent] : Instances(engines_, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100)) {
-        if (name.compare(0, prefix_.size(), prefix_) != 0) continue;
-        const size_t type_at = name.find(L"engtype_");
-        const std::wstring engine = type_at == std::wstring::npos ? L"Other" : name.substr(type_at + 8);
-        double& top = busiest[{AdapterName(name), engine.empty() ? L"Other" : engine}];
-        if (percent > top) top = percent;
-      }
-      for (const auto& [key, percent] : busiest) {
-        usage.gpu.push_back({Utf8FromUtf16(key.first.c_str()), Utf8FromUtf16(key.second.c_str()), percent});
-      }
-      double dedicated = 0;
-      bool any = false;
-      for (const auto& [name, bytes] : Instances(gpu_memory_, PDH_FMT_DOUBLE)) {
-        if (name.compare(0, prefix_.size(), prefix_) != 0) continue;
-        dedicated += bytes;
-        any = true;
-      }
-      if (any) usage.gpu_memory_mb = dedicated / (1024.0 * 1024.0);
-    }
     return usage;
+  }
+
+ private:
+  int cores_ = 1;
+  bool have_last_ = false;
+  std::chrono::steady_clock::time_point last_time_;
+  uint64_t last_process_ = 0;
+  uint64_t last_system_total_ = 0;
+  uint64_t last_system_busy_ = 0;
+};
+
+// The app's graphics card use, from the same counters as Task Manager's GPU columns and Performance Monitor's "GPU
+// Engine" (Windows 10 1709 and newer). These can be very slow (seconds per reading on a busy computer, with a game
+// running), so they're read on a thread of their own and never hold up the processor numbers.
+class GpuReader {
+ public:
+  GpuReader() : prefix_(L"pid_" + std::to_wstring(GetCurrentProcessId()) + L"_"), adapters_(Adapters()) {
+    if (PdhOpenQueryW(nullptr, 0, &query_) != ERROR_SUCCESS) {
+      query_ = nullptr;
+      return;
+    }
+    if (PdhAddEnglishCounterW(query_, L"\\GPU Engine(*)\\Utilization Percentage", 0, &engines_) != ERROR_SUCCESS) {
+      engines_ = nullptr;
+    }
+    if (PdhAddEnglishCounterW(query_, L"\\GPU Process Memory(*)\\Dedicated Usage", 0, &gpu_memory_) != ERROR_SUCCESS) {
+      gpu_memory_ = nullptr;
+    }
+    PdhCollectQueryData(query_);
+  }
+
+  ~GpuReader() {
+    if (query_) PdhCloseQuery(query_);
+  }
+
+  GpuReader(const GpuReader&) = delete;
+  GpuReader& operator=(const GpuReader&) = delete;
+
+  bool available() const { return query_ && (engines_ || gpu_memory_); }
+
+  // Fills in usage.gpu and usage.gpu_memory_mb; false when nothing could be read.
+  bool Read(Usage& usage) {
+    if (!query_ || PdhCollectQueryData(query_) != ERROR_SUCCESS) return false;
+    // Instances are named like pid_36916_luid_0x00000000_0x00015812_phys_0_eng_5_engtype_VideoEncode.
+    std::map<std::pair<std::wstring, std::wstring>, double> busiest;
+    for (const auto& [name, percent] : Instances(engines_, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100)) {
+      if (name.compare(0, prefix_.size(), prefix_) != 0) continue;
+      const size_t type_at = name.find(L"engtype_");
+      const std::wstring engine = type_at == std::wstring::npos ? L"Other" : name.substr(type_at + 8);
+      double& top = busiest[{AdapterName(name), engine.empty() ? L"Other" : engine}];
+      if (percent > top) top = percent;
+    }
+    for (const auto& [key, percent] : busiest) {
+      usage.gpu.push_back({Utf8FromUtf16(key.first.c_str()), Utf8FromUtf16(key.second.c_str()), percent});
+    }
+    double dedicated = 0;
+    bool any = false;
+    for (const auto& [name, bytes] : Instances(gpu_memory_, PDH_FMT_DOUBLE)) {
+      if (name.compare(0, prefix_.size(), prefix_) != 0) continue;
+      dedicated += bytes;
+      any = true;
+    }
+    if (any) usage.gpu_memory_mb = dedicated / (1024.0 * 1024.0);
+    return true;
   }
 
  private:
@@ -190,24 +211,22 @@ class Reader {
 
   const std::wstring prefix_;
   const std::vector<Adapter> adapters_;
-  int cores_ = 1;
   PDH_HQUERY query_ = nullptr;
   PDH_HCOUNTER engines_ = nullptr;
   PDH_HCOUNTER gpu_memory_ = nullptr;
-  bool have_last_ = false;
-  std::chrono::steady_clock::time_point last_time_;
-  uint64_t last_process_ = 0;
-  uint64_t last_system_total_ = 0;
-  uint64_t last_system_busy_ = 0;
 };
 
-// The reading thread's state. Never freed: the thread is detached, and may still be finishing a reading while the
+// The reading threads' state. Never freed: the threads are detached, and may still be finishing a reading while the
 // app closes.
 struct UsageState {
   std::mutex lock;
   std::condition_variable wake;
-  Usage latest;
-  bool running = false;
+  Usage cpu;  // the processor thread's newest reading (no graphics card numbers)
+  std::vector<GpuEngineUse> gpu;  // the graphics card thread's newest reading
+  double gpu_memory_mb = -1;
+  bool cpu_running = false;
+  bool gpu_running = false;
+  bool no_gpu_counters = false;  // this Windows has none: not tried again
   bool stopped = false;
   std::chrono::steady_clock::time_point asked;
 };
@@ -217,20 +236,44 @@ UsageState& State() {
   return *state;
 }
 
-void UsageLoop() {
+// Waits 2 seconds (or until stopped); false when the thread should end: stopped, or nobody asked for 15 seconds.
+bool KeepGoing(UsageState& state, std::unique_lock<std::mutex>& hold) {
+  if (state.stopped || std::chrono::steady_clock::now() - state.asked > std::chrono::seconds(15)) return false;
+  state.wake.wait_for(hold, std::chrono::seconds(2), [&state] { return state.stopped; });
+  return !state.stopped;
+}
+
+void CpuLoop() {
   UsageState& state = State();
-  Reader reader;
+  CpuReader reader;
   while (true) {
     const Usage usage = reader.Read();
     std::unique_lock<std::mutex> hold(state.lock);
-    state.latest = usage;
-    if (state.stopped || std::chrono::steady_clock::now() - state.asked > std::chrono::seconds(15)) {
-      state.running = false;
+    state.cpu = usage;
+    if (!KeepGoing(state, hold)) {
+      state.cpu_running = false;
       return;
     }
-    state.wake.wait_for(hold, std::chrono::seconds(2), [&state] { return state.stopped; });
-    if (state.stopped) {
-      state.running = false;
+  }
+}
+
+void GpuLoop() {
+  UsageState& state = State();
+  GpuReader reader;
+  bool first = true;
+  while (true) {
+    Usage usage;
+    // The first collection (in the constructor) only sets the counters' starting point.
+    const bool read = !first && reader.Read(usage);
+    first = false;
+    std::unique_lock<std::mutex> hold(state.lock);
+    if (read) {
+      state.gpu = std::move(usage.gpu);
+      state.gpu_memory_mb = usage.gpu_memory_mb;
+    }
+    if (!reader.available()) state.no_gpu_counters = true;
+    if (!reader.available() || !KeepGoing(state, hold)) {
+      state.gpu_running = false;
       return;
     }
   }
@@ -242,12 +285,21 @@ Usage ReadUsage() {
   UsageState& state = State();
   std::lock_guard<std::mutex> hold(state.lock);
   state.asked = std::chrono::steady_clock::now();
-  if (!state.running && !state.stopped) {
-    state.latest = Usage();
-    state.running = true;
-    std::thread(UsageLoop).detach();
+  if (!state.stopped && !state.cpu_running) {
+    state.cpu = Usage();
+    state.cpu_running = true;
+    std::thread(CpuLoop).detach();
   }
-  return state.latest;
+  if (!state.stopped && !state.gpu_running && !state.no_gpu_counters) {
+    state.gpu.clear();
+    state.gpu_memory_mb = -1;
+    state.gpu_running = true;
+    std::thread(GpuLoop).detach();
+  }
+  Usage usage = state.cpu;
+  usage.gpu = state.gpu;
+  usage.gpu_memory_mb = state.gpu_memory_mb;
+  return usage;
 }
 
 void StopUsage() {

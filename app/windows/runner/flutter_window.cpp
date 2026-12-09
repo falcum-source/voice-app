@@ -11,6 +11,7 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "links_windows.h"
 #include "mic_chain_windows.h"
+#include "perf_graph.h"
 #include "utils.h"
 
 namespace {
@@ -181,6 +182,17 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "defaultDeviceId") {
           const bool input = IntArgument(args, "input") != 0;
           result->Success(flutter::EncodableValue(Utf8FromUtf16(desktop::DefaultDeviceId(input).c_str())));
+        } else if (method == "outputDevice") {
+          const desktop::OutputKind kind = desktop::OutputDevice(WideArgument(args, "id"));
+          result->Success(flutter::EncodableValue(flutter::EncodableMap{
+              {flutter::EncodableValue("formFactor"), flutter::EncodableValue(kind.form_factor)},
+              {flutter::EncodableValue("name"), flutter::EncodableValue(Utf8FromUtf16(kind.name.c_str()))},
+          }));
+        } else if (method == "screenSoundDevice") {
+          // Read by our screen-sound capture in flutter_webrtc (native/flutter_webrtc), in this same process.
+          const std::wstring id = WideArgument(args, "id");
+          SetEnvironmentVariableW(L"DESTINOVA_SCREEN_SOUND_DEVICE", id.empty() ? nullptr : id.c_str());
+          result->Success();
         } else if (method == "windowsDucking") {
           result->Success(flutter::EncodableValue(desktop::WindowsDucking()));
         } else if (method == "setWindowsDucking") {
@@ -208,6 +220,20 @@ bool FlutterWindow::OnCreate() {
               {flutter::EncodableValue("gpuMemoryMb"), flutter::EncodableValue(usage.gpu_memory_mb)},
               {flutter::EncodableValue("gpu"), flutter::EncodableValue(gpu)},
           }));
+        } else if (method == "perfGraphOpen") {
+          perf_graph::Open([this]() {
+            if (desktop_channel_) desktop_channel_->InvokeMethod("perfGraphClosed", nullptr);
+          });
+          result->Success();
+        } else if (method == "perfGraphClose") {
+          perf_graph::Close();
+          result->Success();
+        } else if (method == "perfGraphUpdate") {
+          const auto found = args.find(flutter::EncodableValue("readings"));
+          const auto* values = found == args.end() ? nullptr : std::get_if<std::vector<double>>(&found->second);
+          perf_graph::Update(values ? *values : std::vector<double>(), BoolArgument(args, "hasGpu"),
+                             WideArgument(args, "status"), WideArgument(args, "detail"));
+          result->Success();
         } else if (method == "machine") {
           flutter::EncodableList cards;
           for (const std::string& card : desktop::GraphicsCards()) cards.push_back(flutter::EncodableValue(card));
@@ -237,6 +263,7 @@ void FlutterWindow::ReapplyGlass() {
 }
 
 void FlutterWindow::OnDestroy() {
+  perf_graph::Close();
   desktop::SavePlacementNow();
   desktop::Stop();
   links::Stop();
