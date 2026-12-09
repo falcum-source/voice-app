@@ -2,7 +2,8 @@
 # Windows build takes its libwebrtc.dll from, in place of the stock one it would download. Run in app/ before
 # `flutter build windows`. Until the library has been built once, the stock one is kept.
 $ErrorActionPreference = 'Stop'
-$tag = 'webrtc-win-h264'
+# A test build can try another library (build.yml's "webrtc" input); otherwise the usual one.
+$tag = if ($env:WEBRTC_TAG) { $env:WEBRTC_TAG } else { 'webrtc-win-h264' }
 $zipName = 'libwebrtc-win-x64-release.zip'
 
 flutter pub get
@@ -16,6 +17,9 @@ $work = Join-Path $env:RUNNER_TEMP 'webrtc-h264'
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $work | Out-Null
 gh release download $tag -R $env:GITHUB_REPOSITORY -p $zipName -p "$zipName.shasum" -D $work 2>$null
+if ($env:WEBRTC_TAG -and ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $work $zipName)))) {
+  throw "No WebRTC library in the release $tag (build it first with libwebrtc.yml)"
+}
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $work $zipName))) {
   Write-Host "No $tag library yet: keeping flutter_webrtc's stock libwebrtc (H.264 on the processor)."
   $global:LASTEXITCODE = 0

@@ -11,6 +11,11 @@ name: WebRTC library for Windows (hardware H.264)
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The release it goes to. webrtc-win-h264 is the one the apps use (from main only). Another, e.g. webrtc-win-h264-next, is for trying changes from a branch: a test build takes it with build.yml''s "webrtc" input'
+        type: string
+        default: webrtc-win-h264
   push:
     branches: [main]
     paths: ['native/libwebrtc/**', '.github/workflows/libwebrtc.yml']
@@ -19,20 +24,25 @@ permissions:
   contents: write
 
 concurrency:
-  group: libwebrtc
+  group: libwebrtc-${{ inputs.tag || 'webrtc-win-h264' }}
   cancel-in-progress: true
 
 env:
   WEBRTC_BUILD_REF: m150.7871.09 # webrtc-sdk/webrtc-build tag (the binary_version flutter_webrtc 1.7.0 downloads)
   WEBRTC_COMMIT: bcc1cac333ec91dde4fbc7ae5bc92008ed76c85e # webrtc-sdk/webrtc, from that tag's VERSION
   LIBWEBRTC_COMMIT: 030d6cb35cd9a90ed4309cd5da339922adcb6c4c # webrtc-sdk/libwebrtc the release was built from
-  RELEASE_TAG: webrtc-win-h264
+  RELEASE_TAG: ${{ inputs.tag || 'webrtc-win-h264' }}
 
 jobs:
   build:
     runs-on: windows-2022
     timeout-minutes: 360
     steps:
+      - name: The apps' library only from main
+        if: env.RELEASE_TAG == 'webrtc-win-h264' && github.ref != 'refs/heads/main'
+        run: |
+          echo "webrtc-win-h264 is the library the apps use: build it from main, or give another tag to try a branch."
+          exit 1
       - uses: actions/checkout@v5
         with: { path: destinova, sparse-checkout: native/libwebrtc }
       - uses: actions/checkout@v5
