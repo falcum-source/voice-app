@@ -584,7 +584,15 @@ final _ticketLoads = <String, Future<TicketDetail>>{};
 
 Future<TicketDetail> _fetchTicket(Api api, String id) => _ticketLoads[id] ??= api
     .ticket(id)
-    .then((detail) => _tickets[id] = detail)
+    .then((detail) {
+      // The newest 50 are kept, so browsing many tickets doesn't keep them all.
+      _tickets.remove(id);
+      _tickets[id] = detail;
+      while (_tickets.length > 50) {
+        _tickets.remove(_tickets.keys.first);
+      }
+      return detail;
+    })
     .whenComplete(() => _ticketLoads.remove(id));
 
 // Starts loading a ticket (if it isn't already); a failure shows when it's opened.

@@ -315,7 +315,13 @@ class _ThumbState extends State<_Thumb> {
             onTap: () => showPictureFull(context, bytes),
             child: MouseRegion(
               cursor: SystemMouseCursors.zoomIn,
-              child: Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true),
+              // Decoded about as big as it's shown, not at the screenshot's full size.
+              child: Image.memory(
+                bytes,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+                cacheHeight: (widget.size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+              ),
             ),
           );
         },

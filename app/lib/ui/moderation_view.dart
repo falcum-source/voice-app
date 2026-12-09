@@ -608,7 +608,12 @@ class _EvidenceState extends State<_Evidence> {
               children: [
                 ImageFiltered(
                   imageFilter: shown ? ImageFilter.blur() : ImageFilter.blur(sigmaX: 30, sigmaY: 30),
-                  child: Image.memory(data, fit: BoxFit.contain),
+                  // Decoded at most as tall as it's shown, not at full size.
+                  child: Image.memory(
+                    data,
+                    fit: BoxFit.contain,
+                    cacheHeight: (260 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+                  ),
                 ),
                 if (!shown)
                   const Chip(avatar: Icon(Icons.visibility_outlined, size: 18), label: Text('Tap to look')),
