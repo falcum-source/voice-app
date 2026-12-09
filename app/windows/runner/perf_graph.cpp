@@ -57,7 +57,7 @@ UINT DpiOf(HWND hwnd) {
 }
 
 std::wstring Percent(double value) {
-  if (value < 0) return L"–";
+  if (value < 0) return L"\u2013";  // an en dash (as an escape: the compiler reads this file as ANSI)
   wchar_t text[16];
   swprintf_s(text, L"%d%%", static_cast<int>(std::lround(value)));
   return text;
