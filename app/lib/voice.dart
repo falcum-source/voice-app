@@ -1965,9 +1965,15 @@ class VoiceController extends ChangeNotifier {
         })
         ..on<RoomReconnectingEvent>((_) => _set(() => reconnecting = true))
         ..on<RoomReconnectedEvent>((_) => _set(() => reconnecting = false))
-        ..on<TrackSubscribedEvent>((_) => _applyListening())
+        // A shared screen arriving shows its Watch offer right away (it waited for the next unrelated redraw, up to
+        // ~20 s when an H.265 share's H.264 copy for the browser came in a moment later than usual).
+        ..on<TrackSubscribedEvent>((_) {
+          _applyListening();
+          notifyListeners();
+        })
         ..on<TrackPublishedEvent>((_) {
           _applyListening();
+          notifyListeners();
           unawaited(_applyScreenLimit());
         })
         // Someone else coming or going plays the same chimes as you joining or leaving.
