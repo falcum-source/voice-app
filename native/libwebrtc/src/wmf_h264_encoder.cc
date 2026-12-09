@@ -8,6 +8,7 @@
 #include <wmcodecdsp.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
@@ -267,6 +268,11 @@ void WmfH264Encoder::ConfigureCodecApi() {
                 eAVEncCommonRateControlMode_CBR);
   SetCodecValue(api.Get(), CODECAPI_AVEncCommonMeanBitRate,
                 std::max<uint32_t>(target_bitrate_bps_, 100000));
+  // Room for a quarter second's worth in one frame: a sudden change (a new scene in a game, a key frame when someone
+  // starts watching) gets the bits to look sharp at once, instead of being squeezed into one frame's share and
+  // smearing for a moment. WebRTC's pacer spreads it out on the way.
+  SetCodecValue(api.Get(), CODECAPI_AVEncCommonBufferSize,
+                std::max<uint32_t>(target_bitrate_bps_, 100000) / 4);
   SetCodecBool(api.Get(), CODECAPI_AVLowLatencyMode, true);
   SetCodecValue(api.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
   // Key frames only when WebRTC asks (a viewer joins or loses packets), not every second or two: they are big.
@@ -290,6 +296,8 @@ int WmfH264Encoder::InitEncode(const VideoCodec* codec_settings,
   width_ = codec_settings->width & ~1;
   height_ = codec_settings->height & ~1;
   target_bitrate_bps_ = codec_settings->startBitrate * 1000;
+  encoder_bitrate_bps_ = target_bitrate_bps_;
+  window_start_us_ = -1;
   frame_rate_ = codec_settings->maxFramerate;
   if (frame_rate_ == 0) frame_rate_ = 30;
 
@@ -505,6 +513,7 @@ void WmfH264Encoder::Deliver(const uint8_t* data, size_t size,
   bitstream_parser_.ParseBitstream(
       std::span<const uint8_t>(payload, payload_size));
   image.qp_ = bitstream_parser_.GetLastSliceQp().value_or(-1);
+  KeepBitrate(payload_size, image.qp_, timing.timestamp_us);
 
   CodecSpecificInfo info;
   info.codecType = kVideoCodecH264;
@@ -620,16 +629,72 @@ void WmfH264Encoder::SetRates(const RateControlParameters& parameters) {
   }
   if (bps == 0 || bps == target_bitrate_bps_) return;  // 0: the layer is paused
   target_bitrate_bps_ = bps;
+  window_start_us_ = -1;
+  TellEncoderBitrate(bps);
   Microsoft::WRL::ComPtr<ICodecAPI> api;
   if (SUCCEEDED(encoder_.As(&api))) {
+    SetCodecValue(api.Get(), CODECAPI_AVEncCommonBufferSize, bps / 4);
+  }
+}
+
+void WmfH264Encoder::TellEncoderBitrate(uint32_t bps) {
+  encoder_bitrate_bps_ = bps;
+  Microsoft::WRL::ComPtr<ICodecAPI> api;
+  if (encoder_ && SUCCEEDED(encoder_.As(&api))) {
     SetCodecValue(api.Get(), CODECAPI_AVEncCommonMeanBitRate, bps);
   }
+}
+
+// Graphics card encoders share out the bitrate per frame at the frame rate they were set up with (60 fps), so when
+// fewer frames come (a game keeping the computer busy captures at 45-55 fps) they send less than WebRTC asks for and
+// the picture is softer than the bitrate allows. Every 2 seconds, what was really sent is measured: when it's short
+// while the picture is costly (a high QP, so not a still desktop that simply needs little), the encoder is asked for
+// more, up to half again; when it's over, for less. It always comes back to what WebRTC asked for when it can.
+void WmfH264Encoder::KeepBitrate(size_t bytes, int qp, int64_t time_us) {
+  if (target_bitrate_bps_ == 0 || encoder_bitrate_bps_ == 0) return;
+  if (window_start_us_ < 0 || time_us < window_start_us_) {
+    window_start_us_ = time_us;
+    window_bytes_ = 0;
+    window_qp_sum_ = 0;
+    window_qp_count_ = 0;
+    return;  // this frame starts the window: it was sent in the time before it
+  }
+  window_bytes_ += bytes;
+  if (qp >= 0) {
+    window_qp_sum_ += qp;
+    window_qp_count_++;
+  }
+  const int64_t span_us = time_us - window_start_us_;
+  if (span_us < 2000000) return;
+  const double target = static_cast<double>(target_bitrate_bps_);
+  const double sent = static_cast<double>(window_bytes_) * 8.0 * 1e6 / static_cast<double>(span_us);
+  const double ratio = sent / target;
+  const double average_qp =
+      window_qp_count_ > 0 ? static_cast<double>(window_qp_sum_) / window_qp_count_ : -1;
+  double next = encoder_bitrate_bps_;
+  if (ratio > 1.08) {
+    next = encoder_bitrate_bps_ * std::max(0.8, 1.0 / ratio);
+  } else if (ratio < 0.9 && average_qp > 24) {
+    next = encoder_bitrate_bps_ * std::min(1.25, 0.97 / std::max(ratio, 0.1));
+  } else if (average_qp >= 0 && average_qp <= 24 && encoder_bitrate_bps_ > target) {
+    next = (encoder_bitrate_bps_ + target) / 2;  // an easy picture: back towards what was asked
+  }
+  next = std::clamp(next, target * 0.7, target * 1.5);
+  const double change = std::abs(next - encoder_bitrate_bps_) / encoder_bitrate_bps_;
+  if (change > 0.03) TellEncoderBitrate(static_cast<uint32_t>(next));
+  window_start_us_ = time_us;
+  window_bytes_ = 0;
+  window_qp_sum_ = 0;
+  window_qp_count_ = 0;
 }
 
 VideoEncoder::EncoderInfo WmfH264Encoder::GetEncoderInfo() const {
   EncoderInfo info;
   info.implementation_name = "WMF_H264 (" + name_ + ")";
   info.is_hardware_accelerated = true;
+  // WebRTC drops frames itself when an encoder it doesn't trust sends more than asked, which showed as skipped
+  // frames after a sudden change; this one keeps to its bitrate (CBR, and KeepBitrate).
+  info.has_trusted_rate_controller = true;
   info.supports_native_handle = false;
   info.supports_simulcast = false;
   info.requested_resolution_alignment = 2;  // NV12 needs even sizes

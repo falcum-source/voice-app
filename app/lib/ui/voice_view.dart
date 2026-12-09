@@ -7,11 +7,12 @@ import '../audio_mode.dart';
 import '../phone_audio.dart' show PhoneAudio;
 import '../state.dart';
 import '../track_volume.dart' show maxPersonVolume;
-import '../voice.dart' show VoiceController, VoiceMember;
+import '../voice.dart' show StreamHealth, StreamLevel, VoiceController, VoiceMember;
 import 'camera.dart';
 import 'phone_audio_sheet.dart';
 import 'chat_view.dart' show ChatScreen;
 import 'dialogs.dart';
+import 'performance_view.dart';
 import 'soundboard_bar.dart';
 import 'home_screen.dart' show MembersButton;
 import 'role_name.dart';
@@ -672,9 +673,16 @@ class VoiceStatusCard extends StatelessWidget {
                         ],
                       ],
                     ),
+                    if (voice.sharingScreen) StreamHealthRow(voice),
                   ],
                 ),
               ),
+              if (voice.sharingScreen)
+                IconButton(
+                  tooltip: 'Stop streaming',
+                  onPressed: () => voice.setScreenShare(false),
+                  icon: const Icon(Icons.stop_screen_share_outlined, color: danger),
+                ),
               IconButton(
                 tooltip: 'Leave voice',
                 onPressed: voice.leave,
@@ -687,6 +695,144 @@ class VoiceStatusCard extends StatelessWidget {
     );
   }
 }
+
+Color _streamColor(StreamLevel? level) => switch (level) {
+  StreamLevel.good => speakingGreen,
+  StreamLevel.fair => Colors.amber,
+  StreamLevel.poor => danger,
+  _ => mutedText,
+};
+
+String _mbps(double kbps) => '${(kbps / 1000).toStringAsFixed(1)} Mbit/s';
+
+/// Under the call's place while you share your screen: how your stream is doing (a coloured dot, frame rate,
+/// bitrate). Tap it for the details and what helps.
+class StreamHealthRow extends StatelessWidget {
+  const StreamHealthRow(this.voice, {super.key});
+  final VoiceController voice;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<StreamHealth?>(
+    valueListenable: voice.screenHealth,
+    builder: (context, health, _) {
+      final text = health == null
+          ? 'Stream: checking…'
+          : [
+              'Stream: ${health.label}',
+              if (health.level != StreamLevel.waiting && health.fps != null) '${health.fps!.round()} fps',
+              if (health.level != StreamLevel.waiting && health.kbps != null) _mbps(health.kbps!),
+            ].join(' · ');
+      return Padding(
+        padding: const EdgeInsets.only(top: 2),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: () => showStreamHealth(context, voice),
+          child: Row(
+            children: [
+              Icon(Icons.circle, size: 9, color: _streamColor(health?.level)),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  text,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: _streamColor(health?.level)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// Your stream's details, kept up to date while open: what's sent, whether it keeps up, and what helps.
+Future<void> showStreamHealth(BuildContext context, VoiceController voice) => showDialog<void>(
+  context: context,
+  builder: (context) => ValueListenableBuilder<StreamHealth?>(
+    valueListenable: voice.screenHealth,
+    builder: (context, health, _) {
+      Widget line(String label, String value) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(width: 110, child: Text(label, style: const TextStyle(color: mutedText))),
+            Expanded(child: Text(value)),
+          ],
+        ),
+      );
+      final h = health;
+      final sending = h != null && h.level != StreamLevel.waiting;
+      return AlertDialog(
+        title: Row(
+          children: [
+            Icon(Icons.circle, size: 14, color: _streamColor(h?.level)),
+            const SizedBox(width: 10),
+            Expanded(child: Text(h == null ? 'Checking your stream…' : h.label)),
+          ],
+        ),
+        content: SizedBox(
+          width: 380,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (h == null)
+                const Text('The first check comes a few seconds after you go live.', style: TextStyle(color: mutedText)),
+              if (sending) ...[
+                line('Picture', '${h.width ?? '?'}x${h.height ?? '?'}'),
+                line('Frame rate', '${h.fps?.round() ?? '?'} of ${h.targetFps} fps'),
+                if (h.kbps != null)
+                  line('Bitrate', '${_mbps(h.kbps!)}${h.targetKbps == null ? '' : ' (up to ${_mbps(h.targetKbps!.toDouble())})'}'),
+                line(
+                  'Encoded on',
+                  switch (h.onGraphicsCard) {
+                    true => 'Graphics card',
+                    false => 'Processor',
+                    null => '?',
+                  },
+                ),
+                line(
+                  'Held back by',
+                  switch (h.heldBack) {
+                    'upload' => 'Your upload',
+                    'computer' => 'Your computer',
+                    _ => 'Nothing',
+                  },
+                ),
+              ],
+              if (h?.advice case final advice?) ...[const SizedBox(height: 12), Text(advice)],
+              const SizedBox(height: 12),
+              const Text(
+                'Checked every 5 seconds, from the copy your viewers get the most of.',
+                style: TextStyle(color: mutedText, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context);
+              Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const PerformanceScreen()));
+            },
+            child: const Text('Performance details'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context);
+              voice.setScreenShare(false);
+            },
+            style: TextButton.styleFrom(foregroundColor: danger),
+            child: const Text('Stop streaming'),
+          ),
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+        ],
+      );
+    },
+  ),
+);
 
 /// How long since [since], as 4:05 or 1:02:09, ticking every second.
 class Elapsed extends StatefulWidget {
