@@ -58,6 +58,19 @@ class VoiceMember {
 }
 
 /// Someone's shared screen in the call.
+/// How you watch someone's stream: the smaller copies the streamer also sends (see the screen share's simulcast
+/// layers) take much less of the processor to show, as every frame is unpacked on it.
+enum StreamView {
+  auto('Best', 'Sharpest that fits where it’s shown', VideoQuality.HIGH),
+  medium('720p', 'Uses less of your processor', VideoQuality.MEDIUM),
+  low('360p', 'Uses the least of your processor', VideoQuality.LOW);
+
+  const StreamView(this.label, this.note, this.quality);
+  final String label;
+  final String note;
+  final VideoQuality quality;
+}
+
 class SharedScreen {
   SharedScreen({required this.id, required this.name, required this.track, required this.isYou});
   final String id;
@@ -640,6 +653,7 @@ class VoiceController extends ChangeNotifier {
   final _lastLoud = <String, DateTime>{};
   final _energy = <String, (num, num)>{};
   bool _measuring = false;
+  int _levelTick = 0;
   static const _loudEnough = 0.012; // average loudness (0–1) that counts as talking; background hiss is far below
   static const _hold = Duration(milliseconds: 450); // stays lit between words
 
@@ -1451,10 +1465,15 @@ class VoiceController extends ChangeNotifier {
         _liveSource = (sourceId: sourceId, cameraId: cameraId, label: label);
       }
       try {
+        final gpu = codec == 'h265';
         await local.publishVideoTrack(
           track,
           publishOptions: VideoPublishOptions(
             videoCodec: codec,
+            // H.265 on the graphics card (the Windows app, see _screenCodec): one full copy, and an H.264 one with
+            // its smaller copies for whoever can't play H.265.
+            simulcast: !gpu,
+            backupVideoCodec: gpu ? const BackupVideoCodec(codec: 'h264') : VideoPublishOptions.defualtBackupVideoCodec,
             screenShareEncoding: isAndroid
                 ? _phoneScreen.encoding
                 : VideoEncoding(maxBitrate: kbpsFor(q.kbps) * 1000, maxFramerate: q.fps),
@@ -1494,6 +1513,7 @@ class VoiceController extends ChangeNotifier {
           }
         }
         sharingFrom = label;
+        if (gpu) _checkGpuScreen(track, (sourceId: sourceId, cameraId: cameraId, label: label));
         // At most what the call's limit allows (see ScreenLimit).
         unawaited(_applyScreenLimit());
       } catch (_) {
@@ -1575,20 +1595,75 @@ class VoiceController extends ChangeNotifier {
 
   /// The codec a shared screen goes out in: H.264 where this device can send it, else VP8 (LiveKit's default).
   /// VP8 is encoded on the processor, and a 1440p or 1080p 60 fps screen in VP8 (with its smaller copies) made
-  /// computers lag, and the picture got blurrier as the encoder fell behind. H.264 is encoded by the graphics card
-  /// where it can be (and is lighter than VP8 where it can't); everyone can watch it. Anyone who can't gets a VP8
-  /// copy (LiveKit's backup codec).
+  /// computers lag, and the picture got blurrier as the encoder fell behind. H.264 is lighter than VP8; phones and
+  /// browsers encode it on the graphics card where they can. Anyone who can't watch it gets a VP8 copy (LiveKit's
+  /// backup codec).
+  ///
+  /// The Windows app: its video engine encodes and decodes H.264 and VP8 only on the processor, but H.265 on the
+  /// graphics card (through Windows' Media Foundation, on NVIDIA, AMD and Intel), and offers H.265 only where the
+  /// graphics card can encode it. So there the screen goes out in H.265, as one full copy (that encoder makes no
+  /// smaller ones), and viewers who can't play H.265 get an H.264 copy, made only while someone needs it. If the
+  /// graphics card's encoder sends nothing (see [_checkGpuScreen]), this computer goes back to H.264 for good.
   static String? _screenCodecFound;
+  static bool? _gpuScreenFailed;
+  static const _gpuScreenFailedKey = 'screenGpuEncodeFailed';
+  static bool get _windowsApp => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+
   static Future<String> _screenCodec() async {
     if (_screenCodecFound != null) return _screenCodecFound!;
     var codec = 'vp8';
     try {
       final caps = await rtc.getRtpSenderCapabilities('video');
-      if ((caps.codecs ?? const []).any((c) => c.mimeType.toLowerCase() == 'video/h264')) codec = 'h264';
+      final mimes = {for (final c in caps.codecs ?? const []) c.mimeType.toLowerCase()};
+      if (mimes.contains('video/h264')) codec = 'h264';
+      if (_windowsApp && mimes.contains('video/h265')) {
+        _gpuScreenFailed ??= await SharedPreferences.getInstance()
+            .then((p) => p.getBool(_gpuScreenFailedKey) ?? false)
+            .catchError((_) => false);
+        if (!_gpuScreenFailed!) codec = 'h265';
+      }
     } catch (e) {
       debugPrint('Video codecs: $e');
     }
     return _screenCodecFound = codec;
+  }
+
+  /// Your screen going out in H.265 on the graphics card (see [_screenCodec]): checked every couple of seconds until
+  /// it's seen sending. While someone watches (the copy is turned on), the encoder has to produce frames within a few
+  /// seconds; if it doesn't, this computer stops using it and shares again in H.264, the same screen and quality.
+  Timer? _gpuCheck;
+
+  void _checkGpuScreen(LocalVideoTrack track, ({String? sourceId, String? cameraId, String? label}) source) {
+    _gpuCheck?.cancel();
+    DateTime? onSince;
+    _gpuCheck = Timer.periodic(const Duration(seconds: 2), (timer) async {
+      final sender = track.sender;
+      final stillLive = _room?.localParticipant?.videoTrackPublications.any((p) => identical(p.track, track)) ?? false;
+      if (sender == null || !stillLive) return timer.cancel();
+      try {
+        final on = sender.parameters.encodings?.any((e) => e.active) ?? true;
+        if (!on) {
+          onSince = null; // nobody watches: nothing is encoded, as it should be
+          return;
+        }
+        onSince ??= DateTime.now();
+        num frames = 0;
+        for (final r in await sender.getStats()) {
+          if (r.type == 'outbound-rtp') frames += (r.values['framesEncoded'] as num?) ?? 0;
+        }
+        if (frames > 0) return timer.cancel(); // it works
+        if (DateTime.now().difference(onSince!) < const Duration(seconds: 6)) return;
+        timer.cancel();
+        debugPrint('Screen: the graphics card’s H.265 encoder sent nothing; sharing in H.264 instead');
+        _gpuScreenFailed = true;
+        _screenCodecFound = null;
+        unawaited(SharedPreferences.getInstance().then((p) => p.setBool(_gpuScreenFailedKey, true)).catchError((_) => false));
+        if (source.sourceId == null && source.cameraId == null) return;
+        await setScreenShare(true, sourceId: source.sourceId, cameraId: source.cameraId, label: source.label);
+      } catch (e) {
+        debugPrint('Screen check: $e');
+      }
+    });
   }
 
   /// The screens being shared in the call: yours first, then the others' (not people you blocked).
@@ -1896,6 +1971,8 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp() {
+    _gpuCheck?.cancel();
+    _gpuCheck = null;
     _levelTimer?.cancel();
     _levelTimer = null;
     _lossTimer?.cancel();
@@ -2010,6 +2087,10 @@ class VoiceController extends ChangeNotifier {
       }
       return;
     }
+    // While you watch someone's stream, every read also carries its video's numbers and the processor is busy
+    // showing it: on a computer, every other tick is skipped (about 3 reads a second instead of 7).
+    _levelTick++;
+    if (!isPhone && _watching.isNotEmpty && _levelTick.isOdd) return;
     _measuring = true;
     try {
       final now = DateTime.now();
@@ -2129,6 +2210,11 @@ class VoiceController extends ChangeNotifier {
           publication.disable();
         }
       }
+      // The copy of their shared screen you get: the highest is still chosen by the tile's size.
+      final view = streamViewOf(person.identity);
+      for (final publication in person.videoTrackPublications) {
+        if (publication.source == TrackSource.screenShareVideo) unawaited(publication.setVideoQuality(view.quality));
+      }
     }
     _applyVolumes();
     // A new person's sound starts playing a moment after they're subscribed to; set their volume then too.
@@ -2204,6 +2290,23 @@ class VoiceController extends ChangeNotifier {
         setStreamVolume(userId, 1);
         return;
       }
+    }
+    _applyListening();
+    notifyListeners();
+  }
+
+  /// The quality you watch each person's stream in (by user id), lower to use less of the processor. Only while the
+  /// app is open; missing means [StreamView.auto].
+  final _streamViews = <String, StreamView>{};
+
+  StreamView streamViewOf(String userId) => _streamViews[userId] ?? StreamView.auto;
+
+  void setStreamView(String userId, StreamView view) {
+    if (view == StreamView.auto) {
+      if (_streamViews.remove(userId) == null) return;
+    } else {
+      if (_streamViews[userId] == view) return;
+      _streamViews[userId] = view;
     }
     _applyListening();
     notifyListeners();

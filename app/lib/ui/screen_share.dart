@@ -606,7 +606,13 @@ class _ScreenTile extends StatelessWidget {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(6)),
-              child: Text(_screenTitle(screen), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              child: Text(
+                [
+                  _screenTitle(screen),
+                  if (!screen.isYou && voice.streamViewOf(screen.id) != StreamView.auto) voice.streamViewOf(screen.id).label,
+                ].join(' · '),
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
             ),
           ),
           // Stop watching: the screen goes back to a Watch bar.
@@ -646,8 +652,8 @@ void openScreen(BuildContext context, VoiceController voice, SharedScreen screen
   stream: screen.isYou ? null : screen,
 );
 
-/// Right-click (or press and hold) on someone's shared screen: mute its sound, or set how loud it plays for you
-/// (apart from their voice).
+/// Right-click (or press and hold) on someone's shared screen: mute its sound, set how loud it plays for you
+/// (apart from their voice), or watch a smaller copy that's lighter on the processor.
 Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedScreen screen, Offset at) async {
   final id = screen.id;
   final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
@@ -705,8 +711,38 @@ Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedS
       ),
       PopupMenuItem(value: 'mute', child: Text(voice.streamMuted(id) ? 'Unmute stream' : 'Mute stream')),
       const PopupMenuItem(value: 'reset', child: Text('Reset stream volume')),
+      const PopupMenuDivider(),
+      const PopupMenuItem<String>(
+        enabled: false,
+        height: 32,
+        child: Text('Watch in', style: TextStyle(fontWeight: FontWeight.w600, color: Colors.white)),
+      ),
+      for (final view in StreamView.values)
+        PopupMenuItem(
+          value: 'view:${view.name}',
+          child: Row(
+            children: [
+              SizedBox(
+                width: 28,
+                child: voice.streamViewOf(id) == view ? const Icon(Icons.check_rounded, size: 18) : null,
+              ),
+              Text(view.label),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Text(
+                  view.note,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: mutedText, fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+        ),
     ],
   );
+  if (picked != null && picked.startsWith('view:')) {
+    voice.setStreamView(id, StreamView.values.byName(picked.substring(5)));
+  }
   if (picked == 'mute') voice.setStreamMuted(id, !voice.streamMuted(id));
   if (picked == 'reset') {
     voice.setStreamMuted(id, false);
