@@ -2664,7 +2664,17 @@ class UserBar extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(vertical: 4),
                       child: Row(
                         children: [
-                          Avatar(name, size: 44, status: status, statusRing: railColor),
+                          // The green ring while you talk in voice (redrawn on its own as you start and stop).
+                          ListenableBuilder(
+                            listenable: voice.speakers,
+                            builder: (context, _) => Avatar(
+                              name,
+                              size: 44,
+                              status: status,
+                              statusRing: railColor,
+                              speaking: voice.connected && voice.members.any((m) => m.isYou && m.speaking),
+                            ),
+                          ),
                           const SizedBox(width: 10),
                           Expanded(
                             child: Column(
