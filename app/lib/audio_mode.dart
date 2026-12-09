@@ -96,6 +96,9 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
     await sendIphoneFixes();
     final game = gameAudio && !iphoneFix('callMode') && await iphoneHeadset();
     iphoneGameAudio.value = game;
+    // For now, call mode is Apple's call processing alone: the app's own mic clean-up, sound chain and fixes are
+    // left out (ios/Runner/MicCleanup.m, gCallMode), as on top of Apple's they broke the sound.
+    await _mic.invokeMethod('callMode', !game);
     if (game) {
       final apple = iphoneFix('appleVoice');
       if (apple) await _mic.invokeMethod('appleDucking');

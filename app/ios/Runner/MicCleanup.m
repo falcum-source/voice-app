@@ -41,6 +41,12 @@
 #include "../../native/mic_chain.h"
 #include "../../native/mic_denoise.h"
 
+// Call mode (no headphones, or the callMode fix): Apple's call processing does the clean-up, and the app's own
+// (RNNoise and the gate, the sound chain, the fixes) is left out for now: on top of Apple's it broke the sound.
+// Set from Dart with the channel's "callMode" call (lib/audio_mode.dart, applyAudioMode). The shared screen's sound
+// is still mixed in.
+static atomic_bool gCallMode;
+
 /// The sound chain on the microphone's first channel (others get the same sound).
 @interface MicChainProcessor : NSObject <ExternalAudioProcessingDelegate>
 - (void)setSettings:(MicChainSettings)settings;
@@ -81,6 +87,12 @@
 }
 
 - (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
+  if (atomic_load(&gCallMode)) {
+    os_unfair_lock_lock(&_lock);
+    _ready = NO; // starts fresh when it's used again
+    os_unfair_lock_unlock(&_lock);
+    return;
+  }
   const size_t frames = audioBuffer.frames;
   if (frames == 0 || frames > 960 || audioBuffer.channels == 0) return;
   const float rate = frames * 100.0f; // blocks are 10 ms
@@ -453,7 +465,8 @@ enum { kFixDelayBlocks = 5, kFixChannels = 2, kFixMaxBlock = 960 };
 }
 
 - (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
-  const BOOL hiss = atomic_load(&gHissCut), hushing = atomic_load(&gHushing);
+  const BOOL call = atomic_load(&gCallMode);
+  const BOOL hiss = !call && atomic_load(&gHissCut), hushing = !call && atomic_load(&gHushing);
   if (!hiss && !hushing) {
     _delaying = NO;
     return;
@@ -578,6 +591,9 @@ static void setAppleDucking(void) {
       atomic_store(&cleanup->_strength, level);
       if (atomic_exchange(&cleanup->_on, next) != next) atomic_store(&cleanup->_reset, YES);
       result(nil);
+    } else if ([call.method isEqualToString:@"callMode"]) {
+      atomic_store(&gCallMode, [call.arguments isKindOfClass:[NSNumber class]] && [call.arguments boolValue]);
+      result(nil);
     } else if ([call.method isEqualToString:@"chain"]) {
       [chain setSettings:MicSettingsFrom(call.arguments)];
       result(@YES);
@@ -692,6 +708,10 @@ static void setAppleDucking(void) {
 
 - (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
   if (!atomic_load(&_on)) return;
+  if (atomic_load(&gCallMode)) {
+    atomic_store(&_reset, YES); // starts fresh when it's used again
+    return;
+  }
   const size_t frames = audioBuffer.frames;
   const size_t channels = MIN(audioBuffer.channels, (size_t)kMaxChannels);
   if (frames == 0 || frames > kMaxBlock || channels == 0) return;
