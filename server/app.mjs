@@ -2637,12 +2637,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.post('/api/voice/leave', auth, route(async req => {
     const device = deviceId(req.body?.device);
     if (!device) fail(400, 'Missing device.');
+    // Only calls from before this: an app switching rooms may already be in the next one (see removeDevice).
+    const asked = Date.now();
     const groups = q.groupsOf.all(req.user.id);
     const rooms = groups.flatMap(g => q.rooms.all(g.id));
     const chats = q.chatsOf.all(req.user.id);
     await Promise.all([
-      ...rooms.map(room => liveKit.removeDevice(voiceRoom(room.id), req.user.id, device)),
-      ...chats.map(g => liveKit.removeDevice(callRoom(g.id), req.user.id, device)),
+      ...rooms.map(room => liveKit.removeDevice(voiceRoom(room.id), req.user.id, device, asked)),
+      ...chats.map(g => liveKit.removeDevice(callRoom(g.id), req.user.id, device, asked)),
     ]);
     for (const g of groups) groupChanged(g.id);
     // A call you started and left before anyone answered stops ringing.

@@ -727,8 +727,10 @@ class VoiceController extends ChangeNotifier {
   String? error;
   Set<String> _blocked = {};
 
-  /// Called once you've hung up (the app tells the server, so others see you gone sooner).
-  VoidCallback? onLeft;
+  /// Called once you've hung up (the app tells the server, so others see you gone sooner). [switching]: you're going
+  /// straight into another room (a click or a move), so the server isn't told: its "this device left voice" would
+  /// take you out of the new room too if you got into it first.
+  void Function({required bool switching})? onLeft;
 
   /// Called once you're connected to a room (the app tells the server, so others see you there at once).
   void Function(String roomId)? onJoined;
@@ -2030,7 +2032,7 @@ class VoiceController extends ChangeNotifier {
     bool dmCall = false,
   }) async {
     if (this.roomId == roomId && (connected || connecting)) return;
-    await leave();
+    await leave(switching: true);
     this.dmCall = dmCall;
     _gameAudioAsked = gameAudio;
     connecting = true;
@@ -2212,7 +2214,7 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// Hangs up. Your name goes from the room at once; the connection closes just after.
-  Future<void> leave() async {
+  Future<void> leave({bool switching = false}) async {
     final room = _room;
     final wasIn = room != null || connecting;
     _room = null;
@@ -2232,7 +2234,7 @@ class VoiceController extends ChangeNotifier {
       } catch (_) {}
       unawaited(room.dispose());
     }
-    if (wasIn) onLeft?.call();
+    if (wasIn) onLeft?.call(switching: switching);
   }
 
   void _cleanUp() {

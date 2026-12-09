@@ -1714,8 +1714,11 @@ class _RoomTile extends StatelessWidget {
                 ),
           ];
     final me = state.user?.id ?? '';
-    // On a PC, people who can move someone drag them onto another room (see canMoveIn).
-    final canDrag = !_touchFirst && group.can(ServerPermission.move);
+    // On a PC, people who can move someone drag them onto another room (see canMoveIn), and anyone can drag
+    // themselves out of the room they're in to join another.
+    final canDrag = !_touchFirst;
+    final canMoveOthers = canDrag && group.can(ServerPermission.move);
+    final mineHere = current && voice.connected;
     Widget person(({String id, String name, bool speaking, bool muted, bool deafened, bool sharing}) p, Widget row) {
       final tappable = MouseRegion(
         cursor: SystemMouseCursors.click,
@@ -1725,7 +1728,8 @@ class _RoomTile extends StatelessWidget {
           child: row,
         ),
       );
-      if (!canDrag || !canMoveIn(group, me, p.id)) return tappable;
+      final draggable = p.id == me ? canDrag && mineHere : canMoveOthers && canMoveIn(group, me, p.id);
+      if (!draggable) return tappable;
       return Draggable<_DraggedPerson>(
         data: _DraggedPerson(p.id, p.name, room.id),
         dragAnchorStrategy: pointerDragAnchorStrategy,
@@ -1878,10 +1882,16 @@ class _RoomTile extends StatelessWidget {
     );
     if (!canDrag) return tile;
     return DragTarget<_DraggedPerson>(
-      onWillAcceptWithDetails: (d) => d.data.fromRoomId != room.id,
+      onWillAcceptWithDetails: (d) => d.data.fromRoomId != room.id && (d.data.id == me || canMoveOthers),
       onAcceptWithDetails: (d) async {
         try {
-          await moveToRoom(context, state, group, User(d.data.id, d.data.name), room);
+          if (d.data.id == me) {
+            // Yourself: you join that room (as clicking it does).
+            await state.joinVoice(room);
+            if (context.mounted && voice.error != null) showError(context, voice.error!);
+          } else {
+            await moveToRoom(context, state, group, User(d.data.id, d.data.name), room);
+          }
         } catch (e) {
           if (context.mounted) showError(context, e);
         }
