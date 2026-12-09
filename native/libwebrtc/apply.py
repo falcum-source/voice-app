@@ -119,4 +119,67 @@ replace_once(capturer,
              '  options_.set_detect_updated_region(true);\n',
              '  options_.set_detect_updated_region(false);\n')
 
+# Captured frames, as OBS does it:
+# - On a steady clock: the capturer waited a whole frame time *after* each capture, so the time a capture takes came
+#   on top and a 60 fps share went out at 40-50 fps (less while a game kept the computer busy).
+# - Each frame in a buffer of its own (from a pool, so nothing is allocated per frame): every frame was written into
+#   the same buffer while the encoder could still be reading the one before, which tore pictures.
+replace_once(capturer,
+             '#include "rtc_base/logging.h"\n',
+             '#include "rtc_base/logging.h"\n'
+             '#include <mutex>\n'
+             '#include "common_video/include/video_frame_buffer_pool.h"\n'
+             '#include "rtc_base/time_utils.h"\n')
+replace_once(capturer,
+             'void RTCDesktopCapturerImpl::OnWgcFrame(const webrtc::DesktopFrame& frame) {\n',
+             '// Destinova: a buffer of its own for each captured frame, from a pool shared by the capturers.\n'
+             'static webrtc::scoped_refptr<webrtc::I420Buffer> NewI420Buffer(int width,\n'
+             '                                                                int height) {\n'
+             '  static std::mutex* lock = new std::mutex();\n'
+             '  static webrtc::VideoFrameBufferPool* pool =\n'
+             '      new webrtc::VideoFrameBufferPool(false, 16);\n'
+             '  webrtc::scoped_refptr<webrtc::I420Buffer> buffer;\n'
+             '  {\n'
+             '    std::lock_guard<std::mutex> hold(*lock);\n'
+             '    buffer = pool->CreateI420Buffer(width, height);\n'
+             '  }\n'
+             '  return buffer ? buffer : webrtc::I420Buffer::Create(width, height);\n'
+             '}\n'
+             '\n'
+             'void RTCDesktopCapturerImpl::OnWgcFrame(const webrtc::DesktopFrame& frame) {\n')
+replace_once(capturer,
+             '    if (!i420_buffer_ || !i420_buffer_.get() ||\n'
+             '        i420_buffer_->width() * i420_buffer_->height() != width * height) {\n'
+             '      i420_buffer_ = webrtc::I420Buffer::Create(width, height);\n'
+             '    }\n',
+             '    i420_buffer_ = NewI420Buffer(width, height);\n')
+replace_once(capturer,
+             '  if (!i420_buffer_ || i420_buffer_->width() != width ||\n'
+             '      i420_buffer_->height() != height) {\n'
+             '    i420_buffer_ = webrtc::I420Buffer::Create(width, height);\n'
+             '  }\n',
+             '  i420_buffer_ = NewI420Buffer(width, height);\n')
+replace_once(capturer,
+             '    capturer_->CaptureFrame();\n'
+             '    thread_->PostDelayedHighPrecisionTask(\n'
+             '        [this]() { CaptureFrame(); },\n'
+             '        webrtc::TimeDelta::Millis(capture_delay_));\n',
+             '    // Destinova: on a steady clock (one capturer per thread, so one clock per thread).\n'
+             '    static thread_local int64_t next_us = 0;\n'
+             '    const int64_t fps = capture_delay_ <= 16\n'
+             '                            ? 60\n'
+             '                            : std::max<int64_t>(\n'
+             '                                  1, static_cast<int64_t>(1000.0 / capture_delay_ + 0.5));\n'
+             '    const int64_t interval_us = 1000000 / fps;\n'
+             '    const int64_t now_us = webrtc::TimeMicros();\n'
+             '    // Starting, or far behind (the computer was busy): from now, without a burst to catch up.\n'
+             '    if (next_us == 0 || now_us - next_us > 2 * interval_us) next_us = now_us;\n'
+             '    next_us += interval_us;\n'
+             '    capturer_->CaptureFrame();\n'
+             '    const int64_t wait_us =\n'
+             '        std::max<int64_t>(0, next_us - webrtc::TimeMicros());\n'
+             '    thread_->PostDelayedHighPrecisionTask(\n'
+             '        [this]() { CaptureFrame(); },\n'
+             '        webrtc::TimeDelta::Micros(wait_us));\n')
+
 print('Hardware H.264 and lighter screen capture added to', lib)
