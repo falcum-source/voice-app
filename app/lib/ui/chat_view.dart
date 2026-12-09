@@ -3697,7 +3697,7 @@ class _Bubble extends StatelessWidget {
     final others = rest.trim().isEmpty ? 0 : _emojiCount(rest.trim());
     final emoji = m.deleted || (others == 0 && rest.trim().isNotEmpty) ? 0 : custom + others;
     final big = emoji > 0 && emoji <= 4 && m.replyTo == null && !m.hasPicture;
-    // A message that @mentions you stands out.
+    // A message that @mentions you, or replies to one of yours, stands out.
     final me = AppScope.of(context).user?.id;
     final myPlatformRoles = group == null || me == null
         ? const <Role>[]
@@ -3708,6 +3708,7 @@ class _Bubble extends StatelessWidget {
         !mine &&
         !m.deleted &&
         (m.pingedMe ||
+            m.replyTo?.mine == true ||
             _mentions(m.text, handleName(chat.myName)) ||
             myPlatformRoles.any((r) => _mentions(m.text, r.name)));
     const ink = Colors.white;
