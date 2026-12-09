@@ -1451,6 +1451,18 @@ class VoiceController extends ChangeNotifier {
   /// Whether the voice server takes H.265 (its LiveKit config lists it; see vps/setup.sh). When it doesn't, LiveKit
   /// quietly sends the screen in the server's first codec instead (VP8, on the processor), so the share goes out in
   /// H.264 on the graphics card. Unknown (an older server that doesn't say) counts as yes.
+  /// The video codecs the voice server takes (its join answer), e.g. "VP8, H264, H265"; null when it didn't say.
+  String? get serverVideoCodecs {
+    // ignore: invalid_use_of_internal_member
+    final codecs = _room?.engine.enabledPublishCodecs;
+    if (codecs == null || codecs.isEmpty) return null;
+    return codecs
+        .map((c) => c.mime)
+        .where((m) => m.toLowerCase().startsWith('video/') && !m.toLowerCase().endsWith('/rtx'))
+        .map((m) => m.substring(6))
+        .join(', ');
+  }
+
   static bool _serverTakesH265(LocalParticipant local) {
     // ignore: invalid_use_of_internal_member
     final codecs = local.room.engine.enabledPublishCodecs;
@@ -1491,7 +1503,10 @@ class VoiceController extends ChangeNotifier {
           // 60 fps screen in VP8 loads it heavily): that counts as not working, at once.
           final encoder = (r.values['encoderImplementation'] as String? ?? '').toLowerCase();
           if (encoder.contains('libvpx')) inVp8 = true;
-          frames += (r.values['framesEncoded'] as num?) ?? 0;
+          // Windows' WebRTC gives stats numbers as text: read as a number only, this threw on every check, so a share
+          // that went out in VP8 never switched to H.264.
+          final n = r.values['framesEncoded'];
+          frames += (n is num ? n : num.tryParse('$n')) ?? 0;
         }
         if (frames > 0 && !inVp8) return timer.cancel(); // it works
         if (!inVp8 && DateTime.now().difference(onSince!) < const Duration(seconds: 6)) return;
