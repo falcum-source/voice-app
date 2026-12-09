@@ -33,12 +33,16 @@ namespace webrtc {
 
 class WmfH265Decoder : public VideoDecoder {
  public:
-  WmfH265Decoder();
+  // h264: Windows' H.264 decoder on the graphics card instead (wrapped in WebRTC's software fallback, see
+  // wmf_h264_factory.cc): it hands over to WebRTC's own decoder whenever it can't.
+  explicit WmfH265Decoder(bool h264 = false);
   ~WmfH265Decoder() override;
 
   static std::unique_ptr<WmfH265Decoder> Create();
-  // Whether this computer has a decoder that takes H.265 (checked once).
+  // Whether this computer has a decoder that takes H.265 (checked once): Windows' or FFmpeg's.
   static bool IsSupported();
+  // Whether Windows has an H.264 decoder (checked once).
+  static bool IsH264Supported();
 
   bool Configure(const Settings& settings) override;
   int32_t Decode(const EncodedImage& input_image, bool missing_frames,
@@ -56,6 +60,8 @@ class WmfH265Decoder : public VideoDecoder {
     int64_t ntp_time_ms;
   };
 
+  const GUID& Subtype() const;
+  const char* Name() const;  // for the log
   HRESULT Start(bool use_gpu);
   // FFmpeg's decoder (its DLLs next to the app), when Windows has none.
   HRESULT StartFfmpeg();
@@ -70,6 +76,7 @@ class WmfH265Decoder : public VideoDecoder {
   // Logs, flushes and asks for a key frame; after a few failures on the graphics card, the processor from then on.
   int32_t Fail(HRESULT hr, const char* where);
 
+  const bool h264_;
   DecodedImageCallback* callback_ = nullptr;
   bool com_initialized_ = false;
   bool mf_started_ = false;

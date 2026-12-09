@@ -49,6 +49,16 @@ replace_once(factory,
              '            webrtc::CreateBuiltinVideoEncoderFactory()),\n',
              '        webrtc::CreateWmfH265EncoderFactory(webrtc::CreateWmfH264EncoderFactory(\n'
              '            webrtc::CreateBuiltinVideoEncoderFactory())),\n')
+# Shared screens in H.264 decoded on the graphics card too (Windows' decoder, WebRTC's own as the fallback).
+replace_once(factory,
+             '        webrtc::CreateWmfH265DecoderFactory(\n'
+             '            webrtc::CreateBuiltinVideoDecoderFactory()),\n',
+             '        webrtc::CreateWmfH265DecoderFactory(webrtc::CreateWmfH264DecoderFactory(\n'
+             '            webrtc::CreateBuiltinVideoDecoderFactory())),\n')
+replace_once(os.path.join(lib, 'BUILD.gn'),
+             '    "../media:rtc_simulcast_encoder_adapter",\n',
+             '    "../media:rtc_simulcast_encoder_adapter",\n'
+             '    "../api/video_codecs:rtc_software_fallback_wrappers",\n')
 # The library's H.265 encoder (shared screens from the Windows app): the real-time settings our H.264 encoder uses,
 # set before its media types as some encoders only take them then. Without them the graphics card's encoder held
 # frames back (B-frames, no low-latency mode) and sent a key frame every second or two, which at a screen's bitrate
