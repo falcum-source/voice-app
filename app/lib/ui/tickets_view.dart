@@ -582,7 +582,11 @@ Future<Ticket?> openTicketDialog(
 final _tickets = <String, TicketDetail>{};
 final _ticketLoads = <String, Future<TicketDetail>>{};
 
-Future<TicketDetail> _fetchTicket(Api api, String id) => _ticketLoads[id] ??= api
+// [fresh]: a new load even if one is under way (after a change, one started before it would show the ticket as it was).
+Future<TicketDetail> _fetchTicket(Api api, String id, {bool fresh = false}) {
+  if (!fresh && _ticketLoads[id] != null) return _ticketLoads[id]!;
+  late final Future<TicketDetail> load;
+  load = api
     .ticket(id)
     .then((detail) {
       // The newest 50 are kept, so browsing many tickets doesn't keep them all.
@@ -593,7 +597,11 @@ Future<TicketDetail> _fetchTicket(Api api, String id) => _ticketLoads[id] ??= ap
       }
       return detail;
     })
-    .whenComplete(() => _ticketLoads.remove(id));
+    .whenComplete(() {
+      if (identical(_ticketLoads[id], load)) _ticketLoads.remove(id);
+    });
+  return _ticketLoads[id] = load;
+}
 
 // Starts loading a ticket (if it isn't already); a failure shows when it's opened.
 void _prefetch(Api api, String id) => unawaited(_fetchTicket(api, id).then((_) {}, onError: (Object _) {}));
@@ -645,12 +653,17 @@ class _TicketScreenState extends State<TicketScreen> {
     super.dispose();
   }
 
-  Future<void> _load() async {
+  // Goes up with each change made here, so a load started before it doesn't put back the ticket as it was.
+  int _changes = 0;
+
+  Future<void> _load({bool fresh = false}) async {
+    final changes = _changes;
     try {
-      final fresh = await _fetchTicket(api, widget.ticketId);
+      final got = await _fetchTicket(api, widget.ticketId, fresh: fresh);
+      if (changes != _changes) return;
       if (mounted) {
         setState(() {
-          detail = fresh;
+          detail = got;
           loaded = true;
           error = null;
         });
@@ -669,8 +682,10 @@ class _TicketScreenState extends State<TicketScreen> {
 
   Future<void> _do(Future<void> Function() action) async {
     try {
+      _changes++;
       await action();
-      await _load();
+      _changes++;
+      await _load(fresh: true);
     } catch (e) {
       if (mounted) showError(context, e);
     }
@@ -687,7 +702,8 @@ class _TicketScreenState extends State<TicketScreen> {
       await api.replyToTicket(widget.ticketId, words, pictureIds: pictureIds);
       reply.clear();
       replyPictures.clear();
-      await _load();
+      _changes++;
+      await _load(fresh: true);
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
@@ -698,7 +714,9 @@ class _TicketScreenState extends State<TicketScreen> {
   /// The same form as a new ticket, filled in: its type, title and description.
   Future<void> _edit(Ticket ticket) async {
     final changed = await openTicketDialog(context, widget.state, '', editing: ticket);
-    if (changed != null && mounted) await _load();
+    if (changed == null || !mounted) return;
+    _changes++;
+    await _load(fresh: true);
   }
 
   Future<void> _delete(Ticket ticket) async {
