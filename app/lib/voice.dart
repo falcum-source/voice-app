@@ -920,6 +920,12 @@ class VoiceController extends ChangeNotifier {
     _watching.removeWhere((id) => !sharing.contains(id));
   }
 
+  /// Whether you're talking: the same check that puts the green ring on you in the call.
+  bool get youSpeaking {
+    final local = _room?.localParticipant;
+    return local != null && sending && (local.isSpeaking || _talking.contains(local.identity));
+  }
+
   List<VoiceMember> get members {
     final room = _room;
     if (room == null) return [];
@@ -929,7 +935,7 @@ class VoiceController extends ChangeNotifier {
         VoiceMember(
           id: local.identity,
           name: local.name,
-          speaking: sending && (local.isSpeaking || _talking.contains(local.identity)),
+          speaking: youSpeaking,
           muted: !sending,
           isYou: true,
           deafened: deafened,
