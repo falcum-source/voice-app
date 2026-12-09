@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import '../app_usage.dart';
 import '../desktop.dart';
 import '../performance.dart';
 import '../voice.dart';
@@ -90,6 +91,9 @@ class PerfGraphWindow {
       for (final w in s.watched) 'Watching ${PerformanceRecorder.streamLine(w)}',
     ];
     final u = s.usage;
+    // No processor numbers: say why, so a report of an empty graph tells what went wrong.
+    final problem = u == null ? usageProblem : null;
+    if (problem != null) parts.insert(0, problem);
     if (parts.isEmpty) {
       return u == null
           ? 'This device doesn’t tell how much the app uses.'

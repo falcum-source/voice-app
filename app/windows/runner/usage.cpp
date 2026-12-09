@@ -80,7 +80,7 @@ std::vector<std::pair<std::wstring, double>> Instances(PDH_HCOUNTER counter, DWO
 }
 
 // Reads the app's and the computer's processor use, and the app's memory: each reading gives the use since the one
-// before. Quick: nothing here waits on Windows' performance counters.
+// before (the first only sets the starting point). Quick: nothing here waits on Windows' performance counters.
 class CpuReader {
  public:
   CpuReader() {
@@ -216,15 +216,14 @@ class GpuReader {
   PDH_HCOUNTER gpu_memory_ = nullptr;
 };
 
-// The reading threads' state. Never freed: the threads are detached, and may still be finishing a reading while the
-// app closes.
+// The readers' state. Never freed: the graphics card thread is detached, and may still be finishing a reading while
+// the app closes.
 struct UsageState {
   std::mutex lock;
   std::condition_variable wake;
-  Usage cpu;  // the processor thread's newest reading (no graphics card numbers)
+  CpuReader cpu;  // read right when asked (quick), the change since the ask before
   std::vector<GpuEngineUse> gpu;  // the graphics card thread's newest reading
   double gpu_memory_mb = -1;
-  bool cpu_running = false;
   bool gpu_running = false;
   bool no_gpu_counters = false;  // this Windows has none: not tried again
   bool stopped = false;
@@ -241,20 +240,6 @@ bool KeepGoing(UsageState& state, std::unique_lock<std::mutex>& hold) {
   if (state.stopped || std::chrono::steady_clock::now() - state.asked > std::chrono::seconds(15)) return false;
   state.wake.wait_for(hold, std::chrono::seconds(2), [&state] { return state.stopped; });
   return !state.stopped;
-}
-
-void CpuLoop() {
-  UsageState& state = State();
-  CpuReader reader;
-  while (true) {
-    const Usage usage = reader.Read();
-    std::unique_lock<std::mutex> hold(state.lock);
-    state.cpu = usage;
-    if (!KeepGoing(state, hold)) {
-      state.cpu_running = false;
-      return;
-    }
-  }
 }
 
 void GpuLoop() {
@@ -285,18 +270,14 @@ Usage ReadUsage() {
   UsageState& state = State();
   std::lock_guard<std::mutex> hold(state.lock);
   state.asked = std::chrono::steady_clock::now();
-  if (!state.stopped && !state.cpu_running) {
-    state.cpu = Usage();
-    state.cpu_running = true;
-    std::thread(CpuLoop).detach();
-  }
+  // The processor and memory: a few quick calls, so read here and now (never waiting on a thread).
+  Usage usage = state.cpu.Read();
   if (!state.stopped && !state.gpu_running && !state.no_gpu_counters) {
     state.gpu.clear();
     state.gpu_memory_mb = -1;
     state.gpu_running = true;
     std::thread(GpuLoop).detach();
   }
-  Usage usage = state.cpu;
   usage.gpu = state.gpu;
   usage.gpu_memory_mb = state.gpu_memory_mb;
   return usage;

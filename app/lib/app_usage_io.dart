@@ -6,10 +6,26 @@ import 'desktop.dart';
 
 double? _number(Object? value) => value is num && value >= 0 ? value.toDouble() : null;
 
+String? usageProblem;
+
 Future<AppUsage?> readAppUsage() async {
   if (Platform.isWindows) {
-    final got = await Desktop.usage();
-    if (got == null || got['ready'] != true) return null;
+    Map<Object?, Object?>? got;
+    try {
+      got = await Desktop.usage();
+    } catch (e) {
+      usageProblem = 'Windows gave no reading: $e';
+      return null;
+    }
+    if (got == null) {
+      usageProblem = 'Windows gave no reading';
+      return null;
+    }
+    if (got['ready'] != true) {
+      usageProblem = 'Windows\'s reading wasn\'t ready';
+      return null;
+    }
+    usageProblem = null;
     return AppUsage(
       cpu: _number(got['cpu']),
       systemCpu: _number(got['systemCpu']),
