@@ -59,6 +59,22 @@ const _gameAppleHeadsetMic = AppleAudioSessionConfiguration(
   mode: AppleAudioMode.voiceChat,
 );
 
+// Call mode (no headphones, or the callMode fix): Apple's call processing, as LiveKit's own set-up, but mixing with
+// other apps. Without mixing, another app starting its sound (a YouTube video on an iPad) took the sound away from the
+// call, and iOS then stopped the app in the background, so you dropped out of voice. Mixing, the other app plays on
+// (turned down by Apple's call processing, as before) and the call stays.
+const _callApple = AppleAudioSessionConfiguration(
+  category: AppleAudioCategory.playAndRecord,
+  categoryOptions: {
+    AppleAudioCategoryOption.mixWithOthers,
+    AppleAudioCategoryOption.allowBluetooth,
+    AppleAudioCategoryOption.allowBluetoothA2DP,
+    AppleAudioCategoryOption.allowAirPlay,
+    AppleAudioCategoryOption.defaultToSpeaker,
+  },
+  mode: AppleAudioMode.voiceChat,
+);
+
 /// iPhone: a Bluetooth headset's microphone was chosen, so game audio keeps the headset on its call profile.
 bool iphoneBluetoothMic = false;
 
@@ -156,7 +172,7 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
       await _setGameSession();
     } else {
       await AudioManager.instance.setPlatformVoiceProcessingAllowed(true);
-      await AudioManager.instance.setAudioSessionManagementMode(AudioSessionManagementMode.automatic);
+      await AudioManager.instance.setAudioSessionOptions(const AudioSessionOptions.communication(apple: _callApple));
     }
   } catch (error) {
     debugPrint('Audio mode setup failed: $error');
