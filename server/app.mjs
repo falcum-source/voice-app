@@ -3176,6 +3176,57 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }
     return favouriteGifs(req.user.id);
   }));
+  // A GIF sent as a picture (not a link) to your favourites: the app sends its bytes (it has them, also from an
+  // encrypted chat), and the server keeps a copy at a public, unguessable link (/gif/<id>.gif) that's favourited
+  // like any GIF link, so it can be sent anywhere. The same GIF again is the same copy.
+  const MAX_GIF_FILE_BYTES = 10 * 1024 * 1024;
+  const MAX_GIF_FILES = 500;
+  const gifFileBody = express.raw({ type: () => true, limit: MAX_GIF_FILE_BYTES });
+  const readGifFile = (req, res, next) => gifFileBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'GIFs can be up to 10 MB to favourite.') : error));
+  const gfq = {
+    byHash: db.prepare('SELECT id, host FROM gif_files WHERE user_id = ? AND hash = ?'),
+    count: db.prepare('SELECT COUNT(*) AS n FROM gif_files WHERE user_id = ?'),
+    insert: db.prepare('INSERT INTO gif_files (id, user_id, hash, host, image, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    one: db.prepare('SELECT host, image FROM gif_files WHERE id = ?'),
+  };
+  const gifFileLink = /^\/gif\/([A-Za-z0-9_-]{22})\.gif$/;
+  links.setOwnImages?.(raw => {
+    let u;
+    try { u = new URL(raw); } catch { return null; }
+    const id = gifFileLink.exec(u.pathname)?.[1];
+    const file = id && !u.search && gfq.one.get(id);
+    return file && file.host === u.host ? { type: 'image/gif', bytes: Buffer.from(file.image) } : null;
+  });
+  app.get('/gif/:file', (req, res, next) => {
+    const id = gifFileLink.exec(`/gif/${req.params.file}`)?.[1];
+    const file = id && gfq.one.get(id);
+    if (!file) return next(new ApiError(404, 'That GIF is gone.'));
+    res.set({ 'content-type': 'image/gif', 'cache-control': 'public, max-age=31536000, immutable' }).end(Buffer.from(file.image));
+  });
+  app.post('/api/me/gif-favourites/file', auth, gifLimit, readGifFile, route(async req => {
+    const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (!bytes.length || imageType(bytes) !== 'image/gif') fail(400, 'Only GIFs can be favourited.');
+    const hash = createHash('sha256').update(bytes).digest('base64url');
+    let file = gfq.byHash.get(req.user.id, hash);
+    if (!file) {
+      if (gfq.count.get(req.user.id).n >= MAX_GIF_FILES) fail(400, `You can favourite up to ${MAX_GIF_FILES} GIFs sent as pictures.`);
+      await moderation.checkPicture(bytes, 'image/gif', req.user, { where: 'a favourite GIF' });
+      file = gfq.byHash.get(req.user.id, hash);
+      if (!file) {
+        file = { id: randomBytes(16).toString('base64url'), host: req.get('host') };
+        gfq.insert.run(file.id, req.user.id, hash, file.host, bytes, now());
+      }
+    }
+    const url = `${req.protocol}://${file.host}/gif/${file.id}.gif`;
+    if (!favq.gif.get(req.user.id, url)) {
+      if (favq.gifCount.get(req.user.id).n >= MAX_FAVOURITE_GIFS) {
+        fail(400, `You can have up to ${MAX_FAVOURITE_GIFS} favourite GIFs. Remove one first.`);
+      }
+      favq.addGif.run(req.user.id, url, url, '', null, now());
+    }
+    return { ...favouriteGifs(req.user.id), added: url };
+  }));
   app.post('/api/me/gif-favourites/remove', auth, gifLimit, route(req => {
     favq.dropGif.run(req.user.id, String(req.body?.url ?? '').trim());
     return favouriteGifs(req.user.id);

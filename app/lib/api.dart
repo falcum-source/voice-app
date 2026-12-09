@@ -2912,6 +2912,15 @@ class Api {
         }),
       );
 
+  /// Adds a GIF sent as a picture ([bytes], as the chat shows it) to your favourites: the server keeps a copy at a
+  /// link of its own (given with them), which is sent like any GIF link.
+  Future<(FavouriteGifs, String)> favouriteGifFile(Uint8List bytes) async {
+    final json =
+        jsonDecode(utf8.decode((await _bytes('POST', '/api/me/gif-favourites/file', body: bytes, type: 'image/gif'))!))
+            as Map<String, dynamic>;
+    return (FavouriteGifs.fromJson(json), json['added'] as String);
+  }
+
   Future<FavouriteGifs> unfavouriteGif(String url) async =>
       FavouriteGifs.fromJson(await _send('POST', '/api/me/gif-favourites/remove', {'url': url}));
 

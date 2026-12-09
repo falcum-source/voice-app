@@ -16,6 +16,10 @@ class Pictures {
 
   final _loaded = <String, Future<Uint8List?>>{};
   final _sizes = <String, int>{};
+  final _gifs = <String>{}; // ids of the loaded ones that are GIFs
+
+  /// Whether the picture [id], once loaded, is a GIF.
+  bool isGif(String id) => _gifs.contains(id);
 
   Future<Uint8List?> load(Api api, ChatPicture sent) {
     final id = sent.id;
@@ -29,6 +33,7 @@ class Pictures {
           if (bytes == null) {
             if (identical(_loaded[id], picture)) _loaded.remove(id);
           } else if (identical(_loaded[id], picture)) {
+            if (pictureType(bytes) == 'image/gif') _gifs.add(id);
             _sizes[id] = bytes.length;
             _trim();
           }
@@ -43,6 +48,7 @@ class Pictures {
   void put(String id, Uint8List bytes) {
     _loaded.remove(id);
     _loaded[id] = Future.value(bytes);
+    if (pictureType(bytes) == 'image/gif') _gifs.add(id);
     _sizes[id] = bytes.length;
     _trim();
   }
@@ -53,6 +59,7 @@ class Pictures {
     while (_loaded.length > 1 && (_loaded.length > _keep || total > _keepBytes)) {
       final oldest = _loaded.keys.first;
       _loaded.remove(oldest);
+      _gifs.remove(oldest);
       total -= _sizes.remove(oldest) ?? 0;
     }
   }

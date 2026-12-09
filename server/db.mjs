@@ -301,6 +301,17 @@ export function openDatabase(dataDir) {
     added_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, url)
   )`);
+  // GIFs saved to favourites from a picture sent in a chat (not a link): a copy of their own, shown at a public,
+  // unguessable link (/gif/<id>.gif) so the GIF can be sent like any GIF link. One per person and picture (hash).
+  db.exec(`CREATE TABLE IF NOT EXISTS gif_files (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    hash TEXT NOT NULL,
+    host TEXT NOT NULL,
+    image BLOB NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (user_id, hash)
+  )`);
   db.exec(`CREATE TABLE IF NOT EXISTS group_icons (
     group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
     image BLOB NOT NULL,

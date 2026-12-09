@@ -272,7 +272,15 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
     };
   }
 
+  // This server's own pictures (a favourite GIF's copy, see app.mjs): read straight from it, not over the network.
+  let ownImage = () => null;
+  const setOwnImages = fn => { ownImage = fn; };
+
   async function build(raw) {
+    if (ownImage(String(raw))) {
+      return { url: String(raw), site: null, brand: null, color: null, title: null, author: null, description: null,
+        image: String(raw), large: true, video: false, imageOnly: true, icon: null };
+    }
     const url = (await checkUrl(raw)).href;
     const host = new URL(url).hostname.replace(/^www\./, '');
     const brand = brandOf(host);
@@ -355,6 +363,8 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
   }
 
   async function image(url) {
+    const own = ownImage(url);
+    if (own) return own;
     const cached = images.get(url);
     if (cached) return cached;
     let { res } = await safeFetch(url, 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5');
@@ -403,5 +413,5 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
     });
   }
 
-  return { routes, preview, checkUrl, proxied };
+  return { routes, preview, checkUrl, proxied, setOwnImages };
 }

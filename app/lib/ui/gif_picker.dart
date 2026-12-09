@@ -1,6 +1,7 @@
 // The GIF picker in the message box: trending GIFs, a category (Happy, LOL, …), or GIPHY's for what's typed (searched
 // by the server, which holds the key). A picked GIF is sent as its link, which shows as a moving picture in every app.
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -97,6 +98,26 @@ Future<void> favouriteGifFrom(BuildContext context, Api api, String url) async {
   }
 }
 
+/// Adds a GIF sent as a picture ([bytes]; [pictureId]: the picture's, to remember its link) to your favourite GIFs,
+/// from a message or its full view.
+Future<void> favouriteGifPicture(BuildContext context, Api api, Uint8List bytes, {String? pictureId}) async {
+  try {
+    await _favouritePicture(api, bytes, pictureId);
+    if (context.mounted) showMessage(context, 'Added to your favourite GIFs');
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}
+
+Future<void> _favouritePicture(Api api, Uint8List bytes, String? pictureId) async {
+  final (favourites, url) = await api.favouriteGifFile(bytes);
+  if (pictureId != null) _pictureLinks[pictureId] = url;
+  _favourites.value = favourites;
+}
+
+// The links of GIF pictures favourited here (by picture id), so their star shows filled and can take them out.
+final _pictureLinks = <String, String>{};
+
 // Your favourite GIFs as last loaded, so the picker shows them at once; and the tab it was last on (null: GIPHY,
 // '' all favourites, else a folder's id).
 final _favourites = ValueNotifier(FavouriteGifs.empty);
@@ -104,11 +125,14 @@ String? _lastTab;
 Future<void>? _favouritesLoad; // loaded once for the stars on GIFs in messages; the picker loads them each time
 
 /// A GIF in a message ([url]: its link, any GIF's) with a star at its top right while the pointer is on it, to add it
-/// to your favourite GIFs or take it out.
+/// to your favourite GIFs or take it out. A GIF sent as a picture gives [picture] (its id and bytes) instead.
 class GifFavouriteStar extends StatefulWidget {
-  const GifFavouriteStar({super.key, required this.api, required this.url, required this.child});
+  const GifFavouriteStar({super.key, required this.api, required String this.url, required this.child}) : picture = null;
+  const GifFavouriteStar.picture({super.key, required this.api, required (String, Uint8List) this.picture, required this.child})
+    : url = null;
   final Api api;
-  final String url;
+  final String? url;
+  final (String, Uint8List)? picture;
   final Widget child;
 
   @override
@@ -128,12 +152,22 @@ class _GifFavouriteStarState extends State<GifFavouriteStar> {
     if (busy) return;
     setState(() => busy = true);
     try {
-      _favourites.value = starred ? await widget.api.unfavouriteGif(widget.url) : await widget.api.favouriteGif(widget.url);
+      final url = _url;
+      final picture = widget.picture;
+      if (starred && url != null) {
+        _favourites.value = await widget.api.unfavouriteGif(url);
+      } else if (picture != null) {
+        await _favouritePicture(widget.api, picture.$2, picture.$1);
+      } else if (url != null) {
+        _favourites.value = await widget.api.favouriteGif(url);
+      }
     } catch (e) {
       if (mounted) showError(context, e);
     }
     if (mounted) setState(() => busy = false);
   }
+
+  String? get _url => widget.url ?? _pictureLinks[widget.picture?.$1];
 
   static Future<void> _loadOnce(Api api) async {
     try {
@@ -158,7 +192,8 @@ class _GifFavouriteStarState extends State<GifFavouriteStar> {
               child: ValueListenableBuilder(
                 valueListenable: _favourites,
                 builder: (context, favourites, _) {
-                  final starred = favourites.of(widget.url) != null;
+                  final url = _url;
+                  final starred = url != null && favourites.of(url) != null;
                   return Tooltip(
                     message: starred ? 'Remove from favourite GIFs' : 'Add to favourite GIFs',
                     child: Material(

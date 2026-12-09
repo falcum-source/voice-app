@@ -1586,7 +1586,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (!message.deleted) _HoldAction.forward,
         if (message.text.isNotEmpty) isLoneGifLink(message.text) ? _HoldAction.copyGif : _HoldAction.copy,
         if (_copyablePicture(message)) _HoldAction.copyPicture,
-        if (!message.deleted && isLoneGifLink(message.text)) _HoldAction.favouriteGif,
+        if (!message.deleted && (isLoneGifLink(message.text) || _gifPicture(message) != null)) _HoldAction.favouriteGif,
         if (!message.deleted && isGifLink(message.text)) _HoldAction.gifEmoji,
         if (_canPin(message)) message.pinned ? _HoldAction.unpin : _HoldAction.pin,
         if (message.mine && !message.deleted) _HoldAction.edit,
@@ -1645,7 +1645,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           await copyPicture(bytes);
           if (mounted) showMessage(context, 'Copied');
         case _HoldAction.favouriteGif:
-          await favouriteGifFrom(context, chat.api, message.text.trim());
+          final picture = _gifPicture(message);
+          if (picture == null) {
+            await favouriteGifFrom(context, chat.api, message.text.trim());
+          } else {
+            final bytes = await Pictures.instance.load(chat.api, picture);
+            if (bytes == null) throw ApiException(0, 'That GIF couldn’t be loaded.');
+            if (mounted) await favouriteGifPicture(context, chat.api, bytes, pictureId: picture.id);
+          }
         case _HoldAction.gifEmoji:
           await addGifAsEmoji(context, message.text.trim(), server: _group);
         case _HoldAction.pin:
@@ -1662,6 +1669,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     } catch (e) {
       if (mounted) showError(context, e);
     }
+  }
+
+  /// The message's first picture that's a GIF (sent as a picture, not a link), once loaded; null if none.
+  ChatPicture? _gifPicture(ChatMessage message) {
+    if (message.deleted) return null;
+    for (final part in [message, ...message.more]) {
+      final picture = part.picture;
+      if (picture != null && !picture.video && Pictures.instance.isGif(picture.id)) return picture;
+    }
+    return null;
   }
 
   /// One picture (not a video, nor an album: each of those is copied from its full view) that's arrived.
@@ -4937,7 +4954,7 @@ class _PictureViewState extends State<_PictureView> {
                     ),
                   );
                 }
-                return GestureDetector(
+                final view = GestureDetector(
                   onTap: () => showPictureFull(context, bytes),
                   child: MouseRegion(
                     cursor: SystemMouseCursors.zoomIn,
@@ -4959,6 +4976,11 @@ class _PictureViewState extends State<_PictureView> {
                     ),
                   ),
                 );
+                // A GIF sent as a picture gets the star GIF links have, to favourite it.
+                final sent = m.picture;
+                return sent != null && pictureType(bytes) == 'image/gif'
+                    ? GifFavouriteStar.picture(api: widget.api, picture: (sent.id, bytes), child: view)
+                    : view;
               },
             ),
           ),

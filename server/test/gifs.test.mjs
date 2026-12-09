@@ -188,3 +188,38 @@ test('any GIF link sent in a chat can be a favourite, its picture through the se
     assert.deepEqual(r.body.gifs.map(g => g.url), ['https://tenor.com/view/cat-123']);
   } finally { server.close(); }
 });
+
+test('a GIF sent as a picture can be favourited: a copy at its own public link, which shows as a GIF link card', async () => {
+  const { server, api, token } = await start(createGifs());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const gif = Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(40, 7)]);
+  const upload = (bytes, t = token) => fetch(base + '/api/me/gif-favourites/file', { method: 'POST',
+    headers: { 'content-type': 'application/octet-stream', authorization: 'Bearer ' + t }, body: bytes })
+    .then(async r => ({ status: r.status, body: await r.json() }));
+  try {
+    assert.equal((await upload(Buffer.from('\x89PNG\r\n\x1a\n0000'))).status, 400);
+    const r = await upload(gif);
+    assert.equal(r.status, 200);
+    assert.match(r.body.added, /^http:\/\/127\.0\.0\.1:\d+\/gif\/[A-Za-z0-9_-]{22}\.gif$/);
+    assert.equal(r.body.gifs.length, 1);
+    assert.equal(r.body.gifs[0].url, r.body.added);
+    // The same GIF again is the same favourite.
+    const again = await upload(gif);
+    assert.equal(again.body.added, r.body.added);
+    assert.equal(again.body.gifs.length, 1);
+    // Anyone can open the link (it's sent like any GIF link).
+    const file = await fetch(r.body.added);
+    assert.equal(file.headers.get('content-type'), 'image/gif');
+    assert.deepEqual(Buffer.from(await file.arrayBuffer()), gif);
+    assert.equal((await fetch(base + '/gif/AAAAAAAAAAAAAAAAAAAAAA.gif')).status, 404);
+    // Its link card is the GIF, read from this server, and its picture loads through the card's address.
+    const card = await api('GET', `/api/links/preview?url=${encodeURIComponent(r.body.added)}`, { token });
+    assert.equal(card.body.preview.imageOnly, true);
+    const picture = await fetch(base + card.body.preview.image, { headers: { authorization: 'Bearer ' + token } });
+    assert.equal(picture.status, 200);
+    assert.deepEqual(Buffer.from(await picture.arrayBuffer()), gif);
+    // The favourites list's preview loads the same way.
+    const preview = await fetch(base + r.body.gifs[0].preview, { headers: { authorization: 'Bearer ' + token } });
+    assert.equal(preview.status, 200);
+  } finally { server.close(); }
+});
