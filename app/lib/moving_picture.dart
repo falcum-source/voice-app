@@ -37,3 +37,14 @@ Uint8List _crop((Uint8List, List<double>, int, int) job) {
         );
   return img.encodeGif(sized);
 }
+
+/// [rgba] pixels ([width] x [height]) as a JPEG: a wide photo is many times smaller than as a PNG, so banners load
+/// quickly. Done away from the screen's thread where the platform allows.
+Future<Uint8List> jpegOf(Uint8List rgba, int width, int height, {int quality = 88}) =>
+    compute(_jpeg, (rgba, width, height, quality));
+
+Uint8List _jpeg((Uint8List, int, int, int) job) {
+  final (rgba, width, height, quality) = job;
+  final image = img.Image.fromBytes(width: width, height: height, bytes: rgba.buffer, numChannels: 4);
+  return img.encodeJpg(image, quality: quality);
+}

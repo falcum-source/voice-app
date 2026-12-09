@@ -9,6 +9,7 @@ import 'package:flutter/painting.dart';
 
 import 'api.dart';
 import 'moving_picture.dart';
+import 'picture_cache.dart';
 
 class Avatars {
   Avatars._();
@@ -64,13 +65,25 @@ class Avatars {
 
   Future<void> _load(String key, ValueNotifier<Uint8List?> picture) async {
     _loading.add(key);
-    final asked = api;
+    final asked = api!;
+    bool current() => api == asked && identical(_pictures[key], picture);
+    final server = asked.baseUrl, kept = 'avatar:$key';
     try {
-      final answer = await asked!.avatar(key, version: picture.value == null ? null : _versions[key]);
+      // The one kept on this device from before shows at once; the server is then asked only whether it changed.
+      if (picture.value == null) {
+        final had = await cachedPicture(server, kept);
+        if (had != null && current() && picture.value == null) {
+          picture.value = had.$1;
+          _versions[key] = had.$2;
+        }
+      }
+      final answer = await asked.avatar(key, version: picture.value == null ? null : _versions[key]);
       // (Not if it was forgotten meanwhile: it would count towards the kept bytes.)
-      if (answer != null && api == asked && identical(_pictures[key], picture)) {
+      if (answer != null && current()) {
         picture.value = answer.$1;
         _versions[key] = answer.$2;
+        final bytes = answer.$1;
+        unawaited(bytes == null ? uncachePicture(server, kept) : cachePicture(server, kept, bytes, version: answer.$2));
       }
     } catch (_) {
       // Offline or a server error: keep what's shown and try again later.

@@ -1,6 +1,7 @@
 // Banner pictures across the top of profile cards: fetched by user and version (so a new one is never mixed up with
 // the old), kept for the most recently seen people, and made wide (3:1) on this device before they're uploaded (GIFs
 // go as they are, to stay animated).
+import 'dart:async';
 import 'dart:math';
 import 'dart:ui' as ui;
 
@@ -10,6 +11,7 @@ import 'package:flutter/painting.dart';
 import 'api.dart';
 import 'avatars.dart';
 import 'moving_picture.dart';
+import 'picture_cache.dart';
 
 class Banners {
   Banners._();
@@ -55,8 +57,15 @@ class Banners {
     final key = _key(userId, version);
     return _loading[key] ??= () async {
       try {
+        // A banner never changes under the same version, so one kept on this device from before is used as it is.
+        final kept = await cachedPicture(api.baseUrl, 'banner:$key');
+        if (kept != null) {
+          if (identical(api, _api)) _put(key, kept.$1);
+          return kept.$1;
+        }
         final bytes = await api.banner(userId, version);
         if (bytes != null && identical(api, _api)) _put(key, bytes);
+        if (bytes != null) unawaited(cachePicture(api.baseUrl, 'banner:$key', bytes));
         return bytes;
       } catch (_) {
         return null; // offline or a server error: the card shows its colour instead
@@ -68,8 +77,9 @@ class Banners {
 
   /// Keeps a banner you just uploaded, so your card shows it without downloading it again.
   void put(String userId, String version, Uint8List bytes) {
-    _current;
+    final api = _current;
     _put(_key(userId, version), bytes);
+    if (api != null) unawaited(cachePicture(api.baseUrl, 'banner:${_key(userId, version)}', bytes));
   }
 
   void _put(String key, Uint8List bytes) {
@@ -100,7 +110,7 @@ const bannerAspect = 16 / 9;
 
 /// Gets a chosen banner ready to upload: (bytes, type). GIFs stay as they are, so they keep moving (they're shown
 /// cropped to fit; framed ones are cut to [area] at up to 960 x 540, so they stay small); anything else becomes a
-/// 1920 x 1080 PNG of [area] (see [widePicture]).
+/// 1920 x 1080 JPEG of [area] (see [widePicture]).
 Future<(Uint8List, String)> prepareBanner(Uint8List bytes, {Rect? area}) async {
   if (isMovingBanner(bytes)) {
     // Cropped to [area] (every frame, as a GIF), or as it is without one or when the cropping can't read it.
@@ -117,13 +127,13 @@ Future<(Uint8List, String)> prepareBanner(Uint8List bytes, {Rect? area}) async {
     return (bytes, isGif(bytes) ? 'image/gif' : 'image/webp');
   }
   try {
-    return (await widePicture(bytes, area: area), 'image/png');
+    return (await widePicture(bytes, area: area), 'image/jpeg');
   } catch (_) {
     throw ApiException(0, 'That file isn’t a picture the app can read. Try a JPEG, PNG or GIF.');
   }
 }
 
-/// Makes a picture a [width] x [height] PNG. [area]: the part to keep, as fractions of the picture's width and height
+/// Makes a picture a [width] x [height] JPEG (banners have no see-through parts, and a JPEG is far smaller). [area]: the part to keep, as fractions of the picture's width and height
 /// (as the framing dialog gives it); without, the widest strip of the right shape from the middle.
 Future<Uint8List> widePicture(Uint8List bytes, {int width = 1920, int height = 1080, Rect? area}) async {
   final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
@@ -161,8 +171,8 @@ Future<Uint8List> widePicture(Uint8List bytes, {int width = 1920, int height = 1
   );
   final picture = await recorder.endRecording().toImage(width, height);
   image.dispose();
-  final png = await picture.toByteData(format: ui.ImageByteFormat.png);
+  final rgba = await picture.toByteData(format: ui.ImageByteFormat.rawRgba);
   picture.dispose();
-  if (png == null) throw ApiException(0, 'That picture couldn’t be read.');
-  return png.buffer.asUint8List();
+  if (rgba == null) throw ApiException(0, 'That picture couldn’t be read.');
+  return jpegOf(rgba.buffer.asUint8List(rgba.offsetInBytes, rgba.lengthInBytes), width, height);
 }

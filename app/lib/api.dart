@@ -1754,8 +1754,12 @@ class Api {
     }
     final request = http.Request(method, uri)..headers.addAll(headers);
     if (body != null) request.bodyBytes = body;
-    return http.Response.fromStream(await request.send().timeout(timeout));
+    return http.Response.fromStream(await _pictureClient.send(request).timeout(timeout));
   }
+
+  /// One client kept for pictures and uploads, so they reuse their connections to the server: a new connection for
+  /// each picture (a full secure handshake each time) made a screen of profile pictures slow to fill, mostly on phones.
+  static final _pictureClient = http.Client();
 
   Future<http.Response> _downInPieces(Uri uri, Map<String, String> headers) async {
     final first = await _fresh('GET', uri, {...headers, 'range': 'bytes=0-${_piece - 1}'}, null);
@@ -1910,7 +1914,7 @@ class Api {
         as Map<String, dynamic>,
   );
 
-  /// Sets or removes your banner picture: a wide PNG (see widePicture), or a GIF as it is. Gives your profile as it
+  /// Sets or removes your banner picture: a wide JPEG (see widePicture), or a GIF as it is. Gives your profile as it
   /// is now (with the new banner's version).
   Future<ProfileLook> setBanner(Uint8List bytes, String type) async =>
       _lookFrom(await _bytes('PUT', '/api/me/banner', body: bytes, type: type, timeout: const Duration(seconds: 90)));
