@@ -133,6 +133,17 @@ turn:
 ${turn_tls:-  domain: $VOICE}
 room:
   empty_timeout: 300
+  # LiveKit's own list, plus H.265 (not on by default): without it a screen shared in H.265 went out in VP8 on the
+  # sharer's processor instead.
+  enabled_codecs:
+    - mime: audio/opus
+    - mime: audio/red
+    - mime: video/VP8
+    - mime: video/H264
+    - mime: video/VP9
+    - mime: video/AV1
+    - mime: video/H265
+    - mime: video/rtx
 keys:
   $LK_KEY: $LK_SECRET
 EOF
