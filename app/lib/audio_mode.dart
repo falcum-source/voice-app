@@ -43,6 +43,46 @@ const _gameApple = AppleAudioSessionConfiguration(
   mode: AppleAudioMode.default_,
 );
 
+// Game audio with a Bluetooth headset's microphone: A2DP (music quality) has no microphone, so the headset is
+// switched to its call profile (HFP), which iOS then prefers. Only when that microphone is chosen (phone_audio.dart).
+const _gameAppleHeadsetMic = AppleAudioSessionConfiguration(
+  category: AppleAudioCategory.playAndRecord,
+  categoryOptions: {
+    AppleAudioCategoryOption.mixWithOthers,
+    AppleAudioCategoryOption.allowBluetooth,
+    AppleAudioCategoryOption.allowBluetoothA2DP,
+    AppleAudioCategoryOption.allowAirPlay,
+    AppleAudioCategoryOption.defaultToSpeaker,
+  },
+  mode: AppleAudioMode.default_,
+);
+
+/// iPhone: a Bluetooth headset's microphone was chosen, so game audio keeps the headset on its call profile.
+bool iphoneBluetoothMic = false;
+
+/// iPhone: turns [iphoneBluetoothMic] on or off and, in game audio mode, sets the audio session up again for it.
+Future<void> setIphoneBluetoothMic(bool on) async {
+  if (!isIOS || iphoneBluetoothMic == on) return;
+  iphoneBluetoothMic = on;
+  if (!iphoneGameAudio.value) return;
+  try {
+    await _setGameSession();
+  } catch (error) {
+    debugPrint('Bluetooth microphone: $error');
+  }
+}
+
+Future<void> _setGameSession() async {
+  final apple = iphoneFix('appleVoice');
+  if (apple) await _mic.invokeMethod('appleDucking');
+  await AudioManager.instance.setPlatformVoiceProcessingAllowed(apple);
+  await AudioManager.instance.setAudioSessionOptions(
+    AudioSessionOptions.communication(apple: iphoneBluetoothMic ? _gameAppleHeadsetMic : _gameApple),
+  );
+  if (apple) await _mic.invokeMethod('appleDucking');
+  await _mic.invokeMethod('pickMic');
+}
+
 /// Game audio mode as the app started with it: on Android, the mode voice is in until the app is opened again.
 bool gameAudioAtStart = true;
 
@@ -101,12 +141,7 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
     // Apple's they broke the sound.
     await _mic.invokeMethod('callMode', !game);
     if (game) {
-      final apple = iphoneFix('appleVoice');
-      if (apple) await _mic.invokeMethod('appleDucking');
-      await AudioManager.instance.setPlatformVoiceProcessingAllowed(apple);
-      await AudioManager.instance.setAudioSessionOptions(const AudioSessionOptions.communication(apple: _gameApple));
-      if (apple) await _mic.invokeMethod('appleDucking');
-      await _mic.invokeMethod('pickMic');
+      await _setGameSession();
     } else {
       await AudioManager.instance.setPlatformVoiceProcessingAllowed(true);
       await AudioManager.instance.setAudioSessionManagementMode(AudioSessionManagementMode.automatic);

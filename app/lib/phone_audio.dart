@@ -175,6 +175,15 @@ class PhoneAudio extends ChangeNotifier {
     _inputFromOutput = false;
     if (device != null) _inputChosen = true;
     notifyListeners();
+    if (isIOS) {
+      // A Bluetooth headset's microphone needs the headset on its call profile in game audio mode (audio_mode.dart).
+      final bluetooth = device?.kind == PhoneAudioKind.bluetooth;
+      if (_inVoice) {
+        await setIphoneBluetoothMic(bluetooth);
+      } else {
+        iphoneBluetoothMic = bluetooth;
+      }
+    }
     if (_inVoice) {
       await _applyInput();
       // Android: a Bluetooth headset's microphone only works while the call's sound is on it too.
@@ -258,7 +267,25 @@ class PhoneAudio extends ChangeNotifier {
         }
         if (id != null) await rtc.Helper.selectAudioInput(id);
       } else if (isIOS) {
-        await _iphone.invokeMethod<bool>('setInput', input?.address);
+        var chosen = input;
+        if (chosen != null && chosen.id.startsWith(_bluetoothMicId)) {
+          // The headset's microphone appears once it's on its call profile: wait for iOS to list it.
+          final name = chosen.name;
+          PhoneAudioDevice? found;
+          for (var i = 0; i < 10 && found == null; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 300));
+            final listed = (await load()).inputs
+                .where((d) => d.kind == PhoneAudioKind.bluetooth && !d.id.startsWith(_bluetoothMicId))
+                .toList();
+            found = listed.where((d) => d.name == name).firstOrNull ?? listed.firstOrNull;
+          }
+          if (found == null) return;
+          // Still the one chosen: it's that microphone now.
+          if (input?.id == chosen.id) input = found;
+          chosen = found;
+          notifyListeners();
+        }
+        await _iphone.invokeMethod<bool>('setInput', chosen?.address);
       }
     } catch (e) {
       debugPrint('Choosing the microphone: $e');
@@ -319,6 +346,10 @@ class PhoneAudio extends ChangeNotifier {
     return PhoneAudioChoices(outputs: outputs, inputs: inputs, now: now);
   }
 
+  /// iPhone: a Bluetooth headset playing music-quality sound (A2DP) lists no microphone; this stands for it until
+  /// it's chosen and the headset switches to its call profile.
+  static const _bluetoothMicId = 'bt-mic:';
+
   static const _headsetPorts = {'HeadsetMicrophone', 'MicrophoneWired', 'BluetoothHFP', 'USBAudio', 'CarAudio'};
 
   static PhoneAudioKind _iphoneKind(String type) => switch (type) {
@@ -374,9 +405,20 @@ class PhoneAudio extends ChangeNotifier {
         outputs.add(playingOn);
       }
     }
+    final inputs = [for (final m in available) port(m, '')];
+    // Sound on a Bluetooth headset without its microphone listed (game audio mode uses its music profile): offer it.
+    final music = playing.where((d) => d.kind == PhoneAudioKind.bluetooth).firstOrNull;
+    String? inputNote;
+    if (music != null && !inputs.any((d) => d.kind == PhoneAudioKind.bluetooth)) {
+      inputs.add(
+        PhoneAudioDevice(id: '$_bluetoothMicId${music.name}', name: music.name, kind: PhoneAudioKind.bluetooth),
+      );
+      inputNote = 'Using a Bluetooth headset’s microphone switches it to call sound, which sounds less clear.';
+    }
     return PhoneAudioChoices(
       outputs: outputs,
-      inputs: [for (final m in available) port(m, '')],
+      inputs: inputs,
+      inputNote: inputNote,
       now: now,
       systemPicker: true,
       outputNote: iphoneGameAudio.value
