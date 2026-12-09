@@ -11,6 +11,7 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "links_windows.h"
 #include "mic_chain_windows.h"
+#include "perf_graph.h"
 #include "utils.h"
 
 namespace {
@@ -208,6 +209,20 @@ bool FlutterWindow::OnCreate() {
               {flutter::EncodableValue("gpuMemoryMb"), flutter::EncodableValue(usage.gpu_memory_mb)},
               {flutter::EncodableValue("gpu"), flutter::EncodableValue(gpu)},
           }));
+        } else if (method == "perfGraphOpen") {
+          perf_graph::Open([this]() {
+            if (desktop_channel_) desktop_channel_->InvokeMethod("perfGraphClosed", nullptr);
+          });
+          result->Success();
+        } else if (method == "perfGraphClose") {
+          perf_graph::Close();
+          result->Success();
+        } else if (method == "perfGraphUpdate") {
+          const auto found = args.find(flutter::EncodableValue("readings"));
+          const auto* values = found == args.end() ? nullptr : std::get_if<std::vector<double>>(&found->second);
+          perf_graph::Update(values ? *values : std::vector<double>(), BoolArgument(args, "hasGpu"),
+                             WideArgument(args, "status"), WideArgument(args, "detail"));
+          result->Success();
         } else if (method == "machine") {
           flutter::EncodableList cards;
           for (const std::string& card : desktop::GraphicsCards()) cards.push_back(flutter::EncodableValue(card));
@@ -237,6 +252,7 @@ void FlutterWindow::ReapplyGlass() {
 }
 
 void FlutterWindow::OnDestroy() {
+  perf_graph::Close();
   desktop::SavePlacementNow();
   desktop::Stop();
   links::Stop();

@@ -3,11 +3,12 @@
 // groups table, told apart by their kind.)
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
 import express from 'express';
-import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { codeEmail } from './mail.mjs';
 import { createMedia } from './media.mjs';
 import { createPieces } from './pieces.mjs';
@@ -3115,6 +3116,80 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       })),
     };
   }));
+
+  // ---------- Performance reports, for Claude ----------
+  // While someone records in Settings → Performance, the app sends the report every minute and once more when they
+  // stop (PUT, with an id the app made, so each send replaces the one before). Kept compressed and encrypted with
+  // AES-256-GCM under a key made from TICKETS_KEY, so the database alone doesn't show them; read back as plain text
+  // with that key (like the tickets). Without TICKETS_KEY they aren't taken (404) and the app says so.
+  const MAX_PERF_REPORTS = 300;
+  const MAX_PERF_REPORT_BYTES = 4 * 1024 * 1024;
+  const perfKey = ticketsKeyHash ? createHash('sha256').update('destinova performance reports\0').update(ticketsKey).digest() : null;
+  const perfSeal = text => {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', perfKey, iv);
+    const sealed = Buffer.concat([cipher.update(gzipSync(Buffer.from(text, 'utf8'))), cipher.final()]);
+    return Buffer.concat([iv, cipher.getAuthTag(), sealed]);
+  };
+  const perfOpen = data => {
+    const bytes = Buffer.from(data);
+    const decipher = createDecipheriv('aes-256-gcm', perfKey, bytes.subarray(0, 12));
+    decipher.setAuthTag(bytes.subarray(12, 28));
+    return gunzipSync(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()])).toString('utf8');
+  };
+  const px = {
+    get: db.prepare('SELECT user_id FROM performance_reports WHERE id = ?'),
+    upsert: db.prepare(`INSERT INTO performance_reports (id, user_id, created_at, updated_at, platform, app_version, done, size, data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at,
+      platform = excluded.platform, app_version = excluded.app_version, done = excluded.done, size = excluded.size, data = excluded.data`),
+    trim: db.prepare('DELETE FROM performance_reports WHERE id NOT IN (SELECT id FROM performance_reports ORDER BY updated_at DESC LIMIT ?)'),
+    all: db.prepare(`SELECT p.id, p.created_at, p.updated_at, p.platform, p.app_version, p.done, p.size, u.username
+      FROM performance_reports p JOIN users u ON u.id = p.user_id ORDER BY p.updated_at DESC LIMIT 100`),
+    one: db.prepare('SELECT data FROM performance_reports WHERE id = ?'),
+  };
+  const perfBody = express.text({ type: () => true, limit: MAX_PERF_REPORT_BYTES });
+  const readPerfBody = (req, res, next) => perfBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'That report is too big to send.') : error));
+  const perfText = (value, max) => typeof value === 'string' && value ? value.slice(0, max) : null;
+  app.put('/api/performance-reports/:id', auth, limiter(40, 600e3, req => req.user.id), readPerfBody, route(req => {
+    if (!perfKey) fail(404, 'This server doesn’t take performance reports.');
+    if (!/^[a-f0-9]{16,64}$/.test(req.params.id)) fail(400, 'That report id isn’t right.');
+    const text = typeof req.body === 'string' ? req.body : '';
+    if (!text.trim()) fail(400, 'The report is empty.');
+    const owner = px.get.get(req.params.id)?.user_id;
+    if (owner && owner !== req.user.id) fail(404, 'That report was not found.');
+    transaction(() => {
+      px.upsert.run(req.params.id, req.user.id, now(), now(), perfText(req.query.platform, 20), perfText(req.query.version, 40),
+        req.query.done === '1' ? 1 : 0, Buffer.byteLength(text), perfSeal(text));
+      px.trim.run(MAX_PERF_REPORTS);
+    });
+  }));
+  app.get('/api/admin/performance-reports', limiter(30, 60e3, req => req.ip), route(req => {
+    ticketsKeyOk(req);
+    const iso = ms => new Date(ms).toISOString();
+    return {
+      reports: px.all.all().map(r => ({ id: r.id, author: r.username, platform: r.platform, appVersion: r.app_version,
+        finished: r.done === 1, bytes: r.size, startedAt: iso(r.created_at), updatedAt: iso(r.updated_at),
+        report: `/api/admin/performance-reports/${r.id}` })),
+    };
+  }));
+  app.get('/api/admin/performance-reports/:id', limiter(120, 60e3, req => req.ip), (req, res, next) => {
+    try {
+      ticketsKeyOk(req);
+      const row = px.one.get(req.params.id);
+      if (!row) fail(404, 'That report is gone.');
+      let text;
+      try {
+        text = perfOpen(row.data);
+      } catch {
+        fail(410, 'That report was saved with another TICKETS_KEY and can’t be read.');
+      }
+      res.set({ 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store' });
+      res.end(text);
+    } catch (error) {
+      next(error);
+    }
+  });
 
   // Reports, read and acted on by the app's admins (ADMIN_EMAILS).
   moderation.routes(app, { auth, route, limiter, raw: express.raw, removeMessage: message => chat.erase(message) });
