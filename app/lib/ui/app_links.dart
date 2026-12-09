@@ -3,10 +3,13 @@
 // friend?". In a chat they show as a card with the button on it, like Discord.
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
+import '../incoming_links.dart';
+import '../open_in_app.dart';
 import '../state.dart';
 import '../web_address.dart';
 import 'theme.dart';
@@ -44,6 +47,114 @@ AppLink? startLink() {
   final address = Uri.tryParse(webAddress() ?? '');
   if (address == null || address.pathSegments.length != 2) return null;
   return appLinkOf('${address.origin}/${address.pathSegments.join('/')}', Api(address.origin));
+}
+
+/// An invite or friend link that opened the app from outside it (a link pressed in another app or the browser, see
+/// incoming_links.dart), or null. It's for this app's own server: each app only gets its own site's links.
+AppLink? incomingAppLink(String address) {
+  final parts = appLinkParts(address);
+  return parts == null ? null : (invite: parts.$1 == 'invite', code: parts.$2);
+}
+
+/// The website opened with an invite or friend link on a Windows PC: the address that opens it in the Windows app
+/// (destinova://invite/CODE, or destinova-test:// on the test site), or null.
+String? appAddressOfStartLink() {
+  if (!kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return null;
+  final link = startLink();
+  if (link == null) return null;
+  final host = Uri.tryParse(webAddress() ?? '')?.host ?? '';
+  final scheme = host.startsWith('test.') ? 'destinova-test' : 'destinova';
+  return '$scheme://${link.invite ? 'invite' : 'add'}/${link.code}';
+}
+
+// The Windows app's address for the link the website was opened with, while the bar offering it shows.
+final _appAddress = ValueNotifier<String?>(null);
+
+/// The website opened with an invite or friend link on a Windows PC: tries the Windows app at once (the browser asks
+/// to open it when it's installed; otherwise nothing happens), and shows a bar to open it in the app or carry on here.
+void offerStartLinkInApp() {
+  final address = appAddressOfStartLink();
+  if (address == null) return;
+  _appAddress.value = address;
+  openInstalledApp(address);
+}
+
+/// "Open this invite in the Destinova app?" along the top of the website, after [offerStartLinkInApp].
+class OpenInAppBar extends StatefulWidget {
+  const OpenInAppBar({super.key});
+
+  @override
+  State<OpenInAppBar> createState() => _OpenInAppBarState();
+}
+
+class _OpenInAppBarState extends State<OpenInAppBar> {
+  // As the download bar: its buttons can't take focus before it's laid out once (see DownloadBar).
+  bool laidOut = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => laidOut = true);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<String?>(
+    valueListenable: _appAddress,
+    builder: (context, address, _) {
+      if (address == null) return const SizedBox.shrink();
+      final narrow = MediaQuery.sizeOf(context).width < 620;
+      final invite = address.contains('://invite/');
+      return ExcludeFocus(
+        excluding: !laidOut,
+        child: Material(
+          color: cardColor,
+          child: SafeArea(
+            bottom: false,
+            child: SizedBox(
+              height: 44,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: Text(
+                      narrow
+                          ? 'Have the app?'
+                          : 'Have Destinova for Windows? Open this ${invite ? 'invite' : 'friend link'} in the app.',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      minimumSize: const Size(0, 30),
+                    ),
+                    onPressed: () => openInstalledApp(address),
+                    child: const Text('Open in app'),
+                  ),
+                  const SizedBox(width: 6),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      minimumSize: const Size(0, 30),
+                    ),
+                    onPressed: () => _appAddress.value = null,
+                    child: Text(narrow ? 'Not now' : 'Continue in browser'),
+                  ),
+                  const SizedBox(width: 12),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
 }
 
 // Only one "Join …?" / "Add …?" at a time: pressing again while one is loading or open does nothing.

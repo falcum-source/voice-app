@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../audio_mode.dart';
+import '../incoming_links.dart';
 import '../main.dart';
 import '../state.dart';
 import '../web_address.dart';
@@ -54,7 +55,24 @@ class _HomeScreenState extends State<HomeScreen> {
         replaceWebAddress('/');
         unawaited(openAppLink(context, state, link));
       });
+    } else {
+      // An invite or friend link that opened the app (Android, iPhone, Windows), now or while it was signed out.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) IncomingLinks.instance.listen(_openIncoming);
+      });
     }
+  }
+
+  void _openIncoming(String address) {
+    final link = incomingAppLink(address);
+    if (link == null || !mounted) return;
+    unawaited(openAppLink(context, AppScope.of(context), link));
+  }
+
+  @override
+  void dispose() {
+    IncomingLinks.instance.stopListening(_openIncoming);
+    super.dispose();
   }
 
   @override
