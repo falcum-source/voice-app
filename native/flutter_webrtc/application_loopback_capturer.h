@@ -6,6 +6,8 @@
 // a mixer such as Elgato Wave Link, which plays the microphone and the call back to your headphones from its own
 // process, people watching heard your microphone and the call a second time. Here a whole screen's sound is the sound
 // of the apps playing on the call's output device (the one picked in Settings, else Windows' default), not this app.
+// A mixer playing there (Wave Link, Voicemeeter: the Wave's headphones picked in Settings) is left out, and the apps
+// playing into its channels are taken instead.
 // A window's sound is still only its app's, as in the package.
 
 #ifdef _WIN32
