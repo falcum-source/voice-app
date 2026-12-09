@@ -1,0 +1,2 @@
+// The extension's version comes from Flutter's build settings, like the app's (the App Store wants them the same).
+#include? "../Flutter/Generated.xcconfig"

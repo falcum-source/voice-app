@@ -1675,7 +1675,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return group.name || others.join(', ') || 'Just you';
   };
   // A new message, to the iPhones of those it's for (see push.mjs): everyone else in a DM or group chat, or in a server
-  // whoever it @mentions or replies to (`pinged`, `tagged` the ones it @names). Encrypted words can't be read here.
+  // whoever it @mentions or replies to (`pinged`, `tagged` the ones it @names). Encrypted words can't be read here: they
+  // go along scrambled (`e`), with the conversation's key locked for that person, and the iPhone opens them itself
+  // (the app's ios/NotificationService), showing "New message" if it can't. Left out when too long for a push.
   function pushMessage({ group, channel, sender, words, enc, picture, pinged = null, tagged = new Set() }) {
     if (!push.on) return;
     const plain = String(words ?? '').replace(/<:([A-Za-z0-9_]{2,32}):[A-Za-z0-9-]{8,64}>/g, ':$1:')
@@ -1683,9 +1685,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const body = (enc ? '' : plain.slice(0, 300)) || (picture && !enc ? 'Sent a picture' : 'New message');
     const title = seenName(sender.username);
     if (group.kind !== 'server') {
+      const sealed = m => {
+        if (!enc || words.length > 3000) return null;
+        const locked = kq.lockedKey.get(group.id, enc, m.id)?.key;
+        return locked ? { c: group.id, v: enc, m: words, k: locked } : null;
+      };
       push.tell(q.members.all(group.id).filter(m => m.id !== sender.id && !blockedEither(m.id, sender.id)).map(m => ({
         userId: m.id, kind: group.kind === 'dm' ? 'dm' : 'groupChat', title, body, target: `dm:${group.id}`, groupId: group.id,
         ...(group.kind !== 'dm' && { subtitle: chatTitle(group, m.id) }),
+        sealed: sealed(m),
       })));
       return;
     }
@@ -1826,6 +1834,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     allMine: db.prepare(`SELECT k.group_id, k.version, k.key FROM chat_keys k JOIN members m ON m.group_id = k.group_id AND m.user_id = k.user_id
       WHERE k.user_id = ? ORDER BY k.group_id, k.version`),
     putChatKey: db.prepare('INSERT INTO chat_keys (group_id, version, user_id, public_key, key, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    lockedKey: db.prepare('SELECT key FROM chat_keys WHERE group_id = ? AND version = ? AND user_id = ?'),
   };
   app.get('/api/me/keys', auth, route(req => {
     const key = kq.userKey.get(req.user.id);

@@ -202,3 +202,42 @@ test('silent pushes while in voice (an iPhone sound fix)', async () => {
   await settle();
   assert.equal(sent[0].payload.aps.sound, 'default');
 });
+
+test('encrypted messages go along scrambled, for the iPhone to open itself', async () => {
+  const [ana, ben] = [await person('sealana'), await person('sealben')];
+  await befriend(ana, ben);
+  await api('POST', '/api/me/push', { token: ben.token, body: { token: tokenFor(8) } });
+  const b64 = n => Buffer.alloc(n, 7).toString('base64');
+  for (const who of [ana, ben]) {
+    await api('PUT', '/api/me/keys', { token: who.token, body: { publicKey: b64(32), privateKey: b64(60), salt: b64(16), iterations: 310000 } });
+  }
+  const dm = (await api('POST', '/api/dms', { token: ana.token, body: { userIds: [ben.id] } })).body.dm;
+  const members = (await api('GET', `/api/dms/${dm.id}/keys`, { token: ana.token })).body.members;
+  const lockedFor = id => Buffer.alloc(92, id === ben.id ? 2 : 1).toString('base64');
+  assert.equal((await api('POST', `/api/dms/${dm.id}/keys`, { token: ana.token, body: { version: 1,
+    keys: members.map(m => ({ userId: m.id, publicKey: m.publicKey, key: lockedFor(m.id) })) } })).status, 200);
+
+  // The server can't read it: "New message", with the scrambled words and Ben's copy of the key for his iPhone.
+  sent.length = 0;
+  const cipher = b64(60);
+  await api('POST', `/api/channels/${dm.channelId}/messages`, { token: ana.token, body: { cipher, enc: 1 } });
+  await settle();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].payload.aps.alert.body, 'New message');
+  assert.equal(sent[0].payload.aps['mutable-content'], 1);
+  assert.deepEqual(sent[0].payload.e, { c: dm.id, v: 1, m: cipher, k: lockedFor(ben.id) });
+
+  // Too long for a push: just "New message".
+  sent.length = 0;
+  await api('POST', `/api/channels/${dm.channelId}/messages`, { token: ana.token, body: { cipher: b64(2400), enc: 1 } });
+  await settle();
+  assert.equal(sent[0].payload.e, undefined);
+  assert.equal(sent[0].payload.aps['mutable-content'], undefined);
+
+  // Unencrypted words are in the push as they are.
+  sent.length = 0;
+  await say(ana, dm.channelId, 'plain');
+  await settle();
+  assert.equal(sent[0].payload.aps.alert.body, 'plain');
+  assert.equal(sent[0].payload.e, undefined);
+});
