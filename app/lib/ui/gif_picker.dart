@@ -159,6 +159,7 @@ class _GifPickerState extends State<_GifPicker> {
         gifs = [...gifs, ...found];
         next = after;
       });
+      unawaited(widget.api.gifEvent('seen', [for (final g in found) g.id]));
     } catch (e) {
       if (mounted && asked == _asked) setState(() => error = e is ApiException ? e.message : e.toString());
     } finally {
@@ -212,7 +213,10 @@ class _GifPickerState extends State<_GifPicker> {
                     message: gif.title,
                     child: InkWell(
                       borderRadius: BorderRadius.circular(8),
-                      onTap: () => Navigator.pop(context, gif.url),
+                      onTap: () {
+                        unawaited(widget.api.gifEvent('clicked', [gif.id]));
+                        Navigator.pop(context, gif.url);
+                      },
                       onLongPress: () => addGifAsEmoji(context, gif.url, server: widget.server, title: gif.title),
                       onSecondaryTap: () => addGifAsEmoji(context, gif.url, server: widget.server, title: gif.title),
                       child: ClipRRect(
