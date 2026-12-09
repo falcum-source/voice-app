@@ -4868,7 +4868,22 @@ class _PictureViewState extends State<_PictureView> {
                   onTap: () => showPictureFull(context, bytes),
                   child: MouseRegion(
                     cursor: SystemMouseCursors.zoomIn,
-                    child: WhileActive(child: Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)),
+                    // Decoded only as big as it's shown (it fills [size]), not at the picture's full size: a
+                    // full-size photo takes tens of MB of memory each.
+                    child: WhileActive(
+                      child: Image.memory(
+                        bytes,
+                        fit: BoxFit.cover,
+                        gaplessPlayback: true,
+                        cacheWidth: math.max(
+                          1,
+                          (math.max(size.width / width, size.height / height) *
+                                  width *
+                                  MediaQuery.devicePixelRatioOf(context))
+                              .ceil(),
+                        ),
+                      ),
+                    ),
                   ),
                 );
               },

@@ -33,6 +33,9 @@ import 'ui/window_frame.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Pictures already drawn are kept decoded for when they show again; Flutter keeps up to 100 MB of them. Less is
+  // plenty (they're decoded at the size they're shown), and the app's memory stays lower.
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 40 << 20;
   // Invite and friend links that opened the app (kept until the home screen takes them, see incoming_links.dart).
   IncomingLinks.instance.start();
   // On the website, right-click opens the app's own menus (a message's reactions and actions, a room's options)

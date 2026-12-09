@@ -7,13 +7,15 @@ import 'dart:ui' as ui;
 
 import 'api.dart';
 
-/// The pictures loaded lately, by id (the newest [_keep] of them).
+/// The pictures loaded lately, by id (the newest [_keep] of them, and no more than [_keepBytes] in all).
 class Pictures {
   Pictures._();
   static final instance = Pictures._();
   static const _keep = 80;
+  static const _keepBytes = 30 << 20;
 
   final _loaded = <String, Future<Uint8List?>>{};
+  final _sizes = <String, int>{};
 
   Future<Uint8List?> load(Api api, ChatPicture sent) {
     final id = sent.id;
@@ -21,15 +23,39 @@ class Pictures {
     final picture = had ?? api.picture(sent).catchError((Object _) => null);
     _loaded[id] = picture;
     // A failed download is tried again next time.
-    if (had == null) unawaited(picture.then((bytes) => bytes == null ? _loaded.remove(id) : null));
-    while (_loaded.length > _keep) {
-      _loaded.remove(_loaded.keys.first);
+    if (had == null) {
+      unawaited(
+        picture.then((bytes) {
+          if (bytes == null) {
+            if (identical(_loaded[id], picture)) _loaded.remove(id);
+          } else if (identical(_loaded[id], picture)) {
+            _sizes[id] = bytes.length;
+            _trim();
+          }
+        }),
+      );
     }
+    _trim();
     return picture;
   }
 
   /// One you just sent: it's already here, so it needn't be downloaded.
-  void put(String id, Uint8List bytes) => _loaded[id] = Future.value(bytes);
+  void put(String id, Uint8List bytes) {
+    _loaded.remove(id);
+    _loaded[id] = Future.value(bytes);
+    _sizes[id] = bytes.length;
+    _trim();
+  }
+
+  /// Forgets the oldest until there are at most [_keep], of at most [_keepBytes] (the newest always stays).
+  void _trim() {
+    var total = _sizes.values.fold(0, (a, b) => a + b);
+    while (_loaded.length > 1 && (_loaded.length > _keep || total > _keepBytes)) {
+      final oldest = _loaded.keys.first;
+      _loaded.remove(oldest);
+      total -= _sizes.remove(oldest) ?? 0;
+    }
+  }
 }
 
 /// What kind of picture [bytes] are, from their first bytes (null if not a PNG, JPEG, WebP or GIF).

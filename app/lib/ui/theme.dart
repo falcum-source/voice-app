@@ -709,6 +709,16 @@ class Avatar extends StatelessWidget {
                         builder: (context) {
                           // Not a CircleAvatar: it fades from one picture to the next, so a GIF starting to move
                           // would blend in from its still frame. This swaps at once.
+                          // Decoded at about the size it's shown (fitting in twice that, so one that isn't square
+                          // still covers the circle sharply), not at full size: a big moving picture would keep
+                          // every frame at full size in memory.
+                          final across = (size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil();
+                          ImageProvider sized(Uint8List bytes) => ResizeImage(
+                            MemoryImage(bytes),
+                            width: across,
+                            height: across,
+                            policy: ResizeImagePolicy.fit,
+                          );
                           Widget show(ImageProvider image) => ClipOval(
                             child: Image(
                               image: image,
@@ -718,15 +728,15 @@ class Avatar extends StatelessWidget {
                             ),
                           );
                           // A moving picture (GIF) only moves while [GifsPlay] says so; otherwise its first frame shows.
-                          if (!isGif(picture) || GifsPlay.of(context)) return show(MemoryImage(picture));
+                          if (!isGif(picture) || GifsPlay.of(context)) return show(sized(picture));
                           // Forget the playing GIF, so next time it plays from the start rather than where it stopped.
-                          MemoryImage(picture).evict();
+                          sized(picture).evict();
                           final still = stillReady(picture);
-                          if (still != null) return show(MemoryImage(still));
+                          if (still != null) return show(sized(still));
                           return FutureBuilder(
                             future: stillOf(picture),
                             builder: (context, s) =>
-                                s.hasData ? show(MemoryImage(s.data!)) : CircleAvatar(backgroundColor: color),
+                                s.hasData ? show(sized(s.data!)) : CircleAvatar(backgroundColor: color),
                           );
                         },
                       ),
