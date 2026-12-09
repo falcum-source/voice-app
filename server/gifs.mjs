@@ -1,11 +1,16 @@
 // The GIF picker: searches GIPHY for the app (trending when nothing is typed). The key stays on the server
 // (GIPHY_API_KEY), so the apps never hold it; without one the picker says GIFs aren't set up. A picked GIF is sent as
 // its link, which every app (old ones too) already shows as a picture under the message.
+// GIPHY's terms (for a production key) ask for its usage pings: a GIF shown, clicked and sent. The apps tell the server
+// (POST /api/gifs/events) and the server sends GIPHY's ping for it, so GIPHY never sees the users' addresses.
+// The free key allows 100 calls an hour (pings don't count), so answers are kept for an hour and shared by everyone.
 const PAGE = 24;
-const CACHE_MS = 10 * 60e3;
+const CACHE_MS = 60 * 60e3;
+const EVENTS = { seen: 'onload', clicked: 'onclick', sent: 'onsent' };
 
 export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } = {}) {
   const cache = new Map(); // query|offset → { at, answer }
+  const pings = new Map(); // GIF id → GIPHY's ping links { onload, onclick, onsent }, from the searches
 
   // GIPHY's answer as the app needs it: a small moving preview for the grid, and the link to send.
   const shape = gif => {
@@ -13,6 +18,12 @@ export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } 
     const send = images.downsized_medium ?? images.downsized ?? images.original;
     const small = images.fixed_width ?? images.fixed_width_downsampled ?? send;
     if (!send?.url || !small?.url) return null;
+    const a = gif.analytics ?? {};
+    const links = Object.fromEntries(Object.values(EVENTS).map(e => [e, a[e]?.url]).filter(([, url]) => url));
+    if (Object.keys(links).length) {
+      if (pings.size > 5000) pings.delete(pings.keys().next().value);
+      pings.set(String(gif.id), links);
+    }
     return {
       id: String(gif.id), title: String(gif.title ?? '').slice(0, 100),
       url: send.url.split('?')[0], preview: small.url.split('?')[0],
@@ -28,6 +39,7 @@ export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } 
     if (query) params.set('q', query);
     const res = await fetchImpl(`https://api.giphy.com/v1/gifs/${query ? 'search' : 'trending'}?${params}`,
       { signal: AbortSignal.timeout(8000) });
+    if (res.status === 429) throw Object.assign(new Error('GIPHY limit'), { busy: true });
     if (!res.ok) throw new Error(`GIPHY answered ${res.status}`);
     const body = await res.json();
     const gifs = (body.data ?? []).map(shape).filter(Boolean);
@@ -38,6 +50,19 @@ export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } 
     return answer;
   }
 
+  // Sends GIPHY's pings for what a user did with GIFs; [ids] are GIF ids, or for "sent" also the link sent.
+  async function report(event, ids) {
+    const kind = EVENTS[event];
+    const links = ids.map(id => pings.get(gifId(id))?.[kind]).filter(Boolean);
+    if (!links.length) return 0;
+    await Promise.all(links.map(async link => {
+      const url = new URL(link);
+      url.searchParams.set('ts', String(now()));
+      try { await fetchImpl(String(url), { signal: AbortSignal.timeout(8000) }); } catch { /* a lost ping is fine */ }
+    }));
+    return links.length;
+  }
+
   function routes(app, { auth, route, fail, limit }) {
     // GIFs for what's typed (?q=), or trending ones; ?offset= for the next page.
     app.get('/api/gifs', auth, limit, route(async req => {
@@ -46,11 +71,25 @@ export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } 
       const offset = Math.min(Math.max(Math.floor(Number(req.query.offset) || 0), 0), 4900);
       try {
         return await search(query, offset);
-      } catch {
+      } catch (error) {
+        if (error.busy) fail(503, 'Lots of GIF searches right now. Try again in a little while.');
         fail(502, 'Couldn’t load GIFs right now. Try again in a moment.');
       }
     }));
+
+    // What the user did with GIFs from the picker, for GIPHY's pings: { event: 'seen' | 'clicked' | 'sent', ids }.
+    // Answers at once; the pings go out after.
+    app.post('/api/gifs/events', auth, limit, route(async req => {
+      const event = String(req.body?.event ?? '');
+      if (!EVENTS[event]) fail(400, 'Unknown GIF event.');
+      const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).slice(0, 100).map(String);
+      if (apiKey && ids.length) report(event, ids).catch(() => {});
+      return { ok: true };
+    }));
   }
+
+  // A GIF's id, from its id or from the link sent for it.
+  const gifId = idOrLink => /\/media\/(?:v1\.[A-Za-z0-9_.=-]+\/)?([A-Za-z0-9]+)\//.exec(idOrLink)?.[1] ?? idOrLink;
 
   // A GIPHY GIF (its link, as sent from the picker) as an emoji: GIPHY's small version of it (100 px tall), which is
   // light enough for an emoji. Only GIPHY's own links, so the server fetches nothing else.
@@ -73,5 +112,5 @@ export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } 
     throw new Error('GIPHY had no small enough version');
   }
 
-  return { routes, emojiPicture, ready: Boolean(apiKey) };
+  return { routes, emojiPicture, report, ready: Boolean(apiKey) };
 }

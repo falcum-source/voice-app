@@ -2769,6 +2769,15 @@ class Api {
     );
   }
 
+  /// Tells the server what was done with GIFs from the picker ([event]: seen, clicked or sent; [ids]: their ids, or for
+  /// sent the link), for GIPHY's usage pings. Never fails: a lost ping doesn't matter.
+  Future<void> gifEvent(String event, List<String> ids) async {
+    if (ids.isEmpty) return;
+    try {
+      await _send('POST', '/api/gifs/events', {'event': event, 'ids': ids});
+    } catch (_) {}
+  }
+
   /// Pins or unpins a message in its channel.
   Future<void> pin(String messageId, bool pinned) =>
       _send('POST', '/api/messages/$messageId/pin', {'pinned': pinned});

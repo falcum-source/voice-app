@@ -702,6 +702,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     setState(() => replyTo = null);
     try {
       await chat.send(url, replyTo: answering);
+      unawaited(chat.api.gifEvent('sent', [url]));
     } catch (e) {
       if (mounted) showError(context, e);
     }

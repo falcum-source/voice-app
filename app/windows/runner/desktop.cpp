@@ -7,6 +7,7 @@
 #include <shobjidl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -108,30 +109,35 @@ std::string Hex(HRESULT result) {
 }
 
 // ---------- Keys heard from anywhere ----------
+// Low-level hooks sit in the path of every key press and mouse movement on the PC: Windows waits for the hook's
+// thread before the game (or any other app) gets its input. On the window's thread, busy drawing and with the call,
+// that made the mouse lag in games. So the hooks live on a thread of their own that does nothing else, answer at once,
+// and only post the presses that matter to the window's thread. The mouse hook goes in only while push-to-talk is a
+// mouse button (or a key is being picked): mouse movement isn't held up at all otherwise.
 
-HHOOK keyboard_hook = nullptr;
-HHOOK mouse_hook = nullptr;
 int talk_key = 0;
 bool talk_down = false;
 std::function<void(bool)> on_talk;
 std::function<void(int, const std::wstring&)> on_capture;
 
-void UpdateHooks();
+// What the hook thread listens for (set on the window's thread).
+std::atomic<int> hooked_talk_key{0};
+std::atomic<bool> hooked_capture{false};
+DWORD hook_thread = 0;
+HWND presses_window = nullptr;  // on the window's thread: gets the presses from the hook thread
+constexpr UINT kPressMessage = WM_APP + 0x51;
+constexpr UINT kUpdateHooksMessage = WM_APP + 0x52;
 
-// Runs UpdateHooks once from the message loop (a thread timer, which DispatchMessage hands to this), so a hook is
-// never taken away from inside its own callback.
-void CALLBACK UpdateHooksLater(HWND, UINT, UINT_PTR timer, DWORD) {
-  KillTimer(nullptr, timer);
-  UpdateHooks();
-}
+bool IsMouseKey(int key) { return key == VK_MBUTTON || key == VK_XBUTTON1 || key == VK_XBUTTON2; }
+
+void UpdateHooks();
 
 void Pressed(int key, bool down) {
   if (on_capture && down) {
     auto done = std::move(on_capture);
     on_capture = nullptr;
     done(key == VK_ESCAPE ? 0 : key, key == VK_ESCAPE ? std::wstring() : KeyName(key));
-    // Nothing may listen any more (no push-to-talk key): take the hooks away, but not from inside the hook.
-    SetTimer(nullptr, 0, 0, UpdateHooksLater);
+    UpdateHooks();  // nothing may listen any more (no push-to-talk key)
     return;
   }
   if (key == talk_key && down != talk_down) {
@@ -157,28 +163,36 @@ int Plain(int key) {
   }
 }
 
+// On the hook thread: passes a press on to the window's thread only if something listens for it.
+void Heard(int key, bool down) {
+  if (hooked_capture.load(std::memory_order_relaxed) ? down : key == hooked_talk_key.load(std::memory_order_relaxed)) {
+    PostMessageW(presses_window, kPressMessage, static_cast<WPARAM>(key), down ? 1 : 0);
+  }
+}
+
 LRESULT CALLBACK KeyboardHook(int code, WPARAM message, LPARAM data) {
   if (code == HC_ACTION) {
     const auto* key = reinterpret_cast<KBDLLHOOKSTRUCT*>(data);
     const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
     const bool up = message == WM_KEYUP || message == WM_SYSKEYUP;
-    if (down || up) Pressed(Plain(static_cast<int>(key->vkCode)), down);
+    if (down || up) Heard(Plain(static_cast<int>(key->vkCode)), down);
   }
   return CallNextHookEx(nullptr, code, message, data);
 }
 
 LRESULT CALLBACK MouseHook(int code, WPARAM message, LPARAM data) {
   if (code == HC_ACTION) {
-    const auto* mouse = reinterpret_cast<MSLLHOOKSTRUCT*>(data);
     switch (message) {
       case WM_MBUTTONDOWN:
       case WM_MBUTTONUP:
-        Pressed(VK_MBUTTON, message == WM_MBUTTONDOWN);
+        Heard(VK_MBUTTON, message == WM_MBUTTONDOWN);
         break;
       case WM_XBUTTONDOWN:
-      case WM_XBUTTONUP:
-        Pressed(HIWORD(mouse->mouseData) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2, message == WM_XBUTTONDOWN);
+      case WM_XBUTTONUP: {
+        const auto* mouse = reinterpret_cast<MSLLHOOKSTRUCT*>(data);
+        Heard(HIWORD(mouse->mouseData) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2, message == WM_XBUTTONDOWN);
         break;
+      }
       default:
         break;
     }
@@ -186,18 +200,77 @@ LRESULT CALLBACK MouseHook(int code, WPARAM message, LPARAM data) {
   return CallNextHookEx(nullptr, code, message, data);
 }
 
-// The hooks are only in while something listens.
-void UpdateHooks() {
-  const bool wanted = talk_key != 0 || on_capture;
-  if (wanted && !keyboard_hook) {
-    keyboard_hook = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHook, GetModuleHandleW(nullptr), 0);
-    mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, MouseHook, GetModuleHandleW(nullptr), 0);
-  } else if (!wanted && keyboard_hook) {
-    UnhookWindowsHookEx(keyboard_hook);
-    if (mouse_hook) UnhookWindowsHookEx(mouse_hook);
-    keyboard_hook = nullptr;
-    mouse_hook = nullptr;
+// The hook thread: puts the hooks in and takes them out as asked, and otherwise only runs them.
+void HookThread(HANDLE ready) {
+  MSG msg;
+  PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);  // its message queue, before anything is posted
+  hook_thread = GetCurrentThreadId();
+  SetEvent(ready);
+  // Answers at once even while a game keeps the processor busy (it hardly ever runs).
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+  HHOOK keyboard = nullptr;
+  HHOOK mouse = nullptr;
+  auto update = [&] {
+    const bool capture = hooked_capture.load();
+    const int key = hooked_talk_key.load();
+    const bool want_keyboard = capture || (key != 0 && !IsMouseKey(key));
+    const bool want_mouse = capture || IsMouseKey(key);
+    if (want_keyboard && !keyboard) {
+      keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHook, GetModuleHandleW(nullptr), 0);
+    } else if (!want_keyboard && keyboard) {
+      UnhookWindowsHookEx(keyboard);
+      keyboard = nullptr;
+    }
+    if (want_mouse && !mouse) {
+      mouse = SetWindowsHookExW(WH_MOUSE_LL, MouseHook, GetModuleHandleW(nullptr), 0);
+    } else if (!want_mouse && mouse) {
+      UnhookWindowsHookEx(mouse);
+      mouse = nullptr;
+    }
+  };
+  update();
+  while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    if (msg.message == kUpdateHooksMessage) {
+      update();
+    } else {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
   }
+}
+
+LRESULT CALLBACK PressesProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+  if (message == kPressMessage) {
+    Pressed(static_cast<int>(wparam), lparam != 0);
+    return 0;
+  }
+  return DefWindowProcW(window, message, wparam, lparam);
+}
+
+// The hooks are only in while something listens (on the window's thread).
+void UpdateHooks() {
+  hooked_talk_key = talk_key;
+  hooked_capture = static_cast<bool>(on_capture);
+  const bool wanted = talk_key != 0 || on_capture;
+  if (!wanted && !hook_thread) return;
+  if (!presses_window) {
+    WNDCLASSW type = {};
+    type.lpfnWndProc = PressesProc;
+    type.hInstance = GetModuleHandleW(nullptr);
+    type.lpszClassName = L"DestinovaPresses";
+    RegisterClassW(&type);
+    presses_window = CreateWindowExW(0, type.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr,
+                                     type.hInstance, nullptr);
+  }
+  if (!hook_thread) {
+    HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ready) return;
+    std::thread(HookThread, ready).detach();
+    WaitForSingleObject(ready, 5000);
+    CloseHandle(ready);
+    if (!hook_thread) return;
+  }
+  PostThreadMessageW(hook_thread, kUpdateHooksMessage, 0, 0);
 }
 
 // ---------- The microphone's level ----------
