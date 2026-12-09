@@ -456,6 +456,7 @@ jobs:
       # into a folder of its own here). Only the library's insides changed between builds, not what the app calls.
       - name: The older release's WebRTC library
         if: env.APP_TAG != ''
+        timeout-minutes: 10
         shell: pwsh
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
@@ -464,8 +465,10 @@ jobs:
           gh release download $env:APP_TAG -R $env:GITHUB_REPOSITORY -p DestinovaSetup.exe -D $work --clobber
           if ($LASTEXITCODE -ne 0) { throw "No DestinovaSetup.exe on the GitHub release $env:APP_TAG" }
           $dir = Join-Path $work 'installed'
-          Start-Process (Join-Path $work 'DestinovaSetup.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=$dir" -Wait
-          # The installer opens the app when it's done: close it.
+          # Waits for the installer only (Start-Process -Wait would also wait for the app it opens when it's done), then
+          # closes that app.
+          $setup = Start-Process (Join-Path $work 'DestinovaSetup.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=$dir" -PassThru
+          if (-not $setup.WaitForExit(300000)) { $setup | Stop-Process -Force; throw "$env:APP_TAG's installer didn't finish" }
           Start-Sleep -Seconds 3
           Get-Process destinova -ErrorAction SilentlyContinue | Stop-Process -Force
           $dll = Join-Path $dir 'libwebrtc.dll'
