@@ -2,16 +2,15 @@
 // (GIPHY_API_KEY), so the apps never hold it; without one the picker says GIFs aren't set up. A picked GIF is sent as
 // its link, which every app (old ones too) already shows as a picture under the message.
 // GIPHY's terms (for a production key) ask for its usage pings: a GIF shown, clicked and sent. The apps tell the server
-// (POST /api/gifs/events) and the server sends GIPHY's ping for it, with a GIPHY id per user (random_id), so GIPHY never
-// sees the users' addresses.
+// (POST /api/gifs/events) and the server sends GIPHY's ping for it, so GIPHY never sees the users' addresses.
+// The free key allows 100 calls an hour (pings don't count), so answers are kept for an hour and shared by everyone.
 const PAGE = 24;
-const CACHE_MS = 10 * 60e3;
+const CACHE_MS = 60 * 60e3;
 const EVENTS = { seen: 'onload', clicked: 'onclick', sent: 'onsent' };
 
 export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } = {}) {
   const cache = new Map(); // query|offset → { at, answer }
   const pings = new Map(); // GIF id → GIPHY's ping links { onload, onclick, onsent }, from the searches
-  const randomIds = new Map(); // user id → GIPHY's random_id for them (asked once per user while the server runs)
 
   // GIPHY's answer as the app needs it: a small moving preview for the grid, and the link to send.
   const shape = gif => {
@@ -40,6 +39,7 @@ export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } 
     if (query) params.set('q', query);
     const res = await fetchImpl(`https://api.giphy.com/v1/gifs/${query ? 'search' : 'trending'}?${params}`,
       { signal: AbortSignal.timeout(8000) });
+    if (res.status === 429) throw Object.assign(new Error('GIPHY limit'), { busy: true });
     if (!res.ok) throw new Error(`GIPHY answered ${res.status}`);
     const body = await res.json();
     const gifs = (body.data ?? []).map(shape).filter(Boolean);
@@ -50,33 +50,14 @@ export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } 
     return answer;
   }
 
-  async function randomId(userId) {
-    if (randomIds.has(userId)) return randomIds.get(userId);
-    const asking = (async () => {
-      try {
-        const res = await fetchImpl(`https://api.giphy.com/v1/randomid?api_key=${encodeURIComponent(apiKey)}`,
-          { signal: AbortSignal.timeout(8000) });
-        const id = res.ok ? (await res.json())?.data?.random_id : null;
-        if (typeof id === 'string' && id) return id;
-      } catch { /* asked again next time */ }
-      randomIds.delete(userId);
-      return null;
-    })();
-    if (randomIds.size > 10000) randomIds.clear();
-    randomIds.set(userId, asking);
-    return asking;
-  }
-
   // Sends GIPHY's pings for what a user did with GIFs; [ids] are GIF ids, or for "sent" also the link sent.
-  async function report(userId, event, ids) {
+  async function report(event, ids) {
     const kind = EVENTS[event];
     const links = ids.map(id => pings.get(gifId(id))?.[kind]).filter(Boolean);
     if (!links.length) return 0;
-    const rid = await randomId(userId);
     await Promise.all(links.map(async link => {
       const url = new URL(link);
       url.searchParams.set('ts', String(now()));
-      if (rid) url.searchParams.set('random_id', rid);
       try { await fetchImpl(String(url), { signal: AbortSignal.timeout(8000) }); } catch { /* a lost ping is fine */ }
     }));
     return links.length;
@@ -90,7 +71,8 @@ export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } 
       const offset = Math.min(Math.max(Math.floor(Number(req.query.offset) || 0), 0), 4900);
       try {
         return await search(query, offset);
-      } catch {
+      } catch (error) {
+        if (error.busy) fail(503, 'Lots of GIF searches right now. Try again in a little while.');
         fail(502, 'Couldn’t load GIFs right now. Try again in a moment.');
       }
     }));
@@ -101,7 +83,7 @@ export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } 
       const event = String(req.body?.event ?? '');
       if (!EVENTS[event]) fail(400, 'Unknown GIF event.');
       const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).slice(0, 100).map(String);
-      if (apiKey && ids.length) report(req.user.id, event, ids).catch(() => {});
+      if (apiKey && ids.length) report(event, ids).catch(() => {});
       return { ok: true };
     }));
   }
