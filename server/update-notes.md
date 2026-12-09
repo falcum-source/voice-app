@@ -1,20 +1,12 @@
-<!-- id: 2026-12-09-iphone-taps -->
+<!-- id: 2026-12-09-airpods-mic -->
 ## Added
-- Streaming: pick the stream's bitrate yourself when going live or from the Quality menu.
-- Streaming: right-click a stream for its stats.
-- iPhone: a button for Apple's Voice Isolation in Settings, Voices.
-- An iPhone platform role next to Windows, Android and Browser.
+- iPhone: use your AirPods or Bluetooth headset microphone. Pick it under Microphone in the call's sound menu.
+- iPhone: a "Game audio on the speaker too" fix, to compare mic sound without Apple's call processing.
 
 ## Fixed
-- iPhone: noise suppression now works without headphones, so friends hear fewer taps and clicks.
-- iPhone: screen sharing no longer stops while live.
-- Voice: no hiss when you rejoin.
-- Windows: shared screen sound works again with Wave Link and Voicemeeter, on any output device.
-- No snow over shared screens.
-- Watching your own stream gives it room in the voice panel.
-- Settings, Performance: the processor graph is steadier and says why when there's no reading.
+- iPhone: voices no longer sound watery from too much noise removal.
+- iPhone: Strong noise suppression takes out button clicks and taps, and turns the mic down while your finger is on the screen.
 
 ## To test
-- iPhone without headphones: tap the screen and buttons while talking. Can friends hear it?
-- iPhone: turn on Voice Isolation in Settings during a call.
-- Stream with a bitrate you picked yourself.
+- iPhone with AirPods: pick the AirPods microphone in a call. Do friends hear you clearly, and how loud is the game?
+- iPhone: Strong noise suppression while tapping the screen.
