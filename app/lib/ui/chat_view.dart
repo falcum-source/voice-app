@@ -1714,6 +1714,18 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   bool get _canManageMessages =>
       chat.isServer && (widget.state.group?.can(ServerPermission.manageMessages) ?? false);
 
+  /// The card of whoever a join, leave or mute line is about (their name in it was tapped).
+  void _noticePerson(ChatMessage m) {
+    if (m.userId.isEmpty) return;
+    personMenu(
+      context,
+      widget.state,
+      User(m.userId, m.username),
+      server: chat.isServer ? widget.state.group : null,
+      groupChat: chat.kind == 'group' ? widget.state.dms.where((d) => d.channelId == chat.channelId).firstOrNull : null,
+    );
+  }
+
   /// Deletes a level-up line for everyone (someone who can manage messages), after asking.
   Future<void> _deleteNotice(ChatMessage message) async {
     if (message.deleted || message.pending) return;
@@ -2000,9 +2012,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                   behavior: HitTestBehavior.opaque,
                   onLongPress: () => _deleteNotice(m),
                   onSecondaryTap: () => _deleteNotice(m),
-                  child: _Notice(m, api: chat.api, group: _group),
+                  child: _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson),
                 )
-              : _Notice(m, api: chat.api, group: _group, key: ValueKey(m.id)),
+              : _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, key: ValueKey(m.id)),
         );
         rows.last = _focusable(m, rows.last);
         if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
@@ -2923,9 +2935,12 @@ class _UpdatePostState extends State<_UpdatePost> {
 /// A server's notice that someone joined (green arrow in), left (grey arrow out) or was muted (red), or a line of the
 /// audit log.
 class _Notice extends StatelessWidget {
-  const _Notice(this.message, {required this.api, this.group, super.key});
+  const _Notice(this.message, {required this.api, this.group, this.onPerson, super.key});
   final ChatMessage message;
   final Api api;
+
+  /// Opens the card of whoever the line is about: their name in it can be tapped.
+  final void Function(ChatMessage message)? onPerson;
 
   /// The server it's in, for the nicknames people go by there.
   final Group? group;
@@ -2948,13 +2963,7 @@ class _Notice extends StatelessWidget {
             color: muted ? Colors.redAccent : (joined ? speakingGreen : mutedText),
           ),
           const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              message.text,
-              textAlign: TextAlign.center,
-              style: TextStyle(color: joined ? Colors.white : mutedText, fontWeight: FontWeight.w600),
-            ),
-          ),
+          Flexible(child: _text(TextStyle(color: joined ? Colors.white : mutedText, fontWeight: FontWeight.w600))),
           const SizedBox(width: 8),
           Text(
             TimeOfDay.fromDateTime(message.at).format(context),
@@ -2962,6 +2971,54 @@ class _Notice extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+
+  /// The line, with the person's name in it tappable (opens their card). If the name isn't in it (the server's own
+  /// words), the whole line opens it.
+  Widget _text(TextStyle style) {
+    final text = message.text;
+    final open = onPerson == null || message.userId.isEmpty ? null : () => onPerson!(message);
+    if (open == null) return Text(text, textAlign: TextAlign.center, style: style);
+    final names = {group?.nameOf(message.username), shownName(message.username), message.username}
+        .whereType<String>()
+        .where((n) => n.isNotEmpty);
+    var at = -1;
+    var name = '';
+    for (final n in names) {
+      at = text.indexOf(n);
+      if (at >= 0) {
+        name = n;
+        break;
+      }
+    }
+    if (at < 0) {
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(onTap: open, child: Text(text, textAlign: TextAlign.center, style: style)),
+      );
+    }
+    return Text.rich(
+      TextSpan(
+        style: style,
+        children: [
+          TextSpan(text: text.substring(0, at)),
+          WidgetSpan(
+            alignment: PlaceholderAlignment.baseline,
+            baseline: TextBaseline.alphabetic,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: open,
+                child: Text(name, style: style.copyWith(fontWeight: FontWeight.w800)),
+              ),
+            ),
+          ),
+          TextSpan(text: text.substring(at + name.length)),
+        ],
+      ),
+      textAlign: TextAlign.center,
     );
   }
 }
