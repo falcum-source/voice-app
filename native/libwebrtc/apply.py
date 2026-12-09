@@ -131,7 +131,7 @@ replace_once(capturer,
              '#include "common_video/include/video_frame_buffer_pool.h"\n'
              '#include "rtc_base/time_utils.h"\n')
 replace_once(capturer,
-             'void RTCDesktopCapturerImpl::OnWgcFrame(const webrtc::DesktopFrame& frame) {\n',
+             'void RTCDesktopCapturerImpl::OnCaptureResult(\n',
              '// Destinova: a buffer of its own for each captured frame, from a pool shared by the capturers.\n'
              'static webrtc::scoped_refptr<webrtc::I420Buffer> NewI420Buffer(int width,\n'
              '                                                                int height) {\n'
@@ -146,7 +146,7 @@ replace_once(capturer,
              '  return buffer ? buffer : webrtc::I420Buffer::Create(width, height);\n'
              '}\n'
              '\n'
-             'void RTCDesktopCapturerImpl::OnWgcFrame(const webrtc::DesktopFrame& frame) {\n')
+             'void RTCDesktopCapturerImpl::OnCaptureResult(\n')
 replace_once(capturer,
              '    if (!i420_buffer_ || !i420_buffer_.get() ||\n'
              '        i420_buffer_->width() * i420_buffer_->height() != width * height) {\n'
