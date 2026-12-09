@@ -1738,6 +1738,20 @@ class _RoomTile extends StatelessWidget {
                       style: TextStyle(fontWeight: FontWeight.w600, color: current ? Colors.white : mutedText),
                     ),
                   ),
+                  // A room with a people limit: how many are in it of how many can be ("3/5"), red when full.
+                  if (room.userLimit > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 6, right: 4),
+                      child: Text(
+                        '${people.length}/${room.userLimit}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: people.length >= room.userLimit ? danger : mutedText,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
                   if (current && voice.connecting)
                     const SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 2)),
                   if (group.can(ServerPermission.manageChannels))
@@ -2003,6 +2017,12 @@ Future<void> roomMenu(BuildContext context, AppState state, Group group, VoiceRo
             onTap: () => Navigator.pop(context, 'rename'),
           ),
           ListTile(
+            leading: const Icon(Icons.group_outlined),
+            title: const Text('People limit'),
+            subtitle: Text(room.userLimit > 0 ? 'At most ${room.userLimit} at once' : 'No limit'),
+            onTap: () => Navigator.pop(context, 'limit'),
+          ),
+          ListTile(
             leading: const Icon(Icons.delete_outline, color: danger),
             title: const Text('Delete room', style: TextStyle(color: danger)),
             onTap: () => Navigator.pop(context, 'delete'),
@@ -2016,6 +2036,22 @@ Future<void> roomMenu(BuildContext context, AppState state, Group group, VoiceRo
     if (choice == 'rename') {
       final name = await askText(context, title: 'Rename room', label: 'Room name', initial: room.name, action: 'Save');
       if (name != null) await state.api.renameRoom(room.id, name);
+    } else if (choice == 'limit') {
+      final value = await askText(
+        context,
+        title: 'People limit for ${room.name}',
+        label: 'Most people at once (1 to 99, empty for no limit)',
+        initial: room.userLimit > 0 ? '${room.userLimit}' : '',
+        action: 'Save',
+        allowEmpty: true,
+      );
+      if (value == null) return;
+      final limit = value.isEmpty ? 0 : int.tryParse(value);
+      if (limit == null || limit < 0 || limit > 99) {
+        if (context.mounted) showError(context, 'Enter a number from 1 to 99, or leave it empty for no limit.');
+        return;
+      }
+      await state.api.setRoomLimit(room.id, limit);
     } else if (await confirm(
       context,
       title: 'Delete ${room.name}?',
