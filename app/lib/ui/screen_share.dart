@@ -34,7 +34,6 @@ Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
     cameraId: choice.cameraId,
     label: choice.label,
     quality: choice.quality,
-    use: choice.use,
     withSound: choice.sound,
     h265: choice.h265,
   );
@@ -47,7 +46,6 @@ class ShareChoice {
     this.cameraId,
     required this.label,
     required this.quality,
-    required this.use,
     this.sound,
     this.h265,
   });
@@ -59,7 +57,6 @@ class ShareChoice {
   final String? cameraId;
   final String label;
   final ScreenQuality quality;
-  final ScreenUse use;
 }
 
 /// Choosing what to share, right in the call: a screen or a window (with live previews; on the website the browser
@@ -76,7 +73,6 @@ enum _ShareKind { screen, window, camera }
 
 class _GoLiveDialogState extends State<GoLiveDialog> {
   late ScreenQuality _quality = widget.voice.screenQuality;
-  late ScreenUse _use = widget.voice.screenUse;
   late bool _sound = widget.voice.shareScreenSound;
   late bool _h265 = widget.voice.shareInH265;
   bool _canH265 = false;
@@ -172,19 +168,17 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
           cameraId: camera.deviceId,
           label: camera.label.isEmpty ? 'Camera' : camera.label,
           quality: _quality,
-          use: _use,
           h265: _canH265 ? _h265 : null,
         );
       case _ShareKind.screen:
       case _ShareKind.window:
-        if (kIsWeb) return ShareChoice(label: 'your screen', quality: _quality, use: _use, sound: _sound);
+        if (kIsWeb) return ShareChoice(label: 'your screen', quality: _quality, sound: _sound);
         final source = _sources[_selected];
         if (source == null) return null;
         return ShareChoice(
           sourceId: source.id,
           label: source.name,
           quality: _quality,
-          use: _use,
           sound: _sound,
           h265: _canH265 ? _h265 : null,
         );
@@ -256,19 +250,10 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             ),
             const SizedBox(height: 6),
             Text(
-              '${_quality.hint} About ${_quality.uploadMbps(_use)} Mbit/s upload. '
+              '${_quality.hint} About ${_quality.uploadMbps} Mbit/s upload. '
               'Viewers with slower internet get a smaller copy.',
               style: const TextStyle(color: mutedText, fontSize: 12),
             ),
-            const SizedBox(height: 10),
-            SegmentedButton<ScreenUse>(
-              showSelectedIcon: false,
-              segments: [for (final u in ScreenUse.values) ButtonSegment(value: u, label: Text(u.label))],
-              selected: {_use},
-              onSelectionChanged: (picked) => setState(() => _use = picked.first),
-            ),
-            const SizedBox(height: 6),
-            Text(_use.hint, style: const TextStyle(color: mutedText, fontSize: 12)),
             if (_canH265)
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
@@ -516,7 +501,7 @@ class SharedScreens extends StatelessWidget {
                   child: Text(
                     VoiceController.choosesWhatToShare
                         ? 'You’re live: ${voice.sharingFrom ?? 'your screen'} · '
-                              '${voice.screenLoweredTo ?? voice.liveScreenQuality.label} · ${voice.screenUse.label}'
+                              '${voice.screenLoweredTo ?? voice.liveScreenQuality.label}'
                               '${switch (voice.screenOnGraphicsCard) {
                                 true => ' · Graphics card',
                                 false => ' · Processor',
@@ -585,7 +570,7 @@ class _LiveQualityButton extends StatelessWidget {
                 Text(q.label),
                 const SizedBox(width: 12),
                 Text(
-                  '~${q.uploadMbps(voice.screenUse)} Mbit/s',
+                  '~${q.uploadMbps} Mbit/s',
                   style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
                 ),
               ],
