@@ -183,6 +183,7 @@ class PhoneAudio extends ChangeNotifier {
       } else {
         iphoneBluetoothMic = bluetooth;
       }
+      notifyListeners();
     }
     if (_inVoice) {
       await _applyInput();
