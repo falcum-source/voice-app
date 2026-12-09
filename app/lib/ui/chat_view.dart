@@ -3621,6 +3621,44 @@ class _Bubble extends StatelessWidget {
           child: body,
         );
       }
+    } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && !m.pending && isLoneGifLink(m.text)) {
+      // A message that's only a GIF's link shows the GIF bare, like a picture, without a bubble: the reply it answers
+      // above it. The link (in a bubble) shows only if the GIF can't be loaded.
+      final decoration = BoxDecoration(
+        color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
+        borderRadius: const BorderRadius.all(r),
+        border: Border.all(color: mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
+      );
+      body = Column(
+        crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (m.replyTo != null) _ReplyQuote(m.replyTo!, mine: mine, group: group, chat: lifted ? null : chat),
+          LinkCardList(
+            api: chat.api,
+            text: m.text,
+            orElse: Container(
+              padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
+              decoration: decoration,
+              child: _LinkText(m.text, color: ink, group: group),
+            ),
+          ),
+          if (m.editedAt != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text('edited', style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
+            ),
+        ],
+      );
+      if (lifted) {
+        body = DecoratedBox(
+          decoration: const BoxDecoration(
+            borderRadius: BorderRadius.all(r),
+            boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
+          ),
+          child: body,
+        );
+      }
     } else {
       // With a picture, the bubble hugs it (a few pixels around), and the words and the reply get their own padding.
       // A file or voice message sits in the bubble the way a picture does (but always with the bubble around it).
