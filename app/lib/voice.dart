@@ -82,6 +82,20 @@ class SharedScreen {
 /// How the microphone is cleaned up and shaped before friends hear it: the voice engine's clean-up (noise suppression,
 /// echo cancellation), then our own sound chain (boost, equaliser, automatic volume, compressor, limiter; see
 /// native/mic_chain.h).
+/// A strength for one of the sound effects (automatic volume, equaliser, compressor): three ready-made ones, or the
+/// person's own settings.
+enum EffectProfile {
+  soft('Soft'),
+  middle('Middle'),
+  hard('Hard'),
+  custom('Custom');
+
+  const EffectProfile(this.label);
+  final String label;
+
+  static EffectProfile parse(String? name) => values.where((p) => p.name == name).firstOrNull ?? middle;
+}
+
 class MicProcessing {
   const MicProcessing({
     this.noiseStrength = 2,
@@ -98,7 +112,39 @@ class MicProcessing {
     this.compressor = false,
     this.compThreshold = -24,
     this.compRatio = 3,
+    this.autoGainProfile = EffectProfile.middle,
+    this.eqProfile = EffectProfile.middle,
+    this.compProfile = EffectProfile.middle,
   });
+
+  /// Which strength each effect uses. Middle is the standard settings; the fields above ([levelTarget], [eqLow],
+  /// [compRatio], ...) are the person's own (Custom) ones, kept while another strength is picked.
+  final EffectProfile autoGainProfile;
+  final EffectProfile eqProfile;
+  final EffectProfile compProfile;
+
+  /// Automatic volume's (loudness, most it turns you up, quiet below), the equaliser's (low, mid, high) and the
+  /// compressor's (starts at, ratio) ready-made strengths.
+  static const autoGainProfiles = {
+    EffectProfile.soft: (-22.0, 6.0, -65.0),
+    EffectProfile.middle: (-20.0, 12.0, -55.0),
+    EffectProfile.hard: (-16.0, 18.0, -48.0),
+  };
+  static const eqProfiles = {
+    EffectProfile.soft: (-1.0, 1.0, 0.5),
+    EffectProfile.middle: (defaultEqLow, defaultEqMid, defaultEqHigh),
+    EffectProfile.hard: (-4.0, 4.0, 2.5),
+  };
+  static const compProfiles = {
+    EffectProfile.soft: (-20.0, 2.0),
+    EffectProfile.middle: (-24.0, 3.0),
+    EffectProfile.hard: (-30.0, 5.0),
+  };
+
+  /// The settings each effect actually uses: its strength's, or the person's own for Custom.
+  (double, double, double) get autoGainValues => autoGainProfiles[autoGainProfile] ?? (levelTarget, levelMax, gate);
+  (double, double, double) get eqValues => eqProfiles[eqProfile] ?? (eqLow, eqMid, eqHigh);
+  (double, double) get compValues => compProfiles[compProfile] ?? (compThreshold, compRatio);
 
   /// Noise suppression: 0 off, 1 light, 2 normal, 3 strong. The apps' own suppression is only on or off.
   final int noiseStrength;
@@ -146,6 +192,9 @@ class MicProcessing {
     bool? compressor,
     double? compThreshold,
     double? compRatio,
+    EffectProfile? autoGainProfile,
+    EffectProfile? eqProfile,
+    EffectProfile? compProfile,
   }) => MicProcessing(
     noiseStrength: noiseStrength ?? this.noiseStrength,
     echoCancellation: echoCancellation ?? this.echoCancellation,
@@ -161,23 +210,31 @@ class MicProcessing {
     compressor: compressor ?? this.compressor,
     compThreshold: compThreshold ?? this.compThreshold,
     compRatio: compRatio ?? this.compRatio,
+    autoGainProfile: autoGainProfile ?? this.autoGainProfile,
+    eqProfile: eqProfile ?? this.eqProfile,
+    compProfile: compProfile ?? this.compProfile,
   );
 
   /// The sound chain's settings, as the apps' native code and the website's worklet read them.
-  Map<String, Object> get chain => {
-    'boost': inputVolume.clamp(1.0, 2.0),
-    'eq': eq,
-    'eqLow': eqLow,
-    'eqMid': eqMid,
-    'eqHigh': eqHigh,
-    'level': autoGain,
-    'levelTarget': levelTarget,
-    'levelMax': levelMax,
-    'gate': gate,
-    'comp': compressor,
-    'compThreshold': compThreshold,
-    'compRatio': compRatio,
-  };
+  Map<String, Object> get chain {
+    final (target, most, quietBelow) = autoGainValues;
+    final (low, mid, high) = eqValues;
+    final (threshold, ratio) = compValues;
+    return {
+      'boost': inputVolume.clamp(1.0, 2.0),
+      'eq': eq,
+      'eqLow': low,
+      'eqMid': mid,
+      'eqHigh': high,
+      'level': autoGain,
+      'levelTarget': target,
+      'levelMax': most,
+      'gate': quietBelow,
+      'comp': compressor,
+      'compThreshold': threshold,
+      'compRatio': ratio,
+    };
+  }
 
   // The low-rumble filter (fans, desk bumps, hum) goes with noise suppression. In the browser, [filter] does the noise
   // suppression (much better than the browser's own, which leaves hiss and lets typing through), so that's off there.
