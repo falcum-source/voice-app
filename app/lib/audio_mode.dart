@@ -43,9 +43,10 @@ const _gameApple = AppleAudioSessionConfiguration(
   mode: AppleAudioMode.default_,
 );
 
-// Game audio with a Bluetooth headset's microphone: A2DP (music quality) has no microphone, so the headset is
-// switched to its call profile (HFP), which iOS then prefers. Only when that microphone is chosen (phone_audio.dart).
-// On iOS 26, AirPods that support it use Apple's high-quality Bluetooth recording instead (MicCleanup.m).
+// Game audio with a Bluetooth headset's microphone, only when that microphone is chosen (phone_audio.dart): A2DP
+// (music quality) has no microphone, so the headset goes on its call profile (HFP). That sounded poor outside Apple's
+// voice-chat mode, so it's voice chat as in other voice apps (Apple's call processing and AirPods' better call link),
+// still mixing with the game and with Apple's ducking of it kept as low as it goes.
 const _gameAppleHeadsetMic = AppleAudioSessionConfiguration(
   category: AppleAudioCategory.playAndRecord,
   categoryOptions: {
@@ -55,7 +56,7 @@ const _gameAppleHeadsetMic = AppleAudioSessionConfiguration(
     AppleAudioCategoryOption.allowAirPlay,
     AppleAudioCategoryOption.defaultToSpeaker,
   },
-  mode: AppleAudioMode.default_,
+  mode: AppleAudioMode.voiceChat,
 );
 
 /// iPhone: a Bluetooth headset's microphone was chosen, so game audio keeps the headset on its call profile.
@@ -74,15 +75,24 @@ Future<void> setIphoneBluetoothMic(bool on) async {
 }
 
 Future<void> _setGameSession() async {
+  if (iphoneBluetoothMic) {
+    // Apple's call processing is on: the app's own clean-up steps back as in call mode (MicCleanup.m, gCallMode).
+    await _mic.invokeMethod('callMode', true);
+    await _mic.invokeMethod('appleDucking');
+    await AudioManager.instance.setPlatformVoiceProcessingAllowed(true);
+    await AudioManager.instance.setAudioSessionOptions(
+      const AudioSessionOptions.communication(apple: _gameAppleHeadsetMic),
+    );
+    await _mic.invokeMethod('appleDucking');
+    return;
+  }
+  await _mic.invokeMethod('callMode', false);
   final apple = iphoneFix('appleVoice');
   if (apple) await _mic.invokeMethod('appleDucking');
   await AudioManager.instance.setPlatformVoiceProcessingAllowed(apple);
-  await AudioManager.instance.setAudioSessionOptions(
-    AudioSessionOptions.communication(apple: iphoneBluetoothMic ? _gameAppleHeadsetMic : _gameApple),
-  );
+  await AudioManager.instance.setAudioSessionOptions(const AudioSessionOptions.communication(apple: _gameApple));
   if (apple) await _mic.invokeMethod('appleDucking');
-  // iOS 26 AirPods: high-quality recording with full sound (ios/Runner/MicCleanup.m); also picks the microphone.
-  await _mic.invokeMethod('bluetoothHQ', iphoneBluetoothMic);
+  await _mic.invokeMethod('pickMic');
 }
 
 /// Game audio mode as the app started with it: on Android, the mode voice is in until the app is opened again.
@@ -268,17 +278,6 @@ Future<void> appleDuckingAgain() async {
     await _mic.invokeMethod('appleDucking');
   } catch (error) {
     debugPrint('Apple ducking: $error');
-  }
-}
-
-/// iPhone: AirPods' high-quality recording (iOS 26) on again after the session was set up again, while a Bluetooth
-/// headset's microphone is chosen in game audio mode.
-Future<void> bluetoothHQAgain() async {
-  if (!isIOS || !iphoneGameAudio.value) return;
-  try {
-    await _mic.invokeMethod('bluetoothHQ', iphoneBluetoothMic);
-  } catch (error) {
-    debugPrint('Bluetooth high quality: $error');
   }
 }
 

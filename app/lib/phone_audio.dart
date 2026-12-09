@@ -212,9 +212,11 @@ class PhoneAudio extends ChangeNotifier {
     final manager = AudioManager.instance;
     if (manager.isSpeakerOutputPreferred == preferred && manager.isSpeakerOutputForced == (preferred && force)) return;
     await manager.setSpeakerOutputPreferred(preferred, force: force);
-    // The appleVoice fix: Apple's ducking setting goes with the audio session's setup, made again just now.
-    if (isIOS && iphoneGameAudio.value && iphoneFix('appleVoice')) unawaited(appleDuckingAgain());
-    if (isIOS && iphoneBluetoothMic) unawaited(bluetoothHQAgain());
+    // The appleVoice fix and a headset's microphone (Apple's call processing): Apple's ducking setting goes with the
+    // audio session's setup, made again just now.
+    if (isIOS && iphoneGameAudio.value && (iphoneFix('appleVoice') || iphoneBluetoothMic)) {
+      unawaited(appleDuckingAgain());
+    }
   }
 
   Future<void> _applyOutput() async {
@@ -286,8 +288,6 @@ class PhoneAudio extends ChangeNotifier {
           chosen = found;
           notifyListeners();
         }
-        // LiveKit may have set the session up again since: AirPods' high-quality recording goes back on.
-        if (iphoneBluetoothMic) await bluetoothHQAgain();
         await _iphone.invokeMethod<bool>('setInput', chosen?.address);
       }
     } catch (e) {
@@ -364,7 +364,7 @@ class PhoneAudio extends ChangeNotifier {
     'USBAudio' => PhoneAudioKind.usb,
     'CarAudio' => PhoneAudioKind.car,
     'AirPlay' => PhoneAudioKind.airplay,
-    // Newer Bluetooth ports (such as AirPods' high-quality recording on iOS 26).
+    // Any newer Bluetooth port.
     _ when type.contains('Bluetooth') => PhoneAudioKind.bluetooth,
     _ => PhoneAudioKind.other,
   };
@@ -419,8 +419,8 @@ class PhoneAudio extends ChangeNotifier {
         PhoneAudioDevice(id: '$_bluetoothMicId${music.name}', name: music.name, kind: PhoneAudioKind.bluetooth),
       );
       inputNote =
-          'Most Bluetooth headsets switch to call sound when their microphone is used, which sounds less clear. '
-          'Newer AirPods on iOS 26 keep full sound where Apple allows it (not yet in the EU).';
+          'Using your AirPods or headset’s microphone makes voice a call, as in other voice apps: iOS may turn '
+          'your game down a little.';
     }
     return PhoneAudioChoices(
       outputs: outputs,
