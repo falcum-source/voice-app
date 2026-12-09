@@ -52,6 +52,10 @@ on:
         description: Also build the Microsoft Store package (.msix, live server; without release, the newest release's app code). Upload it in Partner Center
         type: boolean
         default: false
+      app_tag:
+        description: 'With "apps": build the Android and Windows apps from an older release''s app code (e.g. v0.1.11) with a new build number, so installed apps go back to it. The site and server are left as they are'
+        type: string
+        default: ''
       apple_silicon:
         description: Build the iPhone app on GitHub's Apple Silicon Macs (faster, but often too busy to start) instead of the Intel ones
         type: boolean
@@ -80,6 +84,12 @@ env:
   API_URL: ${{ (github.event_name == 'workflow_dispatch' && inputs.release) && (vars.API_URL || 'https://destinovacall.com') || (vars.TEST_API_URL || 'https://test.destinovacall.com') }}
   # Test apps are separate apps ("Destinova Test", their own settings and sign-in) that install next to the normal one.
   TEST_APP: ${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'false' || 'true' }}
+  # "app_tag" (e.g. v0.1.11): the Android and Windows apps are that release's app code, rebuilt with this run's build
+  # number, so the apps already installed (which update by build number) go back to it. A way back when a newer
+  # release turns out worse: with "release", for everyone on the live server, while the test app keeps following main.
+  # The site and server aren't touched (deploy-site is skipped), no update is posted and no new tag is made. The
+  # apps show that release's version. A normal release afterwards brings everyone up to main again.
+  APP_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag || '' }}
 
 jobs:
   # The server's tests and the browser version, in one job: every job is billed as at least a whole minute.
@@ -94,7 +104,7 @@ jobs:
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
           if [ "$SAME_VERSION" = true ] && [ "$n" -gt 0 ]; then n=$((n - 1)); fi
-          if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
+          if [ -n "$APP_TAG" ]; then v="${APP_TAG#v}"; elif [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
@@ -125,7 +135,7 @@ jobs:
   # .github/update-build.mjs): the website in deploy-site, Windows and Android in deploy-apps, the iPhone once it's
   # uploaded to App Store Connect (ios job). The server reads that file every minute and posts what's new.
   deploy-site:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag)
     needs: [web]
     runs-on: ubuntu-latest
     permissions: { contents: write }
@@ -138,7 +148,7 @@ jobs:
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
           if [ "$SAME_VERSION" = true ] && [ "$n" -gt 0 ]; then n=$((n - 1)); fi
-          if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
+          if [ -n "$APP_TAG" ]; then v="${APP_TAG#v}"; elif [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
@@ -211,7 +221,8 @@ jobs:
     # queues): the apps still go out, onto that newer site.
     if: >-
       always() && github.event_name == 'workflow_dispatch' && inputs.apps && github.ref == 'refs/heads/main' &&
-      (needs.deploy-site.result == 'success' || needs.deploy-site.result == 'cancelled') && needs.windows.result == 'success' &&
+      (needs.deploy-site.result == 'success' || needs.deploy-site.result == 'cancelled' || (needs.deploy-site.result == 'skipped' && inputs.app_tag)) &&
+      needs.windows.result == 'success' &&
       (needs.android.result == 'success' || (needs.android.result == 'skipped' && !inputs.android))
     needs: [deploy-site, android, windows]
     runs-on: ubuntu-latest
@@ -226,7 +237,7 @@ jobs:
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
           if [ "$SAME_VERSION" = true ] && [ "$n" -gt 0 ]; then n=$((n - 1)); fi
-          if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
+          if [ -n "$APP_TAG" ]; then v="${APP_TAG#v}"; elif [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
@@ -290,9 +301,12 @@ jobs:
             mv latest.json.new latest.json
             cat latest.json
             cd ../..
-            # Their update posts: Windows, and Android when it was built (see deploy-site).
-            node "$top/src/.github/update-build.mjs" update-builds.json windows "$APP_VERSION" "$top/src/server/update-notes.md"
-            if [ "$BUILT_ANDROID" = "true" ]; then
+            # Their update posts: Windows, and Android when it was built (see deploy-site). None for an older
+            # release's app code (app_tag): its notes went out with it.
+            if [ -z "$APP_TAG" ]; then
+              node "$top/src/.github/update-build.mjs" update-builds.json windows "$APP_VERSION" "$top/src/server/update-notes.md"
+            fi
+            if [ "$BUILT_ANDROID" = "true" ] && [ -z "$APP_TAG" ]; then
               node "$top/src/.github/update-build.mjs" update-builds.json android "$APP_VERSION" "$top/src/server/update-notes.md"
             fi
             git config user.name "github-actions[bot]"
@@ -311,12 +325,25 @@ jobs:
     defaults: { run: { working-directory: app } }
     steps:
       - uses: actions/checkout@v4
+      - name: Older release's app code
+        if: env.APP_TAG != ''
+        shell: bash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          [[ "$APP_TAG" =~ ^v0\.1\.[0-9]+$ ]] || { echo "::error::app_tag must be a release tag like v0.1.11, not '$APP_TAG'."; exit 1; }
+          git fetch --quiet --depth=1 origin "refs/tags/$APP_TAG:refs/tags/$APP_TAG"
+          echo "Building the app code of $APP_TAG"
+          # The app (with native/, which it includes) and the build's helper scripts as they were then (scripts added
+          # since are left out: their steps are skipped).
+          rm -rf app .github/*.ps1
+          git checkout "$APP_TAG" -- app native .github
       - name: Version
         shell: bash
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
           if [ "$SAME_VERSION" = true ] && [ "$n" -gt 0 ]; then n=$((n - 1)); fi
-          if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
+          if [ -n "$APP_TAG" ]; then v="${APP_TAG#v}"; elif [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
@@ -370,12 +397,25 @@ jobs:
     defaults: { run: { working-directory: app } }
     steps:
       - uses: actions/checkout@v4
+      - name: Older release's app code
+        if: env.APP_TAG != ''
+        shell: bash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          [[ "$APP_TAG" =~ ^v0\.1\.[0-9]+$ ]] || { echo "::error::app_tag must be a release tag like v0.1.11, not '$APP_TAG'."; exit 1; }
+          git fetch --quiet --depth=1 origin "refs/tags/$APP_TAG:refs/tags/$APP_TAG"
+          echo "Building the app code of $APP_TAG"
+          # The app (with native/, which it includes) and the build's helper scripts as they were then (scripts added
+          # since are left out: their steps are skipped).
+          rm -rf app .github/*.ps1
+          git checkout "$APP_TAG" -- app native .github
       - name: Version
         shell: bash
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
           if [ "$SAME_VERSION" = true ] && [ "$n" -gt 0 ]; then n=$((n - 1)); fi
-          if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
+          if [ -n "$APP_TAG" ]; then v="${APP_TAG#v}"; elif [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
@@ -401,6 +441,7 @@ jobs:
         run: ../.github/shorter-screen-sound-delay.ps1
       # Watching a stream: frames drawn without holding up the decoder (see the script).
       - name: Lighter video drawing
+        if: hashFiles('.github/lighter-video-drawing.ps1') != ''
         shell: pwsh
         run: ../.github/lighter-video-drawing.ps1
       # Keeps the C++ build (Flutter's plugins, LiveKit's WebRTC download) between runs: only what changed is redone.
@@ -410,6 +451,27 @@ jobs:
           key: windows-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-${{ github.run_id }}
           restore-keys: windows-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-
       - run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
+      # An older release's app code (app_tag) gets the WebRTC library it went out with: the webrtc-win-h264 library is
+      # rebuilt whenever native/libwebrtc changes, so it's taken from that release's installer (installed silently
+      # into a folder of its own here). Only the library's insides changed between builds, not what the app calls.
+      - name: The older release's WebRTC library
+        if: env.APP_TAG != ''
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'older-release'
+          New-Item -ItemType Directory -Force $work | Out-Null
+          gh release download $env:APP_TAG -R $env:GITHUB_REPOSITORY -p DestinovaSetup.exe -D $work --clobber
+          if ($LASTEXITCODE -ne 0) { throw "No DestinovaSetup.exe on the GitHub release $env:APP_TAG" }
+          $dir = Join-Path $work 'installed'
+          Start-Process (Join-Path $work 'DestinovaSetup.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=$dir" -Wait
+          # The installer opens the app when it's done: close it.
+          Start-Sleep -Seconds 3
+          Get-Process destinova -ErrorAction SilentlyContinue | Stop-Process -Force
+          $dll = Join-Path $dir 'libwebrtc.dll'
+          if (-not (Test-Path $dll)) { throw "libwebrtc.dll isn't in $env:APP_TAG's installer" }
+          Copy-Item $dll build\windows\x64\runner\Release\libwebrtc.dll -Force
+          Write-Host "Using $env:APP_TAG's libwebrtc.dll ($((Get-FileHash $dll).Hash))"
       # The Microsoft C++ runtime the app needs, so it also starts on PCs that don't have it installed.
       - name: Add the C++ runtime
         shell: pwsh
@@ -419,6 +481,7 @@ jobs:
           }
       # FFmpeg's H.265 decoder, for computers without Windows' one (see .github/add-ffmpeg.ps1).
       - name: Add FFmpeg's H.265 decoder
+        if: hashFiles('.github/add-ffmpeg.ps1') != ''
         continue-on-error: true
         shell: pwsh
         env: { GH_TOKEN: '${{ github.token }}' }
@@ -485,6 +548,7 @@ jobs:
         run: ../.github/shorter-screen-sound-delay.ps1
       # Watching a stream: frames drawn without holding up the decoder (see the script).
       - name: Lighter video drawing
+        if: hashFiles('.github/lighter-video-drawing.ps1') != ''
         shell: pwsh
         run: ../.github/lighter-video-drawing.ps1
       - run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=false --dart-define=STORE_APP=true
@@ -496,6 +560,7 @@ jobs:
           }
       # FFmpeg's H.265 decoder, for computers without Windows' one (see .github/add-ffmpeg.ps1).
       - name: Add FFmpeg's H.265 decoder
+        if: hashFiles('.github/add-ffmpeg.ps1') != ''
         continue-on-error: true
         shell: pwsh
         env: { GH_TOKEN: '${{ github.token }}' }
@@ -533,7 +598,7 @@ jobs:
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
           if [ "$SAME_VERSION" = true ] && [ "$n" -gt 0 ]; then n=$((n - 1)); fi
-          if [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
+          if [ -n "$APP_TAG" ]; then v="${APP_TAG#v}"; elif [ "$RELEASE" = true ]; then v="0.1.$n"; else v="0.1.$n-test.${{ github.run_number }}"; fi
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"

@@ -34,6 +34,11 @@
 - A release that keeps the last release's version (the user may ask for this, e.g. "same version"): add
   `-f 'inputs[same_version]=true'` to the release command. No new 0.1.x and no new tag; the apps still update (by
   build number). Update posts only go out for a new notes id, so unchanged notes post nothing.
+- Going back to an older release's app for everyone (e.g. when a new release made streaming worse), while the test
+  app keeps following `main`: add `-f 'inputs[app_tag]=v0.1.11'` to the release command (with `apps`). It rebuilds
+  that release's Android and Windows app code (with its own WebRTC library) under a new build number, so installed
+  apps update back to it. The site, server, update posts and tags stay as they are. A normal release brings everyone
+  up to `main` again. Don't run it on `main` without `release`: that would put the old app on the test site.
 - Versions: each release is the next 0.1.x (0.1.0 was the first; counted by the `v0.1.*` tags the release adds).
   Test builds show the release they lead up to (`0.1.1-test.240`). Apps update by build number (the run number), not
   by the version name; `latest.json` keeps `version: 0.1.<run>` for apps from before (up to 0.1.211). Keep that.
