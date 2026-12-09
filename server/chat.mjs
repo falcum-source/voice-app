@@ -1497,6 +1497,28 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return { ticket, ...ticketsChannel(req, ticket.channel_id, { send }) };
   }
 
+  // Sets a ticket's status as `userId` (recorded as a 'status' reply, as in the app), with an optional reply before it.
+  // Also used by the admin route that Claude closes tickets with (app.mjs). Returns false if there's no such ticket.
+  function setTicketStatus(ticketId, status, userId, note = null) {
+    if (!TICKET_STATUSES.includes(status)) fail(400, 'That status isn’t one of the choices.');
+    const ticket = tq.one.get(userId, ticketId);
+    if (!ticket) return false;
+    const words = note == null || !String(note).trim() ? null : longText(note, { min: 1, max: 3000, name: 'A reply' });
+    if (status === ticket.status && !words) return true;
+    const at = now();
+    transaction(() => {
+      if (words) tq.reply.run(randomUUID(), ticket.id, userId, null, words, at, null);
+      if (status !== ticket.status) {
+        tq.status.run(status, at + (words ? 1 : 0), ticket.id);
+        tq.reply.run(randomUUID(), ticket.id, userId, 'status', status, at + (words ? 1 : 0), null);
+      } else {
+        tq.touch.run(at, ticket.id);
+      }
+    });
+    bump(ticket.channel_id);
+    return true;
+  }
+
   function ticketRoutes(app, { auth, route, sendLimit }) {
     // The channel’s tickets, the most voted first (then the most recently active), and what you may do in it.
     app.get('/api/channels/:channelId/tickets', auth, route(req => {
@@ -1576,12 +1598,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         if (!manager && !(mine && (status === 'closed' || (status === 'open' && ticket.status === 'closed')))) {
           fail(403, 'Only moderators can change a ticket’s status.');
         }
-        if (status !== ticket.status) {
-          transaction(() => {
-            tq.status.run(status, at, ticket.id);
-            tq.reply.run(randomUUID(), ticket.id, req.user.id, 'status', status, at, null);
-          });
-        }
+        if (status !== ticket.status) setTicketStatus(ticket.id, status, req.user.id);
       }
       if (req.body?.title !== undefined || req.body?.body !== undefined || req.body?.kind !== undefined
         || req.body?.pictureIds !== undefined) {
@@ -1708,5 +1725,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const group = q.group.get(groupId);
     return Boolean(channel && group && channel.group_id === group.id && access(channel, group, userId).view);
   }
-  return { routes, canView, seesPlace, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis };
+  return { routes, canView, seesPlace, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis, setTicketStatus };
 }

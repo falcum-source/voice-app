@@ -3193,8 +3193,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // ---------- Tickets, for Claude ----------
   // Every ticket in every tickets channel, with its replies, read with the key in TICKETS_KEY (Authorization: Bearer
   // <key>) instead of an account, so Claude can read what people ask for when the owner says to. Read only: it changes
-  // nothing. Without TICKETS_KEY (or with one shorter than 24 characters) it isn't there. ?status=open,in_progress keeps
-  // those (default: all).
+  // nothing (except the status route below). Without TICKETS_KEY (or with one shorter than 24 characters) it isn't there.
+  // ?status=open,in_progress keeps those (default: all).
   const ticketsKeyHash = typeof ticketsKey === 'string' && ticketsKey.length >= 24 ? createHash('sha256').update(ticketsKey).digest() : null;
   const tx = {
     all: db.prepare(`SELECT t.*, u.username, c.name AS channel_name, g.name AS group_name,
@@ -3238,7 +3238,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const iso = ms => new Date(ms).toISOString();
     return {
       tickets: tx.all.all().filter(t => !statuses.length || statuses.includes(t.status)).map(t => ({
-        server: t.group_name, channel: t.channel_name, number: t.number, kind: t.kind, status: t.status, title: t.title,
+        id: t.id, server: t.group_name, channel: t.channel_name, number: t.number, kind: t.kind, status: t.status, title: t.title,
         body: t.body, author: t.username, votes: t.votes, appVersion: t.app_version ?? null, platform: t.platform ?? null,
         ...(t.pictures && { pictures: ticketPictureLinks(t.pictures) }),
         createdAt: iso(t.created_at), updatedAt: iso(t.updated_at),
@@ -3246,6 +3246,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
           ...(r.pictures && { pictures: ticketPictureLinks(r.pictures) }), at: iso(r.created_at) })),
       })),
     };
+  }));
+
+  // Closing a ticket (or setting another status) with the same key, when the owner says to: e.g. one that's already
+  // done or a duplicate. Body: { status: 'done' | 'closed' | 'in_progress' | 'open', reply?: 'Added in 0.1.12.' }.
+  // It's recorded as from the owner of the ticket's server, as if they set it in the app.
+  tx.owner = db.prepare('SELECT g.owner_id FROM tickets t JOIN channels c ON c.id = t.channel_id JOIN groups g ON g.id = c.group_id WHERE t.id = ?');
+  app.post('/api/admin/tickets/:ticketId/status', limiter(60, 60e3, req => req.ip), route(req => {
+    ticketsKeyOk(req);
+    const owner = tx.owner.get(req.params.ticketId)?.owner_id;
+    if (!owner || !chat.setTicketStatus(req.params.ticketId, req.body?.status, owner, req.body?.reply)) fail(404, 'That ticket is gone.');
+    return { ticket: { id: req.params.ticketId, status: req.body.status } };
   }));
 
   // ---------- Performance reports, for Claude ----------

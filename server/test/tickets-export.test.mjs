@@ -70,3 +70,26 @@ test('a ticket’s pictures can be fetched with the key', async () => {
   assert.equal((await get(one, ana.token)).status, 401);
   assert.equal((await get(loose, KEY)).status, 404); // not in a ticket: not readable with the key
 });
+
+test('a ticket can be closed with the key, with a reply, as the server’s owner', async () => {
+  const ana = (await api('POST', '/api/signup', { body: { email: 'txclose@example.com', username: 'txclose', password: 'password123' } })).body;
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Close' } })).body.group;
+  const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: ana.token, body: { name: 'tickets', kind: 'tickets' } })).body.channel;
+  const opened = (await api('POST', `/api/channels/${channel.id}/tickets`, { token: ana.token,
+    body: { kind: 'feature', title: 'Dark mode', body: 'Please.' } })).body.ticket;
+  const listed = (await api('GET', '/api/admin/tickets', { token: KEY })).body.tickets.find(t => t.title === 'Dark mode');
+  assert.equal(listed.id, opened.id);
+
+  const close = (body, token = KEY) => api('POST', `/api/admin/tickets/${opened.id}/status`, { token, body });
+  assert.equal((await close({ status: 'done' }, ana.token)).status, 401);
+  assert.equal((await api('POST', `/api/admin/tickets/${opened.id}/status`, { token: KEY, at: bare, body: { status: 'done' } })).status, 404);
+  assert.equal((await close({ status: 'gone' })).status, 400);
+  assert.equal((await api('POST', '/api/admin/tickets/nope/status', { token: KEY, body: { status: 'done' } })).status, 404);
+  assert.equal((await close({ status: 'done', reply: 'Already added in 0.1.12.' })).status, 200);
+
+  const seen = (await api('GET', `/api/tickets/${opened.id}`, { token: ana.token })).body;
+  assert.equal(seen.ticket.status, 'done');
+  assert.deepEqual(seen.replies.map(r => [r.kind ?? null, r.text, shownName(r.author.username)]),
+    [[null, 'Already added in 0.1.12.', 'txclose'], ['status', 'done', 'txclose']]);
+  assert.equal((await api('GET', '/api/admin/tickets?status=done', { token: KEY })).body.tickets.some(t => t.id === opened.id), true);
+});
