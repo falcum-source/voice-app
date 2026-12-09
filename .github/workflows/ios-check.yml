@@ -9,6 +9,10 @@ on:
     paths: ['app/ios/**', 'app/native/**', 'app/lib/**', 'app/pubspec.*', '.github/workflows/ios-check.yml']
   workflow_dispatch:
 
+# One check at a time, for all branches together: a newer push cancels the check that's waiting or running, so
+# checks of old pushes don't take GitHub's few free Macs (about 5 at once) from each other and from iPhone builds.
+concurrency: { group: ios-check, cancel-in-progress: true }
+
 env:
   FLUTTER_VERSION: 3.50.2 # as in build.yml
 
