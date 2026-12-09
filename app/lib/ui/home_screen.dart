@@ -129,9 +129,11 @@ class _WideLayout extends StatelessWidget {
                         Expanded(
                           child: state.showFriends
                               ? HomeSidebar(state)
-                              : group == null
-                              ? (state.starting ? const LoadingChannels() : const SizedBox())
-                              : RoomsPanel(state, group),
+                              : _belowStatusBar(
+                                  group == null
+                                      ? (state.starting ? const LoadingChannels() : const SizedBox())
+                                      : RoomsPanel(state, group),
+                                ),
                         ),
                       ],
                     ),
@@ -152,12 +154,12 @@ class _WideLayout extends StatelessWidget {
               ? const LoadingMessages()
               : FriendsView(state))
         : group == null
-        ? (state.starting ? const LoadingMessages() : const NoGroupView())
+        ? _belowStatusBar(state.starting ? const LoadingMessages() : const NoGroupView())
         : state.chat != null
         ? ChatView(state, state.chat!, key: ValueKey(state.chat!.channelId))
         : inThisGroup
-        ? VoiceView(state)
-        : MembersView(state, group);
+        ? SafeArea(left: false, right: false, child: VoiceView(state))
+        : _belowStatusBar(MembersView(state, group));
     // The member list on the right, opened and closed with the members button in the channel's header.
     final withMembers = !state.showFriends && group != null && (state.chat != null || inThisGroup);
     final members = !withMembers
@@ -175,13 +177,17 @@ class _WideLayout extends StatelessWidget {
                 alignment: Alignment.centerLeft,
                 minWidth: membersWidth,
                 maxWidth: membersWidth,
-                child: MembersView(state, group, showHeader: false, compact: true),
+                child: _belowStatusBar(MembersView(state, group, showHeader: false, compact: true)),
               ),
             ),
           );
-    // Kept clear of a tablet's status bar and the navigation bar at the bottom, so nothing hides behind them.
+    // On a tablet the colours reach under the status bar and the home indicator (no empty band above or below): the
+    // headers (app bars) and the servers keep their contents below the status bar, and your bar and the message box
+    // keep theirs above the home indicator.
     return Scaffold(
       body: SafeArea(
+        top: false,
+        bottom: false,
         child: Row(
           children: [
             side,
@@ -213,6 +219,10 @@ class _WideLayout extends StatelessWidget {
     );
   }
 }
+
+/// A part of the tablet layout without an app bar of its own: its contents start below the status bar, with its
+/// colour reaching under it.
+Widget _belowStatusBar(Widget child) => SafeArea(left: false, right: false, bottom: false, child: child);
 
 /// Phones (and narrow windows): the same as the PC layout, without the main area. The servers and Home down the left,
 /// then the open server's channels and rooms (or, for Home, Friends and your DMs). A chat, the friends page, the

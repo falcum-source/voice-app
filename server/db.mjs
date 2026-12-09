@@ -283,6 +283,22 @@ export function openDatabase(dataDir) {
     created_at INTEGER NOT NULL,
     UNIQUE (user_id, name)
   )`);
+  // Your favourite GIFs (GIPHY links, from the picker or a message), each in one of your named folders or in none.
+  db.exec(`CREATE TABLE IF NOT EXISTS gif_folders (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS gif_favourites (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    preview TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    folder_id TEXT REFERENCES gif_folders(id) ON DELETE SET NULL,
+    added_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, url)
+  )`);
   db.exec(`CREATE TABLE IF NOT EXISTS group_icons (
     group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
     image BLOB NOT NULL,
@@ -339,7 +355,10 @@ export function openDatabase(dataDir) {
     target_email: 'TEXT', held: 'INTEGER',
     // A picture or video the check removed from a server channel: its fingerprint (sha256), and the sender's appeal
     // (their words, and when) if they think the check got it wrong.
-    picture_hash: 'TEXT', appeal: 'TEXT', appealed_at: 'INTEGER' };
+    picture_hash: 'TEXT', appeal: 'TEXT', appealed_at: 'INTEGER',
+    // A picture the check refused (kept as evidence until an admin decides): 'avatar' for a profile picture (which the
+    // admin can then let them keep), 'other' for anything else.
+    refused_for: 'TEXT' };
   // site_admin (1): made one of Destinova's admins by an owner (ADMIN_EMAILS), from the app (Settings → Admins).
   const userColumns = { suspended_until: 'INTEGER', suspended_reason: 'TEXT', site_admin: 'INTEGER NOT NULL DEFAULT 0' };
   for (const [table, columns] of [['reports', reportColumns], ['users', userColumns]]) {

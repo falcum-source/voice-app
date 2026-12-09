@@ -306,7 +306,8 @@ static inline float run(const Biquad *f, BiquadState *s, float x) {
 // would turn the game down), and with sound from the phone's speaker iOS then records from the back microphone, the
 // one by the cameras, meant for filming what's in front of you. It faces away from you and sits right where the hand
 // holding the phone goes, so friends heard you muffled, "like a hand over the mic". This picks the front microphone
-// (facing you), else the bottom one (the one used for calls). Headphone, Bluetooth and other microphones are left
+// (facing you), else the bottom one (the one used for calls), else the top one: iPads have no bottom microphone,
+// some none on the front either, so they recorded from the back one, behind the case and the hands. Headphone, Bluetooth and other microphones are left
 // alone: only the built-in microphone's own choice is set, and only while it's the one in use. In call mode (game
 // audio off) Apple's processing chooses itself, so nothing is changed then. iOS forgets the choice when the session's
 // mode or category changes, so it's made again on every route change.
@@ -324,7 +325,7 @@ static void pickMic(void) {
   }
   if (builtIn == nil) return;
   AVAudioSessionDataSourceDescription *want = nil;
-  for (NSString *side in @[ AVAudioSessionOrientationFront, AVAudioSessionOrientationBottom ]) {
+  for (NSString *side in @[ AVAudioSessionOrientationFront, AVAudioSessionOrientationBottom, AVAudioSessionOrientationTop ]) {
     for (AVAudioSessionDataSourceDescription *source in builtIn.dataSources) {
       if ([source.orientation isEqualToString:side]) {
         want = source;

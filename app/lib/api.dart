@@ -2485,6 +2485,7 @@ class Api {
     String reportId, {
     bool removeMessage = false,
     bool removePicture = false,
+    bool keepPicture = false,
     int suspendDays = 0,
     String note = '',
     bool police = false,
@@ -2492,6 +2493,7 @@ class Api {
   }) => _send('POST', '/api/admin/reports/$reportId/resolve', {
     'removeMessage': removeMessage,
     if (removePicture) 'removePicture': true,
+    if (keepPicture) 'keepPicture': true,
     'suspendDays': suspendDays,
     'note': note,
     if (police) 'police': true,
@@ -2838,6 +2840,37 @@ class Api {
       await _send('POST', '/api/gifs/events', {'event': event, 'ids': ids});
     } catch (_) {}
   }
+
+  /// Your favourite GIFs and their folders (they follow your account to every device).
+  Future<FavouriteGifs> favouriteGifs() async => FavouriteGifs.fromJson(await _send('GET', '/api/me/gif-favourites'));
+
+  /// Adds [gif] (a GIPHY link, as the picker sends it) to your favourites, or moves one you have; [folder]: a folder's
+  /// id, or null for none (with [move] false, a GIF you have stays where it is).
+  Future<FavouriteGifs> favouriteGif(String url, {String? preview, String title = '', String? folder, bool move = false}) async =>
+      FavouriteGifs.fromJson(
+        await _send('POST', '/api/me/gif-favourites', {
+          'url': url,
+          'preview': ?preview,
+          'title': title,
+          if (move || folder != null) 'folder': folder,
+        }),
+      );
+
+  Future<FavouriteGifs> unfavouriteGif(String url) async =>
+      FavouriteGifs.fromJson(await _send('POST', '/api/me/gif-favourites/remove', {'url': url}));
+
+  /// Makes a folder for favourite GIFs; gives them all and the new folder's id.
+  Future<(FavouriteGifs, String)> addGifFolder(String name) async {
+    final json = await _send('POST', '/api/me/gif-folders', {'name': name});
+    return (FavouriteGifs.fromJson(json), json['created'] as String);
+  }
+
+  Future<FavouriteGifs> renameGifFolder(String id, String name) async =>
+      FavouriteGifs.fromJson(await _send('PATCH', '/api/me/gif-folders/$id', {'name': name}));
+
+  /// Deletes a folder; its GIFs stay favourites.
+  Future<FavouriteGifs> deleteGifFolder(String id) async =>
+      FavouriteGifs.fromJson(await _send('DELETE', '/api/me/gif-folders/$id'));
 
   /// Pins or unpins a message in its channel.
   Future<void> pin(String messageId, bool pinned) =>
@@ -3242,6 +3275,47 @@ class RoomSounds {
 }
 
 /// A GIF in the picker: a small moving preview, and the link that's sent.
+/// Your favourite GIFs, newest first, and the folders you named for them.
+class FavouriteGifs {
+  const FavouriteGifs(this.folders, this.gifs);
+  final List<GifFolder> folders;
+  final List<FavouriteGif> gifs;
+
+  static const empty = FavouriteGifs([], []);
+
+  FavouriteGif? of(String url) => gifs.where((g) => g.url == url).firstOrNull;
+
+  factory FavouriteGifs.fromJson(Map<String, dynamic> json) => FavouriteGifs(
+    [
+      for (final f in json['folders'] as List? ?? [])
+        GifFolder((f as Map<String, dynamic>)['id'] as String, f['name'] as String),
+    ],
+    [
+      for (final g in json['gifs'] as List? ?? [])
+        FavouriteGif(
+          (g as Map<String, dynamic>)['url'] as String,
+          g['preview'] as String? ?? g['url'] as String,
+          g['title'] as String? ?? '',
+          g['folder'] as String?,
+        ),
+    ],
+  );
+}
+
+class GifFolder {
+  const GifFolder(this.id, this.name);
+  final String id;
+  final String name;
+}
+
+class FavouriteGif {
+  const FavouriteGif(this.url, this.preview, this.title, this.folder);
+  final String url;
+  final String preview;
+  final String title;
+  final String? folder;
+}
+
 class Gif {
   Gif(this.id, this.title, this.url, this.preview);
   final String id;

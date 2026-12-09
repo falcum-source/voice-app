@@ -131,7 +131,10 @@ class _ReportCard extends StatelessWidget {
     final hasMessage = report['messageId'] != null && report['messageThere'] == true;
     var remove = hasMessage;
     final profilePicture = report['profilePicture'] == true;
-    var removePicture = profilePicture;
+    // A profile picture the check refused: block it, or let them keep it after all (the check got it wrong).
+    final refusedProfilePicture = report['refusedProfilePicture'] == true;
+    var removePicture = profilePicture || refusedProfilePicture;
+    var keepPicture = false;
     var days = 0;
     final childSafety = report['childSafety'] != null;
     var police = false;
@@ -165,6 +168,39 @@ class _ReportCard extends StatelessWidget {
                     onChanged: (v) => setState(() => remove = v ?? false),
                     title: const Text('Remove the message for everyone'),
                   ),
+                if (refusedProfilePicture) ...[
+                  const Text('The refused profile picture', style: TextStyle(color: mutedText)),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('Remove and block it'),
+                        selected: removePicture,
+                        onSelected: (_) => setState(() {
+                          removePicture = true;
+                          keepPicture = false;
+                        }),
+                      ),
+                      ChoiceChip(
+                        label: const Text('Let them keep it'),
+                        selected: keepPicture,
+                        onSelected: (_) => setState(() {
+                          removePicture = false;
+                          keepPicture = true;
+                        }),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    keepPicture
+                        ? 'It becomes their profile picture, and they can put it up again.'
+                        : 'Nobody can put this picture up again.',
+                    style: const TextStyle(color: mutedText, fontSize: 12),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 if (profilePicture)
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
@@ -208,7 +244,7 @@ class _ReportCard extends StatelessWidget {
               child: Text(
                 appeal
                     ? (allow ? 'Accept appeal' : 'Keep it removed')
-                    : !remove && !removePicture && days == 0 && !police
+                    : !remove && !removePicture && !keepPicture && days == 0 && !police
                     ? 'Dismiss report'
                     : 'Do it',
               ),
@@ -224,6 +260,7 @@ class _ReportCard extends StatelessWidget {
         report['id'] as String,
         removeMessage: remove,
         removePicture: removePicture,
+        keepPicture: keepPicture,
         suspendDays: police ? -1 : days,
         note: reason,
         police: police,
