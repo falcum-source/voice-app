@@ -165,12 +165,13 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
 
 const _mic = MethodChannel('destinova/mic');
 
-/// iPhone: the app's own clean-up (RNNoise and a noise gate against typing, fingers on the phone, bumps;
-/// ios/Runner/MicCleanup.m), at the noise suppression's strength (0 off, 1 light, 2 normal, 3 strong).
-Future<void> setPhoneMicCleanup(int strength) async {
+/// iPhone: the app's own clean-up (the noise removal and a noise gate against typing, fingers on the phone, bumps;
+/// ios/Runner/MicCleanup.m), at the noise suppression's strength (0 off, 1 light, 2 normal, 3 strong), with the noise
+/// removal [engine] (0 Standard: DeepFilterNet 3, 1 Speed: RNNoise, 2 Test: low latency and RNNoise).
+Future<void> setPhoneMicCleanup(int strength, int engine) async {
   if (!isIOS) return;
   try {
-    await _mic.invokeMethod('set', {'on': strength > 0, 'strength': strength});
+    await _mic.invokeMethod('set', {'on': strength > 0, 'strength': strength, 'engine': engine});
   } catch (error) {
     debugPrint('Mic clean-up: $error');
   }

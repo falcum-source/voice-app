@@ -1,0 +1,48 @@
+# Checks that the iPhone app compiles, without signing or uploading anything, on pushes to Claude's working branches
+# that touch its code: a mistake in the iPhone's own code (Objective-C, the Rust and C it links) then shows before a
+# live iPhone build (those are only made with a release, build.yml). Can also be started by hand.
+name: iPhone compile check
+
+on:
+  push:
+    branches: ['claude/**']
+    paths: ['app/ios/**', 'app/native/**', 'app/lib/**', 'app/pubspec.*', '.github/workflows/ios-check.yml']
+  workflow_dispatch:
+
+env:
+  FLUTTER_VERSION: 3.50.2 # as in build.yml
+
+jobs:
+  ios:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    defaults: { run: { working-directory: app } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Newest Xcode
+        working-directory: .
+        timeout-minutes: 15
+        run: |
+          x=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -v -i beta | sort -V | tail -n 1)
+          if [ -n "$x" ]; then sudo xcode-select -s "$x"; fi
+          sudo xcodebuild -runFirstLaunch
+          xcodebuild -version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/native/dfn/target
+            app/native/dfn/vendor
+          key: dfn-ios-${{ runner.arch }}-${{ hashFiles('app/native/dfn/Cargo.lock', 'app/native/dfn/build-ios.sh') }}
+      - name: DeepFilterNet for the iPhone
+        timeout-minutes: 30
+        run: native/dfn/build-ios.sh
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+      - name: Use CocoaPods for the add-ons
+        run: flutter config --no-enable-swift-package-manager
+      - name: Compile (no signing)
+        run: flutter build ios --release --no-codesign
+      - name: App size
+        run: du -sh build/ios/iphoneos/Runner.app && du -sh build/ios/iphoneos/Runner.app/Runner

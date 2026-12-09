@@ -1,7 +1,7 @@
 // Checks native/mic_denoise.h at a rate the voice engine may use: noise alone (hiss, typing-like clicks, thumps) is
 // taken out, and a voice stays. As in the iPhone app (ios/Runner/MicCleanup.m), a low cut at 120 Hz comes first: it
 // takes the thumps, RNNoise the rest. The voice is a recording given as raw 16-bit mono at that rate. Run (from app/native):
-//   cc -O2 -I. -Irnnoise test/run_denoise.c rnnoise_all.c -lm -o /tmp/run_denoise
+//   cc -O2 -I. test/run_denoise.c rnnoise2_all.c -lm -o /tmp/run_denoise   (the iPhone's RNNoise; rnnoise_all.c: the older one)
 //   espeak-ng -w /tmp/speech.wav "Hello, can you hear me? I'm typing while I talk."
 //   for r in 48000 16000 32000 44100; do
 //     ffmpeg -loglevel error -y -i /tmp/speech.wav -ar $r -ac 1 -f s16le /tmp/speech.raw && /tmp/run_denoise /tmp/speech.raw $r

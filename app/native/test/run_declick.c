@@ -1,7 +1,7 @@
 // Checks native/mic_declick.h with RNNoise after it, as the iPhone app runs them at Strong (ios/Runner/MicCleanup.m):
 // taps (a nail on the screen, a button's click) between words and during them are taken out, and the voice alone is
 // left as it was. The voice is a recording given as raw 16-bit mono at that rate. Run (from app/native):
-//   cc -O2 -I. -Irnnoise test/run_declick.c rnnoise_all.c -lm -o /tmp/run_declick
+//   cc -O2 -I. test/run_declick.c rnnoise2_all.c -lm -o /tmp/run_declick   (the iPhone's RNNoise; rnnoise_all.c: the older one)
 //   espeak-ng -w /tmp/speech.wav "Hello, can you hear me? I'm talking while I tap on the screen. Stop it, kick the ball."
 //   for r in 48000 16000 44100; do
 //     ffmpeg -loglevel error -y -i /tmp/speech.wav -ar $r -ac 1 -f s16le /tmp/speech.raw && /tmp/run_declick /tmp/speech.raw $r
@@ -34,7 +34,6 @@ static int inTap(int i, float rate) {
   return t < 0.015f || (t > 0.03f && t < 0.045f); // the clicks themselves
 }
 
-// RNNoise once (light, normal, call mode) and twice (strong).
 // Runs the chain on x (n samples) the way MicCleanup.m does: per 10 ms block, the declicker (if on) told whether
 // RNNoise heard a voice in the last 200 ms, then RNNoise.
 static void chain(float *x, int n, int rate, int declick, int strength) {
@@ -82,7 +81,7 @@ int main(int argc, char **argv) {
     tapsPlain[i] = tapsDeclicked[i] = voice[i] + tap(i, (float)rate);
   }
   int bad = 0;
-  for (int strength = 1; strength <= 3; strength += 2) {
+  for (int strength = 1; strength <= 1; strength++) { // RNNoise once, as the iPhone app runs it
     // Without the declicker the sound goes in 4 ms later, so both reach RNNoise at the same moment.
     for (int i = 0; i < n; i++) {
       declicked[i] = voice[i];
@@ -116,12 +115,13 @@ int main(int argc, char **argv) {
     // turned down under the tap).
     const double gapBefore = db(gapPlain) - db(sig), gapAfter = db(gapDeclick) - db(sig);
     const double wordBefore = db(wordPlain) - db(sig), wordAfter = db(wordDeclick) - db(sig);
-    // What it does here: the voice alone is left as it was (under -40 dB of change), taps between words go 4 to 15 dB
-    // lower, and taps in words are no louder than without it.
-    const int ok = change < -40 && gapAfter < gapBefore - 3 && wordAfter < wordBefore + 1.5;
+    // What it does here: the voice alone is left as it was (under -40 dB of change), and the taps end up at least 30 dB
+    // under the voice, lower than RNNoise alone leaves them between words (1 to 13 dB, more with the older RNNoise) and
+    // no louder in words.
+    const int ok = change < -40 && gapAfter < -30 && gapAfter < gapBefore - 0.5 && wordAfter < wordBefore + 1.5;
     if (!ok) bad = 1;
     printf("RNNoise %d, %5d Hz: voice changed %6.1f dB; taps between words %6.1f -> %6.1f dB, in words %6.1f -> %6.1f dB"
-           "  %s\n", strength == 1 ? 1 : 2, rate, change, gapBefore, gapAfter, wordBefore, wordAfter, ok ? "ok" : "FAIL");
+           "  %s\n", 1, rate, change, gapBefore, gapAfter, wordBefore, wordAfter, ok ? "ok" : "FAIL");
   }
   return bad;
 }

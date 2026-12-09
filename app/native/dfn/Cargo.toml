@@ -1,0 +1,22 @@
+# DeepFilterNet 3 for the iPhone app's microphone clean-up (ios/Runner/MicCleanup.m): a small C interface (dfn.h) over
+# DeepFilterNet's own Rust code, with both its models built in. Built by build-ios.sh, which first fetches
+# DeepFilterNet (MIT or Apache 2.0, code and models) at a fixed commit into vendor/.
+[package]
+name = "destinova_dfn"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+deep_filter = { path = "vendor/DeepFilterNet/libDF", default-features = false, features = ["tract"] }
+ndarray = "0.15"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+debug = false
+strip = "debuginfo"

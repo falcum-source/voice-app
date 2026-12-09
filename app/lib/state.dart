@@ -101,6 +101,7 @@ class AppState extends ChangeNotifier {
     state.voice.processing = MicProcessing(
       // Before there were strengths, noise suppression was only on or off.
       noiseStrength: prefs.getInt('noiseStrength') ?? ((prefs.getBool('noiseSuppression') ?? true) ? 2 : 0),
+      noiseEngine: (prefs.getInt('noiseEngine') ?? 0).clamp(0, 2),
       // Not a setting: off with headphones, on without (VoiceController.checkHeadphones).
       echoCancellation: !state.voice.headphones,
       // Automatic mic volume used to be on for everyone; now it starts off (it made microphones hiss).
@@ -713,6 +714,7 @@ class AppState extends ChangeNotifier {
     final applying = voice.setProcessing(next);
     notifyListeners();
     await _prefs.setInt('noiseStrength', next.noiseStrength);
+    await _prefs.setInt('noiseEngine', next.noiseEngine);
     await _prefs.setBool('noiseSuppression', next.noiseSuppression);
     await _prefs.setBool('autoGain.v2', next.autoGain);
     await _prefs.setDouble('micVolume', next.inputVolume);

@@ -7,8 +7,12 @@
 // RNNoise itself works on 10 ms at 48 kHz, so other rates are brought up to 48 kHz and back. No delay is added on top
 // of RNNoise's own.
 //
-// The RNNoise source is in native/rnnoise/ (xiph/rnnoise 1cbdbcf, BSD, see native/rnnoise/COPYING), built once per
-// app from native/rnnoise_all.c. Used by the iPhone app (ios/Runner/MicCleanup.m).
+// The RNNoise source: native/rnnoise/ (xiph/rnnoise 1cbdbcf, BSD, see native/rnnoise/COPYING), built from
+// native/rnnoise_all.c (the Windows app), or the 2025 one in native/rnnoise2/, built from native/rnnoise2_all.c (the
+// iPhone app). Same functions.
+//
+// Another cleaner can run first on each 48 kHz frame (mic_denoise_set_filter): the iPhone's DeepFilterNet
+// (native/dfn). RNNoise then either runs after it on the sound, or only listens to say whether it's a voice (vad).
 //
 // Plain C (C99) and C++. Not thread safe: the caller keeps strength changes and processing apart.
 #ifndef DESTINOVA_MIC_DENOISE_H
@@ -32,6 +36,12 @@ typedef struct {
   int block;      /* samples per 10 ms at the engine's rate; 0 until the first block */
   float last;     /* the previous block's last sample, to join blocks when bringing them up to 48 kHz */
   float vad;      /* RNNoise's last guess (0 to 1) that the block holds voice */
+  /* Another cleaner run first on each 48 kHz frame (in place, 16-bit values held as floats; returns 0 if it couldn't,
+     and RNNoise then cleans instead), and whether RNNoise then runs on the sound (1) or only listens for a voice (0). */
+  int (*filter)(void *ctx, float *frame);
+  void *filterCtx;
+  int filterThenClean;
+  float listen[MIC_DENOISE_FRAME]; /* a copy RNNoise listens to */
   float frame[MIC_DENOISE_FRAME];
 } MicDenoise;
 
@@ -62,6 +72,14 @@ static inline void mic_denoise_set(MicDenoise *d, int strength) {
   if (strength == 0) d->vad = 1;
 }
 
+/// Sets the cleaner run first on each 48 kHz frame (NULL: none), and whether RNNoise then also cleans (1) or only
+/// listens for a voice (0). RNNoise must be on ([mic_denoise_set] above 0) either way.
+static inline void mic_denoise_set_filter(MicDenoise *d, int (*filter)(void *, float *), void *ctx, int thenClean) {
+  d->filter = filter;
+  d->filterCtx = ctx;
+  d->filterThenClean = thenClean;
+}
+
 /// Cleans up one 10 ms block ([n] samples, so the rate is n × 100) in place. Returns 0 if it left it as it was.
 static inline int mic_denoise_process(MicDenoise *d, float *x, int n) {
   if (d->strength == 0 || n <= 0 || n > MIC_DENOISE_MAX_BLOCK) return 0;
@@ -85,7 +103,12 @@ static inline int mic_denoise_process(MicDenoise *d, float *x, int n) {
     d->last = x[n - 1];
   }
   float vad = 0;
-  for (int p = 0; p < 2; p++) {
+  const int filtered = d->filter != NULL && d->filter(d->filterCtx, f);
+  if (filtered && !d->filterThenClean && d->pass[0] != NULL) {
+    memcpy(d->listen, f, sizeof(d->listen));
+    vad = rnnoise_process_frame(d->pass[0], d->listen, d->listen);
+  }
+  for (int p = 0; p < 2 && (!filtered || d->filterThenClean); p++) {
     if (d->pass[p] == NULL) continue;
     const float v = rnnoise_process_frame(d->pass[p], f, f);
     if (p == 0) vad = v;

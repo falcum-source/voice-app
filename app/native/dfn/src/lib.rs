@@ -1,0 +1,102 @@
+//! DeepFilterNet 3 behind a small C interface (dfn.h). Nothing here may unwind into C: every call catches a panic and
+//! reports a failure instead.
+use std::os::raw::c_int;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+use df::tract::{DfParams, DfTract, RuntimeParams};
+use ndarray::{ArrayView2, ArrayViewMut2};
+
+// The models, from DeepFilterNet's repository (fetched by build-ios.sh at a fixed commit, checksums checked there).
+static STANDARD: &[u8] = include_bytes!("../vendor/DeepFilterNet/models/DeepFilterNet3_onnx.tar.gz");
+static LOW_LATENCY: &[u8] = include_bytes!("../vendor/DeepFilterNet/models/DeepFilterNet3_ll_onnx.tar.gz");
+
+pub struct Dfn {
+    m: DfTract,
+    scratch_in: Vec<f32>,
+    scratch_out: Vec<f32>,
+}
+
+fn create(model: c_int, atten_lim_db: f32) -> Option<Box<Dfn>> {
+    let bytes = if model == 1 { LOW_LATENCY } else { STANDARD };
+    let params = DfParams::from_bytes(bytes).ok()?;
+    let rp = RuntimeParams::default_with_ch(1)
+        .with_atten_lim(atten_lim_db)
+        .with_thresholds(-15.0, 35.0, 35.0)
+        .with_post_filter(0.0);
+    let m = DfTract::new(params, &rp).ok()?;
+    let n = m.hop_size;
+    Some(Box::new(Dfn { m, scratch_in: vec![0.0; n], scratch_out: vec![0.0; n] }))
+}
+
+/// A new DeepFilterNet: model 0 standard, 1 low latency. atten_lim_db: how far noise may be turned down (100: all the
+/// way). Takes a while (the model is set up): not on the audio thread. NULL if it failed.
+#[no_mangle]
+pub extern "C" fn dfn_create(model: c_int, atten_lim_db: f32) -> *mut Dfn {
+    match catch_unwind(|| create(model, atten_lim_db)) {
+        Ok(Some(d)) => Box::into_raw(d),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+/// Samples it takes and gives at a time (480: 10 ms at 48 kHz).
+#[no_mangle]
+pub extern "C" fn dfn_frame_length(d: *const Dfn) -> usize {
+    match unsafe { d.as_ref() } {
+        Some(d) => d.m.hop_size,
+        None => 0,
+    }
+}
+
+/// Its sample rate (48000).
+#[no_mangle]
+pub extern "C" fn dfn_sample_rate(d: *const Dfn) -> usize {
+    match unsafe { d.as_ref() } {
+        Some(d) => d.m.sr,
+        None => 0,
+    }
+}
+
+/// Cleans one frame (dfn_frame_length samples, -1 to 1) from input into output (they may be the same). Returns its
+/// guess of how far the voice is over the noise, in dB, or NaN if it failed (output is then input).
+#[no_mangle]
+pub extern "C" fn dfn_process(d: *mut Dfn, input: *const f32, output: *mut f32) -> f32 {
+    let Some(d) = (unsafe { d.as_mut() }) else { return f32::NAN };
+    if input.is_null() || output.is_null() {
+        return f32::NAN;
+    }
+    let n = d.m.hop_size;
+    unsafe {
+        std::ptr::copy(input, d.scratch_in.as_mut_ptr(), n);
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let noisy = ArrayView2::from_shape((1, n), &d.scratch_in[..]).ok()?;
+        let enh = ArrayViewMut2::from_shape((1, n), &mut d.scratch_out[..]).ok()?;
+        d.m.process(noisy, enh).ok()
+    }));
+    match result {
+        Ok(Some(lsnr)) => {
+            unsafe { std::ptr::copy(d.scratch_out.as_ptr(), output, n) };
+            lsnr
+        }
+        _ => {
+            unsafe { std::ptr::copy(d.scratch_in.as_ptr(), output, n) };
+            f32::NAN
+        }
+    }
+}
+
+/// Changes how far noise may be turned down, in dB.
+#[no_mangle]
+pub extern "C" fn dfn_set_atten_lim(d: *mut Dfn, atten_lim_db: f32) {
+    if let Some(d) = unsafe { d.as_mut() } {
+        let _ = catch_unwind(AssertUnwindSafe(|| d.m.set_atten_lim(atten_lim_db)));
+    }
+}
+
+/// Frees it (NULL is fine).
+#[no_mangle]
+pub extern "C" fn dfn_free(d: *mut Dfn) {
+    if !d.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(d) })));
+    }
+}
