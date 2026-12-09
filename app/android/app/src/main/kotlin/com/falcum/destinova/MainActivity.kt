@@ -62,6 +62,8 @@ class MainActivity : FlutterActivity() {
         MicChainPlugin.start(this, flutterEngine.dartExecutor.binaryMessenger)
         // Sharing your screen in a call (ScreenShareService.kt).
         ScreenShareService.register(this, flutterEngine.dartExecutor.binaryMessenger)
+        // Choosing the speaker, earpiece, headphones or Bluetooth, and the microphone (AudioRoutes.kt).
+        AudioRoutes.register(this, flutterEngine.dartExecutor.binaryMessenger)
         // The app asks at its start why it last closed (see lib/crash_reports.dart).
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/crashes").setMethodCallHandler { call, result ->
             if (call.method != "since") return@setMethodCallHandler result.notImplemented()

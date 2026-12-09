@@ -23,6 +23,7 @@ import 'audio_mode.dart';
 import 'desktop.dart';
 import 'mic_chain.dart';
 import 'noise_filter.dart';
+import 'phone_audio.dart';
 import 'sounds.dart';
 import 'track_volume.dart';
 
@@ -369,6 +370,8 @@ class VoiceController extends ChangeNotifier {
       if ((_room == null && !connecting) || !_gameAudioAsked) return;
       if (await iphoneHeadset() == iphoneGameAudio.value) return;
       await applyAudioMode(gameAudio: true);
+      // The microphone picked in the app (phone_audio.dart) is set again in the new mode.
+      await PhoneAudio.instance.modeChanged();
       if (iphoneGameAudio.value && iphoneFix('appleVoice')) {
         unawaited(Future<void>.delayed(const Duration(seconds: 1), appleDuckingAgain));
       }
@@ -2074,6 +2077,8 @@ class VoiceController extends ChangeNotifier {
       );
       await _applyMic();
       await _keepAliveInBackground(true);
+      // Phones: the speaker, earpiece or headset and microphone picked in the app (phone_audio.dart).
+      unawaited(PhoneAudio.instance.joined());
     } catch (e) {
       if (this.roomId == roomId) {
         error = e is ApiException ? e.message : 'Couldn’t join voice: $e';
@@ -2123,6 +2128,7 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp() {
+    PhoneAudio.instance.left();
     _headsetTimer?.cancel();
     _headsetTimer = null;
     iphoneGameAudio.value = false;

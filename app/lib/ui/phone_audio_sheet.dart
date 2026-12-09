@@ -1,0 +1,206 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:material_ui/material_ui.dart';
+
+import '../phone_audio.dart';
+import 'theme.dart';
+
+/// The icon for where sound plays.
+IconData phoneAudioIcon(PhoneAudioKind? kind) => switch (kind) {
+  PhoneAudioKind.speaker => Icons.volume_up_rounded,
+  PhoneAudioKind.earpiece => Icons.phone_in_talk_rounded,
+  PhoneAudioKind.wired || PhoneAudioKind.usb => Icons.headphones_rounded,
+  PhoneAudioKind.bluetooth => Icons.bluetooth_audio_rounded,
+  PhoneAudioKind.car => Icons.directions_car_rounded,
+  PhoneAudioKind.airplay => Icons.airplay_rounded,
+  PhoneAudioKind.builtin => Icons.mic_rounded,
+  _ => Icons.speaker_phone_rounded,
+};
+
+/// Phones: choose where sound plays and which microphone is used (see phone_audio.dart). From the call's controls and
+/// from Settings → Voice & audio.
+Future<void> showPhoneAudioSheet(BuildContext context) => showModalBottomSheet<void>(
+  context: context,
+  isScrollControlled: true,
+  showDragHandle: true,
+  builder: (context) => const _PhoneAudioSheet(),
+);
+
+class _PhoneAudioSheet extends StatefulWidget {
+  const _PhoneAudioSheet();
+
+  @override
+  State<_PhoneAudioSheet> createState() => _PhoneAudioSheetState();
+}
+
+class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
+  final audio = PhoneAudio.instance;
+  PhoneAudioChoices? choices;
+  bool failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Refreshed when something is plugged in or out, or Bluetooth connects (and after each choice).
+    audio.addListener(_load);
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    audio.removeListener(_load);
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final next = await audio.load();
+      if (mounted) setState(() => choices = next);
+    } catch (e) {
+      debugPrint('Audio devices: $e');
+      if (mounted) setState(() => failed = true);
+    }
+  }
+
+  Future<void> _do(Future<void> Function() change) async {
+    try {
+      await change();
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Widget _heading(String text) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+    child: Text(text, style: const TextStyle(color: mutedText, fontSize: 13, fontWeight: FontWeight.w700)),
+  );
+
+  Widget _note(String text) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 2, 20, 8),
+    child: Text(text, style: const TextStyle(color: mutedText, fontSize: 12)),
+  );
+
+  Widget _option({
+    required IconData icon,
+    required String title,
+    String? subtitle,
+    required bool picked,
+    required VoidCallback onTap,
+  }) => ListTile(
+    leading: Icon(icon),
+    title: Text(title, overflow: TextOverflow.ellipsis),
+    subtitle: subtitle == null ? null : Text(subtitle),
+    trailing: picked ? Icon(Icons.check_rounded, color: accent) : null,
+    onTap: picked ? null : onTap,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final c = choices;
+    if (c == null) {
+      return SizedBox(
+        height: 160,
+        child: Center(
+          child: failed
+              ? const Text('Couldn’t read this phone’s audio devices.', style: TextStyle(color: mutedText))
+              : const SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2)),
+        ),
+      );
+    }
+    final output = audio.output;
+    final outputListed = output != null && c.outputs.any((d) => d.id == output.id);
+    final input = audio.input;
+    final inputListed = input != null && c.inputs.any((d) => d.id == input.id);
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _heading('SOUND PLAYS ON'),
+            if (c.now != null) _note('Now: ${c.now!.name}'),
+            if (c.outputNote != null) _note(c.outputNote!),
+            if (c.canChooseOutput) ...[
+              _option(
+                icon: Icons.auto_awesome_rounded,
+                title: 'Automatic',
+                subtitle: 'Headphones or Bluetooth when connected, otherwise the speaker',
+                picked: !outputListed,
+                onTap: () => _do(() => audio.setOutput(null)),
+              ),
+              for (final d in c.outputs)
+                _option(
+                  icon: phoneAudioIcon(d.kind),
+                  title: d.name,
+                  picked: outputListed && output?.id == d.id,
+                  onTap: () => _do(() => audio.setOutput(d)),
+                ),
+            ],
+            if (c.systemPicker)
+              ListTile(
+                leading: const Icon(Icons.airplay_rounded),
+                title: const Text('Other devices…'),
+                subtitle: const Text('AirPlay, Bluetooth and the iPhone itself, in Apple’s list'),
+                onTap: () async {
+                  final opened = await audio.showSystemPicker();
+                  if (!opened && context.mounted) showMessage(context, 'Apple’s device list couldn’t be opened here.');
+                },
+              ),
+            const Divider(height: 20),
+            _heading('MICROPHONE'),
+            if (c.inputNote != null) _note(c.inputNote!),
+            _option(
+              icon: Icons.auto_awesome_rounded,
+              title: 'Automatic',
+              subtitle: 'The headset’s microphone when there is one, otherwise the phone’s',
+              picked: !inputListed,
+              onTap: () => _do(() => audio.setInput(null)),
+            ),
+            for (final d in c.inputs)
+              _option(
+                icon: phoneAudioIcon(d.kind),
+                title: d.name,
+                picked: inputListed && input?.id == d.id,
+                onTap: () => _do(() => audio.setInput(d)),
+              ),
+            if (c.inputs.isEmpty) _note('No other microphones right now.'),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Settings → Voice & audio on phones: where sound plays and the microphone, each opening the chooser.
+class PhoneAudioTiles extends StatelessWidget {
+  const PhoneAudioTiles({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final audio = PhoneAudio.instance;
+    return ListenableBuilder(
+      listenable: audio,
+      builder: (context, _) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: Icon(phoneAudioIcon(audio.output?.kind ?? audio.nowKind)),
+            title: const Text('Speaker or headphones'),
+            subtitle: Text(audio.output?.name ?? 'Automatic'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => unawaited(showPhoneAudioSheet(context)),
+          ),
+          ListTile(
+            leading: const Icon(Icons.mic_none_rounded),
+            title: const Text('Microphone'),
+            subtitle: Text(audio.input?.name ?? 'Automatic'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => unawaited(showPhoneAudioSheet(context)),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -27,6 +27,7 @@ import 'my_emojis.dart';
 import 'picture_framer.dart';
 import 'mic_sound_settings.dart';
 import 'notification_settings.dart';
+import 'phone_audio_sheet.dart';
 import 'profile_banner.dart';
 import 'stats_view.dart';
 import 'dialogs.dart';
@@ -222,7 +223,9 @@ class VoiceSettings extends StatelessWidget {
           ]),
         // Windows turns other apps' sound down in calls; the PC app can stop it (WindowsDuckingTile).
         if (Desktop.available) const SettingsSection('Other sounds', [WindowsDuckingTile()]),
-        // Phones switch by themselves (headphones, Bluetooth, speaker), so only PCs and PC browsers choose.
+        // The phone apps choose the speaker, earpiece, headset and microphone their own way (phone_audio.dart).
+        if (isPhone) const SettingsSection('Devices', [PhoneAudioTiles()]),
+        // PCs and PC browsers choose devices by name. (A phone's browser lists none to choose from.)
         if (!onPhone)
           SettingsSection('Devices', [
             _DeviceTile(input: true, state: state),

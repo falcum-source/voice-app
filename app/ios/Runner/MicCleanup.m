@@ -23,6 +23,8 @@
 #import "MicCleanup.h"
 
 #import <AVFoundation/AVFoundation.h>
+#import <AVKit/AVKit.h>
+#import <UIKit/UIKit.h>
 #import <flutter_webrtc/AudioManager.h>
 #import <flutter_webrtc/AudioProcessingAdapter.h>
 #import <flutter_webrtc/FlutterWebRTCPlugin.h>
@@ -325,6 +327,82 @@ static BOOL headsetInUse(void) {
   return NO;
 }
 
+// Choosing where sound plays and which microphone is used (lib/phone_audio.dart). The speaker or earpiece is chosen
+// through LiveKit (its speaker preference); here: what's there, a headset's or the iPhone's microphone (which iOS
+// also sends the sound to, for a Bluetooth or wired headset), and Apple's own list of devices (AirPlay, Bluetooth).
+static NSDictionary *portInfo(AVAudioSessionPortDescription *port) {
+  return @{@"type" : port.portType ?: @"", @"name" : port.portName ?: @"", @"uid" : port.UID ?: @""};
+}
+
+static NSDictionary *routesNow(void) {
+  AVAudioSession *session = AVAudioSession.sharedInstance;
+  NSMutableArray *outputs = [NSMutableArray array];
+  for (AVAudioSessionPortDescription *port in session.currentRoute.outputs) [outputs addObject:portInfo(port)];
+  NSMutableArray *inputs = [NSMutableArray array];
+  for (AVAudioSessionPortDescription *port in session.availableInputs ?: @[]) [inputs addObject:portInfo(port)];
+  AVAudioSessionPortDescription *input = session.currentRoute.inputs.firstObject;
+  return @{
+    @"outputs" : outputs,
+    @"inputs" : inputs,
+    @"input" : input.UID ?: (id)[NSNull null],
+    @"preferred" : session.preferredInput.UID ?: (id)[NSNull null],
+  };
+}
+
+// The microphone with this UID (nil or not found: iOS chooses again).
+static BOOL setInput(id uid) {
+  AVAudioSession *session = AVAudioSession.sharedInstance;
+  AVAudioSessionPortDescription *want = nil;
+  if ([uid isKindOfClass:[NSString class]]) {
+    for (AVAudioSessionPortDescription *port in session.availableInputs ?: @[]) {
+      if ([port.UID isEqualToString:uid]) want = port;
+    }
+    if (want == nil) return NO;
+  }
+  NSError *error = nil;
+  if (![session setPreferredInput:want error:&error]) {
+    NSLog(@"Input choice: %@", error);
+    return NO;
+  }
+  return YES;
+}
+
+// Apple's own list of where sound can play (the AirPlay button's), opened as if its button were tapped. The button is
+// kept, nearly invisible, at the bottom of the window, where the list appears from.
+static AVRoutePickerView *gRoutePicker;
+
+static BOOL showRoutePicker(void) {
+  UIWindow *window = nil;
+  for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+    if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+    for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
+      if (candidate.isKeyWindow) window = candidate;
+    }
+    if (window == nil) window = ((UIWindowScene *)scene).windows.firstObject;
+    if (window != nil) break;
+  }
+  if (window == nil) return NO;
+  if (gRoutePicker == nil) {
+    gRoutePicker = [[AVRoutePickerView alloc] initWithFrame:CGRectMake(0, 0, 2, 2)];
+    gRoutePicker.alpha = 0.02;
+    gRoutePicker.prioritizesVideoDevices = NO;
+  }
+  CGSize size = window.bounds.size;
+  gRoutePicker.frame = CGRectMake(size.width / 2 - 1, size.height - 90, 2, 2);
+  if (gRoutePicker.superview != window) [window addSubview:gRoutePicker];
+  NSMutableArray<UIView *> *views = [NSMutableArray arrayWithObject:gRoutePicker];
+  while (views.count > 0) {
+    UIView *view = views.firstObject;
+    [views removeObjectAtIndex:0];
+    if ([view isKindOfClass:[UIButton class]]) {
+      [(UIButton *)view sendActionsForControlEvents:UIControlEventTouchUpInside];
+      return YES;
+    }
+    [views addObjectsFromArray:view.subviews];
+  }
+  return NO;
+}
+
 static void pickMicSoon(void) {
   dispatch_async(dispatch_get_main_queue(), ^{
     pickMic();
@@ -535,6 +613,14 @@ static void setAppleDucking(void) {
       result(nil);
     } else if ([call.method isEqualToString:@"headset"]) {
       result(@(headsetInUse()));
+    } else if ([call.method isEqualToString:@"routes"]) {
+      NSMutableDictionary *routes = [routesNow() mutableCopy];
+      routes[@"headset"] = @(headsetInUse());
+      result(routes);
+    } else if ([call.method isEqualToString:@"setInput"]) {
+      result(@(setInput(call.arguments)));
+    } else if ([call.method isEqualToString:@"routePicker"]) {
+      result(@(showRoutePicker()));
     } else {
       result(FlutterMethodNotImplemented);
     }
@@ -544,9 +630,15 @@ static void setAppleDucking(void) {
                                                    queue:nil
                                               usingBlock:^(NSNotification *note) {
                                                 pickMicSoon();
+                                                NSNumber *reason = note.userInfo[AVAudioSessionRouteChangeReasonKey];
+                                                const BOOL newDevice =
+                                                    reason.unsignedIntegerValue ==
+                                                    AVAudioSessionRouteChangeReasonNewDeviceAvailable;
                                                 // Headphones in or out: Dart switches between game audio and call mode.
                                                 dispatch_async(dispatch_get_main_queue(), ^{
                                                   [channel invokeMethod:@"headset" arguments:@(headsetInUse())];
+                                                  // And refreshes the list of devices to choose from.
+                                                  [channel invokeMethod:@"routes" arguments:@(newDevice)];
                                                 });
                                               }];
 }
