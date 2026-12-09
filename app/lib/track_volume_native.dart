@@ -6,3 +6,6 @@ const maxPersonVolume = 2.0;
 
 /// Plays [track] at [volume] (1 as it comes).
 Future<void> setTrackVolume(RemoteAudioTrack track, double volume) => rtc.Helper.setVolume(volume, track.mediaStreamTrack);
+
+/// The website's video players play no sound of their own (see track_volume_web.dart); nothing to do in the apps.
+void silenceVideoPlayers() {}

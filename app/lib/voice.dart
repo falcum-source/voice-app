@@ -2170,7 +2170,10 @@ class VoiceController extends ChangeNotifier {
       connecting = false;
       notifyListeners();
       onJoined?.call(roomId);
-      if (kIsWeb) await room.startAudio();
+      if (kIsWeb) {
+        silenceVideoPlayers();
+        await room.startAudio();
+      }
       _applyListening();
       unawaited(_useChosenOutput());
       // The silentPush fix: iPhone notifications come without a sound while you're in voice (renewed every minute).
