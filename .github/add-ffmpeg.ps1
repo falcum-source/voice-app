@@ -20,6 +20,8 @@ gh release download latest -R BtbN/FFmpeg-Builds -p $pick.name -D $work
 if ($LASTEXITCODE -ne 0) { throw 'FFmpeg download failed' }
 Expand-Archive (Join-Path $work $pick.name) -DestinationPath $work
 $bin = Get-ChildItem -Recurse -Directory $work | Where-Object { $_.Name -eq 'bin' } | Select-Object -First 1
+# FFmpeg files from an earlier build (the build folder is kept between runs) go first.
+Get-ChildItem $release -Filter '*.dll' | Where-Object { $_.Name -match '^(avcodec|avutil|swresample)-\d+\.dll$' } | Remove-Item
 foreach ($name in 'avcodec-*.dll', 'avutil-*.dll', 'swresample-*.dll') {
   Get-ChildItem (Join-Path $bin.FullName $name) | Copy-Item -Destination $release
 }

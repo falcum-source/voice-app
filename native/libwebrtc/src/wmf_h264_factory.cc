@@ -3,14 +3,17 @@
 #include "src/win/wmf_h264_factory.h"
 
 #include <string>
+#include <vector>
 
 #include "absl/strings/match.h"
 #include "api/environment/environment.h"
+#include "api/video_codecs/video_decoder_software_fallback_wrapper.h"
 #include "api/video_codecs/sdp_video_format.h"
 #include "media/base/media_constants.h"
 #include "media/engine/simulcast_encoder_adapter.h"
 #include "rtc_base/logging.h"
 #include "src/win/wmf_h264_encoder.h"
+#include "src/win/wmf_h265_decoder.h"
 
 namespace webrtc {
 namespace {
@@ -88,7 +91,41 @@ class WmfH264VideoEncoderFactory : public VideoEncoderFactory {
   bool supported_ = false;
 };
 
+class WmfH264VideoDecoderFactory : public VideoDecoderFactory {
+ public:
+  explicit WmfH264VideoDecoderFactory(std::unique_ptr<VideoDecoderFactory> builtin)
+      : builtin_(std::move(builtin)), supported_(WmfH265Decoder::IsH264Supported()) {}
+
+  std::unique_ptr<VideoDecoder> Create(const Environment& env,
+                                       const SdpVideoFormat& format) override {
+    std::unique_ptr<VideoDecoder> software = builtin_->Create(env, format);
+    if (!supported_ || !software || !absl::EqualsIgnoreCase(format.name, kH264CodecName)) {
+      return software;
+    }
+    return CreateVideoDecoderSoftwareFallbackWrapper(
+        env, std::move(software), std::make_unique<WmfH265Decoder>(/*h264=*/true));
+  }
+
+  std::vector<SdpVideoFormat> GetSupportedFormats() const override {
+    return builtin_->GetSupportedFormats();
+  }
+
+  CodecSupport QueryCodecSupport(const SdpVideoFormat& format,
+                                 bool reference_scaling) const override {
+    return builtin_->QueryCodecSupport(format, reference_scaling);
+  }
+
+ private:
+  std::unique_ptr<VideoDecoderFactory> builtin_;
+  bool supported_ = false;
+};
+
 }  // namespace
+
+std::unique_ptr<VideoDecoderFactory> CreateWmfH264DecoderFactory(
+    std::unique_ptr<VideoDecoderFactory> builtin) {
+  return std::make_unique<WmfH264VideoDecoderFactory>(std::move(builtin));
+}
 
 std::unique_ptr<VideoEncoderFactory> CreateWmfH264EncoderFactory(
     std::unique_ptr<VideoEncoderFactory> builtin) {
