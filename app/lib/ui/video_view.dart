@@ -50,9 +50,18 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
   bool loading = false;
   String? error;
 
-  // Kept while it has a player, so scrolling it out of sight doesn't stop it or lose its place.
+  // Kept while it plays, so scrolling it out of sight doesn't stop it. A paused or finished one scrolled out of
+  // sight is let go (its player with it): each player holds a decoder and its frames, tens of MB.
   @override
-  bool get wantKeepAlive => player != null;
+  bool get wantKeepAlive => player?.value.isPlaying ?? false;
+  bool _wasPlaying = false;
+
+  void _playingChanged() {
+    final playing = player?.value.isPlaying ?? false;
+    if (playing == _wasPlaying) return;
+    _wasPlaying = playing;
+    updateKeepAlive();
+  }
 
   @override
   void didUpdateWidget(ChatVideo old) {
@@ -60,6 +69,7 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
     // Only a different video drops the player: the same one sent (its stand-in swapped for the sent copy) goes on.
     final was = old.message.picture?.id, now = widget.message.picture?.id;
     if (was != null && now != null && was != now && player != null) {
+      player!.removeListener(_playingChanged);
       unawaited(player!.dispose());
       player = null;
       updateKeepAlive();
@@ -101,8 +111,9 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
       if (!mounted) return unawaited(made.dispose());
       await made.setVolume(await _VideoVolume.load());
       setState(() => player = made);
-      updateKeepAlive();
+      made.addListener(_playingChanged);
       await made.play();
+      _playingChanged();
     } catch (e) {
       if (mounted) setState(() => error = e is ApiException ? e.message : 'That video couldn’t be played here.');
     } finally {

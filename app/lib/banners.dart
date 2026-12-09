@@ -15,8 +15,10 @@ class Banners {
   Banners._();
   static final instance = Banners._();
 
-  /// How many banners are kept in memory (each is up to a few hundred KB).
+  /// How many banners are kept in memory (most are a few hundred KB, a moving one up to 10 MB), and how many bytes
+  /// in all.
   static const _keep = 24;
+  static const _keepBytes = 20 << 20;
   final _pictures = <String, Uint8List>{}; // in the order they were last used
   final _loading = <String, Future<Uint8List?>>{};
   Api? _api;
@@ -73,8 +75,9 @@ class Banners {
   void _put(String key, Uint8List bytes) {
     _pictures.remove(key);
     _pictures[key] = bytes;
-    while (_pictures.length > _keep) {
-      _pictures.remove(_pictures.keys.first);
+    var total = _pictures.values.fold(0, (a, b) => a + b.length);
+    while (_pictures.length > 1 && (_pictures.length > _keep || total > _keepBytes)) {
+      total -= _pictures.remove(_pictures.keys.first)!.length;
     }
   }
 }

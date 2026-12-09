@@ -2353,7 +2353,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                             ],
                           ),
                         )
-                      : Image.memory(picture.bytes, width: 74, height: 74, fit: BoxFit.cover),
+                      : Image.memory(
+                          picture.bytes,
+                          width: 74,
+                          height: 74,
+                          fit: BoxFit.cover,
+                          cacheWidth: (74 * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+                        ),
                 ),
                 Positioned(
                   top: -6,
@@ -4942,7 +4948,18 @@ void showPictureFull(BuildContext context, Uint8List bytes) {
             onTap: () => Navigator.pop(context),
             child: InteractiveViewer(
               maxScale: 5,
-              child: Center(child: Image.memory(bytes, fit: BoxFit.contain)),
+              // At most twice the screen's size (sharp when zoomed in a little), not a big photo's full size.
+              child: Center(
+                child: Image(
+                  image: ResizeImage(
+                    MemoryImage(bytes),
+                    width: (MediaQuery.sizeOf(context).width * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+                    height: (MediaQuery.sizeOf(context).height * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+                    policy: ResizeImagePolicy.fit,
+                  ),
+                  fit: BoxFit.contain,
+                ),
+              ),
             ),
           ),
         ),

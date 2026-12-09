@@ -87,12 +87,18 @@ class _ProfileBannerState extends State<ProfileBanner> {
         ),
         child: picture == null
             ? null
-            : Image.memory(
-                picture,
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-                filterQuality: FilterQuality.medium,
-                errorBuilder: (_, _, _) => const SizedBox(),
+            : LayoutBuilder(
+                // Decoded about as wide as it's shown (a banner is 1920 across, shown far smaller).
+                builder: (context, constraints) => Image.memory(
+                  picture,
+                  cacheWidth: constraints.maxWidth.isFinite
+                      ? (constraints.maxWidth * MediaQuery.devicePixelRatioOf(context)).ceil()
+                      : null,
+                  fit: BoxFit.cover,
+                  gaplessPlayback: true,
+                  filterQuality: FilterQuality.medium,
+                  errorBuilder: (_, _, _) => const SizedBox(),
+                ),
               ),
       ),
     );

@@ -9,15 +9,23 @@ import '../main.dart' show AppScope;
 import 'theme.dart';
 import 'window_active.dart';
 
-/// Pictures fetched so far: each is fetched once however often it shows. A failed one is tried again next time.
+/// Pictures fetched lately (the newest 300): each is fetched once however often it shows. A failed one is tried
+/// again next time.
 final _pictures = <String, Future<Uint8List?>>{};
-Future<Uint8List?> _cached(String key, Future<Uint8List?> Function() fetch) => _pictures.putIfAbsent(
-  key,
-  () => fetch().catchError((Object _) {
-    _pictures.remove(key);
-    return null;
-  }),
-);
+Future<Uint8List?> _cached(String key, Future<Uint8List?> Function() fetch) {
+  final had = _pictures.remove(key);
+  final picture =
+      had ??
+      fetch().catchError((Object _) {
+        _pictures.remove(key);
+        return null;
+      });
+  _pictures[key] = picture; // most recently used last
+  while (_pictures.length > 300) {
+    _pictures.remove(_pictures.keys.first);
+  }
+  return picture;
+}
 
 /// :name: in words.
 final customEmojiCode = RegExp(r':[A-Za-z0-9_]{2,32}:');
@@ -47,7 +55,15 @@ class CustomEmojiImage extends StatelessWidget {
         future: _cached('emoji:${emoji.id}', () => api.emojiImage(emoji.id)),
         // One that was deleted shows its name.
         builder: (context, got) => got.data != null
-            ? WhileActive(child: Image.memory(got.data!, fit: BoxFit.contain, gaplessPlayback: true))
+            ? WhileActive(
+                // Decoded at the size it's shown: one made from a GIF can be far bigger.
+                child: Image.memory(
+                  got.data!,
+                  fit: BoxFit.contain,
+                  gaplessPlayback: true,
+                  cacheWidth: (size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+                ),
+              )
             : got.connectionState == ConnectionState.done
             ? FittedBox(
                 child: Text(emoji.code, style: const TextStyle(color: mutedText)),
@@ -202,7 +218,14 @@ class ServerAvatar extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.all(2),
         child: ClipOval(
-          child: WhileActive(child: Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)),
+          child: WhileActive(
+            child: Image.memory(
+              bytes,
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+              cacheWidth: (size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+            ),
+          ),
         ),
       ),
     );
