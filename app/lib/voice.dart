@@ -643,16 +643,21 @@ class VoiceController extends ChangeNotifier {
   Future<void> _publishMic(Room room, LocalParticipant local, {required bool live}) async {
     final track = await LocalAudioTrack.create(room.roomOptions.defaultAudioCaptureOptions);
     final LocalTrackPublication<LocalAudioTrack> published;
+    // In the Windows and Android apps the sound chain holds it back and the track stays on: a track turned off stops
+    // the voice engine learning, so the hiss came when it was turned back on (see [settleMic]).
+    final settled = await settleMic();
     try {
       // Started here (publishing would start it) so it can be silenced before its first sound goes out.
       await track.start();
-      await track.disable();
+      if (settled) await settleMic(); // again, as the microphone has just opened
+      if (!settled) await track.disable();
       published = await local.publishAudioTrack(track);
     } catch (_) {
       await track.stop();
       rethrow;
     }
     if (!live) await published.mute(stopOnMute: false);
+    if (settled) return;
     Timer(_micSettle, () {
       // Muted meanwhile: unmuting turns it on then. (A push to talk press before this already turned it on.)
       if (_room != room || published.muted || !(sending || _screenSoundOn)) return;
@@ -709,7 +714,9 @@ class VoiceController extends ChangeNotifier {
     // noise suppression starts over and sent a loud hiss that faded over a few seconds. In the apps, new speakers start
     // the voice engine's clean-up over too (the native mic chain also holds the sound back then).
     final mic = (input || !kIsWeb) && room != null ? _localMic(room.localParticipant) : null;
-    if (mic != null) await mic.disable().catchError((Object _) => false);
+    // In the Windows and Android apps the sound chain holds it back with the microphone left on (see [settleMic]).
+    final settled = mic != null && await settleMic();
+    if (mic != null && !settled) await mic.disable().catchError((Object _) => false);
     try {
       if (device == null) {
         // Back to the default: reopen the microphone without a device, or let the system choose the output again.
@@ -727,7 +734,11 @@ class VoiceController extends ChangeNotifier {
     } catch (e) {
       debugPrint('Switching audio device: $e');
     }
-    if (mic != null) _unsilenceMic(room!, mic);
+    if (settled) {
+      unawaited(settleMic()); // from when the new device is open
+    } else if (mic != null) {
+      _unsilenceMic(room!, mic);
+    }
   }
 
   /// Silences [mic] again (a reopened one starts on) and turns it back on after [_micSettle], unless you left, muted

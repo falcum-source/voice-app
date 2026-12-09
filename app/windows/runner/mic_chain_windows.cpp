@@ -8,6 +8,7 @@
 #include <flutter/standard_method_codec.h>
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <mutex>
 
@@ -27,9 +28,15 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     if (ready_) mic_chain_set(&chain_, &settings_);
   }
 
-  void Initialize(int sample_rate_hz, int num_channels) override { Forget(); }
-  void Reset(int new_rate) override { Forget(); }
-  void Release() override { Forget(); }
+  void Initialize(int sample_rate_hz, int num_channels) override { Forget(true); }
+  void Reset(int new_rate) override { Forget(true); }
+  void Release() override { Forget(false); }
+
+  // A microphone is being opened or switched: hold its sound back while the engine learns (see SettleLocked).
+  void Settle() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    SettleLocked();
+  }
 
   void Process(int num_bands, int num_frames, int buffer_size, float* buffer) override {
     if (!buffer || num_frames <= 0 || num_frames > 960 || num_frames > buffer_size) return;
@@ -38,42 +45,49 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     if (!ready_ || chain_.rate != rate) {
       mic_chain_init(&chain_, rate, 32768, &settings_);
       ready_ = true;
-      settle_blocks_ = 0;
     }
     mic_chain_process(&chain_, buffer, num_frames);
     Settle(buffer, num_frames);
   }
 
  private:
-  void Forget() {
+  void Forget(bool settle) {
     std::lock_guard<std::mutex> lock(mutex_);
     ready_ = false;
+    if (settle) SettleLocked();
   }
 
   // The engine starts its clean-up over (Initialize/Reset above) when the speakers start or change: when someone
-  // joins your call, when you join one, or when you pick other speakers/headphones. Its noise suppression then knows
-  // nothing about your room and lets a loud hiss through for about two seconds while it learns. So after each start
-  // the microphone sends silence for 1.5 s and fades back in over 0.5 s.
-  static constexpr int kSilentBlocks = 150;  // 10 ms blocks
-  static constexpr int kFadeBlocks = 50;
+  // joins your call, when you join one, or when you pick other speakers/headphones; and a newly opened microphone
+  // (Settle, from Dart) starts it over too. Its noise suppression and echo cancelling then know nothing about your
+  // room and let a loud hiss through for about two seconds while they learn. So for that time the microphone sends
+  // silence (1.5 s, then fades back in over 0.5 s) while the track stays on: turning the track off instead stops the
+  // engine's learning until it's back on, and the hiss came then. By the clock, so a muted microphone (whose sound
+  // isn't processed) doesn't keep it for later.
+  static constexpr double kSilentSeconds = 1.5;
+  static constexpr double kFadeSeconds = 0.5;
+
+  void SettleLocked() { settle_until_ = Clock::now() + std::chrono::duration_cast<Clock::duration>(
+      std::chrono::duration<double>(kSilentSeconds + kFadeSeconds)); }
 
   void Settle(float* buffer, int num_frames) {
-    if (settle_blocks_ >= kSilentBlocks + kFadeBlocks) return;
-    const int block = settle_blocks_++;
-    if (block < kSilentBlocks) {
+    const double left = std::chrono::duration<double>(settle_until_ - Clock::now()).count();
+    if (left <= 0) return;
+    if (left > kFadeSeconds) {
       std::fill(buffer, buffer + num_frames, 0.0f);
       return;
     }
-    const float from = static_cast<float>(block - kSilentBlocks) / kFadeBlocks;
-    const float step = 1.0f / (kFadeBlocks * static_cast<float>(num_frames));
-    for (int i = 0; i < num_frames; i++) buffer[i] *= from + step * i;
+    const float from = static_cast<float>(1.0 - left / kFadeSeconds);
+    const float step = static_cast<float>(0.01 / kFadeSeconds) / num_frames;  // a block is 10 ms
+    for (int i = 0; i < num_frames; i++) buffer[i] *= std::min(1.0f, from + step * i);
   }
 
   std::mutex mutex_;
   MicChainSettings settings_;
   MicChain chain_{};
   bool ready_ = false;
-  int settle_blocks_ = 0;
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point settle_until_{};
 };
 
 MicChainProcessor* g_processor = nullptr;
@@ -117,6 +131,11 @@ void StartMicChain(flutter::BinaryMessenger* messenger) {
   g_channel = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       messenger, "destinova/mic", &flutter::StandardMethodCodec::GetInstance());
   g_channel->SetMethodCallHandler([](const auto& call, auto result) {
+    if (call.method_name() == "settle") {
+      g_processor->Settle();
+      result->Success(flutter::EncodableValue(Attach()));
+      return;
+    }
     if (call.method_name() != "chain") {
       result->NotImplemented();
       return;
