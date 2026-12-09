@@ -307,8 +307,9 @@ class MicProcessing {
   // suppression (much better than the browser's own, which leaves hiss and lets typing through), so that's off there.
   // The voice engine's automatic gain stays off: automatic volume is our own (in the sound chain).
   // iPhone call mode (no headphones): Apple's call processing already takes out noise and low rumble, so the voice
-  // engine's own is left off; stacked on Apple's (and RNNoise) it made voices sound watery.
-  bool get _engineNoise => noiseSuppression && !(isIOS && !iphoneGameAudio.value);
+  // engine's own is left off; stacked on Apple's (and RNNoise) it made voices sound watery. The same with a Bluetooth
+  // headset's microphone chosen in game audio mode, which uses Apple's call processing too (audio_mode.dart).
+  bool get _engineNoise => noiseSuppression && !(isIOS && (!iphoneGameAudio.value || iphoneBluetoothMic));
 
   AudioCaptureOptions captureOptions({String? deviceId, NoiseFilter? filter}) => AudioCaptureOptions(
     deviceId: deviceId,
@@ -410,6 +411,7 @@ class VoiceController extends ChangeNotifier {
     // come or go, and on phones when where sound plays changes.
     Hardware.instance.onDeviceChange.stream.listen((_) => _headphonesSoon());
     if (isPhone) PhoneAudio.instance.addListener(_headphonesSoon);
+    if (isIOS) PhoneAudio.instance.addListener(_bluetoothMicChanged);
     _headphonesSoon();
   }
 
@@ -2809,6 +2811,15 @@ class VoiceController extends ChangeNotifier {
     // In the apps, only the voice engine's own clean-up needs it.
     if (before.noiseSuppression == next.noiseSuppression && before.echoCancellation == next.echoCancellation) return;
     await _applyEngineProcessing();
+  }
+
+  bool _hadBluetoothMic = false;
+
+  /// iPhone: a Bluetooth headset's microphone chosen or not: the voice engine's own clean-up follows (_engineNoise).
+  void _bluetoothMicChanged() {
+    if (iphoneBluetoothMic == _hadBluetoothMic) return;
+    _hadBluetoothMic = iphoneBluetoothMic;
+    unawaited(_applyEngineProcessing());
   }
 
   /// Sets the voice engine's own clean-up on your microphone from [processing].
