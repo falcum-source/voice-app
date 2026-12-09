@@ -86,16 +86,108 @@ Future<void> _recordKey(BuildContext context, VoiceController voice) async {
     final got = await Desktop.captureKey();
     if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
     await dialog;
-    if (got != null) picked = TalkKey(got.$1, got.$2);
+    if (got != null) picked = TalkKey(got.$1, got.$3);
   } else {
-    picked = await showDialog<TalkKey>(context: context, builder: (context) => const _PressAKey(mouseToo: false));
+    final got = await showDialog<ToggleKey>(context: context, builder: (context) => const _PressAKey(mouseToo: false));
+    if (got != null) picked = TalkKey(got.code, got.name);
   }
   if (picked != null) await voice.setPushToTalk(key: picked);
 }
 
+/// Shortcuts that mute and deafen you (each press toggles). Not on phones.
+Widget toggleKeysSection(BuildContext context, VoiceController voice) {
+  Widget tile({required bool deafen}) {
+    final key = deafen ? voice.deafenKey : voice.muteKey;
+    return ListTile(
+      leading: Icon(deafen ? Icons.headset_off_outlined : Icons.mic_off_outlined),
+      title: Text(deafen ? 'Deafen' : 'Mute'),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          OutlinedButton(
+            onPressed: () => _recordToggleKey(context, voice, deafen: deafen),
+            child: Text(key?.label ?? 'Set a key'),
+          ),
+          if (key != null)
+            IconButton(
+              tooltip: 'Remove shortcut',
+              onPressed: () => voice.setToggleKey(deafen: deafen, key: null),
+              icon: const Icon(Icons.close),
+            ),
+        ],
+      ),
+    );
+  }
+
+  return SettingsSection('Shortcuts', [
+    ListTile(
+      leading: const Icon(Icons.keyboard_outlined),
+      title: const Text('Mute and deafen shortcuts'),
+      subtitle: Text(
+        VoiceController.talkKeyWorksInBackground
+            ? 'Press one to turn it on or off. Works while a game is in front too. A key with Ctrl, Shift or Alt '
+                  'held is best, so it doesn’t get in the way of typing.'
+            : kIsWeb
+            ? 'Press one to turn it on or off. Only works while this tab is in front: a browser can’t hear keys '
+                  'pressed in a game. Use the Windows app for that.'
+            : 'Press one to turn it on or off while the app is in front.',
+      ),
+    ),
+    tile(deafen: false),
+    tile(deafen: true),
+  ]);
+}
+
+/// Waits for the next key (with Ctrl, Shift or Alt held, if any) and makes it the mute or deafen shortcut.
+Future<void> _recordToggleKey(BuildContext context, VoiceController voice, {required bool deafen}) async {
+  ToggleKey? picked;
+  if (Desktop.available) {
+    final dialog = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => const _PressAKey(mouseToo: true, combo: true),
+    );
+    final got = await Desktop.captureKey(combo: true);
+    if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
+    await dialog;
+    if (got != null) picked = ToggleKey(got.$1, got.$2, got.$3);
+  } else {
+    voice.pickingKey = true;
+    try {
+      picked = await showDialog<ToggleKey>(
+        context: context,
+        builder: (context) => const _PressAKey(mouseToo: false, combo: true),
+      );
+    } finally {
+      voice.pickingKey = false;
+    }
+  }
+  if (picked == null) return;
+  // The same shortcut can't do both.
+  final other = deafen ? voice.muteKey : voice.deafenKey;
+  if (other != null && other.code == picked.code && other.mods == picked.mods) {
+    await voice.setToggleKey(deafen: !deafen, key: null);
+  }
+  await voice.setToggleKey(deafen: deafen, key: picked);
+}
+
 class _PressAKey extends StatelessWidget {
-  const _PressAKey({required this.mouseToo});
+  const _PressAKey({required this.mouseToo, this.combo = false});
   final bool mouseToo;
+
+  /// A mute or deafen shortcut: Ctrl, Shift and Alt are held with a key, not keys of their own.
+  final bool combo;
+
+  static final _modifiers = {
+    LogicalKeyboardKey.controlLeft,
+    LogicalKeyboardKey.controlRight,
+    LogicalKeyboardKey.shiftLeft,
+    LogicalKeyboardKey.shiftRight,
+    LogicalKeyboardKey.altLeft,
+    LogicalKeyboardKey.altRight,
+    LogicalKeyboardKey.metaLeft,
+    LogicalKeyboardKey.metaRight,
+  };
 
   static String _name(LogicalKeyboardKey key) {
     if (key == LogicalKeyboardKey.space) return 'Space';
@@ -114,15 +206,26 @@ class _PressAKey extends StatelessWidget {
           ? null
           : (node, event) {
               if (event is! KeyDownEvent) return KeyEventResult.handled;
-              if (event.logicalKey == LogicalKeyboardKey.escape) {
+              if (combo && _modifiers.contains(event.logicalKey)) return KeyEventResult.handled;
+              final keyboard = HardwareKeyboard.instance;
+              final mods = !combo
+                  ? 0
+                  : (keyboard.isControlPressed ? ToggleKey.ctrl : 0) |
+                        (keyboard.isShiftPressed ? ToggleKey.shift : 0) |
+                        (keyboard.isAltPressed ? ToggleKey.alt : 0);
+              if (event.logicalKey == LogicalKeyboardKey.escape && mods == 0) {
                 Navigator.pop(context);
               } else {
-                Navigator.pop(context, TalkKey(event.logicalKey.keyId, _name(event.logicalKey)));
+                Navigator.pop(context, ToggleKey(event.logicalKey.keyId, mods, _name(event.logicalKey)));
               }
               return KeyEventResult.handled;
             },
       child: Text(
-        mouseToo
+        combo
+            ? (mouseToo
+                  ? 'Press the key (with Ctrl, Shift or Alt if you like) or mouse button. Esc cancels.'
+                  : 'Press the key, with Ctrl, Shift or Alt if you like. Esc cancels.')
+            : mouseToo
             ? 'Press the key or mouse button to hold while you talk. Esc cancels.'
             : 'Press the key to hold while you talk. Esc cancels.',
         style: const TextStyle(color: mutedText),
