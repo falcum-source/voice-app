@@ -41,10 +41,11 @@
 #include "../../native/mic_chain.h"
 #include "../../native/mic_denoise.h"
 
-// Call mode (no headphones, or the callMode fix): Apple's call processing does the clean-up, and the app's own
-// (RNNoise and the gate, the sound chain, the fixes) is left out for now: on top of Apple's it broke the sound.
-// Set from Dart with the channel's "callMode" call (lib/audio_mode.dart, applyAudioMode). The shared screen's sound
-// is still mixed in.
+// Call mode (no headphones, or the callMode fix): Apple's call processing does the clean-up (echo and steady noise).
+// It lets taps on the screen and button clicks through, so RNNoise still runs on its sound, at the noise
+// suppression's strength. The rest of the app's own clean-up (the low cut, the gate and its hold-back, the sound
+// chain, the fixes) is left out: on top of Apple's it broke the sound. Set from Dart with the channel's "callMode"
+// call (lib/audio_mode.dart, applyAudioMode). The shared screen's sound is still mixed in.
 static atomic_bool gCallMode;
 
 /// The sound chain on the microphone's first channel (others get the same sound).
@@ -536,6 +537,38 @@ static void setAppleDucking(void) {
   adm.duckingLevel = RTCAudioDuckingLevelMin;
 }
 
+// Apple's microphone modes (iOS 15 and later): Standard, Voice Isolation (Apple's own noise removal, which also takes
+// out taps and clicks) and Wide Spectrum. Only the person can choose one, in the panel iOS shows (Control Center's
+// Mic Mode); it's offered while a call uses Apple's call processing (call mode) and iOS remembers it for the app.
+static NSString *micModeName(NSInteger mode) {
+  switch (mode) {
+    case 1:
+      return @"wideSpectrum";
+    case 2:
+      return @"voiceIsolation";
+    default:
+      return @"standard";
+  }
+}
+
+static id micModes(void) {
+  if (@available(iOS 15.0, *)) {
+    return @{
+      @"preferred" : micModeName(AVCaptureDevice.preferredMicrophoneMode),
+      @"active" : micModeName(AVCaptureDevice.activeMicrophoneMode),
+    };
+  }
+  return [NSNull null];
+}
+
+static BOOL showMicModes(void) {
+  if (@available(iOS 15.0, *)) {
+    [AVCaptureDevice showSystemUserInterface:AVCaptureSystemUserInterfaceMicrophoneModes];
+    return YES;
+  }
+  return NO;
+}
+
 @interface MicCleanup () <ExternalAudioProcessingDelegate>
 @end
 
@@ -553,6 +586,7 @@ static void setAppleDucking(void) {
   int _above, _hold;
   BOOL _open;
   float _gain, _attack, _release, _openLevel, _closeLevel;
+  BOOL _wasCall; // the last block was in call mode (on the audio thread)
 }
 
 + (instancetype)shared {
@@ -635,6 +669,13 @@ static void setAppleDucking(void) {
       result(routes);
     } else if ([call.method isEqualToString:@"setInput"]) {
       result(@(setInput(call.arguments)));
+    } else if ([call.method isEqualToString:@"micModes"]) {
+      result(micModes());
+    } else if ([call.method isEqualToString:@"showMicModes"]) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        showMicModes();
+      });
+      result(@YES);
     } else if ([call.method isEqualToString:@"routePicker"]) {
       result(@(showRoutePicker()));
     } else {
@@ -708,19 +749,29 @@ static void setAppleDucking(void) {
 
 - (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
   if (!atomic_load(&_on)) return;
-  if (atomic_load(&gCallMode)) {
-    atomic_store(&_reset, YES); // starts fresh when it's used again
-    return;
-  }
   const size_t frames = audioBuffer.frames;
   const size_t channels = MIN(audioBuffer.channels, (size_t)kMaxChannels);
   if (frames == 0 || frames > kMaxBlock || channels == 0) return;
   const size_t rate = frames * 100; // blocks are 10 ms
-  if (atomic_exchange(&_reset, NO) || rate != _rate) [self setUpForRate:rate];
+  // Into or out of call mode: everything starts fresh (RNNoise, and the gate from closed).
+  const BOOL call = atomic_load(&gCallMode);
+  const BOOL switched = call != _wasCall;
+  _wasCall = call;
+  if (atomic_exchange(&_reset, NO) || switched || rate != _rate) [self setUpForRate:rate];
   if (atomic_load(&_strength) != _usedStrength) [self setUpForStrength:atomic_load(&_strength)];
 
   float *data[kMaxChannels];
   for (size_t c = 0; c < channels; c++) data[c] = [audioBuffer rawBufferForChannel:c];
+
+  // Call mode: RNNoise alone, on what Apple's call processing leaves (taps, clicks, fingers on the screen).
+  if (call) {
+    if (mic_denoise_process(&_denoise, data[0], (int)frames)) {
+      for (size_t c = 1; c < audioBuffer.channels; c++) {
+        memcpy([audioBuffer rawBufferForChannel:c], data[0], frames * sizeof(float));
+      }
+    }
+    return;
+  }
 
   // 1. The low cut.
   for (size_t c = 0; c < channels; c++) {

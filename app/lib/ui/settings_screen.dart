@@ -353,6 +353,8 @@ class VoiceSettings extends StatelessWidget {
                 'on or off; the website and the iPhone app also have strengths.',
               ),
             ),
+          // iPhone: Apple's Voice Isolation, for calls without headphones (call mode).
+          if (isIOS) const _IphoneMicModeTile(),
           micBoostTile(state, processing),
           // Not a setting: it follows whether you use headphones (VoiceController.checkHeadphones).
           ListTile(
@@ -1894,4 +1896,71 @@ class _SnowSlider extends StatelessWidget {
       ],
     ),
   );
+}
+
+/// iPhone: Apple's Voice Isolation (iOS's Mic Mode), which only the person can turn on, in iOS's own panel. It works
+/// in calls without headphones (call mode, Apple's call processing), and iOS remembers it for the app.
+class _IphoneMicModeTile extends StatefulWidget {
+  const _IphoneMicModeTile();
+
+  @override
+  State<_IphoneMicModeTile> createState() => _IphoneMicModeTileState();
+}
+
+class _IphoneMicModeTileState extends State<_IphoneMicModeTile> with WidgetsBindingObserver {
+  ({String preferred, String active})? _modes;
+  bool _checked = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // Back from iOS's panel: show the mode chosen there.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _load();
+  }
+
+  Future<void> _load() async {
+    final modes = await iphoneMicModes();
+    if (!mounted) return;
+    setState(() {
+      _modes = modes;
+      _checked = true;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_checked && _modes == null) return const SizedBox.shrink(); // before iOS 15
+    final mode = switch (_modes?.preferred) {
+      'voiceIsolation' => 'On',
+      'wideSpectrum' => 'Off (Wide Spectrum)',
+      _ => 'Off (Standard)',
+    };
+    return ListTile(
+      leading: const Icon(Icons.record_voice_over_outlined),
+      title: Text('Apple’s Voice Isolation: $mode'),
+      subtitle: const Text(
+        'Apple’s own noise removal: also takes out taps, clicks and fingers on the screen. Works in calls without '
+        'headphones. Tap during a call and pick Voice Isolation.',
+      ),
+      isThreeLine: true,
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () async {
+        await showIphoneMicModes();
+        await Future<void>.delayed(const Duration(seconds: 1));
+        await _load();
+      },
+    );
+  }
 }

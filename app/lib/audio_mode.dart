@@ -96,8 +96,9 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
     await sendIphoneFixes();
     final game = gameAudio && !iphoneFix('callMode') && await iphoneHeadset();
     iphoneGameAudio.value = game;
-    // For now, call mode is Apple's call processing alone: the app's own mic clean-up, sound chain and fixes are
-    // left out (ios/Runner/MicCleanup.m, gCallMode), as on top of Apple's they broke the sound.
+    // Call mode is Apple's call processing with RNNoise on top (against taps and clicks); the rest of the app's own
+    // mic clean-up, the sound chain and the fixes are left out (ios/Runner/MicCleanup.m, gCallMode), as on top of
+    // Apple's they broke the sound.
     await _mic.invokeMethod('callMode', !game);
     if (game) {
       final apple = iphoneFix('appleVoice');
@@ -125,6 +126,31 @@ Future<void> setPhoneMicCleanup(int strength) async {
     await _mic.invokeMethod('set', {'on': strength > 0, 'strength': strength});
   } catch (error) {
     debugPrint('Mic clean-up: $error');
+  }
+}
+
+/// iPhone: Apple's microphone mode ('standard', 'voiceIsolation' or 'wideSpectrum'), as chosen for this app and as in
+/// use now. Null before iOS 15 (no modes).
+Future<({String preferred, String active})?> iphoneMicModes() async {
+  if (!isIOS) return null;
+  try {
+    final modes = await _mic.invokeMapMethod<String, Object?>('micModes');
+    if (modes == null) return null;
+    return (preferred: '${modes['preferred']}', active: '${modes['active']}');
+  } catch (error) {
+    debugPrint('Mic modes: $error');
+    return null;
+  }
+}
+
+/// iPhone: opens iOS's Mic Mode panel, where Voice Isolation is chosen (it lists the modes while a call uses Apple's
+/// call processing, so in call mode).
+Future<void> showIphoneMicModes() async {
+  if (!isIOS) return;
+  try {
+    await _mic.invokeMethod('showMicModes');
+  } catch (error) {
+    debugPrint('Mic modes: $error');
   }
 }
 
