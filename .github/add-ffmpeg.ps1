@@ -8,9 +8,10 @@ $work = Join-Path $env:RUNNER_TEMP 'ffmpeg'
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $work | Out-Null
 
-# The newest numbered FFmpeg version's LGPL shared build (not the daily one from master).
+# The LGPL shared build of the newest FFmpeg up to 8 (not the daily one from master): the decoder knows the DLL
+# names and the packet and frame layouts up to there (avcodec-60 to 62).
 $assets = (gh release view latest -R BtbN/FFmpeg-Builds --json assets | ConvertFrom-Json).assets
-$pick = $assets | Where-Object { $_.name -match '^ffmpeg-n(\d+)\.(\d+)-latest-win64-lgpl-shared-.*\.zip$' } |
+$pick = $assets | Where-Object { $_.name -match '^ffmpeg-n(\d+)\.(\d+)-latest-win64-lgpl-shared-.*\.zip$' -and [int]$Matches[1] -le 8 -and [int]$Matches[1] -ge 6 } |
   Sort-Object { [int]($_.name -replace '^ffmpeg-n(\d+)\.(\d+).*', '$1') }, { [int]($_.name -replace '^ffmpeg-n(\d+)\.(\d+).*', '$2') } |
   Select-Object -Last 1
 if (-not $pick) { throw 'No LGPL shared FFmpeg build found in BtbN/FFmpeg-Builds' }
