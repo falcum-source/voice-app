@@ -1,0 +1,675 @@
+// The performance report (Settings → Performance): how much the app uses (processor, graphics card, memory; see
+// app_usage.dart) next to what it's doing in a call, read every 2 seconds. While you share your screen: each copy
+// sent (size, frame rate, bitrate, and whether the graphics card or the processor encodes it). While you watch
+// someone's: each stream (size, frame rate, dropped frames, and what decodes it). Recorded readings become a plain-text
+// report to copy or save and send to us.
+import 'dart:async';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+
+import 'app_usage.dart';
+import 'ui/theme.dart' show Appearance;
+import 'updater.dart' show appVersion;
+import 'voice.dart';
+
+/// One copy of your shared screen as it's sent (the full one, 720p, 360p).
+class SentCopy {
+  const SentCopy({
+    required this.rid,
+    this.width,
+    this.height,
+    this.fps,
+    this.kbps,
+    this.encoder,
+    this.limitedBy,
+    this.encodeMs,
+    required this.sending,
+  });
+
+  /// LiveKit's name for the copy: f (full), h (half), q (quarter); empty without copies.
+  final String rid;
+  final int? width;
+  final int? height;
+  final double? fps;
+  final double? kbps;
+
+  /// The encoder, as WebRTC names it (e.g. "SimulcastEncoderAdapter (WMF_H264 (NVIDIA ...), OpenH264)").
+  final String? encoder;
+
+  /// What's holding it back ("bandwidth", "cpu"), null when nothing is.
+  final String? limitedBy;
+
+  /// The average time to encode one frame since the reading before.
+  final double? encodeMs;
+
+  /// Whether frames went out since the reading before (copies nobody watches are paused).
+  final bool sending;
+}
+
+/// A shared screen you're watching, as it arrives.
+class WatchedStream {
+  const WatchedStream({
+    required this.name,
+    this.width,
+    this.height,
+    this.fps,
+    this.kbps,
+    this.decoder,
+    this.decodeMs,
+    this.dropped = 0,
+    this.lost = 0,
+    this.freezes = 0,
+  });
+
+  final String name;
+  final int? width;
+  final int? height;
+  final double? fps;
+  final double? kbps;
+  final String? decoder;
+  final double? decodeMs;
+
+  /// Frames dropped and packets lost since the reading before; freezes since it started.
+  final int dropped;
+  final int lost;
+  final int freezes;
+}
+
+class PerfSample {
+  const PerfSample({
+    required this.time,
+    this.usage,
+    this.captured,
+    this.sent = const [],
+    this.watched = const [],
+  });
+
+  final DateTime time;
+  final AppUsage? usage;
+
+  /// Your shared screen as captured, before it's made into copies.
+  final ({int? width, int? height, double? fps})? captured;
+  final List<SentCopy> sent;
+  final List<WatchedStream> watched;
+}
+
+/// Where an encoder or decoder named [implementation] runs: one entry per encoder it's made of (a shared screen's
+/// copies each have their own: "SimulcastEncoderAdapter (A, B, C)"), true for the graphics card, false for the
+/// processor, null when it can't be told.
+List<({String name, bool? onGraphicsCard})> codecParts(String? implementation) {
+  if (implementation == null || implementation.isEmpty) return const [];
+  var inner = implementation;
+  const adapter = 'SimulcastEncoderAdapter';
+  if (inner.startsWith(adapter)) {
+    final open = inner.indexOf('(');
+    final close = inner.lastIndexOf(')');
+    if (open < 0 || close <= open) return [(name: inner, onGraphicsCard: null)];
+    inner = inner.substring(open + 1, close);
+  }
+  // Split at the commas outside brackets ("WMF_H264 (NVIDIA GeForce RTX 3070), OpenH264").
+  final parts = <String>[];
+  var depth = 0;
+  var start = 0;
+  for (var i = 0; i < inner.length; i++) {
+    final c = inner[i];
+    if (c == '(') depth++;
+    if (c == ')') depth = max(0, depth - 1);
+    if (c == ',' && depth == 0) {
+      parts.add(inner.substring(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.add(inner.substring(start).trim());
+  return [
+    for (final p in parts)
+      if (p.isNotEmpty) (name: p, onGraphicsCard: VoiceController.onGraphicsCard(p)),
+  ];
+}
+
+/// "graphics card", "processor", "2 on graphics card, 1 on processor", or "?".
+String codecPlace(String? implementation) {
+  final parts = codecParts(implementation);
+  if (parts.isEmpty) return '?';
+  final gpu = parts.where((p) => p.onGraphicsCard == true).length;
+  final cpu = parts.where((p) => p.onGraphicsCard == false).length;
+  if (gpu == parts.length) return 'graphics card';
+  if (cpu == parts.length) return 'processor';
+  if (gpu + cpu == 0) return '?';
+  return '$gpu on graphics card, $cpu on processor';
+}
+
+double? _num(Object? v) => v is num ? v.toDouble() : (v is String ? double.tryParse(v) : null);
+
+int? _int(Object? v) => _num(v)?.round();
+
+class PerformanceRecorder extends ChangeNotifier {
+  PerformanceRecorder._();
+
+  static final instance = PerformanceRecorder._();
+
+  /// Readings kept while recording: two hours' worth.
+  static const maxSamples = 3600;
+  static const interval = Duration(seconds: 2);
+
+  VoiceController? _voice;
+  Timer? _timer;
+  int _viewers = 0;
+  bool _sampling = false;
+
+  bool recording = false;
+  DateTime? recordingStarted;
+  DateTime? recordingStopped;
+  final samples = <PerfSample>[];
+
+  /// What changed while recording (an encoder falling back to the processor, a copy paused, sharing started), with
+  /// when.
+  final events = <(DateTime, String)>[];
+
+  /// The newest reading, recording or not.
+  PerfSample? latest;
+
+  MachineInfo? machine;
+
+  /// The performance page is showing (live numbers without recording).
+  void show(VoiceController voice) {
+    _voice = voice;
+    _viewers++;
+    _update();
+  }
+
+  void hide() {
+    _viewers = max(0, _viewers - 1);
+    _update();
+  }
+
+  void start(VoiceController voice) {
+    _voice = voice;
+    samples.clear();
+    events.clear();
+    _lastEncoder.clear();
+    _lastDecoder.clear();
+    _lastLimit.clear();
+    _lastSending.clear();
+    _wasSharing = null;
+    _wasWatching.clear();
+    recording = true;
+    recordingStarted = DateTime.now();
+    recordingStopped = null;
+    _update();
+    notifyListeners();
+  }
+
+  void stop() {
+    if (!recording) return;
+    recording = false;
+    recordingStopped = DateTime.now();
+    _update();
+    notifyListeners();
+  }
+
+  void clear() {
+    stop();
+    samples.clear();
+    events.clear();
+    recordingStarted = null;
+    recordingStopped = null;
+    notifyListeners();
+  }
+
+  void _update() {
+    final run = recording || _viewers > 0;
+    if (run && _timer == null) {
+      unawaited(_sample());
+      _timer = Timer.periodic(interval, (_) => unawaited(_sample()));
+      if (machine == null) {
+        unawaited(readMachine().then((m) {
+          machine = m;
+          notifyListeners();
+        }));
+      }
+    } else if (!run && _timer != null) {
+      _timer!.cancel();
+      _timer = null;
+    }
+  }
+
+  // The totals of each stream at the reading before, for the change since (by stats id).
+  final _before = <String, Map<String, Object?>>{};
+  final _lastEncoder = <String, String>{};
+  final _lastDecoder = <String, String>{};
+  final _lastLimit = <String, String>{};
+  final _lastSending = <String, bool>{};
+  bool? _wasSharing;
+  final _wasWatching = <String>{};
+
+  double? _rate(String id, Map<String, Object?> now, String key, double nowMs) {
+    final before = _before[id];
+    final a = _num(before?[key]);
+    final b = _num(now[key]);
+    final t0 = _num(before?['timestamp']);
+    if (a == null || b == null || t0 == null || nowMs <= t0) return null;
+    return (b - a) / (nowMs - t0);
+  }
+
+  double? _delta(String id, Map<String, Object?> now, String key) {
+    final a = _num(_before[id]?[key]);
+    final b = _num(now[key]);
+    return a == null || b == null ? null : b - a;
+  }
+
+  Future<void> _sample() async {
+    final voice = _voice;
+    if (voice == null || _sampling) return;
+    _sampling = true;
+    try {
+      final usage = await readAppUsage();
+      final reports = await voice.callStats();
+      final byId = {for (final r in reports) r.id: r};
+      final screens = voice.screens;
+      final mine = screens.where((s) => s.isYou).firstOrNull;
+      final myTrack = mine?.track.mediaStreamTrack.id;
+      final watchedNames = {
+        for (final s in screens)
+          if (!s.isYou && voice.isWatching(s.id)) s.track.mediaStreamTrack.id: s.name,
+      };
+
+      ({int? width, int? height, double? fps})? captured;
+      final sent = <SentCopy>[];
+      final watched = <WatchedStream>[];
+      final seen = <String, Map<String, Object?>>{};
+      for (final r in reports) {
+        final v = Map<String, Object?>.from(r.values);
+        final kind = v['kind'] ?? v['mediaType'];
+        if (kind != 'video') continue;
+        final ms = _num(v['timestamp']) ?? r.timestamp;
+        v['timestamp'] = ms;
+        if (r.type == 'outbound-rtp') {
+          if (myTrack == null) continue;
+          // Only your shared screen's copies (not your camera's), where the stats say which is which.
+          final source = byId[v['mediaSourceId']];
+          if (source != null) {
+            if (source.values['trackIdentifier'] != myTrack) continue;
+            captured ??= (
+              width: _int(source.values['width']),
+              height: _int(source.values['height']),
+              fps: _num(source.values['framesPerSecond']),
+            );
+          }
+          final frames = _delta(r.id, v, 'framesEncoded');
+          final encodeSeconds = _delta(r.id, v, 'totalEncodeTime');
+          final bytesPerMs = _rate(r.id, v, 'bytesSent', ms);
+          final reason = v['qualityLimitationReason'] as String?;
+          sent.add(
+            SentCopy(
+              rid: v['rid'] as String? ?? '',
+              width: _int(v['frameWidth']),
+              height: _int(v['frameHeight']),
+              fps: _num(v['framesPerSecond']),
+              kbps: bytesPerMs == null ? null : bytesPerMs * 8,
+              encoder: v['encoderImplementation'] as String?,
+              limitedBy: reason == null || reason == 'none' ? null : reason,
+              encodeMs: frames != null && frames > 0 && encodeSeconds != null ? encodeSeconds / frames * 1000 : null,
+              sending: v['active'] != false && (frames == null || frames > 0),
+            ),
+          );
+          seen[r.id] = v;
+        } else if (r.type == 'inbound-rtp') {
+          final name = watchedNames[v['trackIdentifier']];
+          if (name == null) continue;
+          final frames = _delta(r.id, v, 'framesDecoded');
+          final decodeSeconds = _delta(r.id, v, 'totalDecodeTime');
+          final bytesPerMs = _rate(r.id, v, 'bytesReceived', ms);
+          watched.add(
+            WatchedStream(
+              name: name,
+              width: _int(v['frameWidth']),
+              height: _int(v['frameHeight']),
+              fps: _num(v['framesPerSecond']),
+              kbps: bytesPerMs == null ? null : bytesPerMs * 8,
+              decoder: v['decoderImplementation'] as String?,
+              decodeMs: frames != null && frames > 0 && decodeSeconds != null ? decodeSeconds / frames * 1000 : null,
+              dropped: max(0, _delta(r.id, v, 'framesDropped')?.round() ?? 0),
+              lost: max(0, _delta(r.id, v, 'packetsLost')?.round() ?? 0),
+              freezes: _int(v['freezeCount']) ?? 0,
+            ),
+          );
+          seen[r.id] = v;
+        }
+      }
+      _before
+        ..clear()
+        ..addAll(seen);
+      // The copies from the full one down.
+      const order = {'f': 0, 'h': 1, 'q': 2};
+      sent.sort((a, b) => (order[a.rid] ?? 3).compareTo(order[b.rid] ?? 3));
+
+      final sample = PerfSample(
+        time: DateTime.now(),
+        usage: usage,
+        captured: mine == null ? null : captured,
+        sent: mine == null ? const [] : sent,
+        watched: watched,
+      );
+      latest = sample;
+      if (recording) {
+        _noteChanges(sample, voice);
+        samples.add(sample);
+        if (samples.length > maxSamples) samples.removeAt(0);
+      }
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Performance: $e');
+    } finally {
+      _sampling = false;
+    }
+  }
+
+  void _event(DateTime at, String what) {
+    events.add((at, what));
+    if (events.length > 500) events.removeAt(0);
+  }
+
+  void _noteChanges(PerfSample s, VoiceController voice) {
+    final sharing = s.sent.isNotEmpty;
+    if (_wasSharing != null && sharing != _wasSharing) {
+      _event(s.time, sharing ? 'Started sharing (${_shareSettings(voice)})' : 'Stopped sharing');
+    } else if (_wasSharing == null && sharing) {
+      _event(s.time, 'Sharing (${_shareSettings(voice)})');
+    }
+    _wasSharing = sharing;
+    for (final c in s.sent) {
+      final name = _copyName(c.rid);
+      final encoder = c.encoder;
+      if (encoder != null && encoder.isNotEmpty) {
+        final before = _lastEncoder[c.rid];
+        if (before != encoder) {
+          _event(
+            s.time,
+            before == null
+                ? '$name: encoder $encoder (${codecPlace(encoder)})'
+                : '$name: encoder changed from $before (${codecPlace(before)}) to $encoder (${codecPlace(encoder)})',
+          );
+          _lastEncoder[c.rid] = encoder;
+        }
+      }
+      final limit = c.limitedBy ?? 'none';
+      if ((_lastLimit[c.rid] ?? 'none') != limit) {
+        _event(s.time, limit == 'none' ? '$name: no longer held back' : '$name: held back by ${_limitName(limit)}');
+      }
+      _lastLimit[c.rid] = limit;
+      if (_lastSending[c.rid] != null && _lastSending[c.rid] != c.sending) {
+        _event(s.time, c.sending ? '$name: started sending (someone needs it)' : '$name: paused (nobody needs it)');
+      }
+      _lastSending[c.rid] = c.sending;
+    }
+    final names = {for (final w in s.watched) w.name};
+    for (final n in names.difference(_wasWatching)) {
+      _event(s.time, 'Watching $n');
+    }
+    for (final n in _wasWatching.difference(names)) {
+      _event(s.time, 'Stopped watching $n');
+    }
+    _wasWatching
+      ..clear()
+      ..addAll(names);
+    for (final w in s.watched) {
+      final decoder = w.decoder;
+      if (decoder == null || decoder.isEmpty) continue;
+      final before = _lastDecoder[w.name];
+      if (before != decoder) {
+        _event(
+          s.time,
+          before == null
+              ? '${w.name}: decoder $decoder (${codecPlace(decoder)})'
+              : '${w.name}: decoder changed from $before to $decoder (${codecPlace(decoder)})',
+        );
+        _lastDecoder[w.name] = decoder;
+      }
+    }
+  }
+
+  static String _copyName(String rid) => switch (rid) {
+    'f' => 'Full copy',
+    'h' => '720p copy',
+    'q' => '360p copy',
+    '' => 'Stream',
+    _ => 'Copy $rid',
+  };
+
+  static String _limitName(String reason) => switch (reason) {
+    'cpu' => 'the computer',
+    'bandwidth' => 'upload',
+    _ => reason,
+  };
+
+  static String _shareSettings(VoiceController voice) {
+    final q = voice.liveScreenQuality;
+    final lowered = voice.screenLoweredTo;
+    return [
+      q.label,
+      if (lowered != null) 'lowered to $lowered by the call',
+      voice.screenUse.label,
+      if (voice.shareInH265) 'H.265' else 'H.264',
+      if (voice.sharingFrom != null) 'from ${voice.sharingFrom}',
+    ].join(', ');
+  }
+
+  // ---------- The report ----------
+
+  static String _two(int n) => n.toString().padLeft(2, '0');
+  static String _clock(DateTime t) => '${_two(t.hour)}:${_two(t.minute)}:${_two(t.second)}';
+  static String _date(DateTime t) => '${t.year}-${_two(t.month)}-${_two(t.day)}';
+
+  static String _pct(double? v) => v == null ? '-' : '${v.round()}%';
+
+  static String _size(int? w, int? h) => w == null || h == null ? '?' : '${w}x$h';
+
+  static String _fps(double? fps) => fps == null ? '? fps' : '${fps.round()} fps';
+
+  static String _kbps(double? kbps) =>
+      kbps == null ? '' : (kbps >= 1000 ? '${(kbps / 1000).toStringAsFixed(1)} Mbit/s' : '${kbps.round()} kbit/s');
+
+  static String _ms(double? ms) => ms == null ? '' : '${ms.toStringAsFixed(1)} ms/frame';
+
+  /// A copy in one line: "full 1920x1080 60 fps 9.8 Mbit/s, graphics card, 3.1 ms/frame".
+  static String copyLine(SentCopy c) {
+    final name = switch (c.rid) {
+      'f' => 'full',
+      'h' => '720p',
+      'q' => '360p',
+      _ => c.rid.isEmpty ? 'stream' : c.rid,
+    };
+    if (!c.sending) return '$name paused';
+    return [
+      '$name ${_size(c.width, c.height)} ${_fps(c.fps)}',
+      if (c.kbps != null) _kbps(c.kbps),
+      codecPlace(c.encoder),
+      if (c.encodeMs != null) _ms(c.encodeMs),
+      if (c.limitedBy != null) 'held back by ${_limitName(c.limitedBy!)}',
+    ].join(', ');
+  }
+
+  static String streamLine(WatchedStream w) => [
+    '${w.name}: ${_size(w.width, w.height)} ${_fps(w.fps)}',
+    if (w.kbps != null) _kbps(w.kbps),
+    'decoded on ${codecPlace(w.decoder)}',
+    if (w.decodeMs != null) _ms(w.decodeMs),
+    if (w.dropped > 0) '${w.dropped} frames dropped',
+    if (w.lost > 0) '${w.lost} packets lost',
+    if (w.freezes > 0) '${w.freezes} freezes so far',
+  ].join(', ');
+
+  static ({double avg, double top})? _stats(Iterable<double?> values) {
+    final got = [for (final v in values) ?v];
+    if (got.isEmpty) return null;
+    return (avg: got.reduce((a, b) => a + b) / got.length, top: got.reduce(max));
+  }
+
+  static String _avgTop(({double avg, double top})? s) =>
+      s == null ? '-' : '${s.avg.round()}% average, ${s.top.round()}% highest';
+
+  /// The engine types any reading has, busiest kinds first by name.
+  static List<String> _engines(Iterable<PerfSample> samples) {
+    const known = ['3D', 'VideoEncode', 'VideoDecode', 'Copy'];
+    final all = {
+      for (final s in samples)
+        for (final g in s.usage?.gpu ?? const <GpuUse>[])
+          if (g.percent > 0 || known.contains(g.engine)) g.engine,
+    };
+    return [...known.where(all.contains), ...(all.difference(known.toSet()).toList()..sort())];
+  }
+
+  /// The recorded readings as a plain-text report.
+  String report(VoiceController voice) {
+    final b = StringBuffer();
+    final list = samples;
+    final started = recordingStarted ?? (list.isEmpty ? DateTime.now() : list.first.time);
+    final ended = recordingStopped ?? (list.isEmpty ? DateTime.now() : list.last.time);
+    final length = ended.difference(started);
+    b.writeln('Destinova performance report');
+    b.writeln(
+      'App: ${appVersion.isEmpty ? 'dev' : appVersion} on ${kIsWeb ? 'the website' : defaultTargetPlatform.name}'
+      ' (${operatingSystem.trim()})',
+    );
+    b.writeln(
+      'Recorded: ${_date(started)} ${_clock(started)} to ${_clock(ended)} '
+      '(${length.inMinutes} min ${length.inSeconds % 60} s, ${list.length} readings, one every ${interval.inSeconds} s)',
+    );
+    final m = machine;
+    final cores = list.map((s) => s.usage?.cores).whereType<int>().firstOrNull ?? m?.cores;
+    b.writeln('Processor: ${m?.processor ?? '?'}${cores == null ? '' : ' ($cores logical cores)'}');
+    if (m != null && m.graphicsCards.isNotEmpty) b.writeln('Graphics cards: ${m.graphicsCards.join('; ')}');
+    final displays = PlatformDispatcher.instance.displays;
+    if (displays.isNotEmpty) {
+      b.writeln(
+        'Screens: ${displays.map((d) => '${d.size.width.round()}x${d.size.height.round()} at ${d.refreshRate.round()} Hz'
+            ' (scale ${(d.devicePixelRatio * 100).round()}%)').join('; ')}',
+      );
+    }
+    final look = Appearance.instance;
+    b.writeln(
+      'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on' : 'off'}',
+    );
+    b.writeln('Sharing settings: ${_shareSettings(voice)}');
+    b.writeln();
+
+    b.writeln('Summary');
+    final cpuOne = _stats(list.map((s) => s.usage?.cpuOfOneCore));
+    final cpuAll = _stats(list.map((s) => s.usage?.cpu));
+    final pc = _stats(list.map((s) => s.usage?.systemCpu));
+    if (cpuOne == null) {
+      b.writeln('  The processor and graphics card use can\'t be read on this device.');
+    } else {
+      b.writeln('  App processor (one core = 100%): ${_avgTop(cpuOne)}');
+      b.writeln('  App processor (whole processor = 100%, as Task Manager): ${_avgTop(cpuAll)}');
+      if (pc != null) b.writeln('  Whole computer\'s processor: ${_avgTop(pc)}');
+      for (final engine in _engines(list)) {
+        b.writeln('  App graphics card, $engine: ${_avgTop(_stats(list.map((s) => s.usage?.gpuEngine(engine))))}');
+      }
+      final memory = _stats(list.map((s) => s.usage?.memoryMb));
+      final gpuMemory = _stats(list.map((s) => s.usage?.gpuMemoryMb));
+      if (memory != null) b.writeln('  App memory: ${memory.avg.round()} MB average, ${memory.top.round()} MB highest');
+      if (gpuMemory != null) {
+        b.writeln('  App graphics memory: ${gpuMemory.avg.round()} MB average, ${gpuMemory.top.round()} MB highest');
+      }
+    }
+    // The same while sharing, while watching, and while doing neither.
+    void part(String label, bool Function(PerfSample) when) {
+      final some = list.where(when).toList();
+      if (some.isEmpty || cpuOne == null) return;
+      b.writeln(
+        '  $label (${some.length} readings): app processor ${_avgTop(_stats(some.map((s) => s.usage?.cpuOfOneCore)))}'
+        ' of one core; graphics card 3D ${_pct(_stats(some.map((s) => s.usage?.gpuEngine('3D')))?.avg)},'
+        ' encode ${_pct(_stats(some.map((s) => s.usage?.gpuEngine('VideoEncode')))?.avg)},'
+        ' decode ${_pct(_stats(some.map((s) => s.usage?.gpuEngine('VideoDecode')))?.avg)} average',
+      );
+    }
+
+    part('While sharing', (s) => s.sent.isNotEmpty);
+    part('While watching', (s) => s.watched.isNotEmpty);
+    part('Neither', (s) => s.sent.isEmpty && s.watched.isEmpty);
+    final sharing = list.where((s) => s.sent.isNotEmpty).toList();
+    if (sharing.isNotEmpty) {
+      final cap = sharing.map((s) => s.captured).whereType<({int? width, int? height, double? fps})>().toList();
+      if (cap.isNotEmpty) {
+        b.writeln(
+          '  Captured screen: ${_size(cap.last.width, cap.last.height)}, '
+          '${_stats(cap.map((c) => c.fps))?.avg.round() ?? '?'} fps average',
+        );
+      }
+      for (final rid in ['f', 'h', 'q', '']) {
+        final copies = [for (final s in sharing) ...s.sent.where((c) => c.rid == rid && c.sending)];
+        if (copies.isEmpty) continue;
+        final fps = _stats(copies.map((c) => c.fps));
+        final ms = _stats(copies.map((c) => c.encodeMs));
+        final kbps = _stats(copies.map((c) => c.kbps));
+        final held = copies.where((c) => c.limitedBy == 'cpu').length;
+        b.writeln(
+          '  ${_copyName(rid)}: ${_size(copies.last.width, copies.last.height)}, ${fps?.avg.round() ?? '?'} fps average'
+          '${kbps == null ? '' : ', ${_kbps(kbps.avg)}'}'
+          '${ms == null ? '' : ', ${ms.avg.toStringAsFixed(1)} ms per frame average (${ms.top.toStringAsFixed(1)} highest)'}'
+          ', encoded on ${codecPlace(copies.last.encoder)}'
+          '${held == 0 ? '' : ', held back by the computer in $held of ${copies.length} readings'}',
+        );
+      }
+    }
+    final names = {for (final s in list) for (final w in s.watched) w.name};
+    for (final name in names) {
+      final streams = [for (final s in list) ...s.watched.where((w) => w.name == name)];
+      final fps = _stats(streams.map((w) => w.fps));
+      final ms = _stats(streams.map((w) => w.decodeMs));
+      final dropped = streams.fold(0, (a, w) => a + w.dropped);
+      b.writeln(
+        '  Watching $name: ${_size(streams.last.width, streams.last.height)}, ${fps?.avg.round() ?? '?'} fps average'
+        '${ms == null ? '' : ', ${ms.avg.toStringAsFixed(1)} ms per frame to decode'}'
+        ', decoded on ${codecPlace(streams.last.decoder)}, $dropped frames dropped, ${streams.last.freezes} freezes',
+      );
+    }
+    b.writeln();
+
+    b.writeln('What happened');
+    if (events.isEmpty) b.writeln('  Nothing changed.');
+    for (final (at, what) in events) {
+      b.writeln('  ${_clock(at)} $what');
+    }
+    b.writeln();
+
+    b.writeln('Readings (app processor: one core = 100%; PC: whole processor = 100%; graphics card: busiest engine)');
+    final engines = _engines(list);
+    for (final s in list) {
+      final u = s.usage;
+      final line = StringBuffer(_clock(s.time));
+      if (u != null) {
+        line.write(' | app ${_pct(u.cpuOfOneCore)} | PC ${_pct(u.systemCpu)}');
+        for (final e in engines) {
+          line.write(' | $e ${_pct(u.gpuEngine(e))}');
+        }
+        if (u.memoryMb != null) line.write(' | ${u.memoryMb!.round()} MB');
+      }
+      if (s.captured != null) {
+        line.write(' | captured ${_size(s.captured!.width, s.captured!.height)} ${_fps(s.captured!.fps)}');
+      }
+      for (final c in s.sent) {
+        line.write(' | ${copyLine(c)}');
+      }
+      for (final w in s.watched) {
+        line.write(' | ${streamLine(w)}');
+      }
+      b.writeln(line);
+    }
+    final encoders = {for (final s in list) for (final c in s.sent) ?c.encoder};
+    final decoders = {for (final s in list) for (final w in s.watched) ?w.decoder};
+    if (encoders.isNotEmpty || decoders.isNotEmpty) {
+      b.writeln();
+      b.writeln('Encoders and decoders seen (as WebRTC names them)');
+      for (final e in encoders) {
+        b.writeln('  Sending: $e');
+      }
+      for (final d in decoders) {
+        b.writeln('  Watching: $d');
+      }
+    }
+    return b.toString();
+  }
+}

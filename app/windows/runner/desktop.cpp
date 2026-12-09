@@ -823,6 +823,7 @@ void Stop() {
   on_talk = nullptr;
   on_capture = nullptr;
   UpdateHooks();
+  StopUsage();
 }
 
 }  // namespace desktop

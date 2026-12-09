@@ -27,6 +27,7 @@ import 'my_emojis.dart';
 import 'picture_framer.dart';
 import 'mic_sound_settings.dart';
 import 'notification_settings.dart';
+import 'performance_view.dart';
 import 'phone_audio_sheet.dart';
 import 'profile_banner.dart';
 import 'stats_view.dart';
@@ -67,6 +68,7 @@ class SettingsScreen extends StatelessWidget {
             title: 'Notifications',
             onTap: () => open(const NotificationSettings()),
           ),
+          SettingsNavRow(icon: Icons.speed_rounded, title: 'Performance', onTap: () => open(const PerformanceScreen())),
         ]),
         const SizedBox(height: 8),
         // Which build this is, to tell us when something's wrong (selectable, to copy).

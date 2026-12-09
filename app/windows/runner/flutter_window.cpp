@@ -189,6 +189,32 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "setMicLevel") {
           result->Success(flutter::EncodableValue(
               desktop::SetMicLevel(WideArgument(args, "name"), DoubleArgument(args, "level"))));
+        } else if (method == "usage") {
+          const desktop::Usage usage = desktop::ReadUsage();
+          flutter::EncodableList gpu;
+          for (const desktop::GpuEngineUse& engine : usage.gpu) {
+            gpu.push_back(flutter::EncodableValue(flutter::EncodableMap{
+                {flutter::EncodableValue("adapter"), flutter::EncodableValue(engine.adapter)},
+                {flutter::EncodableValue("engine"), flutter::EncodableValue(engine.engine)},
+                {flutter::EncodableValue("percent"), flutter::EncodableValue(engine.percent)},
+            }));
+          }
+          result->Success(flutter::EncodableValue(flutter::EncodableMap{
+              {flutter::EncodableValue("ready"), flutter::EncodableValue(usage.ready)},
+              {flutter::EncodableValue("cpu"), flutter::EncodableValue(usage.cpu_percent)},
+              {flutter::EncodableValue("systemCpu"), flutter::EncodableValue(usage.system_cpu_percent)},
+              {flutter::EncodableValue("cores"), flutter::EncodableValue(usage.cores)},
+              {flutter::EncodableValue("memoryMb"), flutter::EncodableValue(usage.memory_mb)},
+              {flutter::EncodableValue("gpuMemoryMb"), flutter::EncodableValue(usage.gpu_memory_mb)},
+              {flutter::EncodableValue("gpu"), flutter::EncodableValue(gpu)},
+          }));
+        } else if (method == "machine") {
+          flutter::EncodableList cards;
+          for (const std::string& card : desktop::GraphicsCards()) cards.push_back(flutter::EncodableValue(card));
+          result->Success(flutter::EncodableValue(flutter::EncodableMap{
+              {flutter::EncodableValue("processor"), flutter::EncodableValue(desktop::ProcessorName())},
+              {flutter::EncodableValue("graphicsCards"), flutter::EncodableValue(cards)},
+          }));
         } else {
           result->NotImplemented();
         }
