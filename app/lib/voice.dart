@@ -1184,6 +1184,14 @@ class VoiceController extends ChangeNotifier {
   /// null until it's known (see [_limitOwnScreen]).
   bool? screenOnGraphicsCard;
 
+  /// What's holding your live screen back right now, from what's being sent (WebRTC's own verdict): 'upload' when your
+  /// internet can't send it all, 'computer' when the encoder can't keep up, null when nothing is.
+  String? screenHeldBack;
+
+  /// Whether your live screen (Fast games, on the graphics card) is told to keep its sharpness and frame rate (see
+  /// [_keepGameWhole]); null until set.
+  bool? _gameKeptWhole;
+
   /// Whether a video encoder or decoder (WebRTC's name for it, as its stats give it) runs on the graphics card: ours on
   /// Windows (WMF_…), Android's (MediaCodec, c2.… that isn't Android's software one) and Apple's (VideoToolbox);
   /// OpenH264, libvpx and FFmpeg run on the processor, as does one that fell back to them.
@@ -1423,6 +1431,15 @@ class VoiceController extends ChangeNotifier {
             screenOnGraphicsCard = gpu;
             notifyListeners();
           }
+          final heldBack = switch (s.qualityLimitationReason) {
+            'bandwidth' => 'upload',
+            'cpu' => 'computer',
+            _ => null,
+          };
+          if (heldBack != screenHeldBack) {
+            screenHeldBack = heldBack;
+            notifyListeners();
+          }
           final w = (s.frameWidth ?? 0).toDouble(), h = (s.frameHeight ?? 0).toDouble();
           if (w <= 0 || h <= 0) continue;
           final seen = _sourceSize;
@@ -1432,6 +1449,7 @@ class VoiceController extends ChangeNotifier {
           );
         }
       } catch (_) {}
+      await _keepGameWhole(track);
     }
     final source = _sourceSize ?? _guessSourceSize(shared.height * base.scale);
     final limit = screenLimit;
@@ -1474,6 +1492,21 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
+  /// Fast games encoded on the graphics card keep their sharpness and frame rate (the Windows app; see
+  /// .github/whole-game-share.ps1). WebRTC counts the time a frame spends in the graphics card's encoder as processor
+  /// load, so while a game kept the card busy it took that for an overloaded processor and dropped the shared game to
+  /// a fraction of its size within seconds. Your upload still sets the bitrate, and viewers move to the smaller copies
+  /// when it runs short. Encoded on the processor, it lowers the sharpness when the processor can't keep up, as before.
+  Future<void> _keepGameWhole(LocalVideoTrack track) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows || _sharedUse != ScreenUse.games) return;
+    final whole = screenOnGraphicsCard == true;
+    if (whole == (_gameKeptWhole ?? false)) return;
+    _gameKeptWhole = whole;
+    await track.setDegradationPreference(
+      whole ? DegradationPreference.maintainFramerateAndResolution : DegradationPreference.maintainFramerate,
+    );
+  }
+
   static double _phoneCopyScale(({double short, double long}) source, ({double short, double long}) copy) =>
       max(1.0, max(source.short / copy.short, source.long / copy.long));
 
@@ -1496,6 +1529,8 @@ class VoiceController extends ChangeNotifier {
     _senderBase = null;
     _sourceSize = null;
     _limitChanged = DateTime(0);
+    _gameKeptWhole = null;
+    screenHeldBack = null;
   }
 
   /// Whether you see your own shared screen in the call (off by default: a picture of your own screen is rarely

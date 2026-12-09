@@ -522,6 +522,11 @@ class SharedScreens extends StatelessWidget {
                                 false => ' · Processor',
                                 null => '',
                               }}'
+                              '${switch (voice.screenHeldBack) {
+                                'upload' => ' · Held back by your upload',
+                                'computer' => ' · Held back by your computer',
+                                _ => '',
+                              }}'
                         : 'You’re live: your screen',
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.w600),
