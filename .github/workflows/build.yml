@@ -56,6 +56,10 @@ on:
         description: 'With "apps": build the Android and Windows apps from an older release''s app code (e.g. v0.1.11) with a new build number, so installed apps go back to it. The site and server are left as they are'
         type: string
         default: ''
+      webrtc:
+        description: 'With "apps" (test builds only): the Windows app''s WebRTC library from another release than webrtc-win-h264, e.g. webrtc-win-h264-next (a library built from a branch with libwebrtc.yml, to try encoder changes). The next test build goes back to the usual one'
+        type: string
+        default: ''
       apple_silicon:
         description: Build the iPhone app on GitHub's Apple Silicon Macs (faster, but often too busy to start) instead of the Intel ones
         type: boolean
@@ -446,10 +450,11 @@ jobs:
           (Get-Content windows\runner\Runner.rc) -replace '"ProductName", "Destinova"', '"ProductName", "Destinova Test"' -replace '"FileDescription", "Destinova"', '"FileDescription", "Destinova Test"' | Set-Content windows\runner\Runner.rc
           Copy-Item test_app\app_icon.ico windows\runner\resources\app_icon.ico -Force
           Copy-Item test_app\icon_rounded.png assets\icon\icon_rounded.png -Force
-      # Our WebRTC library, which sends shared screens in H.264 on the graphics card (see libwebrtc.yml).
+      # Our WebRTC library, which sends shared screens in H.264 on the graphics card (see libwebrtc.yml). A test build
+      # may try another (the "webrtc" input); a release always uses the usual one.
       - name: WebRTC with hardware H.264
         shell: pwsh
-        env: { GH_TOKEN: '${{ github.token }}' }
+        env: { GH_TOKEN: '${{ github.token }}', WEBRTC_TAG: "${{ !inputs.release && inputs.webrtc || '' }}" }
         run: ../.github/use-webrtc-h264.ps1
       # The screen's sound held back less before it's sent, so it keeps up with the picture.
       - name: Shorter screen sound delay
