@@ -1698,7 +1698,13 @@ class _RoomTile extends StatelessWidget {
     final people = current && voice.connected
         ? [
             for (final m in voice.members)
-              (id: m.id, name: m.name, speaking: m.speaking, muted: m.muted, deafened: m.deafened, sharing: m.sharing),
+              // Someone you just moved out of it is shown in their new room already.
+              if (m.id == state.user?.id || (state.movedTo(m.id) ?? room.id) == room.id)
+                (id: m.id, name: m.name, speaking: m.speaking, muted: m.muted, deafened: m.deafened, sharing: m.sharing),
+            // Someone you just moved into it, before their app has joined.
+            for (final u in room.inVoice)
+              if (state.movedTo(u.id) == room.id && !voice.members.any((m) => m.id == u.id))
+                (id: u.id, name: u.username, speaking: false, muted: false, deafened: false, sharing: false),
           ]
         : [
             for (final u in room.inVoice)

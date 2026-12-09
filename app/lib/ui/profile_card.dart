@@ -271,6 +271,8 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
 /// Moves [person] (in one of [server]'s voice rooms) to [to], and says so.
 Future<void> moveToRoom(BuildContext context, AppState state, Group server, User person, VoiceRoom to) async {
   await state.api.moveMember(server.id, person.id, to.id);
+  // They show in the new room straight away (the server lists them there too until their app has switched).
+  state.showMoved(server.id, person, to.id);
   if (state.group?.id == server.id) await state.reloadGroup(quiet: true);
   if (context.mounted) showMessage(context, '${person.name} was moved to ${to.name}');
 }
