@@ -10,6 +10,7 @@ import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'alerts.dart';
+import 'audio_mode.dart';
 import 'api.dart';
 import 'live.dart';
 import 'settings_sync.dart';
@@ -93,6 +94,7 @@ class AppState extends ChangeNotifier {
     unawaited(state.alerts.start());
     ChatCache.prefs = prefs;
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
+    iphoneFixesOn = (prefs.getStringList('iphoneFixes') ?? const []).toSet();
     state.askBeforeJoining = prefs.getBool('askBeforeJoining') ?? true;
     state.emojiHistory = prefs.getStringList('emojiHistory') ?? [];
     state.favoriteEmojis = prefs.getStringList('favoriteEmojis') ?? [];
@@ -766,6 +768,15 @@ class AppState extends ChangeNotifier {
   Future<void> setAskBeforeJoining(bool on) async {
     askBeforeJoining = on;
     await _prefs.setBool('askBeforeJoining', on);
+    notifyListeners();
+  }
+
+  /// Turns one of the iPhone sound fixes on or off (audio_mode.dart). The ones on the mic's sound apply at once.
+  Future<void> setIphoneFix(String id, bool on) async {
+    iphoneFixesOn = {...iphoneFixesOn.where((f) => f != id), if (on) id};
+    await _prefs.setStringList('iphoneFixes', iphoneFixesOn.toList()..sort());
+    voice.iphoneFixesChanged();
+    await sendIphoneFixes();
     notifyListeners();
   }
 

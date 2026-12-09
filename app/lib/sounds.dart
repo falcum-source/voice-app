@@ -5,6 +5,8 @@ import 'dart:async';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 
+import 'audio_mode.dart';
+
 class Sounds {
   Sounds._();
   static final instance = Sounds._();
@@ -99,6 +101,11 @@ class Sounds {
     }
     final player = alert ? (_alerts ?? _player) : _player;
     if (player == null) return;
+    // iPhone sound fixes (audio_mode.dart): in voice, friends heard these through your mic.
+    if (alert && inCall()) {
+      if (iphoneFix('noChimes')) return;
+      if (iphoneFix('hushChimes')) unawaited(hushMic(const Duration(milliseconds: 1500)));
+    }
     unawaited(
       () async {
         // Pings and messages come outside calls: on an iPhone they mix in with your music (see iphoneAudio). The

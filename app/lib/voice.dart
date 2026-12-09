@@ -243,7 +243,7 @@ class MicProcessing {
     deviceId: deviceId,
     noiseSuppression: noiseSuppression && filter == null,
     echoCancellation: echoCancellation,
-    autoGainControl: false,
+    autoGainControl: iphoneFix('appleGain'),
     highPassFilter: noiseSuppression,
     typingNoiseDetection: noiseSuppression && filter == null,
     processor: filter,
@@ -253,7 +253,7 @@ class MicProcessing {
   AudioProcessingOptions get processingOptions => AudioProcessingOptions(
     noiseSuppression: noiseSuppression,
     echoCancellation: echoCancellation,
-    autoGainControl: false,
+    autoGainControl: iphoneFix('appleGain'),
     highPassFilter: noiseSuppression,
   );
 }
@@ -756,6 +756,8 @@ class VoiceController extends ChangeNotifier {
 
   // Lost sound (see connectionLevel), counted every few seconds from WebRTC's totals.
   Timer? _lossTimer;
+  Timer? _quietTimer;
+  Api? _quietApi;
   ({num sent, num sentLost, Map<String, (num, num)> received})? _lossTotals;
   double? _sendLoss; // share of your sound lost on its way to the voice server, lately; null while you're quiet
   double? _receiveLoss; // the same for the others' sound on its way to you (whoever comes through best)
@@ -1834,6 +1836,9 @@ class VoiceController extends ChangeNotifier {
     return room;
   }
 
+  /// The iPhone sound fixes changed: a room got ready ahead may have the old ones.
+  void iphoneFixesChanged() => _discardPrepared();
+
   void _discardPrepared() {
     final old = _prepared;
     _prepared = null;
@@ -1989,6 +1994,17 @@ class VoiceController extends ChangeNotifier {
       if (kIsWeb) await room.startAudio();
       _applyListening();
       unawaited(_useChosenOutput());
+      // The silentPush fix: iPhone notifications come without a sound while you're in voice (renewed every minute).
+      if (iphoneFix('silentPush')) {
+        Future<void> quiet() => api.quietPushes(120).catchError((Object e) => debugPrint('Quiet pushes: $e'));
+        unawaited(quiet());
+        _quietTimer = Timer.periodic(const Duration(minutes: 1), (_) => unawaited(quiet()));
+        _quietApi = api;
+      }
+      // The appleVoice fix: Apple's voice processing is set up as the mic starts, so its ducking is set again now.
+      if (gameAudio && iphoneFix('appleVoice') && !iphoneFix('callMode')) {
+        unawaited(Future<void>.delayed(const Duration(seconds: 1), appleDuckingAgain));
+      }
       // Who's talking is read from WebRTC's stats. On a phone that's done half as often (each read builds the whole
       // stats report, for every person, and it kept iPhones warm), and only while the call screen is open in front.
       _levelTimer = Timer.periodic(Duration(milliseconds: isPhone ? 300 : 150), (_) => unawaited(_measureLevels()));
@@ -2047,6 +2063,10 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp() {
+    _quietTimer?.cancel();
+    _quietTimer = null;
+    unawaited(_quietApi?.quietPushes(0).catchError((Object e) => debugPrint('Quiet pushes: $e')));
+    _quietApi = null;
     _levelTimer?.cancel();
     _levelTimer = null;
     _lossTimer?.cancel();
