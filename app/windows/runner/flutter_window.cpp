@@ -278,9 +278,23 @@ bool FlutterWindow::OnCreate() {
                 {flutter::EncodableValue("title"), flutter::EncodableValue(Utf8FromUtf16(app.title.c_str()))},
                 {flutter::EncodableValue("foreground"), flutter::EncodableValue(app.foreground)},
                 {flutter::EncodableValue("fullscreen"), flutter::EncodableValue(app.fullscreen)},
+                {flutter::EncodableValue("name"), flutter::EncodableValue(Utf8FromUtf16(app.name.c_str()))},
             }));
           }
           result->Success(flutter::EncodableValue(apps));
+        } else if (method == "appIcon") {
+          int width = 0, height = 0;
+          std::vector<uint8_t> pixels;
+          if (desktop::AppIcon(WideArgument(args, "path"), static_cast<int>(IntArgument(args, "size")), &width, &height,
+                               &pixels)) {
+            result->Success(flutter::EncodableValue(flutter::EncodableMap{
+                {flutter::EncodableValue("width"), flutter::EncodableValue(width)},
+                {flutter::EncodableValue("height"), flutter::EncodableValue(height)},
+                {flutter::EncodableValue("pixels"), flutter::EncodableValue(std::move(pixels))},
+            }));
+          } else {
+            result->Success();
+          }
         } else if (method == "machine") {
           flutter::EncodableList cards;
           for (const std::string& card : desktop::GraphicsCards()) cards.push_back(flutter::EncodableValue(card));

@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'activity.dart' show ActivityApp;
 import 'alerts.dart';
 import 'audio_mode.dart';
 import 'api.dart';
@@ -129,6 +130,7 @@ class AppState extends ChangeNotifier {
     iphoneFixesOn = showIphoneFixes ? (prefs.getStringList('iphoneFixes') ?? const []).toSet() : <String>{};
     state.askBeforeJoining = prefs.getBool('askBeforeJoining') ?? true;
     state.shareActivity = prefs.getBool('shareActivity') ?? true;
+    state.activityApps = ActivityApp.listFrom(prefs.getString('activityApps'));
     state.emojiHistory = prefs.getStringList('emojiHistory') ?? [];
     state.favoriteEmojis = prefs.getStringList('favoriteEmojis') ?? [];
     state.pinnedDms = prefs.getStringList('pinnedDms') ?? [];
@@ -986,11 +988,20 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// What you're playing now, as activity.dart found it (null: nothing, or not shared).
+  /// Windows app: apps you added to show when they're running, with your own text (activity.dart).
+  List<ActivityApp> activityApps = [];
+
+  Future<void> setActivityApps(List<ActivityApp> apps) async {
+    activityApps = apps;
+    await _prefs.setString('activityApps', ActivityApp.listToJson(apps));
+    notifyListeners();
+  }
+
+  /// What you're doing now, as activity.dart found it (null: nothing, or not shared).
   Activity? myActivity;
 
   void setMyActivity(Activity? activity) {
-    if (activity?.name == myActivity?.name) return;
+    if (activity?.name == myActivity?.name && activity?.icon == myActivity?.icon) return;
     myActivity = activity;
     notifyListeners();
   }

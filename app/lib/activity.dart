@@ -1,10 +1,14 @@
-// "What you're playing": the Windows app looks at the apps with a window open every 15 seconds and, when one is a game,
-// tells the server, so it shows on your profile card ("Playing Hollow Knight, for 25 min"). A game is one of the known
-// ones below, or anything installed in a game store's library folder (Steam, Epic, Riot, Xbox, GOG, Ubisoft, EA).
-// Turned off in Settings → Privacy & safety. The phone apps and the website can't see other apps, so they show nothing.
+// "What you're doing": the Windows app looks at the apps with a window open every 15 seconds and, when one is a game
+// or an app you added (Settings → Privacy & safety → Activity, with your own text), tells the server with the program's
+// icon, so it shows on your profile card ("Hollow Knight, for 25 min"). A game is one of the known ones below, or
+// anything installed in a game store's library folder (Steam, Epic, Riot, Xbox, GOG, Ubisoft, EA). The phone apps and
+// the website can't see other apps, so they show nothing of their own.
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:image/image.dart' as img;
 
 import 'api.dart';
 import 'desktop.dart';
@@ -19,21 +23,63 @@ void watchActivity(AppState state) {
   unawaited(watcher.check());
 }
 
+/// An app you added to show when it's running, with the text to show for it (by default its name).
+class ActivityApp {
+  const ActivityApp(this.path, this.label);
+
+  /// The program's full path, as it was when added (it's found again by its file name, which survives updates).
+  final String path;
+  final String label;
+
+  String get exe => exeOf(path);
+
+  static ActivityApp? fromJson(Object? json) => json is Map && json['path'] is String && json['label'] is String
+      ? ActivityApp(json['path'] as String, json['label'] as String)
+      : null;
+  Map<String, Object?> toJson() => {'path': path, 'label': label};
+
+  static List<ActivityApp> listFrom(String? saved) {
+    try {
+      return [for (final a in jsonDecode(saved ?? '[]') as List) ?ActivityApp.fromJson(a)];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static String listToJson(List<ActivityApp> apps) => jsonEncode([for (final a in apps) a.toJson()]);
+}
+
+/// A program's file name, lower case ("spotify.exe").
+String exeOf(String path) {
+  final lower = path.toLowerCase();
+  return lower.substring(lower.lastIndexOf(r'\') + 1);
+}
+
+/// The name to offer for a running app: its own name for itself, else its file name without ".exe".
+String appNameOf(({String path, String title, bool foreground, bool fullscreen, String name}) app) {
+  if (app.name.isNotEmpty) return app.name;
+  final file = app.path.substring(app.path.lastIndexOf(r'\') + 1);
+  return file.toLowerCase().endsWith('.exe') ? file.substring(0, file.length - 4) : file;
+}
+
 class _ActivityWatcher {
   _ActivityWatcher(this.state);
   final AppState state;
 
   Activity? _sent; // what the server was last told (null: nothing)
   DateTime _sentAt = DateTime(0);
-  int _missed = 0; // checks in a row without the current game
+  int _missed = 0; // checks in a row without the current one
   bool _checking = false;
   bool _on = true;
+  String _apps = '';
 
-  // Turning it off (or signing out) clears it at once, not at the next check.
+  // Turning it off, signing out or changing the added apps shows at once, not at the next check.
   void settingsChanged() {
     final on = state.shareActivity && state.signedIn;
-    if (on == _on) return;
+    final apps = ActivityApp.listToJson(state.activityApps);
+    if (on == _on && apps == _apps) return;
     _on = on;
+    _apps = apps;
     unawaited(check());
   }
 
@@ -59,19 +105,31 @@ class _ActivityWatcher {
       state.setMyActivity(null);
       return _send(null);
     }
-    final games = <String, bool>{}; // name → in front or full screen
+    // What's running that counts: by the name it shows with.
+    final found = <String, ({String kind, bool inFront, String path})>{};
     for (final app in await Desktop.runningApps()) {
-      final name = gameName(app.path, app.title);
-      if (name != null) games[name] = (games[name] ?? false) || app.foreground || app.fullscreen;
+      final game = gameName(app.path, app.title);
+      final added = state.activityApps.where((a) => a.exe == exeOf(app.path)).firstOrNull;
+      final name = added?.label ?? game;
+      if (name == null) continue;
+      final had = found[name];
+      found[name] = (
+        kind: game != null ? 'playing' : 'using',
+        inFront: (had?.inFront ?? false) || app.foreground || app.fullscreen,
+        path: had?.path ?? app.path,
+      );
     }
+    // A game comes before an app you added; within that, the one already shown stays, else the one in front.
+    final best = found.values.any((f) => f.kind == 'playing') ? 'playing' : 'using';
     final current = state.myActivity;
+    final candidates = found.entries.where((f) => f.value.kind == best).toList();
     Activity? next;
-    if (current != null && games.containsKey(current.name)) {
-      next = current; // still playing: stays, whatever else opened
+    if (current != null && candidates.any((f) => f.key == current.name && f.value.kind == current.kind)) {
+      next = current;
       _missed = 0;
-    } else if (games.isNotEmpty) {
-      final name = games.entries.where((g) => g.value).firstOrNull?.key ?? games.keys.first;
-      next = Activity(name, DateTime.now());
+    } else if (candidates.isNotEmpty) {
+      final pick = candidates.where((f) => f.value.inFront).firstOrNull ?? candidates.first;
+      next = Activity(pick.key, DateTime.now(), kind: pick.value.kind, icon: await appIconPng(pick.value.path));
       _missed = 0;
     } else if (current != null && ++_missed < 2) {
       next = current; // a game can close its window for a moment (loading, changing the display mode)
@@ -80,14 +138,50 @@ class _ActivityWatcher {
     await _send(next);
   }
 
-  // Only when it changed, and again every 3 minutes while playing (the server forgets it when it restarts).
+  // Only when it changed, and again every 3 minutes while it lasts (the server forgets it when it restarts).
   Future<void> _send(Activity? activity) async {
-    final same = activity?.name == _sent?.name;
+    final same = activity?.name == _sent?.name && activity?.kind == _sent?.kind && activity?.icon == _sent?.icon;
     if (same && (activity == null || DateTime.now().difference(_sentAt) < const Duration(minutes: 3))) return;
     await state.api.setActivity(activity);
     _sent = activity;
     _sentAt = DateTime.now();
   }
+}
+
+// Programs' icons as PNGs, by path (null: none could be read).
+final _icons = <String, Uint8List?>{};
+
+/// The icon of the program at [path] as a small PNG (at most 64 pixels, under the server's 20 kB), or null.
+Future<Uint8List?> appIconPng(String path) async {
+  if (_icons.containsKey(path)) return _icons[path];
+  final got = await Desktop.appIcon(path, 64);
+  Uint8List? png;
+  try {
+    if (got != null) png = await compute(_png, got);
+  } catch (_) {}
+  if (_icons.length > 200) _icons.clear();
+  return _icons[path] = png;
+}
+
+Uint8List? _png((int, int, Uint8List) icon) {
+  final (width, height, pixels) = icon;
+  final image = img.Image.fromBytes(
+    width: width,
+    height: height,
+    bytes: pixels.buffer,
+    bytesOffset: pixels.offsetInBytes,
+    numChannels: 4,
+    rowStride: width * 4,
+    order: img.ChannelOrder.bgra,
+  );
+  for (final side in const [64, 48, 32]) {
+    final fit = math.max(image.width, image.height) <= side
+        ? image
+        : img.copyResize(image, width: side, height: side, interpolation: img.Interpolation.average);
+    final png = img.encodePng(fit, level: 9);
+    if (png.length <= 19000) return png;
+  }
+  return null;
 }
 
 /// Known games by their program's file name (lower case), wherever they're installed.

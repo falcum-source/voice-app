@@ -18,4 +18,13 @@ void main() {
     expect(gameName(r'C:\Program Files\Google\Chrome\Application\chrome.exe', 'YouTube'), isNull);
     expect(gameName(r'D:\SteamLibrary\steamapps\common\Some Game\UnityCrashHandler64.exe', ''), isNull);
   });
+
+  test('added apps are saved and found again by their file name', () {
+    const apps = [ActivityApp(r'C:\Users\me\AppData\Roaming\Spotify\Spotify.exe', 'Vibing')];
+    final back = ActivityApp.listFrom(ActivityApp.listToJson(apps));
+    expect(back.single.label, 'Vibing');
+    expect(back.single.exe, 'spotify.exe');
+    expect(ActivityApp.listFrom('not json'), isEmpty);
+    expect(exeOf(r'C:\Program Files\App\App.EXE'), 'app.exe');
+  });
 }

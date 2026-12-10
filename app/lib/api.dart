@@ -131,22 +131,43 @@ class User {
   };
 }
 
-/// What someone is playing: the game's name and when they started.
+/// What someone is doing: a game they're playing, or an app they added with their own text; since when, and the
+/// program's icon.
 class Activity {
-  const Activity(this.name, this.since);
+  const Activity(this.name, this.since, {this.kind = 'playing', this.iconId, this.icon});
   final String name;
   final DateTime since;
+
+  /// 'playing' (a game) or 'using' (an app they added).
+  final String kind;
+
+  /// Someone else's: the id of their icon on the server (Api.activityIcon), if it has one.
+  final String? iconId;
+
+  /// Yours: the icon itself (a PNG).
+  final Uint8List? icon;
 
   /// From the server's `activity` (absent, or from an older server: null).
   static Activity? fromJson(Object? json) {
     if (json is! Map) return null;
     final name = json['name'];
     final since = json['since'];
+    final icon = json['icon'];
     if (name is! String || name.isEmpty) return null;
-    return Activity(name, since is num ? DateTime.fromMillisecondsSinceEpoch(since.toInt()) : DateTime.now());
+    return Activity(
+      name,
+      since is num ? DateTime.fromMillisecondsSinceEpoch(since.toInt()) : DateTime.now(),
+      kind: json['kind'] == 'using' ? 'using' : 'playing',
+      iconId: icon is String && icon.isNotEmpty ? icon : null,
+    );
   }
 
-  Map<String, dynamic> toJson() => {'kind': 'playing', 'name': name, 'since': since.millisecondsSinceEpoch};
+  Map<String, dynamic> toJson() => {
+    'kind': kind,
+    'name': name,
+    'since': since.millisecondsSinceEpoch,
+    'icon': ?iconId,
+  };
 }
 
 /// A custom status: an emoji and/or a short line of text people see under your name, and when it clears itself (null:
@@ -2234,8 +2255,16 @@ class Api {
   /// What you're playing ([activity] null: nothing), so others see it on your profile card.
   Future<void> setActivity(Activity? activity) => _send('PUT', '/api/me/activity', {
     'name': activity?.name,
-    if (activity != null) 'since': activity.since.millisecondsSinceEpoch,
+    if (activity != null) ...{
+      'kind': activity.kind,
+      'since': activity.since.millisecondsSinceEpoch,
+      if (activity.icon != null) 'icon': base64Encode(activity.icon!),
+    },
   });
+
+  /// The icon of what [userId] is doing now ([iconId] from their activity).
+  Future<Uint8List?> activityIcon(String userId, String iconId) =>
+      _bytes('GET', '/api/users/$userId/activity-icon?v=$iconId');
 
   /// Starts a sign-up. Returns the account straight away when the server has no email set up; otherwise null,
   /// and the emailed code goes to [verifySignUp].
