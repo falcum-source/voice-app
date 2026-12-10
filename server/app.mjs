@@ -1455,12 +1455,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     };
   }));
 
-  // Mark everything read: every channel you can see in all your servers, DMs and group chats.
+  // Mark everything read: every channel you can see in all your servers, DMs and group chats. { only: 'servers' }
+  // or { only: 'dms' } (DMs and group chats) marks just those; without it (as older apps send), everything.
   app.post('/api/read-all', auth, route(req => {
+    const only = req.body?.only;
+    if (only !== undefined && only !== 'servers' && only !== 'dms') fail(400, 'Mark servers, dms or everything read.');
     let channels = 0;
-    for (const g of q.groupsOf.all(req.user.id)) channels += chat.readAllIn(g.id, req.user.id);
+    if (only !== 'dms') for (const g of q.groupsOf.all(req.user.id)) channels += chat.readAllIn(g.id, req.user.id);
     let chats = 0;
-    for (const g of q.chatsOf.all(req.user.id)) chats += chat.readAllIn(g.id, req.user.id) > 0 ? 1 : 0;
+    if (only !== 'servers') for (const g of q.chatsOf.all(req.user.id)) chats += chat.readAllIn(g.id, req.user.id) > 0 ? 1 : 0;
     if (chats) dmsChanged(null, req.user.id); // gone from your other devices' DM lists too
     return { channels, chats };
   }));
