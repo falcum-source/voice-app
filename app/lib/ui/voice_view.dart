@@ -988,7 +988,7 @@ class DmCallPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([state, state.voice, state.voice.speakers]),
+    listenable: Listenable.merge([state, state.voice, state.voice.speakers, screenFillsCallPanel]),
     builder: (context, _) {
       final voice = state.voice;
       final dm = state.dms.where((d) => d.channelId == channelId).firstOrNull;
@@ -1028,7 +1028,15 @@ class DmCallPanel extends StatelessWidget {
           : screens
           ? 260.0
           : 170.0;
-      final height = state.dmCallHeight?.clamp(minHeight, (screenHeight * .8).clamp(minHeight, double.infinity));
+      final height0 = state.dmCallHeight?.clamp(minHeight, (screenHeight * .8).clamp(minHeight, double.infinity));
+      // The stream filling the panel alone (its button on the stream): the panel keeps its height, and the stream
+      // takes the room of the people and the buttons too.
+      final filled = watching && screenFillsCallPanel.value;
+      // Watching nothing any more: the next stream starts back in the panel as usual.
+      if (!watching && screenFillsCallPanel.value) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => screenFillsCallPanel.value = false);
+      }
+      final height = filled ? (height0 ?? minHeight) : height0;
       // With screens shown they take the room, not the cameras.
       final cameraHeight = height == null || screens ? 120.0 : (height - 150).clamp(90.0, 480.0);
       final people0 = Wrap(
@@ -1065,12 +1073,17 @@ class DmCallPanel extends StatelessWidget {
                     color: railColor,
                     border: const Border(bottom: BorderSide(color: Colors.black26)),
                   ),
-                  child: Column(
+                  child: filled
+                      ? SharedScreens(voice, inCallPanel: true)
+                      : Column(
                     children: [
                       // Screens shared in this call.
                       if (inIt && voice.screens.isNotEmpty && height != null)
                         Expanded(
-                          child: Padding(padding: const EdgeInsets.only(bottom: 12), child: SharedScreens(voice)),
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: SharedScreens(voice, inCallPanel: true),
+                          ),
                         )
                       else if (inIt && voice.screens.isNotEmpty)
                         Padding(
@@ -1081,7 +1094,7 @@ class DmCallPanel extends StatelessWidget {
                             height: voice.screens.any((s) => s.isYou ? voice.watchingOwnScreen : voice.isWatching(s.id))
                                 ? (MediaQuery.sizeOf(context).height * .45).clamp(180.0, 520.0)
                                 : 56.0 * voice.screens.length,
-                            child: SharedScreens(voice),
+                            child: SharedScreens(voice, inCallPanel: true),
                           ),
                         ),
                       if (height != null && !(inIt && voice.screens.isNotEmpty))
