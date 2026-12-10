@@ -26,7 +26,7 @@ import 'friends_view.dart';
 import 'inbox_view.dart';
 import 'levels_view.dart';
 import 'loading.dart';
-import 'message_search.dart' show showMessageSearch, isFindKey;
+import 'message_search.dart' show showMessageSearch, isFindKey, SearchShortcut;
 import 'privacy_dialog.dart';
 import 'profile_card.dart' show canMoveIn, changeNickname, moveToRoom;
 import 'role_name.dart';
@@ -50,6 +50,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     HardwareKeyboard.instance.addHandler(_find);
+    unawaited(SearchShortcut.load());
     // The website opened with an invite or friend link (…/invite/CODE, …/add/CODE): ask about it once signed in,
     // and put the address back to the plain site so a reload doesn't ask again.
     if (kIsWeb) {
@@ -82,7 +83,7 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
-  /// Ctrl+F with no chat on screen (the friends list, a voice room, a server's members): the search, to find
+  /// The search shortcut (Ctrl+F unless changed) with no chat on screen (the friends list, a voice room, a server's members): the search, to find
   /// someone and message them. An open chat takes Ctrl+F itself, to search its messages too.
   bool _find(KeyEvent event) {
     if (!isFindKey(event) || !mounted || ChatView.anyOpen) return false;

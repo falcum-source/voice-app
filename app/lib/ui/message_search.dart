@@ -8,11 +8,13 @@ import 'dart:math' show max;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api.dart';
 import '../chat.dart';
 import '../e2ee.dart';
 import '../state.dart';
+import '../voice.dart' show ToggleKey;
 import 'chat_view.dart' show ChatScreen;
 import 'theme.dart';
 import 'swipe_back.dart';
@@ -43,14 +45,52 @@ Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat
   );
 }
 
-/// Ctrl+F (Cmd+F on a Mac): the search.
+/// The search's shortcut (Settings → Shortcuts): Ctrl+F unless changed, none once removed. It works while the app
+/// is in front (Flutter's key id, with Ctrl 1, Shift 2, Alt 4 held); on a Mac, Cmd counts as Ctrl.
+class SearchShortcut {
+  static final standard = ToggleKey(LogicalKeyboardKey.keyF.keyId, ToggleKey.ctrl, 'F');
+  static final key = ValueNotifier<ToggleKey?>(standard);
+  static bool _loaded = false;
+
+  static Future<void> load() async {
+    if (_loaded) return;
+    _loaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final code = prefs.getInt('searchKey');
+      if (code == null) return; // never changed: Ctrl+F
+      key.value = code == 0
+          ? null
+          : ToggleKey(code, prefs.getInt('searchKeyMods') ?? 0, prefs.getString('searchKeyName') ?? 'Key $code');
+    } catch (e) {
+      debugPrint('Search shortcut: $e');
+    }
+  }
+
+  /// Sets it ([to] null: no shortcut).
+  static Future<void> set(ToggleKey? to) async {
+    key.value = to;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt('searchKey', to?.code ?? 0);
+      await prefs.setInt('searchKeyMods', to?.mods ?? 0);
+      await prefs.setString('searchKeyName', to?.name ?? '');
+    } catch (e) {
+      debugPrint('Saving the search shortcut: $e');
+    }
+  }
+}
+
+/// The search's shortcut ([SearchShortcut], Ctrl+F unless changed) was pressed.
 bool isFindKey(KeyEvent event) {
+  final key = SearchShortcut.key.value;
+  if (key == null || event is! KeyDownEvent || event.logicalKey.keyId != key.code) return false;
   final keys = HardwareKeyboard.instance;
-  return event is KeyDownEvent &&
-      event.logicalKey == LogicalKeyboardKey.keyF &&
-      (keys.isControlPressed || keys.isMetaPressed) &&
-      !keys.isAltPressed &&
-      !keys.isShiftPressed;
+  final mods =
+      (keys.isControlPressed || keys.isMetaPressed ? ToggleKey.ctrl : 0) |
+      (keys.isShiftPressed ? ToggleKey.shift : 0) |
+      (keys.isAltPressed ? ToggleKey.alt : 0);
+  return mods == key.mods;
 }
 
 class _SearchDialog extends StatefulWidget {

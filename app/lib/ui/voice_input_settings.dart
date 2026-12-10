@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../desktop.dart';
 import '../voice.dart';
+import 'message_search.dart' show SearchShortcut;
 import 'settings_screen.dart' show SettingsSection;
 import 'theme.dart';
 
@@ -137,6 +138,51 @@ Widget toggleKeysSection(BuildContext context, VoiceController voice) {
     tile(deafen: true),
   ]);
 }
+
+/// The shortcut that opens the search (Ctrl+F unless changed): messages in the open chat, or "@" and a name to
+/// message someone. Only while the app is in front.
+Widget searchKeySection(BuildContext context, VoiceController voice) => SettingsSection('Search', [
+  ValueListenableBuilder<ToggleKey?>(
+    valueListenable: SearchShortcut.key,
+    builder: (context, key, _) => ListTile(
+      leading: const Icon(Icons.search),
+      title: const Text('Search'),
+      subtitle: const Text('Searches the open chat, or type @ and a name to message someone.'),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          OutlinedButton(
+            onPressed: () async {
+              voice.pickingKey = true;
+              try {
+                final picked = await showDialog<ToggleKey>(
+                  context: context,
+                  builder: (context) => const _PressAKey(mouseToo: false, combo: true),
+                );
+                if (picked != null) await SearchShortcut.set(picked);
+              } finally {
+                voice.pickingKey = false;
+              }
+            },
+            child: Text(key?.label ?? 'Set a key'),
+          ),
+          if (key != null)
+            IconButton(
+              tooltip: 'Remove shortcut',
+              onPressed: () => SearchShortcut.set(null),
+              icon: const Icon(Icons.close),
+            )
+          else
+            IconButton(
+              tooltip: 'Back to Ctrl+F',
+              onPressed: () => SearchShortcut.set(SearchShortcut.standard),
+              icon: const Icon(Icons.restart_alt),
+            ),
+        ],
+      ),
+    ),
+  ),
+]);
 
 /// Waits for the next key (with Ctrl, Shift or Alt held, if any) and makes it the mute or deafen shortcut.
 Future<void> _recordToggleKey(BuildContext context, VoiceController voice, {required bool deafen}) async {
