@@ -4,6 +4,11 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+/// An app with a window open (windows/runner/games.cpp): [name] is the program's own name for itself ("" if it has
+/// none); [game] is true when Windows itself takes it for a game (Game Bar's list of games, or it runs full screen with
+/// DirectX in front).
+typedef RunningApp = ({String path, String title, bool foreground, bool fullscreen, String name, bool game});
+
 class Desktop {
   Desktop._();
 
@@ -198,7 +203,7 @@ class Desktop {
 
   /// The other apps with a window open (windows/runner/games.cpp): each one's program path, window title, whether it's
   /// in front or covers its whole screen, and its own name for itself ("" if none). Empty where that can't be read.
-  static Future<List<({String path, String title, bool foreground, bool fullscreen, String name})>> runningApps() async {
+  static Future<List<RunningApp>> runningApps() async {
     final got = await _call<List<Object?>>('runningApps');
     return [
       for (final a in got ?? const [])
@@ -209,6 +214,7 @@ class Desktop {
             foreground: a['foreground'] == true,
             fullscreen: a['fullscreen'] == true,
             name: a['name'] as String? ?? '',
+            game: a['game'] == true,
           ),
     ];
   }

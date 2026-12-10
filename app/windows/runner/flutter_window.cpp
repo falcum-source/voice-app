@@ -336,6 +336,7 @@ bool FlutterWindow::OnCreate() {
                 {flutter::EncodableValue("foreground"), flutter::EncodableValue(app.foreground)},
                 {flutter::EncodableValue("fullscreen"), flutter::EncodableValue(app.fullscreen)},
                 {flutter::EncodableValue("name"), flutter::EncodableValue(Utf8FromUtf16(app.name.c_str()))},
+                {flutter::EncodableValue("game"), flutter::EncodableValue(app.game)},
             }));
           }
           result->Success(flutter::EncodableValue(apps));

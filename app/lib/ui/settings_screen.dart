@@ -2969,7 +2969,7 @@ Future<String?> _askActivityText(BuildContext context, String text) async {
 Future<void> _addActivityApp(BuildContext context, AppState state) async {
   final running = await Desktop.runningApps();
   // One entry per program, by name; ones already added left out.
-  final byExe = <String, ({String path, String title, bool foreground, bool fullscreen, String name})>{};
+  final byExe = <String, RunningApp>{};
   for (final app in running) {
     final exe = exeOf(app.path);
     if (state.activityApps.any((a) => a.exe == exe)) continue;
@@ -2977,7 +2977,7 @@ Future<void> _addActivityApp(BuildContext context, AppState state) async {
   }
   final apps = byExe.values.toList()..sort((a, b) => appNameOf(a).toLowerCase().compareTo(appNameOf(b).toLowerCase()));
   if (!context.mounted) return;
-  final picked = await showAppDialog<({String path, String title, bool foreground, bool fullscreen, String name})>(
+  final picked = await showAppDialog<RunningApp>(
     context: context,
     builder: (context) => AlertDialog(
       title: const Text('Add an app'),
