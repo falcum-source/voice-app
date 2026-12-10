@@ -3530,6 +3530,7 @@ class DmChat {
     required this.channelId,
     required this.unread,
     this.lastText,
+    this.lastKind,
     this.lastFrom,
     this.lastFromName,
     this.lastMine = false,
@@ -3550,6 +3551,9 @@ class DmChat {
   final String channelId;
   final int unread;
   final String? lastText;
+
+  /// Set when the newest line is one the server wrote rather than a message: 'call' for a call's.
+  final String? lastKind;
   final String? lastFrom;
 
   /// The name [lastFrom] shows (their display name), if they chose one.
@@ -3570,6 +3574,7 @@ class DmChat {
     channelId: channelId,
     unread: 0,
     lastText: lastText,
+    lastKind: lastKind,
     lastFrom: lastFrom,
     lastFromName: lastFromName,
     lastMine: lastMine,
@@ -3589,6 +3594,7 @@ class DmChat {
       channelId: json['channelId'] as String,
       unread: (json['unread'] as num?)?.toInt() ?? 0,
       lastText: last == null ? null : (last['deleted'] == true ? 'Message deleted' : last['text'] as String?),
+      lastKind: last?['kind'] as String?,
       lastFrom: last?['username'] as String?,
       lastFromName: last?['displayName'] as String?,
       lastMine: last?['mine'] == true,

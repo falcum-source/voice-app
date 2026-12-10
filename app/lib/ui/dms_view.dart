@@ -222,6 +222,15 @@ class _MessageRequestBarState extends State<MessageRequestBar> {
   );
 }
 
+/// The emoji a message without words starts with in the list ("📷 Photo", see `preview` in server/chat.mjs), and the
+/// icon drawn in its place.
+const _attachmentSigns = {
+  '📷': Icons.photo_camera_rounded,
+  '🎬': Icons.videocam_rounded,
+  '📎': Icons.attach_file_rounded,
+  '🎤': Icons.mic_rounded,
+};
+
 /// A conversation in the list: their picture (or the group's), its name, the newest message and how many are unread.
 class DmTile extends StatelessWidget {
   const DmTile(this.state, this.dm, {super.key});
@@ -238,18 +247,55 @@ class DmTile extends StatelessWidget {
     }
   }
 
+  /// The newest line is a call's: a phone and, in italics, "Started call" while it's going, "In call" once you're in
+  /// it, and "Call ended" afterwards.
+  Widget _callPreview(Color color) => ListenableBuilder(
+    listenable: state.voice,
+    builder: (context, _) {
+      final going = dm.lastText == 'started a call';
+      final words = !going
+          ? 'Call ended'
+          : state.inCallOf(dm)
+          ? 'In call'
+          : 'Started call';
+      return Row(
+        children: [
+          Icon(going ? Icons.phone_in_talk_rounded : Icons.call_end_rounded, size: 13, color: going ? speakingGreen : color),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              words,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12.5, color: color, fontStyle: FontStyle.italic),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+
   @override
   Widget build(BuildContext context) {
     final open = state.chat?.channelId == dm.channelId;
     final unread = open ? 0 : dm.unread;
     final me = state.user?.id ?? '';
-    final preview = dm.lastText == null
+    final from = dm.lastText == null
+        ? ''
+        : dm.lastMine
+        ? 'You: '
+        : dm.isGroup
+        ? '${shownName(dm.lastFrom ?? '')}: '
+        : '';
+    final words = dm.lastText == null
         ? (dm.isGroup ? '${dm.members.length} people' : 'Say hi!')
-        : '${dm.lastMine
-              ? 'You: '
-              : dm.isGroup
-              ? '${shownName(dm.lastFrom ?? '')}: '
-              : ''}${plainMarkdown(dm.lastText!)}';
+        : plainMarkdown(dm.lastText!);
+    // A picture, video, file or voice message without words ("📷 Photo"): its sign is drawn as an icon, as an emoji
+    // sits lower than the words beside it.
+    final sign = dm.lastText == null
+        ? null
+        : _attachmentSigns.entries.where((e) => words.startsWith('${e.key} ')).firstOrNull;
+    final previewColor = unread > 0 ? Colors.white : mutedText;
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: PlayGifsOnHover(
@@ -292,12 +338,28 @@ class DmTile extends StatelessWidget {
                             ],
                         ],
                       ),
-                      Text(
-                        preview,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12.5, color: unread > 0 ? Colors.white : mutedText),
-                      ),
+                      if (dm.lastKind == 'call' && dm.lastText != null)
+                        _callPreview(previewColor)
+                      else
+                        Text.rich(
+                          TextSpan(
+                            children: [
+                              TextSpan(text: from),
+                              if (sign != null)
+                                WidgetSpan(
+                                  alignment: PlaceholderAlignment.middle,
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(right: 4),
+                                    child: Icon(sign.value, size: 13, color: previewColor),
+                                  ),
+                                ),
+                              TextSpan(text: sign == null ? words : words.substring(sign.key.length + 1)),
+                            ],
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12.5, color: previewColor),
+                        ),
                     ],
                   ),
                 ),

@@ -1045,6 +1045,10 @@ class DmCallPanel extends StatelessWidget {
       // The stream filling the panel alone (its button on the stream): the panel keeps its height, and the stream
       // takes the room of the people and the buttons too.
       final filled = watching && screenFillsCallPanel.value;
+      // The stream whose sound, full screen and way back are in the sliding bar then (someone's before your own).
+      final docked =
+          voice.screens.where((s) => !s.isYou && voice.isWatching(s.id)).firstOrNull ??
+          (voice.watchingOwnScreen ? voice.screens.where((s) => s.isYou).firstOrNull : null);
       // Watching nothing any more: the next stream starts back in the panel as usual.
       if (!watching && screenFillsCallPanel.value) {
         WidgetsBinding.instance.addPostFrameCallback((_) => screenFillsCallPanel.value = false);
@@ -1089,10 +1093,12 @@ class DmCallPanel extends StatelessWidget {
                       ? CallDock(
                           voice,
                           title: 'Call',
-                          stream: voice.screens.where((s) => !s.isYou && voice.isWatching(s.id)).firstOrNull,
+                          stream: docked == null || docked.isYou ? null : docked,
                           closeLabel: 'Back to the call panel',
+                          closeIcon: Icons.close_fullscreen_rounded,
                           onClose: () => screenFillsCallPanel.value = false,
-                          child: SharedScreens(voice, inCallPanel: true),
+                          onFullScreen: docked == null ? null : () => openScreen(context, voice, docked),
+                          child: SharedScreens(voice, inCallPanel: true, docked: docked),
                         )
                       : Column(
                     children: [

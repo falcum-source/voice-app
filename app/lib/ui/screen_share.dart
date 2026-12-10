@@ -500,10 +500,13 @@ class LiveBadge extends StatelessWidget {
 /// The screens you watch, side by side (one fills the space), under who else is sharing (to watch too). While you're
 /// live, a bar says what you share, with Watch (your own stream as a tile), Change (what and how) and Stop.
 class SharedScreens extends StatelessWidget {
-  const SharedScreens(this.voice, {super.key, this.inCallPanel = false});
+  const SharedScreens(this.voice, {super.key, this.inCallPanel = false, this.docked});
   final VoiceController voice;
   /// In a DM's call panel: each screen also gets a button to fill the panel with it ([screenFillsCallPanel]).
   final bool inCallPanel;
+  /// The screen whose sound, full screen and "back to the call panel" buttons are in the sliding bar ([CallDock]),
+  /// so its tile doesn't show them a second time.
+  final SharedScreen? docked;
 
   @override
   Widget build(BuildContext context) => ScreensOnView(child: _build(context));
@@ -577,7 +580,14 @@ class SharedScreens extends StatelessWidget {
               children: [
                 for (final (i, s) in shown.indexed) ...[
                   if (i > 0) const SizedBox(width: 10),
-                  Expanded(child: _ScreenTile(voice, s, inCallPanel: inCallPanel)),
+                  Expanded(
+                    child: _ScreenTile(
+                      voice,
+                      s,
+                      inCallPanel: inCallPanel,
+                      docked: docked != null && docked!.id == s.id && docked!.isYou == s.isYou,
+                    ),
+                  ),
                 ],
               ],
             ),
@@ -662,10 +672,12 @@ String _screenTitle(SharedScreen screen) => screen.isYou ? 'Your stream' : '${sh
 final screenFillsCallPanel = ValueNotifier(false);
 
 class _ScreenTile extends StatelessWidget {
-  const _ScreenTile(this.voice, this.screen, {this.inCallPanel = false});
+  const _ScreenTile(this.voice, this.screen, {this.inCallPanel = false, this.docked = false});
   final VoiceController voice;
   final SharedScreen screen;
   final bool inCallPanel;
+  /// Its sound, full screen and "back to the call panel" buttons are in the sliding bar instead (see [SharedScreens]).
+  final bool docked;
 
   @override
   // The tile takes the video's own shape (centred in its space), so there are no black bars beside or above it:
@@ -693,7 +705,7 @@ class _ScreenTile extends StatelessWidget {
                     ),
                   ),
           ),
-          if (!screen.isYou) Positioned(left: 6, top: 6, child: StreamVolumeButton(voice, screen.id)),
+          if (!screen.isYou && !docked) Positioned(left: 6, top: 6, child: StreamVolumeButton(voice, screen.id)),
           Positioned(
             left: 10,
             bottom: 10,
@@ -711,7 +723,7 @@ class _ScreenTile extends StatelessWidget {
           ),
           if (!screen.isYou && !kIsWeb && defaultTargetPlatform == TargetPlatform.windows)
             Positioned(left: 60, right: 60, top: 10, child: _HevcHint(voice, screen.id)),
-          if (!screen.isYou) Positioned(left: 10, top: 60, child: StreamStatsBox(screen.track)),
+          if (!screen.isYou) Positioned(left: 10, top: 60, child: StreamStatsBox(voice, screen.track)),
           // Stop watching: the screen goes back to a Watch bar.
           Positioned(
             right: 6,
@@ -723,7 +735,7 @@ class _ScreenTile extends StatelessWidget {
               onPressed: () => screen.isYou ? voice.setWatchingOwnScreen(false) : voice.stopWatching(screen.id),
             ),
           ),
-          if (inCallPanel)
+          if (inCallPanel && !docked)
             Positioned(
               right: 54,
               bottom: 6,
@@ -737,16 +749,17 @@ class _ScreenTile extends StatelessWidget {
                 ),
               ),
             ),
-          Positioned(
-            right: 6,
-            bottom: 6,
-            child: IconButton(
-              tooltip: 'Full screen',
-              style: IconButton.styleFrom(backgroundColor: Colors.black54),
-              icon: const Icon(Icons.fullscreen_rounded, color: Colors.white),
-              onPressed: () => openScreen(context, voice, screen),
+          if (!docked)
+            Positioned(
+              right: 6,
+              bottom: 6,
+              child: IconButton(
+                tooltip: 'Full screen',
+                style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                icon: const Icon(Icons.fullscreen_rounded, color: Colors.white),
+                onPressed: () => openScreen(context, voice, screen),
+              ),
             ),
-          ),
         ],
       ),
     ),
@@ -1207,8 +1220,9 @@ class _FullScreen extends StatelessWidget {
                 ),
               ),
               if (stream != null)
-                Positioned(left: 12, top: 68, child: SafeArea(child: StreamStatsBox(track))),
-              // With the controls on the right, Close and the stream's sound are in that bar instead.
+                Positioned(left: 12, top: 68, child: SafeArea(child: StreamStatsBox(voice, track))),
+              // Close and the stream's sound are in the sliding bar. On the right it also says whose stream it is;
+              // with the buttons at the bottom, that's here.
               ValueListenableBuilder(
                 valueListenable: FullScreenControls.side,
                 builder: (context, side, child) =>
@@ -1217,18 +1231,10 @@ class _FullScreen extends StatelessWidget {
                   left: 12,
                   top: 12,
                   child: SafeArea(
-                    child: Row(
-                      children: [
-                        IconButton(
-                          tooltip: 'Close',
-                          style: IconButton.styleFrom(backgroundColor: Colors.black54),
-                          icon: const Icon(Icons.close_rounded, color: Colors.white),
-                          onPressed: () => Navigator.pop(context),
-                        ),
-                        const SizedBox(width: 10),
-                        Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-                        if (stream != null) ...[const SizedBox(width: 10), StreamVolumeButton(voice, stream!.id)],
-                      ],
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
+                      child: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
                     ),
                   ),
                 ),
@@ -1242,7 +1248,7 @@ class _FullScreen extends StatelessWidget {
 }
 
 /// Where the call's buttons sit on a stream watched full screen (Settings → Watching streams): a bar on the right
-/// (with the stream's sound and closing it), or a dock at the bottom centre. Kept on this device only.
+/// or a dock at the bottom centre, both with the stream's sound and closing it. Kept on this device only.
 enum FullScreenControlsSide { right, bottom }
 
 class FullScreenControls {
@@ -1266,7 +1272,8 @@ class FullScreenControls {
 /// The call's buttons on a stream watched full screen (and on one filling a DM's call panel), on the side picked in
 /// [FullScreenControls]: shown when the page
 /// opens, they slide away after a moment and come back while the mouse is near that edge (or on a touch), and stay
-/// while the mouse is on them. On the right they're a bar that also has who's streaming, the stream's sound and Close.
+/// while the mouse is on them. Both also have the stream's sound, Close and (in a call panel) full screen; the bar on
+/// the right says who's streaming too.
 class CallDock extends StatefulWidget {
   const CallDock(
     this.voice, {
@@ -1276,12 +1283,17 @@ class CallDock extends StatefulWidget {
     required this.child,
     this.onClose,
     this.closeLabel = 'Close full screen',
+    this.closeIcon = Icons.close_rounded,
+    this.onFullScreen,
   });
   final VoiceController voice;
   final String title;
   /// The bar's close button (none: it closes the page it's on).
   final VoidCallback? onClose;
   final String closeLabel;
+  final IconData closeIcon;
+  /// A full screen button in the bar (a stream filling a DM's call panel); none on a stream that is full screen.
+  final VoidCallback? onFullScreen;
   /// Someone else's shared screen (its sound in the bar); null for a camera or your own stream.
   final SharedScreen? stream;
   final Widget child;
@@ -1381,9 +1393,18 @@ class _CallDockState extends State<CallDock> {
               IconButton(
                 tooltip: widget.closeLabel,
                 style: IconButton.styleFrom(backgroundColor: const Color(0xFF22252B), fixedSize: const Size(52, 52)),
-                icon: const Icon(Icons.close_rounded, color: Colors.white),
+                icon: Icon(widget.closeIcon, color: Colors.white),
                 onPressed: widget.onClose ?? () => Navigator.maybePop(context),
               ),
+              if (widget.onFullScreen != null) ...[
+                const SizedBox(height: 10),
+                IconButton(
+                  tooltip: 'Full screen',
+                  style: IconButton.styleFrom(backgroundColor: const Color(0xFF22252B), fixedSize: const Size(52, 52)),
+                  icon: const Icon(Icons.fullscreen_rounded, color: Colors.white),
+                  onPressed: widget.onFullScreen,
+                ),
+              ],
               const SizedBox(height: 10),
               Tooltip(
                 message: widget.title,
@@ -1441,7 +1462,22 @@ class _CallDockState extends State<CallDock> {
     );
   }
 
-  Widget _bottomDock() => Padding(
+  // One of the dock's own buttons, round like the call's.
+  Widget _dockButton(IconData icon, String label, VoidCallback onTap, {Color color = Colors.white}) => Tooltip(
+    message: label,
+    child: Material(
+      color: cardColor,
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        child: Padding(padding: const EdgeInsets.all(16), child: Icon(icon, size: 26, color: color)),
+      ),
+    ),
+  );
+
+  // The dock at the bottom: Close, full screen and the stream's sound, then the call's buttons.
+  Widget _bottomDock(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 20),
     child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -1450,7 +1486,57 @@ class _CallDockState extends State<CallDock> {
         fit: BoxFit.scaleDown,
         child: ListenableBuilder(
           listenable: widget.voice,
-          builder: (context, _) => CallControls(widget.voice),
+          builder: (context, _) {
+            final voice = widget.voice;
+            final stream = widget.stream;
+            final muted = stream != null && voice.streamMuted(stream.id);
+            final volume = stream == null ? 1.0 : voice.streamVolumeOf(stream.id);
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _dockButton(widget.closeIcon, widget.closeLabel, widget.onClose ?? () => Navigator.maybePop(context)),
+                if (widget.onFullScreen != null) ...[
+                  const SizedBox(width: 16),
+                  _dockButton(Icons.fullscreen_rounded, 'Full screen', widget.onFullScreen!),
+                ],
+                if (stream != null) ...[
+                  const SizedBox(width: 16),
+                  _dockButton(
+                    muted || volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                    muted ? 'Unmute stream' : 'Mute stream',
+                    () => voice.setStreamMuted(stream.id, !muted),
+                    color: muted ? danger : Colors.white,
+                  ),
+                  SizedBox(
+                    width: 130,
+                    child: Slider(
+                      value: muted ? 0 : volume,
+                      max: maxPersonVolume,
+                      divisions: (maxPersonVolume * 20).round(),
+                      onChanged: (v) {
+                        if (muted && v > 0) voice.setStreamMuted(stream.id, false);
+                        voice.setStreamVolume(stream.id, v);
+                      },
+                    ),
+                  ),
+                  SizedBox(
+                    width: 44,
+                    child: Text(
+                      muted ? 'Muted' : '${(volume * 100).round()}%',
+                      style: const TextStyle(fontSize: 11, color: mutedText),
+                    ),
+                  ),
+                ],
+                Container(
+                  width: 1,
+                  height: 40,
+                  margin: const EdgeInsets.symmetric(horizontal: 14),
+                  color: Colors.white.withValues(alpha: .1),
+                ),
+                CallControls(voice),
+              ],
+            );
+          },
         ),
       ),
     ),
@@ -1498,7 +1584,7 @@ class _CallDockState extends State<CallDock> {
                   left: 0,
                   right: 0,
                   bottom: 0,
-                  child: SafeArea(child: Center(child: _sliding(const Offset(0, 1.6), _bottomDock()))),
+                  child: SafeArea(child: Center(child: _sliding(const Offset(0, 1.6), _bottomDock(context)))),
                 ),
             ],
           ),

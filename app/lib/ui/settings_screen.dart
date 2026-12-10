@@ -403,7 +403,8 @@ class VoiceSettings extends StatelessWidget {
                       side == FullScreenControlsSide.right
                           ? 'A bar on the right with the stream\'s sound. It slides away and comes back when the mouse '
                                 'is near the right edge.'
-                          : 'A row at the bottom. It slides away and comes back when the mouse is near the bottom.',
+                          : 'A row at the bottom with the stream\'s sound. It slides away and comes back when the mouse '
+                                'is near the bottom.',
                     ),
                     const SizedBox(height: 10),
                     SegmentedButton<FullScreenControlsSide>(
