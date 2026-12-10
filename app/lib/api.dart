@@ -1716,10 +1716,16 @@ class Api {
       ..headers.addAll({if (token != null) 'authorization': 'Bearer $token'});
     if (body != null) request.body = jsonEncode(body);
     late http.Response response;
+    // A client of its own unless one is given, closed when the request ends, also when it timed out: a request that
+    // timed out (after sleep, or a network blip) otherwise kept its connection open for as long as the app was.
+    final own = client == null ? http.Client() : null;
     try {
-      response = await http.Response.fromStream(await (client?.send(request) ?? request.send()).timeout(timeout));
+      final sending = (client ?? own!).send(request);
+      response = await (() async => http.Response.fromStream(await sending))().timeout(timeout);
     } catch (_) {
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
+    } finally {
+      own?.close();
     }
     Map<String, dynamic> json = {};
     try {
@@ -2094,14 +2100,16 @@ class Api {
 
   /// The group once it has changed since [mark] (the server holds the answer until then, up to 25 seconds), and the
   /// mark to wait on next. An empty mark answers at once.
-  Future<(Group, String)> groupWhenChanged(String id, String mark) async {
+  /// The server, its mark, and the server as the answer gave it (to tell whether anything changed since last time).
+  Future<(Group, String, String)> groupWhenChanged(String id, String mark) async {
     final json = await _send(
       'GET',
       '/api/groups/$id?mark=${Uri.encodeQueryComponent(mark)}',
       null,
       const Duration(seconds: 40),
     );
-    return (Group.fromJson(json['group'] as Map<String, dynamic>), json['mark'] as String? ?? '');
+    final group = json['group'] as Map<String, dynamic>;
+    return (Group.fromJson(group), json['mark'] as String? ?? '', jsonEncode(group));
   }
 
   Future<Group> createGroup(String name) async =>
@@ -2390,6 +2398,7 @@ class Api {
       const Duration(seconds: 40),
     );
     lastPings = json['pings'] as String?;
+    lastCalls = jsonEncode(json['calls']);
     final move = json['move'];
     lastMove = move is Map<String, dynamic> ? VoiceMove.fromJson(move) : null;
     return (
@@ -2397,6 +2406,9 @@ class Api {
       json['mark'] as String? ?? '',
     );
   }
+
+  /// From the last [incomingCalls]: the calls as the server gave them (to tell whether they changed).
+  String? lastCalls;
 
   /// From the last [incomingCalls]: changes each time someone pings you in a server.
   String? lastPings;

@@ -906,17 +906,22 @@ class AppState extends ChangeNotifier {
   /// One waiting request for everything open (see live.dart).
   late final live = LiveWatch(api);
   String? _watchedGroup;
+  String? _groupRaw; // the open server as last applied
 
   /// Keeps the open group up to date as things happen: the server answers as soon as someone joins or leaves voice
   /// (or rooms and members change), and otherwise every 25 seconds, which also catches calls that ended by a crash.
   void _watchGroup(String id) {
     _unwatchGroup();
     _watchedGroup = id;
+    _groupRaw = null;
     live.follow('group:$id', () async {
       if (group?.id != id || !signedIn) return null;
       try {
-        final (fresh, mark) = await api.groupWhenChanged(id, '');
+        final (fresh, mark, raw) = await api.groupWhenChanged(id, '');
         if (group?.id != id) return null;
+        // The check every 25 seconds mostly finds nothing new: then nothing is redrawn (the whole window would be).
+        if (raw == _groupRaw) return mark;
+        _groupRaw = raw;
         _applyGroup(id, fresh);
         return mark;
       } on ApiException catch (e) {
@@ -1016,9 +1021,8 @@ class AppState extends ChangeNotifier {
     final same = answer == _dmsAnswer;
     _dmsAnswer = answer;
     if (poll && same) {
-      // Nothing new (as in refreshGroups): only the friends list is checked too.
+      // Nothing new (as in refreshGroups). (The friends list has its own check every 15 seconds.)
       alerts.dmsLoaded(loaded);
-      await loadFriends(poll: true);
       return;
     }
     dms = loaded;
@@ -1048,15 +1052,20 @@ class AppState extends ChangeNotifier {
     live.follow('calls', () async {
       if (!signedIn) return null;
       final pingsBefore = api.lastPings;
+      final callsBefore = api.lastCalls;
       final (calls, next) = await api.incomingCalls('');
       final changed = _callsMark.isNotEmpty && next != _callsMark;
       // Someone pinged you in a server: the mentions are fetched now (with their sound), not at the next check.
       if (pingsBefore != null && api.lastPings != pingsBefore) unawaited(refreshGroups().catchError((Object _) {}));
       _followMove(api.lastMove);
       // While you're in a call, a call to that same conversation isn't shown as ringing.
-      incomingCalls = calls.where((c) => !(voice.dmCall && voice.roomId == c.chatId)).toList();
+      final ringing = calls.where((c) => !(voice.dmCall && voice.roomId == c.chatId)).toList();
+      // Mostly nothing new (checked every 25 seconds): then nothing is redrawn.
+      if (api.lastCalls != callsBefore || ringing.length != incomingCalls.length) {
+        incomingCalls = ringing;
+        notifyListeners();
+      }
       _callsMark = next;
-      notifyListeners();
       if (changed) {
         // Someone's status may have changed too: the friends list catches up with the DMs at once.
         unawaited(loadDms().catchError((Object _) {}));
@@ -1255,6 +1264,7 @@ class AppState extends ChangeNotifier {
   /// app still has to leave the old room and join the new one). The next update from the server replaces this.
   void showMoved(String groupId, User person, String roomId) {
     _moved[person.id] = (roomId: roomId, at: DateTime.now());
+    _groupRaw = null; // so the server's next answer replaces this even if it hasn't changed
     final shown = _seen[groupId];
     if (shown == null || !shown.rooms.any((r) => r.id == roomId)) return;
     for (final room in shown.rooms) {
