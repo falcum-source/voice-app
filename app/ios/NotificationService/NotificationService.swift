@@ -4,7 +4,13 @@
 // with your private key, which the app keeps in the app group for it (lib/push.dart, AppDelegate "shareKey").
 // The same steps as lib/e2ee.dart: X25519 + HKDF-SHA256 for the key, AES-256-GCM bound to the conversation for the words.
 // Anything that doesn't open leaves the push as the server sent it.
+//
+// It also shows who sent it the way iOS shows messages (a "communication notification"): the sender's profile picture,
+// big, with the app's logo in its corner. The push says who (`f.u`) and gives a signed link to their picture (`f.p`,
+// on this build's server, `DestinovaServer` in Info.plist); iOS draws the rest. That needs Communication Notifications
+// on the app's ID (IPHONE_SETUP.md, step 3e); without it, or without a picture, the push shows as before.
 import CryptoKit
+import Intents
 import UserNotifications
 
 class NotificationService: UNNotificationServiceExtension {
@@ -22,16 +28,64 @@ class NotificationService: UNNotificationServiceExtension {
     deliver = contentHandler
     self.content = content
     if let words = Self.open(request.content.userInfo) { content.body = words }
-    contentHandler(content)
+    guard let from = request.content.userInfo["f"] as? [String: Any], let username = from["u"] as? String else {
+      finish(content)
+      return
+    }
+    Self.picture(from["p"] as? String) { image in
+      DispatchQueue.main.async { self.finish(Self.fromSender(content, username: username, image: image)) }
+    }
+  }
+
+  private func finish(_ content: UNNotificationContent) {
+    deliver?(content)
     deliver = nil
   }
 
   override func serviceExtensionTimeWillExpire() {
-    if let deliver, let content { deliver(content) }
-    deliver = nil
+    DispatchQueue.main.async {
+      if let deliver = self.deliver, let content = self.content { deliver(content) }
+      self.deliver = nil
+    }
   }
 
   static let appGroup = "group.com.destinovacall.app"
+
+  /// The sender's picture from the push's signed link; nil if there's none or it doesn't come within a few seconds.
+  static func picture(_ path: String?, done: @escaping (INImage?) -> Void) {
+    guard let path, path.hasPrefix("/"),
+      let server = Bundle.main.object(forInfoDictionaryKey: "DestinovaServer") as? String,
+      let url = URL(string: server + path)
+    else { return done(nil) }
+    var request = URLRequest(url: url)
+    request.timeoutInterval = 8
+    URLSession.shared.dataTask(with: request) { data, response, _ in
+      guard let data, !data.isEmpty, (response as? HTTPURLResponse)?.statusCode == 200 else { return done(nil) }
+      done(INImage(imageData: data))
+    }.resume()
+  }
+
+  /// [content] as a message from [username] (its title is their name): iOS shows their picture with the app's logo in
+  /// its corner. Group chats and server mentions too, so it's always the sender's picture; their subtitle (the chat's
+  /// name, or the server and channel) stays.
+  static func fromSender(_ content: UNMutableNotificationContent, username: String, image: INImage?)
+    -> UNNotificationContent
+  {
+    let sender = INPerson(
+      personHandle: INPersonHandle(value: username, type: .unknown), nameComponents: nil,
+      displayName: content.title, image: image, contactIdentifier: nil, customIdentifier: username)
+    let intent = INSendMessageIntent(
+      recipients: nil, outgoingMessageType: .outgoingMessageText, content: content.body, speakableGroupName: nil,
+      conversationIdentifier: content.threadIdentifier, serviceName: nil, sender: sender, attachments: nil)
+    let interaction = INInteraction(intent: intent, response: nil)
+    interaction.direction = .incoming
+    interaction.donate(completion: nil)
+    do {
+      return try content.updating(from: intent)
+    } catch {
+      return content
+    }
+  }
 
   static func open(_ info: [AnyHashable: Any]) -> String? {
     guard let e = info["e"] as? [String: Any],
@@ -55,10 +109,20 @@ class NotificationService: UNNotificationServiceExtension {
         authenticating: Data("destinova:\(chat)".utf8))
       guard let text = String(data: opened, encoding: .utf8) else { return nil }
       let plain = tidy(text)
-      return plain.isEmpty ? nil : plain
+      if plain.isEmpty { return nil }  // only a picture or video: the server's "📷 Sent an image" stays
+      return isGifLink(plain) ? "📷 Sent a GIF" : plain
     } catch {
       return nil
     }
+  }
+
+  /// Whether [text] is only a link to a GIF (the GIF picker's, or any GIPHY, Tenor or .gif link), as isLoneGifLink in
+  /// the app's gif_picker.dart: its push says "Sent a GIF", not the link.
+  static func isGifLink(_ text: String) -> Bool {
+    text.range(
+      of: "^https?://(?:[^\\s/]+/[^\\s?#]*\\.gif(?:[?#]\\S*)?|(?:www\\.)?giphy\\.com/(?:gifs|stickers)/\\S+"
+        + "|(?:media\\d*|i)\\.giphy\\.com/\\S+|(?:www\\.)?tenor\\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?view/\\S+)$",
+      options: [.regularExpression, .caseInsensitive]) != nil
   }
 
   // As the server does for unencrypted messages (app.mjs pushMessage): custom emoji as :name:, no markdown marks.

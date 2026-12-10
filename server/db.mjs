@@ -314,7 +314,24 @@ export function openDatabase(dataDir) {
     created_at INTEGER NOT NULL,
     UNIQUE (user_id, hash)
   )`);
+  // The picture you chose for one of your server folders in the server list (the folders themselves are in your
+  // settings, under `serverFolders`). Only you see it.
+  db.exec(`CREATE TABLE IF NOT EXISTS folder_pictures (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    folder_id TEXT NOT NULL,
+    image BLOB NOT NULL,
+    type TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, folder_id)
+  )`);
   db.exec(`CREATE TABLE IF NOT EXISTS group_icons (
+    group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
+    image BLOB NOT NULL,
+    type TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`);
+  // A server's banner: a wide (16:9) picture across the top of its channel list and on its invites.
+  db.exec(`CREATE TABLE IF NOT EXISTS group_banners (
     group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
     image BLOB NOT NULL,
     type TEXT NOT NULL,
@@ -375,7 +392,11 @@ export function openDatabase(dataDir) {
     // admin can then let them keep), 'other' for anything else.
     refused_for: 'TEXT' };
   // site_admin (1): made one of Destinova's admins by an owner (ADMIN_EMAILS), from the app (Settings → Admins).
-  const userColumns = { suspended_until: 'INTEGER', suspended_reason: 'TEXT', site_admin: 'INTEGER NOT NULL DEFAULT 0' };
+  // app_tester: 1 added as one of the app's testers by an admin (Settings → Admins), -1 taken off, 0 as their account's
+  // age says (see isTester in moderation.mjs). badges: the badges they chose
+  // to show on their profile card ('admin', 'tester', comma-separated; see GET /api/me), shown only while they hold them.
+  const userColumns = { suspended_until: 'INTEGER', suspended_reason: 'TEXT', site_admin: 'INTEGER NOT NULL DEFAULT 0',
+    app_tester: 'INTEGER NOT NULL DEFAULT 0', badges: 'TEXT' };
   for (const [table, columns] of [['reports', reportColumns], ['users', userColumns]]) {
     const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name));
     for (const [name, type] of Object.entries(columns)) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
@@ -701,6 +722,12 @@ export function openDatabase(dataDir) {
   // Slow mode: how many seconds someone has to wait between messages in a channel (0: off).
   if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === 'slow_mode')) {
     db.exec('ALTER TABLE channels ADD COLUMN slow_mode INTEGER NOT NULL DEFAULT 0');
+  }
+  // A tickets channel's own settings, as JSON (see ticketSettings in chat.mjs): its ticket types, whether each person
+  // sees only their own tickets, votes, the words shown above the list, and the roles that look after its tickets.
+  // NULL: the defaults (bug reports, feature requests, questions and other; everyone sees every ticket; votes on).
+  if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === 'ticket_settings')) {
+    db.exec('ALTER TABLE channels ADD COLUMN ticket_settings TEXT');
   }
   // A server's word filter: the words and phrases its messages may not have, one on each line (see word-filter.mjs).
   if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'blocked_words')) {

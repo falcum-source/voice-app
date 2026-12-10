@@ -11,7 +11,7 @@ import 'package:pasteboard/pasteboard.dart';
 import '../api.dart';
 import '../browser_pictures.dart';
 import '../pictures.dart';
-import 'chat_view.dart' show showPictureFull;
+import 'picture_full.dart';
 import 'theme.dart';
 
 /// The most pictures a ticket, or a reply, can have (as the server allows).

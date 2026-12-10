@@ -1,5 +1,8 @@
 // For Destinova's admins: who the admins are. The owners (set on the server) add people as admins and remove them;
 // an admin sees the statistics, moderation and crash reports like an owner, but can't make or remove admins.
+// Below them, the app's testers (everyone from before it went public, and whoever an admin adds): any admin adds or
+// removes them. Admins and testers can show a badge on their profile
+// card (Settings → Profile → Badges).
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
@@ -46,6 +49,28 @@ class _AdminsScreenState extends State<AdminsScreen> {
     }
   }
 
+  Future<void> _addTester() async {
+    final name = await askText(context, title: 'Add a tester', label: 'Their name (like name#1234)', action: 'Add');
+    if (name == null || !mounted) return;
+    try {
+      final json = await _api.addTester(name);
+      if (mounted) setState(() => data = json);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _removeTester(Map<String, dynamic> person) async {
+    final name = person['username'] as String;
+    if (!await confirm(context, title: 'Remove $name?', message: '$name won’t be a tester anymore.', action: 'Remove')) return;
+    try {
+      final json = await _api.removeTester(person['id'] as String);
+      if (mounted) setState(() => data = json);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
   Future<void> _remove(Map<String, dynamic> person) async {
     final name = person['username'] as String;
     if (!await confirm(context, title: 'Remove $name?', message: '$name won’t be an admin anymore.', action: 'Remove')) return;
@@ -62,6 +87,7 @@ class _AdminsScreenState extends State<AdminsScreen> {
     final d = data;
     final canManage = d?['canManage'] == true;
     final admins = [for (final a in (d?['admins'] as List?) ?? const []) a as Map<String, dynamic>];
+    final testers = [for (final t in (d?['testers'] as List?) ?? const []) t as Map<String, dynamic>];
     return Scaffold(
       appBar: AppBar(title: const Text('Admins')),
       floatingActionButton: canManage
@@ -107,6 +133,33 @@ class _AdminsScreenState extends State<AdminsScreen> {
                     const Padding(
                       padding: EdgeInsets.all(16),
                       child: Text('No other admins yet.', style: TextStyle(color: mutedText)),
+                    ),
+                  const Divider(height: 32),
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: Text(
+                      'Testers: everyone who joined before Destinova went public, and anyone an admin adds. They (and '
+                      'admins) can show a badge on their profile card in Settings → Profile. Any admin can add or '
+                      'remove them.',
+                      style: TextStyle(color: mutedText),
+                    ),
+                  ),
+                  for (final t in testers)
+                    ListTile(
+                      leading: const Icon(Icons.science_outlined),
+                      title: Text(t['username'] as String),
+                      subtitle: const Text('Tester', style: TextStyle(color: mutedText)),
+                      trailing: IconButton(
+                        tooltip: 'Remove',
+                        icon: const Icon(Icons.close_rounded),
+                        onPressed: () => _removeTester(t),
+                      ),
+                    ),
+                  if (d.containsKey('testers'))
+                    ListTile(
+                      leading: const Icon(Icons.add),
+                      title: const Text('Add tester'),
+                      onTap: _addTester,
                     ),
                 ],
               ),

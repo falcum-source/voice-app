@@ -146,3 +146,18 @@ test('dropped long-poll entries never bring back a mark an app already saw', () 
   assert.ok(lives.map.has('b'));
   assert.ok(!lives.map.has('a'));
 });
+
+test('a message you deleted for yourself doesn’t keep its channel and server unread after you read it', async () => {
+  const [ana, ben] = [await person('urana'), await person('urben')];
+  const { group, channel } = await server3(ana, ben);
+  await api('POST', `/api/channels/${channel}/messages`, { token: ben.token, body: { text: 'first' } });
+  const last = (await api('POST', `/api/channels/${channel}/messages`, { token: ben.token, body: { text: 'last' } })).body.message;
+  await api('DELETE', `/api/messages/${last.id}?for=me`, { token: ana.token });
+  // The app marks read up to the newest message it was shown: "first".
+  const shown = (await page(channel, ana)).messages;
+  await api('POST', `/api/channels/${channel}/read`, { token: ana.token, body: { seq: shown.at(-1).seq } });
+  const detail = (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group;
+  assert.equal(detail.channels.find(c => c.id === channel).unread, 0);
+  const summary = (await api('GET', '/api/groups', { token: ana.token })).body.groups.find(g => g.id === group.id);
+  assert.equal(summary.unread, false);
+});

@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'e2ee.dart';
+import 'perf_context.dart';
 
 class ApiException implements Exception {
   ApiException(this.status, this.message, {this.appeal});
@@ -662,6 +663,8 @@ class Ticket {
     this.channelId,
     this.pictureCount = 0,
     this.pictures = const [],
+    this.kindName,
+    this.kindIcon,
   });
 
   factory Ticket.fromJson(Map<String, dynamic> json) => Ticket(
@@ -684,13 +687,18 @@ class Ticket {
     channelId: json['channelId'] as String?,
     pictureCount: (json['pictureCount'] as num?)?.toInt() ?? 0,
     pictures: _ticketPictures(json['pictures']),
+    kindName: json['kindName'] as String?,
+    kindIcon: json['kindIcon'] as String?,
   );
 
   final String id;
   final int number;
 
-  /// 'bug', 'feature', 'question' or 'other'.
+  /// Its type: one of the channel's ticket types ('bug', 'feature', 'question' and 'other' unless the channel has its
+  /// own), with that type's name and icon (null from servers before custom types).
   final String kind;
+  final String? kindName;
+  final String? kindIcon;
   final String title;
 
   /// 'open', 'in_progress', 'done' or 'closed'.
@@ -727,17 +735,106 @@ List<ChatPicture> _ticketPictures(Object? json) => [
       if (p is Map<String, dynamic>) ChatPicture.fromJson(p),
 ];
 
+/// One type of ticket in a tickets channel: its name, icon (one of [TicketSettings.icons]) and what to write.
+class TicketType {
+  const TicketType(this.id, this.name, {this.icon = 'note', this.hint = ''});
+  factory TicketType.fromJson(Map<String, dynamic> json) => TicketType(
+    json['id'] as String? ?? '',
+    json['name'] as String? ?? '',
+    icon: json['icon'] as String? ?? 'note',
+    hint: json['hint'] as String? ?? '',
+  );
+
+  /// Empty for a new type (the server gives it one).
+  final String id;
+  final String name;
+  final String icon;
+  final String hint;
+  Map<String, dynamic> toJson() => {if (id.isNotEmpty) 'id': id, 'name': name, 'icon': icon, 'hint': hint};
+}
+
+/// How a tickets channel works, as its server set it up.
+class TicketSettings {
+  const TicketSettings({
+    this.types = defaultTypes,
+    this.private = false,
+    this.votes = true,
+    this.appInfo = true,
+    this.intro = '',
+    this.helperRoles,
+  });
+  factory TicketSettings.fromJson(Map<String, dynamic>? json) => json == null
+      ? const TicketSettings()
+      : TicketSettings(
+          types: [
+            for (final t in json['types'] as List? ?? const [])
+              if (t is Map<String, dynamic>) TicketType.fromJson(t),
+          ].ifEmpty(defaultTypes),
+          private: json['private'] == true,
+          votes: json['votes'] != false,
+          appInfo: json['appInfo'] != false,
+          intro: json['intro'] as String? ?? '',
+          helperRoles: (json['helperRoles'] as List?)?.cast<String>(),
+        );
+
+  /// The icons a type can have.
+  static const icons = ['bug', 'idea', 'question', 'note', 'help', 'report', 'shop', 'person', 'shield', 'star', 'chat', 'tool'];
+  static const defaultTypes = [
+    TicketType(
+      'bug',
+      'Bug',
+      icon: 'bug',
+      hint: 'What happened, and what did you expect? How can someone make it happen again?',
+    ),
+    TicketType('feature', 'Feature request', icon: 'idea', hint: 'What would you like, and what would you use it for?'),
+    TicketType('question', 'Question', icon: 'question', hint: 'What do you want to know?'),
+    TicketType('other', 'Other', icon: 'note', hint: 'Tell us more.'),
+  ];
+
+  final List<TicketType> types;
+
+  /// Each person sees only their own tickets (those who look after them see all).
+  final bool private;
+  final bool votes;
+
+  /// Whether the app's version and platform go with each ticket.
+  final bool appInfo;
+
+  /// Words shown above the tickets and in the new-ticket form.
+  final String intro;
+
+  /// The roles that look after the tickets (only for those who can change the settings).
+  final List<String>? helperRoles;
+}
+
+extension on List<TicketType> {
+  List<TicketType> ifEmpty(List<TicketType> other) => isEmpty ? other : this;
+}
+
 class TicketList {
-  TicketList(this.tickets, {required this.canOpen, required this.canManage, this.seenUpTo});
+  TicketList(
+    this.tickets, {
+    required this.canOpen,
+    required this.canManage,
+    this.seenUpTo,
+    this.settings = const TicketSettings(),
+    this.canSetUp = false,
+  });
   factory TicketList.fromJson(Map<String, dynamic> json) => TicketList(
     [for (final t in json['tickets'] as List) Ticket.fromJson(t as Map<String, dynamic>)],
     canOpen: json['canOpen'] == true,
     canManage: json['canManage'] == true,
     seenUpTo: (json['seenUpTo'] as num?)?.toInt(),
+    settings: TicketSettings.fromJson(json['settings'] as Map<String, dynamic>?),
+    canSetUp: json['canSetUp'] == true,
   );
   final List<Ticket> tickets;
   final bool canOpen;
   final bool canManage;
+
+  /// How the channel works, and whether you can change that (you can manage channels).
+  final TicketSettings settings;
+  final bool canSetUp;
 
   /// The ticket number you had seen up to before this look at the list (null from older servers): the ones after it,
   /// by others, are new to you.
@@ -776,14 +873,23 @@ class TicketReply {
 }
 
 class TicketDetail {
-  TicketDetail(this.ticket, this.replies, {required this.canReply, required this.canManage, required this.mine});
+  TicketDetail(
+    this.ticket,
+    this.replies, {
+    required this.canReply,
+    required this.canManage,
+    required this.mine,
+    this.settings = const TicketSettings(),
+  });
   factory TicketDetail.fromJson(Map<String, dynamic> json) => TicketDetail(
     Ticket.fromJson(json['ticket'] as Map<String, dynamic>),
     [for (final r in json['replies'] as List) TicketReply.fromJson(r as Map<String, dynamic>)],
     canReply: json['canReply'] == true,
     canManage: json['canManage'] == true,
     mine: json['mine'] == true,
+    settings: TicketSettings.fromJson(json['settings'] as Map<String, dynamic>?),
   );
+  final TicketSettings settings;
   final Ticket ticket;
   final List<TicketReply> replies;
   final bool canReply;
@@ -953,6 +1059,7 @@ class Group {
     this.emojis = const [],
     this.sounds = const [],
     this.icon,
+    this.banner,
     this.levels = false,
     this.categories = const [],
     this.canMentionEveryone = false,
@@ -979,6 +1086,9 @@ class Group {
 
   /// Its icon's version, if it has one.
   final String? icon;
+
+  /// Its banner's version, if it has one (see [Api.groupBanner]).
+  final String? banner;
 
   /// What you can do here; the owner can do everything.
   final Set<String> permissions;
@@ -1069,6 +1179,7 @@ class Group {
     emojis: [for (final e in json['emojis'] as List? ?? []) CustomEmoji.fromJson(e as Map<String, dynamic>)],
     sounds: [for (final s in json['sounds'] as List? ?? []) SoundboardSound.fromJson(s as Map<String, dynamic>)],
     icon: json['icon'] as String?,
+    banner: json['banner'] as String?,
     levels: json['levels'] == true,
     categories: [for (final c in json['categories'] as List? ?? []) ChannelCategory.fromJson(c as Map<String, dynamic>)],
     canMentionEveryone: json['canMentionEveryone'] == true,
@@ -1157,8 +1268,8 @@ class ChatMessage {
   /// Sent by someone whose role has "No link previews": its links show without cards.
   final bool noEmbeds;
 
-  /// 'join' or 'leave' for a server's notice that someone joined or left, 'pin' when someone pinned a message; null
-  /// for a normal message.
+  /// 'join' or 'leave' for a server's notice that someone joined or left, 'pin' when someone pinned or unpinned a
+  /// message; null for a normal message.
   final String? kind;
   final String id;
 
@@ -1735,9 +1846,11 @@ class Api {
     // A client of its own unless one is given, closed when the request ends, also when it timed out: a request that
     // timed out (after sleep, or a network blip) otherwise kept its connection open for as long as the app was.
     final own = client == null ? http.Client() : null;
+    final took = Stopwatch()..start();
     try {
       final sending = (client ?? own!).send(request);
       response = await (() async => http.Response.fromStream(await sending))().timeout(timeout);
+      PerfContextCollector.instance.request(path, took.elapsedMilliseconds, response.bodyBytes.length);
     } catch (_) {
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
     } finally {
@@ -1816,6 +1929,19 @@ class Api {
 
   /// A request for bytes (or with bytes): as usual, or in pieces on a network that cuts connections.
   Future<http.Response> _fetch(
+    String method,
+    Uri uri,
+    Map<String, String> headers,
+    Uint8List? body,
+    Duration timeout,
+  ) async {
+    final took = Stopwatch()..start();
+    final response = await _fetchAnyway(method, uri, headers, body, timeout);
+    PerfContextCollector.instance.request(uri.path, took.elapsedMilliseconds, response.bodyBytes.length);
+    return response;
+  }
+
+  Future<http.Response> _fetchAnyway(
     String method,
     Uri uri,
     Map<String, String> headers,
@@ -1959,7 +2085,27 @@ class Api {
     );
   }
 
+  /// The badges you can show on your profile card ('admin', 'tester') and the ones you show.
+  Future<({List<String> available, List<String> shown})> myBadges() async =>
+      _badgesFrom((await _send('GET', '/api/me'))['badges']);
+  Future<({List<String> available, List<String> shown})> setBadges(List<String> shown) async =>
+      _badgesFrom((await _send('PUT', '/api/me/badges', {'badges': shown}))['badges']);
+  ({List<String> available, List<String> shown}) _badgesFrom(Object? json) {
+    final map = json as Map<String, dynamic>? ?? const {};
+    List<String> list(String key) => [for (final b in (map[key] as List?) ?? const []) b as String];
+    return (available: list('available'), shown: list('shown'));
+  }
+
   Future<void> saveSettings(Map<String, dynamic> settings) => _send('PUT', '/api/me/settings', {'settings': settings});
+
+  /// The picture you chose for one of your server folders (see server_folders.dart): its new version.
+  Future<String> setFolderPicture(String folderId, Uint8List bytes, String type) async {
+    final body = await _bytes('PUT', '/api/me/folders/$folderId/picture', body: bytes, type: type);
+    return (jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)['picture'] as String;
+  }
+
+  Future<void> removeFolderPicture(String folderId) => _bytes('DELETE', '/api/me/folders/$folderId/picture');
+  Future<Uint8List?> folderPicture(String folderId) => _bytes('GET', '/api/me/folders/$folderId/picture');
 
   /// This iPhone's push token, so the server sends notifications through Apple (see push.dart). Whether the server
   /// sends them (it doesn't until it's set up with Apple's key).
@@ -2286,6 +2432,12 @@ class Api {
       _groupFromBytes(_bytes('PUT', '/api/groups/$groupId/icon', body: bytes, type: type));
   Future<Group> removeGroupIcon(String groupId) => _groupFrom(_send('DELETE', '/api/groups/$groupId/icon'));
   Future<Uint8List?> groupIcon(String groupId) => _bytes('GET', '/api/groups/$groupId/icon');
+  Future<Group> setGroupBanner(String groupId, Uint8List bytes, String type) => _groupFromBytes(
+    _bytes('PUT', '/api/groups/$groupId/banner', body: bytes, type: type, timeout: const Duration(seconds: 90)),
+  );
+  Future<Group> removeGroupBanner(String groupId) => _groupFrom(_send('DELETE', '/api/groups/$groupId/banner'));
+  Future<Uint8List?> groupBanner(String groupId, String version) =>
+      _bytes('GET', '/api/groups/$groupId/banner?v=$version');
   Future<Group> deleteRole(String roleId) => _groupFrom(_send('DELETE', '/api/roles/$roleId'));
   /// Sets [userId]'s nickname in a server (your own, or someone's below you with Manage nicknames); empty clears it.
   Future<Group> setNickname(String groupId, String userId, String nickname) =>
@@ -2603,6 +2755,8 @@ class Api {
   Future<Map<String, dynamic>> siteAdmins() => _send('GET', '/api/admin/admins');
   Future<Map<String, dynamic>> addSiteAdmin(String name) => _send('POST', '/api/admin/admins', {'name': name});
   Future<Map<String, dynamic>> removeSiteAdmin(String userId) => _send('DELETE', '/api/admin/admins/$userId');
+  Future<Map<String, dynamic>> addTester(String name) => _send('POST', '/api/admin/testers', {'name': name});
+  Future<Map<String, dynamic>> removeTester(String userId) => _send('DELETE', '/api/admin/testers/$userId');
 
   // ---------- Text channels ----------
   Future<void> addChannel(String groupId, String name, {String kind = 'text', String? categoryId}) => _send(
@@ -2635,6 +2789,26 @@ class Api {
           if (pictureIds.isNotEmpty) 'pictureIds': pictureIds,
         }))['ticket']
         as Map<String, dynamic>,
+  );
+  /// How a tickets channel works (whoever can manage channels). Only what's given changes.
+  Future<TicketSettings> setTicketSettings(
+    String channelId, {
+    List<TicketType>? types,
+    bool? private,
+    bool? votes,
+    bool? appInfo,
+    String? intro,
+    List<String>? helperRoles,
+  }) async => TicketSettings.fromJson(
+    (await _send('PUT', '/api/channels/$channelId/ticket-settings', {
+          if (types != null) 'types': [for (final t in types) t.toJson()],
+          'private': ?private,
+          'votes': ?votes,
+          'appInfo': ?appInfo,
+          'intro': ?intro,
+          'helperRoles': ?helperRoles,
+        }))['settings']
+        as Map<String, dynamic>?,
   );
   Future<TicketDetail> ticket(String ticketId) async =>
       TicketDetail.fromJson(await _send('GET', '/api/tickets/$ticketId'));
@@ -3062,7 +3236,9 @@ class Api {
   }
 
   // ---------- Profile cards ----------
-  Future<Profile> profile(String userId) async => Profile.fromJson(await _send('GET', '/api/users/$userId'));
+  /// [serverId]: the server the card was opened in, to get when they joined it.
+  Future<Profile> profile(String userId, {String? serverId}) async =>
+      Profile.fromJson(await _send('GET', '/api/users/$userId${serverId == null ? '' : '?server=${Uri.encodeQueryComponent(serverId)}'}'));
 
   // ---------- DMs and group chats ----------
   /// Your DMs and group chats, your message requests (DMs from people who aren't friends, waiting for you to accept
@@ -3160,14 +3336,22 @@ class Profile {
     required this.look,
     required this.user,
     required this.joinedAt,
+    this.serverJoinedAt,
     required this.mutualServers,
     required this.mutualFriends,
     required this.friend,
     required this.blocked,
+    this.badges = const [],
   });
   final User user;
   final ProfileLook look;
+
+  /// The badges they chose to show: 'admin' (one of Destinova's admins) and 'tester' (one of the app's testers).
+  final List<String> badges;
   final DateTime joinedAt;
+
+  /// When they joined the server the card was opened in (null outside a server).
+  final DateTime? serverJoinedAt;
   final List<GroupSummary> mutualServers;
   final List<User> mutualFriends;
 
@@ -3180,12 +3364,17 @@ class Profile {
       user: User.fromJson(user),
       look: ProfileLook.fromJson(user),
       joinedAt: DateTime.fromMillisecondsSinceEpoch((user['joinedAt'] as num).toInt()),
+      serverJoinedAt: switch (json['serverJoinedAt']) {
+        final num ms => DateTime.fromMillisecondsSinceEpoch(ms.toInt()),
+        _ => null,
+      },
       mutualServers: [
         for (final g in json['mutualServers'] as List) GroupSummary(g['id'] as String, g['name'] as String, false, icon: g['icon'] as String?),
       ],
       mutualFriends: [for (final u in json['mutualFriends'] as List) User.fromJson(u as Map<String, dynamic>)],
       friend: json['friend'] as String?,
       blocked: json['blocked'] == true,
+      badges: [for (final b in (user['badges'] as List?) ?? const []) b as String],
     );
   }
 }
@@ -3350,18 +3539,26 @@ class InviteInfo {
     required this.name,
     required this.members,
     required this.joined,
+    this.icon,
+    this.banner,
   });
   final String code;
   final String groupId;
   final String name;
   final int members;
   final bool joined;
+
+  /// The server's icon and banner versions, if it has them (servers from before banners send neither).
+  final String? icon;
+  final String? banner;
   factory InviteInfo.fromJson(Map<String, dynamic> j) => InviteInfo(
     code: j['code'] as String,
     groupId: j['groupId'] as String,
     name: j['name'] as String,
     members: (j['members'] as num).toInt(),
     joined: j['joined'] == true,
+    icon: j['icon'] as String?,
+    banner: j['banner'] as String?,
   );
 }
 

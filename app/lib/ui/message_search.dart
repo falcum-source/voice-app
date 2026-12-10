@@ -1,4 +1,4 @@
-// The search, like Spotlight: Ctrl+F (Settings → Shortcuts) or the magnifier in a chat's header opens a bar near the
+// The search, like Spotlight: Ctrl+F (Settings → Shortcuts), two thumbs dragged down on both sides of the screen (Android and iPhone) or the magnifier in a chat's header opens a bar near the
 // top in the middle. What's typed is looked up at once among your people, chats, the server's channels, your servers
 // and Settings, with the best match ("Top hit") filled in grey after the words (Tab takes it) and picked by Enter;
 // the arrow keys move through the rest. With a chat open, messages are searched too as you type: by words, in this
@@ -11,6 +11,7 @@ import 'dart:async';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -36,17 +37,22 @@ Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat
   barrierDismissible: true,
   barrierLabel: 'Close search',
   barrierColor: MediaQuery.sizeOf(context).width < 820 ? Colors.black45 : Colors.black12,
-  transitionDuration: const Duration(milliseconds: 170),
+  transitionDuration: const Duration(milliseconds: 320),
   pageBuilder: (_, _, _) => _Search(state: state, chat: chat, outer: context),
-  // It pops in like Spotlight: fading in while growing a little from just under its size.
+  // It glides down from just above where it sits while fading in and growing a little, like Spotlight. Only
+  // transforms and opacity, so it stays smooth; the keyboard waits for it on phones (see [_SearchState]).
   transitionBuilder: (context, animation, _, child) {
-    final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+    final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutQuart, reverseCurve: Curves.easeInCubic);
+    final fade = CurvedAnimation(parent: animation, curve: const Interval(0, .6, curve: Curves.easeOut));
     return FadeTransition(
-      opacity: curved,
-      child: ScaleTransition(
-        scale: Tween(begin: .96, end: 1.0).animate(curved),
-        alignment: Alignment.topCenter,
-        child: child,
+      opacity: fade,
+      child: SlideTransition(
+        position: Tween(begin: const Offset(0, -.04), end: Offset.zero).animate(curved),
+        child: ScaleTransition(
+          scale: Tween(begin: .97, end: 1.0).animate(curved),
+          alignment: Alignment.topCenter,
+          child: child,
+        ),
       ),
     );
   },
@@ -98,6 +104,85 @@ bool isFindKey(KeyEvent event) {
       (keys.isShiftPressed ? ToggleKey.shift : 0) |
       (keys.isAltPressed ? ToggleKey.alt : 0);
   return mods == key.mods;
+}
+
+/// Two thumbs, one on each side of the screen, dragged down together on Android or an iPhone/iPad: the search, as
+/// Ctrl+F does with a keyboard. It watches every touch in the app (so it works over chats, lists and pages alike)
+/// without taking any of them, so scrolling and tapping go on as before. [onSwipe] is called once per swipe.
+class TwoThumbSwipeDown {
+  TwoThumbSwipeDown(this.onSwipe);
+  final VoidCallback onSwipe;
+
+  static const _distance = 60.0; // logical pixels down, on average across the two thumbs
+
+  final _start = <int, Offset>{};
+  final _now = <int, Offset>{};
+  bool _fired = false;
+
+  /// A third finger came down: nothing counts until all are lifted (so pinches and the like don't open it).
+  bool _spoilt = false;
+
+  /// Only on Android and iPhone (the apps and the website there): Windows and computers have Ctrl+F.
+  static bool get _phone =>
+      defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+
+  void start() {
+    if (_phone) GestureBinding.instance.pointerRouter.addGlobalRoute(_route);
+  }
+
+  void stop() {
+    if (_phone) GestureBinding.instance.pointerRouter.removeGlobalRoute(_route);
+  }
+
+  /// The screen's width in logical pixels, to tell the left side from the right.
+  static double _width(PointerEvent event) {
+    final view = WidgetsBinding.instance.platformDispatcher.view(id: event.viewId) ??
+        WidgetsBinding.instance.platformDispatcher.implicitView;
+    return view == null ? 0 : view.physicalSize.width / view.devicePixelRatio;
+  }
+
+  /// One thumb on each side: one in the left part of the screen, the other in the right part.
+  bool _bothSides(double width) {
+    if (_start.length != 2 || width <= 0) return false;
+    final xs = _start.values.map((o) => o.dx).toList()..sort();
+    return xs.first < width * .45 && xs.last > width * .55 && xs.last - xs.first > width * .3;
+  }
+
+  void _route(PointerEvent event) {
+    if (event.kind != PointerDeviceKind.touch) return;
+    if (event is PointerDownEvent) {
+      _start[event.pointer] = event.position;
+      _now[event.pointer] = event.position;
+      if (_start.length > 2) _spoilt = true;
+      // The second thumb restarts the count from where both are now.
+      if (_start.length == 2) _start.addAll(_now);
+    } else if (event is PointerMoveEvent) {
+      if (!_now.containsKey(event.pointer)) return;
+      _now[event.pointer] = event.position;
+      if (_fired || _spoilt || !_bothSides(_width(event))) return;
+      var dx = 0.0, dy = 0.0;
+      for (final id in _start.keys) {
+        final d = _now[id]! - _start[id]!;
+        if (d.dy < _distance * .5) return; // both thumbs go down, not just one
+        dx += d.dx;
+        dy += d.dy;
+      }
+      dx /= 2;
+      dy /= 2;
+      if (dy >= _distance && dy > dx.abs() * 1.5) {
+        _fired = true;
+        unawaited(HapticFeedback.lightImpact());
+        onSwipe();
+      }
+    } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+      _start.remove(event.pointer);
+      _now.remove(event.pointer);
+      if (_start.isEmpty) {
+        _fired = false;
+        _spoilt = false;
+      }
+    }
+  }
 }
 
 /// What the search can look among: everything, or one kind (the chips under the bar).
@@ -281,8 +366,38 @@ class _SearchState extends State<_Search> {
     _Scope.settings,
   ];
 
+  /// The words' box. On phones it gets the keyboard only once the search has slid in: the keyboard coming up
+  /// resizes the screen, which made the animation stutter.
+  final _field = FocusNode();
+  Animation<double>? _shown;
+
+  static bool get _phone =>
+      defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_phone || _shown != null) return;
+    final shown = ModalRoute.of(context)?.animation;
+    if (shown == null || shown.status == AnimationStatus.completed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _field.requestFocus();
+      });
+      return;
+    }
+    _shown = shown..addStatusListener(_slidIn);
+  }
+
+  void _slidIn(AnimationStatus status) {
+    if (status != AnimationStatus.completed) return;
+    _shown?.removeStatusListener(_slidIn);
+    if (mounted && !_closing) _field.requestFocus();
+  }
+
   @override
   void dispose() {
+    _shown?.removeStatusListener(_slidIn);
+    _field.dispose();
     _typing?.cancel();
     words.dispose();
     scroll.dispose();
@@ -786,7 +901,8 @@ class _SearchState extends State<_Search> {
                   onKeyEvent: _key,
                   child: TextField(
                     controller: words,
-                    autofocus: true,
+                    focusNode: _field,
+                    autofocus: !_phone,
                     style: textStyle,
                     cursorWidth: 2,
                     textInputAction: TextInputAction.search,

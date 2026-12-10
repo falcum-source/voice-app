@@ -466,6 +466,27 @@ test('roles can have an emoji or a picture as their icon', async () => {
   assert.equal((await fetch(`${base}/api/roles/${role.id}/icon`, { headers: { authorization: 'Bearer ' + other.token } })).status, 404);
 });
 
+test('server folder pictures are your own', async () => {
+  const ana = await signup('folderana');
+  const ben = await signup('folderben');
+  const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
+  const put = await fetch(`${base}/api/me/folders/f1/picture`, { method: 'PUT', body: png,
+    headers: { 'content-type': 'image/png', authorization: 'Bearer ' + ana.token } });
+  assert.equal(put.status, 200);
+  assert.ok((await put.json()).picture);
+  const got = await fetch(`${base}/api/me/folders/f1/picture`, { headers: { authorization: 'Bearer ' + ana.token } });
+  assert.equal(got.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await got.arrayBuffer()), png);
+  // Someone else's folder of the same id is theirs: nothing there.
+  assert.equal((await fetch(`${base}/api/me/folders/f1/picture`, { headers: { authorization: 'Bearer ' + ben.token } })).status, 404);
+  const bad = await fetch(`${base}/api/me/folders/f1/picture`, { method: 'PUT', body: Buffer.from('nope'),
+    headers: { 'content-type': 'image/png', authorization: 'Bearer ' + ana.token } });
+  assert.equal(bad.status, 400);
+  assert.equal((await fetch(`${base}/api/me/folders/bad%20id/picture`, { headers: { authorization: 'Bearer ' + ana.token } })).status, 400);
+  assert.equal((await api('DELETE', '/api/me/folders/f1/picture', { token: ana.token })).status, 200);
+  assert.equal((await fetch(`${base}/api/me/folders/f1/picture`, { headers: { authorization: 'Bearer ' + ana.token } })).status, 404);
+});
+
 test('your own emojis: put up, saved from others, and usable anywhere with servers\' ones', async () => {
   const ana = await signup('emojiana');
   const ben = await signup('emojiben');
@@ -565,6 +586,10 @@ test('servers can have their own emojis and an icon', async () => {
   // ...and on profile cards' mutual servers.
   const card = (await api('GET', `/api/users/${owner.user.id}`, { token: member.token })).body;
   assert.equal(card.mutualServers.find(x => x.id === group.id).icon, list.find(x => x.id === group.id).icon);
+  // Opened from the server, the card says when they joined it (not otherwise, nor for a server you're not in).
+  assert.equal(card.serverJoinedAt, undefined);
+  const inServer = (await api('GET', `/api/users/${owner.user.id}?server=${group.id}`, { token: member.token })).body;
+  assert.ok(inServer.serverJoinedAt > 0 && inServer.serverJoinedAt <= Date.now());
   assert.equal((await fetch(`${base}/api/groups/${group.id}/icon`, { headers: { authorization: 'Bearer ' + member.token } })).status, 200);
   g = (await api('DELETE', `/api/groups/${group.id}/icon`, { token: owner.token })).body.group;
   assert.equal(g.icon, undefined);

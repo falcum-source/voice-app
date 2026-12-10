@@ -3,6 +3,7 @@
 // Twitch, TikTok, Kick, Spotify, SoundCloud, Steam, GitHub, Reddit, X, Instagram, Discord) get their own colour.
 // An address written inside <angle brackets> gets no card.
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
@@ -10,8 +11,10 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../main.dart';
+import '../pictures.dart' show pictureSizeOf;
 import 'app_links.dart';
 import 'gif_picker.dart' show GifFavouriteStar, isLoneGifLink;
+import 'picture_full.dart';
 import 'theme.dart';
 import 'window_active.dart';
 import 'settled.dart';
@@ -20,11 +23,25 @@ import 'settled.dart';
 class LinkCards {
   LinkCards._();
   static final instance = LinkCards._();
-  static const _keepCards = 300;
+  static const _keepCards = 2000; // small (a title and a few words each)
   static const _keepPictures = 60;
+  static const _keepSizes = 5000;
 
   final _cards = <String, Future<LinkPreview?>>{};
   final _pictures = <String, Future<Uint8List?>>{};
+
+  /// Each picture's size (from its header), kept long after its bytes are let go: when it's fetched again (scrolled
+  /// back to after many other GIFs), its place while loading is already its own size. A place of another size
+  /// (16:9) that then changed when the picture came made the chat jump while scrolling.
+  final _sizes = <String, (int, int)>{};
+
+  (int, int)? sizeOf(String path) => _sizes[path];
+
+  void rememberSize(String path, (int, int) size) {
+    if (_sizes.containsKey(path)) return;
+    _sizes[path] = size;
+    if (_sizes.length > _keepSizes) _sizes.remove(_sizes.keys.first);
+  }
 
   Future<LinkPreview?> card(Api api, String url) => _remember(_cards, url, _keepCards, () => api.linkPreview(url));
   Future<Uint8List?> picture(Api api, String path) => _remember(_pictures, path, _keepPictures, () => api.linkImage(path));
@@ -101,6 +118,9 @@ class _LinkCardState extends State<_LinkCard> {
 
   void _open() => launchUrl(Uri.parse(widget.url), mode: LaunchMode.externalApplication);
 
+  /// A GIF's (or a picture's) link: the picture big, with the link a button away.
+  void _openBig(Uint8List bytes) => showPictureFull(context, bytes, api: widget.api, link: widget.url);
+
   @override
   Widget build(BuildContext context) => FutureBuilder(
     future: card,
@@ -117,13 +137,14 @@ class _LinkCardState extends State<_LinkCard> {
           padding: const EdgeInsets.only(top: 6),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 400, maxHeight: 320),
+            // Tapped, it opens big (to save or copy it), not the link: the big view has a button for the link.
             child: widget.gif
                 ? GifFavouriteStar(
                     api: widget.api,
                     url: widget.url,
-                    child: _Picture(api: widget.api, path: c.image!, onTap: _open, radius: 8),
+                    child: _Picture(api: widget.api, path: c.image!, onTapPicture: _openBig, radius: 8),
                   )
-                : _Picture(api: widget.api, path: c.image!, onTap: _open, radius: 8),
+                : _Picture(api: widget.api, path: c.image!, onTapPicture: _openBig, radius: 8),
           ),
         );
       }
@@ -258,10 +279,19 @@ class LinkPicture extends StatelessWidget {
 }
 
 class _Picture extends StatelessWidget {
-  const _Picture({required this.api, required this.path, this.onTap, this.radius = 0, this.cover = false, this.quiet = false});
+  const _Picture({
+    required this.api,
+    required this.path,
+    this.onTap,
+    this.onTapPicture,
+    this.radius = 0,
+    this.cover = false,
+    this.quiet = false,
+  });
   final Api api;
   final String path;
   final VoidCallback? onTap;
+  final void Function(Uint8List bytes)? onTapPicture; // instead of [onTap]: given the picture
   final double radius;
   final bool cover;
   final bool quiet; // a small icon: nothing at all while loading or if missing
@@ -277,9 +307,12 @@ class _Picture extends StatelessWidget {
         final bytes = snapshot.data;
         if (bytes == null) {
           if (quiet || snapshot.connectionState == ConnectionState.done) return const SizedBox.shrink();
+          // Loading again (it was seen before): the place it will take, so nothing moves when it comes.
+          final known = cover ? null : LinkCards.instance.sizeOf(path);
+          const empty = ColoredBox(color: Color(0x14FFFFFF));
           return ClipRRect(
             borderRadius: BorderRadius.circular(radius),
-            child: const AspectRatio(aspectRatio: 16 / 9, child: ColoredBox(color: Color(0x14FFFFFF))),
+            child: known == null ? const AspectRatio(aspectRatio: 16 / 9, child: empty) : _naturalSize(empty, known, width),
           );
         }
         Widget image = Image.memory(
@@ -290,12 +323,34 @@ class _Picture extends StatelessWidget {
           errorBuilder: (_, _, _) => const SizedBox.shrink(),
         );
         image = WhileActive(child: image);
+        // Not filling a box of its own (a big picture under a card, a GIF): it takes the size it's drawn at from the
+        // first frame, read from its header. Otherwise it was 0 high until decoded a frame or more later, then grew
+        // up to 300, which pushed the whole chat along: a jump each time the card scrolled into view.
+        final natural = cover ? null : pictureSizeOf(bytes);
+        if (natural != null) {
+          LinkCards.instance.rememberSize(path, natural);
+          image = _naturalSize(image, natural, width);
+        }
         if (radius > 0) image = ClipRRect(borderRadius: BorderRadius.circular(radius), child: image);
-        if (onTap == null) return image;
-        return MouseRegion(cursor: SystemMouseCursors.click, child: GestureDetector(onTap: onTap, child: image));
+        final tap = onTapPicture == null ? onTap : () => onTapPicture!(bytes);
+        if (tap == null) return image;
+        return MouseRegion(
+          cursor: onTapPicture == null ? SystemMouseCursors.click : SystemMouseCursors.zoomIn,
+          child: GestureDetector(onTap: tap, child: image),
+        );
       },
     );
   }
+}
+
+/// [child] at a picture's own shape, decoded at most [width] across and never made bigger.
+Widget _naturalSize(Widget child, (int, int) size, int width) {
+  final (w, h) = size;
+  final across = math.min(w, width);
+  return ConstrainedBox(
+    constraints: BoxConstraints(maxWidth: across.toDouble(), maxHeight: h * across / w),
+    child: AspectRatio(aspectRatio: w / h, child: child),
+  );
 }
 
 /// The round play button on a video's thumbnail.

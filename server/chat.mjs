@@ -48,6 +48,11 @@ export const isCipher = value => typeof value === 'string' && value.length >= 40
   /^[A-Za-z0-9+/]+={0,2}$/.test(value);
 export const readsEncrypted = req => req.get('x-e2ee') === '1';
 
+// Whether a message's words are only a link to a GIF (the app's GIF picker sends GIPHY's; as isLoneGifLink in the
+// app's gif_picker.dart): the app shows the GIF, so its notification says "Sent a GIF".
+const GIF_LINK = /^https?:\/\/(?:[^\s/]+\/[^\s?#]*\.gif(?:[?#]\S*)?|(?:www\.)?giphy\.com\/(?:gifs|stickers)\/\S+|(?:media\d*|i)\.giphy\.com\/\S+|(?:www\.)?tenor\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?view\/\S+)$/i;
+export const isLoneGifLink = words => GIF_LINK.test(String(words ?? '').trim());
+
 export function pictureType(bytes) {
   if (/^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('latin1'))) return 'image/gif';
   if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
@@ -149,6 +154,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     attachmentInfo: db.prepare('SELECT id, type, enc, kind, name, wave, duration, length(image) AS size FROM pictures WHERE id = ?'),
     isVideo: db.prepare('SELECT video FROM pictures WHERE id = ?'),
     attachmentKind: db.prepare('SELECT kind FROM pictures WHERE id = ?'),
+    pictureMime: db.prepare('SELECT type FROM pictures WHERE id = ?'),
     pictureFile: db.prepare('SELECT image, file, type, channel_id, kind, name, enc, video FROM pictures WHERE id = ?'),
     insertVideoFile: db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, video, file, size)
       VALUES (?, ?, ?, X'', ?, ?, ?, ?, ?, 1, ?, ?)`),
@@ -175,16 +181,19 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       ON CONFLICT(channel_id, user_id) DO UPDATE SET seq = MAX(seq, excluded.seq), at = excluded.at WHERE excluded.seq > seq`),
     readSeq: db.prepare('SELECT seq FROM channel_reads WHERE channel_id = ? AND user_id = ?'),
     // Unread: messages by others after the newest one you've seen (not deleted, not from someone you blocked).
+    // Ones you deleted for yourself don't count either: the chat never loads them, so reading it can't mark them read.
     // Your own messages aren't unread, except an update's notes: they're posted in the server owner's name, and the
     // owner should see them light up too.
     unread: db.prepare(`SELECT c.id, (SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND (m.user_id != @me OR m.kind = 'update')
         AND m.deleted = 0 AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
         AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform())
-        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id) LIMIT 100))
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id)
+        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = @me AND h.message_id = m.id) LIMIT 100))
       -- A tickets channel has no messages: tickets others opened since you last looked at its list are its unread.
       + (SELECT COUNT(*) FROM (SELECT 1 FROM tickets t WHERE c.kind = 'tickets' AND t.channel_id = c.id AND t.user_id != @me
         AND t.number > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
-        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = t.user_id) LIMIT 100)) AS n
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = t.user_id) LIMIT 100)) AS n,
+      c.kind, c.ticket_settings
       FROM channels c WHERE c.group_id = @group`),
     // Unread messages that might be for you: naming @you, or replying to one of yours with its ping on (checked exactly in `forMe`).
     mentionsOf: db.prepare(`SELECT m.channel_id, m.text, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user, u.username,
@@ -420,9 +429,28 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // A message that is only a picture reads "Photo" where there's no room to show it ("Video" for a video, "File" or
   // "Voice message").
   const kindPreview = { file: '📎 File', voice: '🎤 Voice message' };
+  const isGif = pictureId => q.pictureMime.get(pictureId)?.type === 'image/gif';
   const preview = row => row.text || (row.picture_id
     ? (morePictures(row).length ? `📷 ${morePictures(row).length + 1} photos`
-      : kindPreview[attachmentKind(row.picture_id)] ?? (isVideo(row.picture_id) ? '🎬 Video' : '📷 Photo')) : '');
+      : kindPreview[attachmentKind(row.picture_id)]
+        ?? (isVideo(row.picture_id) ? '🎬 Video' : isGif(row.picture_id) ? '📷 GIF' : '📷 Photo')) : '');
+  // What a new message sends, for its notification when it has no words to show (or they're encrypted): "📷 Sent an
+  // image", "🎬 Sent a video", "📷 Sent a GIF" (an uploaded GIF, or only a GIF's link), "📷 Sent 3 images", a file or a
+  // voice message; null for one that's only words.
+  const sentNote = (picture, more, words, enc) => {
+    if (!picture) return !enc && isLoneGifLink(words) ? '📷 Sent a GIF' : null;
+    const kind = attachmentKind(picture.id);
+    if (kind === 'voice') return '🎤 Sent a voice message';
+    if (kind === 'file') return '📎 Sent a file';
+    const all = [picture, ...more];
+    if (all.length > 1) {
+      const videos = all.filter(p => p.video).length;
+      return videos === all.length ? `🎬 Sent ${all.length} videos`
+        : videos ? `📷 Sent ${all.length} images and videos` : `📷 Sent ${all.length} images`;
+    }
+    if (picture.video) return '🎬 Sent a video';
+    return !picture.enc && isGif(picture.id) ? '📷 Sent a GIF' : '📷 Sent an image';
+  };
   // What apps from before files and voice messages show for one sent without words (they can't show the file).
   const durationText = ms => `${Math.floor(ms / 60e3)}:${String(Math.floor(ms / 1e3) % 60).padStart(2, '0')}`;
   const sizeText = bytes => bytes < 1024 * 1024
@@ -722,7 +750,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const group = q.group.get(groupId);
     const channels = visibleChannels(groupId, userId);
     const visible = new Set(channels.map(c => c.id));
-    const counts = new Map(q.unread.all({ me: userId, group: groupId }).map(row => [row.id, row.n]));
+    const counts = new Map(unreadCounts(groupId, userId).map(row => [row.id, row.n]));
     const mentions = mentionCounts(groupId, userId, visible);
     const managing = group?.kind === 'server' && can(group, userId, 'manage_channels');
     const roles = managing ? new Set(q.roleIds.all(groupId).map(r => r.id)) : null;
@@ -740,10 +768,19 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       ...(group?.kind === 'server' && slowModeOf(c) && { slowMode: slowModeOf(c), ...(exempt && { slowModeExempt: true }) }),
     }));
   }
+  // Each channel's unread count. In a private tickets channel others' tickets are only new to those who look after
+  // its tickets (the rest can't see them).
+  function unreadCounts(groupId, userId) {
+    const rows = q.unread.all({ me: userId, group: groupId });
+    if (!rows.some(row => row.kind === 'tickets' && row.n > 0 && ticketSettings(row).private)) return rows;
+    const group = q.group.get(groupId);
+    return rows.map(row => (row.kind === 'tickets' && row.n > 0 && ticketSettings(row).private
+      && !(group && managesTickets(group, userId, row)) ? { ...row, n: 0 } : row));
+  }
   // For the server list: whether anything is new, and how many messages are for you.
   function unreadOf(groupId, userId) {
     const visible = new Set(visibleChannels(groupId, userId).map(c => c.id));
-    const unread = q.unread.all({ me: userId, group: groupId }).some(row => row.n > 0 && visible.has(row.id));
+    const unread = unreadCounts(groupId, userId).some(row => row.n > 0 && visible.has(row.id));
     let mentions = 0;
     const tags = { n: 0 };
     if (unread) for (const n of mentionCounts(groupId, userId, visible, tags).values()) mentions += n;
@@ -1023,13 +1060,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       // DMs and group chats: everyone in it sees the new message (and its unread number) at once.
       if (group.kind !== 'server') {
         onDmActivity(group.id, null);
-        onMessage({ group, channel, sender: req.user, words, enc, picture: Boolean(picture) });
+        onMessage({ group, channel, sender: req.user, words, enc, media: sentNote(picture, more, words, enc) });
       } else {
         // In a server, whoever it pings hears about it at once (their app shows the mention and plays its sound).
         const tagged = new Set();
         const pinged = pingedBy(channel, group, req.user.id, words, noReplyPing ? null : replyTo, roleTagged, tagged);
         onPing(pinged);
-        if (pinged.length) onMessage({ group, channel, sender: req.user, words, enc, picture: Boolean(picture), pinged, tagged });
+        if (pinged.length) onMessage({ group, channel, sender: req.user, words, enc, media: sentNote(picture, more, words, enc), pinged, tagged });
       }
       // Levels (if the server has them on): XP for writing, maybe a level-up.
       if (group.kind === 'server') onServerMessage(group, channel, req.user);
@@ -1253,8 +1290,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           const whose = message.user_id === req.user.id ? 'their own message' : `a message by ${shownName(q.usernameOf.get(message.user_id)?.username ?? 'someone')}`;
           audit(group.id, req.user.id, `${pinned ? 'pinned' : 'unpinned'} ${whose} in #${channel.name}`);
         }
-        // A line in the chat, like "ana joined": who pinned a message (not when one is unpinned).
-        if (pinned) postNotice(channel.id, req.user.id, 'pin', `${shownName(req.user.username)} pinned a message.`);
+        // A line in the chat, like "ana joined": who pinned or unpinned a message (both kind 'pin', so apps already
+        // out show it with the pushpin).
+        postNotice(channel.id, req.user.id, 'pin', `${shownName(req.user.username)} ${pinned ? 'pinned' : 'unpinned'} a message.`);
         bump(channel.id);
       }
       return { message: shape([q.message.get(message.id)], req.user.id, readsEncrypted(req))[0] };
@@ -1503,17 +1541,97 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
   // ---------- Tickets channels ----------
   // A tickets channel (kind 'tickets') holds bug reports, feature requests and questions instead of messages. Whoever
-  // can write in it opens tickets and replies to them; its moderators (manage messages, or manage channels) set their
-  // status, and the person who opened one can close it or open it again. Everyone who sees the channel sees every
-  // ticket, so the same bug isn't reported twice.
-  const TICKET_KINDS = ['bug', 'feature', 'question', 'other'];
+  // can write in it opens tickets and replies to them; those who look after its tickets (manage messages, manage
+  // channels, or one of its helper roles) set their status, and the person who opened one can close it or open it
+  // again. Everyone who sees the channel sees every ticket, so the same bug isn't reported twice, unless the channel
+  // is private: then each person sees only their own (a support desk).
+  //
+  // Each server sets up its own tickets channels (whoever can manage channels): the types of ticket people choose
+  // from (with a name, an icon and what to write), private or not, votes on or off, words shown above the list and in
+  // the form, the roles that look after the tickets, and whether the app's version and platform go with each ticket.
   const TICKET_STATUSES = ['open', 'in_progress', 'done', 'closed'];
+  const TICKET_ICONS = ['bug', 'idea', 'question', 'note', 'help', 'report', 'shop', 'person', 'shield', 'star', 'chat', 'tool'];
+  const DEFAULT_TICKET_TYPES = [
+    { id: 'bug', name: 'Bug', icon: 'bug', hint: 'What happened, and what did you expect? How can someone make it happen again?' },
+    { id: 'feature', name: 'Feature request', icon: 'idea', hint: 'What would you like, and what would you use it for?' },
+    { id: 'question', name: 'Question', icon: 'question', hint: 'What do you want to know?' },
+    { id: 'other', name: 'Other', icon: 'note', hint: 'Tell us more.' },
+  ];
+  const MAX_TICKET_TYPES = 10;
+  // A tickets channel's settings (its ticket_settings column), with the defaults for what isn't set.
+  function ticketSettings(channel) {
+    let saved = null;
+    try {
+      saved = JSON.parse(channel?.ticket_settings ?? 'null');
+    } catch {}
+    if (!saved || typeof saved !== 'object') saved = {};
+    return {
+      types: Array.isArray(saved.types) && saved.types.length ? saved.types : DEFAULT_TICKET_TYPES,
+      private: saved.private === true,
+      votes: saved.votes !== false,
+      appInfo: saved.appInfo !== false,
+      intro: typeof saved.intro === 'string' ? saved.intro : '',
+      helperRoles: Array.isArray(saved.helperRoles) ? saved.helperRoles : [],
+    };
+  }
+  // A ticket's type from what was asked for: one of the channel's types. An app from before custom types only knows
+  // the default ones: what it sends goes in as the channel's first type.
+  function ticketKind(settings, value) {
+    if (settings.types.some(t => t.id === value)) return value;
+    if (DEFAULT_TICKET_TYPES.some(t => t.id === value)) return settings.types[0].id;
+    fail(400, 'Choose what kind of ticket it is.');
+  }
+  // The settings as the app gets them (the helper roles only for those who can change them).
+  function settingsShape(settings, group, userId) {
+    const shape = { ...settings };
+    if (!can(group, userId, 'manage_channels')) delete shape.helperRoles;
+    else {
+      const roles = new Set(q.roleIds.all(group.id).map(r => r.id));
+      shape.helperRoles = settings.helperRoles.filter(id => roles.has(id));
+    }
+    return shape;
+  }
+  // Settings from a request ({ types, private, votes, appInfo, intro, helperRoles }; what's left out stays as it was).
+  function settingsFrom(body, current, groupId) {
+    const next = { ...current };
+    if (body.types !== undefined) {
+      if (body.types === null) next.types = DEFAULT_TICKET_TYPES;
+      else {
+        if (!Array.isArray(body.types) || !body.types.length) fail(400, 'Add at least one type of ticket.');
+        if (body.types.length > MAX_TICKET_TYPES) fail(400, `A tickets channel can have up to ${MAX_TICKET_TYPES} types.`);
+        const ids = new Set();
+        next.types = body.types.map(type => {
+          const given = typeof type?.id === 'string' && /^[a-z0-9_-]{1,24}$/.test(type.id) && !ids.has(type.id) ? type.id : null;
+          const id = given ?? `t${randomUUID().slice(0, 8)}`;
+          ids.add(id);
+          const hint = String(type?.hint ?? '').replace(/\s+/g, ' ').trim();
+          if (hint.length > 200) fail(400, 'What to write for a type must be up to 200 characters.');
+          return {
+            id, name: text(type?.name, { min: 1, max: 30, name: 'A type’s name' }),
+            icon: TICKET_ICONS.includes(type?.icon) ? type.icon : 'note', hint,
+          };
+        });
+      }
+    }
+    for (const key of ['private', 'votes', 'appInfo']) {
+      if (body[key] !== undefined) next[key] = body[key] === true;
+    }
+    if (body.intro !== undefined) next.intro = body.intro == null ? '' : longText(body.intro, { min: 0, max: 1000, name: 'The words above the tickets' });
+    if (body.helperRoles !== undefined) {
+      if (body.helperRoles !== null && !Array.isArray(body.helperRoles)) fail(400, 'Choose roles.');
+      const roles = new Set(q.roleIds.all(groupId).map(r => r.id));
+      next.helperRoles = [...new Set((body.helperRoles ?? []).map(String).filter(id => roles.has(id)))];
+    }
+    return next;
+  }
   const tq = {
-    // Most-voted first, then the most recently active.
+    // Most-voted first, then the most recently active. With a person (a private channel): only their tickets.
     list: db.prepare(`SELECT t.*, u.username, (SELECT COUNT(*) FROM ticket_replies r WHERE r.ticket_id = t.id AND r.kind IS NULL) AS replies,
         (SELECT COUNT(*) FROM ticket_votes v WHERE v.ticket_id = t.id) AS votes,
-        EXISTS (SELECT 1 FROM ticket_votes v WHERE v.ticket_id = t.id AND v.user_id = ?) AS voted
-      FROM tickets t JOIN users u ON u.id = t.user_id WHERE t.channel_id = ? ORDER BY votes DESC, t.updated_at DESC LIMIT 500`),
+        EXISTS (SELECT 1 FROM ticket_votes v WHERE v.ticket_id = t.id AND v.user_id = @me) AS voted
+      FROM tickets t JOIN users u ON u.id = t.user_id WHERE t.channel_id = @channel AND (@only IS NULL OR t.user_id = @only)
+      ORDER BY CASE WHEN @votes THEN votes ELSE 0 END DESC, t.updated_at DESC LIMIT 500`),
+    setSettings: db.prepare('UPDATE channels SET ticket_settings = ? WHERE id = ?'),
     one: db.prepare(`SELECT t.*, u.username, (SELECT COUNT(*) FROM ticket_votes v WHERE v.ticket_id = t.id) AS votes,
         EXISTS (SELECT 1 FROM ticket_votes v WHERE v.ticket_id = t.id AND v.user_id = ?) AS voted
       FROM tickets t JOIN users u ON u.id = t.user_id WHERE t.id = ?`),
@@ -1577,8 +1695,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     for (const id of ids) q.dropPicture.run(id);
   };
 
-  const ticketShape = row => ({
+  // With the channel's settings: the name and icon of its type too (a type that was taken out shows as "Other").
+  const ticketShape = (row, settings = null) => ({
     id: row.id, number: row.number, kind: row.kind, title: row.title, status: row.status,
+    ...(settings && (type => ({ kindName: type?.name ?? 'Other', kindIcon: type?.icon ?? 'note' }))(settings.types.find(t => t.id === row.kind))),
     author: { id: row.user_id, username: row.username }, createdAt: row.created_at, updatedAt: row.updated_at,
     ...(row.edited_at && { editedAt: row.edited_at }),
     ...(row.replies != null && { replies: row.replies }),
@@ -1593,11 +1713,24 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (found.channel.kind !== 'tickets') fail(400, `#${found.channel.name} isn’t a tickets channel.`);
     return found;
   }
-  const managesTickets = (group, userId) => can(group, userId, 'manage_messages') || can(group, userId, 'manage_channels');
+  // Whether someone looks after a tickets channel's tickets: moderators, and its helper roles.
+  function managesTickets(group, userId, channel) {
+    if (can(group, userId, 'manage_messages') || can(group, userId, 'manage_channels')) return true;
+    const helpers = ticketSettings(channel).helperRoles;
+    if (!helpers.length || group.kind !== 'server') return false;
+    const mine = new Set(q.myRoles.all(group.id, userId).map(r => r.role_id));
+    return helpers.some(id => mine.has(id));
+  }
   function ticketFor(req, { send = false } = {}) {
     const ticket = tq.one.get(req.user.id, req.params.ticketId);
     if (!ticket) fail(404, 'That ticket is gone.');
-    return { ticket, ...ticketsChannel(req, ticket.channel_id, { send }) };
+    const found = ticketsChannel(req, ticket.channel_id, { send });
+    const settings = ticketSettings(found.channel);
+    // In a private channel, someone else's ticket is only there for those who look after them.
+    if (settings.private && ticket.user_id !== req.user.id && !managesTickets(found.group, req.user.id, found.channel)) {
+      fail(404, 'That ticket is gone.');
+    }
+    return { ticket, settings, ...found };
   }
 
   // Sets a ticket's status as `userId` (recorded as a 'status' reply, as in the app), with an optional reply before it.
@@ -1632,13 +1765,33 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const seenUpTo = q.readSeq.get(channel.id, req.user.id)?.seq ?? 0;
       const newest = tq.newest.get(channel.id).n;
       if (newest > seenUpTo) q.markRead.run(channel.id, req.user.id, newest, now());
-      return { tickets: tq.list.all(req.user.id, channel.id).map(ticketShape), canOpen: send, canManage: managesTickets(group, req.user.id), seenUpTo };
+      const settings = ticketSettings(channel);
+      const canManage = managesTickets(group, req.user.id, channel);
+      const only = settings.private && !canManage ? req.user.id : null;
+      const tickets = tq.list.all({ me: req.user.id, channel: channel.id, only, votes: settings.votes ? 1 : 0 });
+      return {
+        tickets: tickets.map(t => ticketShape(t, settings)), canOpen: send, canManage, seenUpTo,
+        settings: settingsShape(settings, group, req.user.id), canSetUp: can(group, req.user.id, 'manage_channels'),
+      };
+    }));
+
+    // How the channel works (whoever can manage channels): see settingsFrom.
+    app.put('/api/channels/:channelId/ticket-settings', auth, route(req => {
+      const { channel, group } = ticketsChannel(req, req.params.channelId);
+      allowedGroup(req, 'manage_channels', group.id);
+      const settings = settingsFrom(req.body ?? {}, ticketSettings(channel), group.id);
+      tq.setSettings.run(JSON.stringify(settings), channel.id);
+      audit(group.id, req.user.id, `changed how tickets work in #${channel.name}`);
+      bump(channel.id);
+      groupChanged(group.id);
+      return { settings: settingsShape(settings, group, req.user.id) };
     }));
 
     app.post('/api/channels/:channelId/tickets', auth, sendLimit, route(req => {
       const { channel, group } = ticketsChannel(req, req.params.channelId, { send: true });
       mayWriteIn(group, req.user.id);
-      const kind = TICKET_KINDS.includes(req.body?.kind) ? req.body.kind : fail(400, 'Choose what kind of ticket it is.');
+      const settings = ticketSettings(channel);
+      const kind = ticketKind(settings, req.body?.kind);
       const title = text(req.body?.title, { min: 3, max: 120, name: 'The title' });
       const body = longText(req.body?.body, { min: 1, max: 5000, name: 'The description' });
       const pictures = chosenPictures(req, channel);
@@ -1646,7 +1799,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const at = now();
       transaction(() => {
         tq.insert.run(id, channel.id, req.user.id, tq.next.get(channel.id).n, kind, title, body,
-          shortLabel(req.body?.appVersion, 40), shortLabel(req.body?.platform, 40), at, at,
+          settings.appInfo ? shortLabel(req.body?.appVersion, 40) : null, settings.appInfo ? shortLabel(req.body?.platform, 40) : null, at, at,
           pictures.length ? JSON.stringify(pictures) : null);
         keepPictures(pictures);
         // Your own ticket isn't new to you.
@@ -1654,22 +1807,23 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       });
       bump(channel.id);
       groupChanged(group.id); // the channel lights up for everyone else at once
-      return { ticket: ticketShape(tq.one.get(req.user.id, id)) };
+      return { ticket: ticketShape(tq.one.get(req.user.id, id), settings) };
     }));
 
     // One ticket: its description and replies (with its changes of status), and what you may do with it.
     app.get('/api/tickets/:ticketId', auth, route(req => {
-      const { ticket, channel, group } = ticketFor(req);
+      const { ticket, channel, group, settings } = ticketFor(req);
       const mine = ticket.user_id === req.user.id;
       return {
-        ticket: { ...ticketShape(ticket), body: ticket.body, pictures: ticketPictures(ticket.pictures) },
+        ticket: { ...ticketShape(ticket, settings), body: ticket.body, pictures: ticketPictures(ticket.pictures) },
         replies: tq.replies.all(ticket.id).map(r => ({
           id: r.id, author: { id: r.user_id, username: r.username }, text: r.text, createdAt: r.created_at, ...(r.kind && { kind: r.kind }),
           ...(r.pictures && { pictures: ticketPictures(r.pictures) }),
         })),
         canReply: access(channel, group, req.user.id).send,
-        canManage: managesTickets(group, req.user.id),
+        canManage: managesTickets(group, req.user.id, channel),
         mine,
+        settings: settingsShape(settings, group, req.user.id),
       };
     }));
 
@@ -1692,8 +1846,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // Its status (moderators; the person who opened it can close it or open it again), or its title and description
     // (the person who opened it, or a moderator).
     app.patch('/api/tickets/:ticketId', auth, route(req => {
-      const { ticket, channel, group } = ticketFor(req);
-      const manager = managesTickets(group, req.user.id);
+      const { ticket, channel, group, settings } = ticketFor(req);
+      const manager = managesTickets(group, req.user.id, channel);
       const mine = ticket.user_id === req.user.id;
       const at = now();
       if (req.body?.status !== undefined) {
@@ -1707,8 +1861,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         || req.body?.pictureIds !== undefined) {
         if (!manager && !mine) fail(403, 'Only the person who opened it, or a moderator, can change it.');
         mayWriteIn(group, req.user.id);
-        const kind = req.body.kind === undefined ? ticket.kind
-          : TICKET_KINDS.includes(req.body.kind) ? req.body.kind : fail(400, 'Choose what kind of ticket it is.');
+        const kind = req.body.kind === undefined || req.body.kind === ticket.kind ? ticket.kind : ticketKind(settings, req.body.kind);
         const title = req.body.title === undefined ? ticket.title : text(req.body.title, { min: 3, max: 120, name: 'The title' });
         const body = req.body.body === undefined ? ticket.body : longText(req.body.body, { min: 1, max: 5000, name: 'The description' });
         // Its pictures (when given): the ones it keeps, and new ones uploaded for it. The rest are deleted.
@@ -1724,26 +1877,27 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         });
       }
       bump(ticket.channel_id);
-      return { ticket: ticketShape(tq.one.get(req.user.id, ticket.id)) };
+      return { ticket: ticketShape(tq.one.get(req.user.id, ticket.id), settings) };
     }));
 
     // Your vote for a ticket (true), or taking it back (false): one per person, the most-voted show first.
     app.put('/api/tickets/:ticketId/vote', auth, sendLimit, route(req => {
-      const { ticket, group } = ticketFor(req);
+      const { ticket, group, channel, settings } = ticketFor(req);
       if (req.body?.vote === false) {
         tq.unvote.run(ticket.id, req.user.id);
       } else {
+        if (!settings.votes) fail(400, `Votes are off in #${channel.name}.`);
         notMuted(group, req.user.id);
         tq.vote.run(ticket.id, req.user.id, now());
       }
       bump(ticket.channel_id);
-      return { ticket: ticketShape(tq.one.get(req.user.id, ticket.id)) };
+      return { ticket: ticketShape(tq.one.get(req.user.id, ticket.id), settings) };
     }));
 
     app.delete('/api/tickets/:ticketId', auth, route(req => {
       const { ticket, channel, group } = ticketFor(req);
       const mine = ticket.user_id === req.user.id;
-      if (!mine && !managesTickets(group, req.user.id)) fail(403, 'Only the person who opened it, or a moderator, can delete it.');
+      if (!mine && !managesTickets(group, req.user.id, channel)) fail(403, 'Only the person who opened it, or a moderator, can delete it.');
       transaction(() => {
         dropPictures([...ticketPictureIds(ticket.pictures), ...tq.replyPictures.all(ticket.id).flatMap(r => ticketPictureIds(r.pictures))]);
         tq.remove.run(ticket.id);

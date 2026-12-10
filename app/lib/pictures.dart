@@ -66,6 +66,71 @@ class Pictures {
   }
 }
 
+/// A picture's width and height from its header (PNG, GIF, JPEG, WebP), turned the way a JPEG says it's shown; null
+/// when it can't tell. Read at once, without decoding it, so a picture can take its place before it's drawn.
+(int, int)? pictureSizeOf(Uint8List bytes) {
+  final data = ByteData.sublistView(bytes);
+  final n = bytes.length;
+  switch (pictureType(bytes)) {
+    case 'image/png':
+      return n < 24 ? null : _sized(data.getUint32(16), data.getUint32(20));
+    case 'image/gif':
+      return n < 10 ? null : _sized(data.getUint16(6, Endian.little), data.getUint16(8, Endian.little));
+    case 'image/webp':
+      if (n < 30) return null;
+      final chunk = String.fromCharCodes(bytes, 12, 16);
+      if (chunk == 'VP8X') return _sized((data.getUint32(24, Endian.little) & 0xFFFFFF) + 1, (data.getUint32(27, Endian.little) & 0xFFFFFF) + 1);
+      if (chunk == 'VP8L') {
+        final bits = data.getUint32(21, Endian.little);
+        return _sized((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1);
+      }
+      if (chunk == 'VP8 ') return _sized(data.getUint16(26, Endian.little) & 0x3FFF, data.getUint16(28, Endian.little) & 0x3FFF);
+      return null;
+    case 'image/jpeg':
+      var turned = false;
+      var i = 2;
+      while (i + 9 < n) {
+        if (bytes[i] != 0xFF) return null;
+        final marker = bytes[i + 1];
+        if (marker == 0xFF) {
+          i++; // padding
+          continue;
+        }
+        final length = data.getUint16(i + 2);
+        // Exif (APP1): orientations 5 to 8 are turned a quarter, so width and height swap.
+        if (marker == 0xE1 && String.fromCharCodes(bytes, i + 4, i + 8) == 'Exif') {
+          final o = _exifOrientation(data, i + 10, i + 2 + length);
+          turned = o != null && o >= 5 && o <= 8;
+        }
+        // Start of frame (any kind but DHT, JPG and DAC, which share the range).
+        if (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC) {
+          final height = data.getUint16(i + 5), width = data.getUint16(i + 7);
+          return turned ? _sized(height, width) : _sized(width, height);
+        }
+        i += 2 + length;
+      }
+      return null;
+  }
+  return null;
+}
+
+(int, int)? _sized(int width, int height) => width > 0 && height > 0 ? (width, height) : null;
+
+/// The Exif orientation (1 to 8) in the TIFF block from [start] to [end], or null.
+int? _exifOrientation(ByteData data, int start, int end) {
+  if (end > data.lengthInBytes || start + 8 > end) return null;
+  final order = data.getUint16(start) == 0x4949 ? Endian.little : Endian.big;
+  final ifd = start + data.getUint32(start + 4, order);
+  if (ifd + 2 > end) return null;
+  final count = data.getUint16(ifd, order);
+  for (var k = 0; k < count; k++) {
+    final entry = ifd + 2 + k * 12;
+    if (entry + 12 > end) return null;
+    if (data.getUint16(entry, order) == 0x0112) return data.getUint16(entry + 8, order);
+  }
+  return null;
+}
+
 /// What kind of picture [bytes] are, from their first bytes (null if not a PNG, JPEG, WebP or GIF).
 String? pictureType(Uint8List bytes) {
   bool starts(List<int> sig, [int at = 0]) =>

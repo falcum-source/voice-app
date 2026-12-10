@@ -36,6 +36,10 @@ on:
         description: With "apps", build Android too (untick for Windows only; the Android download stays as it was)
         type: boolean
         default: true
+      windows:
+        description: With "apps", build Windows too (untick for Android only; Windows apps stay on the version they have)
+        type: boolean
+        default: true
       ios:
         description: Also build the iPhone app (uses macOS minutes, which count 10x), releases too (off by default while it doesn't work yet). Uploaded to App Store Connect once the Apple keys are set
         type: boolean
@@ -68,8 +72,8 @@ on:
         description: 'Test Windows apps: a second WebRTC library to compare with the usual one (Settings → Performance picks one; from the next start). The release it comes from; empty for none. Skipped when that release doesn''t exist'
         type: string
         default: webrtc-win-h264-next
-      apple_silicon:
-        description: Build the iPhone app on GitHub's Apple Silicon Macs (faster, but often too busy to start) instead of the Intel ones
+      intel_mac:
+        description: Build the iPhone app on GitHub's Intel Macs (Xcode 26; Apple warns its SDK is too old from April 2027) instead of the Xcode 27 ones, if those are too busy to start
         type: boolean
         default: false
 
@@ -234,7 +238,7 @@ jobs:
     if: >-
       always() && github.event_name == 'workflow_dispatch' && inputs.apps && github.ref == 'refs/heads/main' &&
       (needs.deploy-site.result == 'success' || needs.deploy-site.result == 'cancelled' || (needs.deploy-site.result == 'skipped' && inputs.app_tag)) &&
-      needs.windows.result == 'success' &&
+      (needs.windows.result == 'success' || (needs.windows.result == 'skipped' && !inputs.windows)) &&
       (needs.android.result == 'success' || (needs.android.result == 'skipped' && !inputs.android))
     needs: [deploy-site, android, windows]
     runs-on: ubuntu-latest
@@ -262,6 +266,7 @@ jobs:
             .github/update-build.mjs
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
+        if: inputs.windows
         with: { name: destinova-windows-installer, path: apps }
       - uses: actions/download-artifact@v4
         if: inputs.android
@@ -271,22 +276,24 @@ jobs:
       # provider is throttled there), while GitHub's work. The site keeps its own copies too.
       - name: Put the apps on GitHub
         if: env.RELEASE == 'true'
-        env: { GH_TOKEN: '${{ github.token }}', BUILT_ANDROID: '${{ inputs.android }}' }
+        env: { GH_TOKEN: '${{ github.token }}', BUILT_ANDROID: '${{ inputs.android }}', BUILT_WINDOWS: '${{ inputs.windows }}' }
         run: |
           tag="v$APP_VERSION"
-          files=(apps/DestinovaSetup.exe)
+          files=()
+          if [ "$BUILT_WINDOWS" = "true" ]; then files+=(apps/DestinovaSetup.exe); fi
           if [ "$BUILT_ANDROID" = "true" ]; then files+=(apps/Destinova.apk); fi
           if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             # The release's notes: each platform's notes (server/update-notes/<platform>.md), under its name.
             notes="$RUNNER_TEMP/release-notes.md"; : > "$notes"
             for p in windows:Windows android:Android web:Website ios:iPhone; do
+              if [ "${p%%:*}" = windows ] && [ "$BUILT_WINDOWS" != "true" ]; then continue; fi
               f="src/server/update-notes/${p%%:*}.md"
               if [ -f "$f" ]; then printf '# %s\n\n%s\n\n' "${p#*:}" "$(sed '1{/^<!--/d}' "$f")" >> "$notes"; fi
             done
             gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Destinova $APP_VERSION" --notes-file "$notes"
             [ "$SAME_VERSION" = true ] || echo "MADE_RELEASE=$tag" >> "$GITHUB_ENV"
           fi
-          gh release upload "$tag" "${files[@]}" --clobber -R "$GITHUB_REPOSITORY"
+          if [ ${#files[@]} -gt 0 ]; then gh release upload "$tag" "${files[@]}" --clobber -R "$GITHUB_REPOSITORY"; fi
           echo "GITHUB_DOWNLOADS=https://github.com/$GITHUB_REPOSITORY/releases/download/$tag" >> "$GITHUB_ENV"
       # What the apps check to see whether they should update themselves. "version" is the Windows app's; Android has
       # its own, as a run can leave Android out: then the Android entry already on the site is kept as it was (an
@@ -296,7 +303,7 @@ jobs:
       # "name" is the version people see, "build" what newer apps compare. "version" (0.1.<build>) is for apps from
       # before release numbers (up to 0.1.211), which compare it with their own.
       - name: Announce the newest version and publish to the deploy branch
-        env: { BUILT_ANDROID: '${{ inputs.android }}', BUILD: '${{ github.run_number }}', LEGACY: '0.1.${{ github.run_number }}' }
+        env: { BUILT_ANDROID: '${{ inputs.android }}', BUILT_WINDOWS: '${{ inputs.windows }}', BUILD: '${{ github.run_number }}', LEGACY: '0.1.${{ github.run_number }}' }
         run: |
           repo="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           top="$PWD"
@@ -314,14 +321,19 @@ jobs:
               android=$( (jq -c '.android // empty' latest.json 2>/dev/null) || true)
               [ -n "$android" ] || android='{"url":"downloads/Destinova.apk"}'
             fi
-            jq -n --arg v "$LEGACY" --arg n "$APP_VERSION" --argjson b "$BUILD" --arg s "$(sha256sum DestinovaSetup.exe | cut -d' ' -f1)" --argjson android "$android" --arg u "${GITHUB_DOWNLOADS:-downloads}/DestinovaSetup.exe" \
-              '{version: $v, name: $n, build: $b, windows: {url: $u, sha256: $s}, android: $android}' > latest.json.new
+            if [ "$BUILT_WINDOWS" = "true" ]; then
+              jq -n --arg v "$LEGACY" --arg n "$APP_VERSION" --argjson b "$BUILD" --arg s "$(sha256sum DestinovaSetup.exe | cut -d' ' -f1)" --argjson android "$android" --arg u "${GITHUB_DOWNLOADS:-downloads}/DestinovaSetup.exe" \
+                '{version: $v, name: $n, build: $b, windows: {url: $u, sha256: $s}, android: $android}' > latest.json.new
+            else
+              # Windows left out: its entry (the top-level version, name and build are the Windows app's) stays.
+              jq --argjson android "$android" '.android = $android' latest.json > latest.json.new
+            fi
             mv latest.json.new latest.json
             cat latest.json
             cd ../..
             # Their update posts: Windows, and Android when it was built (see deploy-site). None for an older
             # release's app code (app_tag): its notes went out with it.
-            if [ -z "$APP_TAG" ]; then
+            if [ "$BUILT_WINDOWS" = "true" ] && [ -z "$APP_TAG" ]; then
               node "$top/src/.github/update-build.mjs" update-builds.json windows "$APP_VERSION" "$top/src/server/update-notes/windows.md"
             fi
             if [ "$BUILT_ANDROID" = "true" ] && [ -z "$APP_TAG" ]; then
@@ -426,7 +438,7 @@ jobs:
           if-no-files-found: warn
 
   windows:
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.apps)
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.apps && inputs.windows)
     runs-on: windows-latest
     defaults: { run: { working-directory: app } }
     steps:
@@ -677,9 +689,9 @@ jobs:
     # Only when "ios" is ticked: with a release, the live iPhone app; without, a test one (test server, TEST BUILD).
     # With the Apple keys set, either is uploaded to App Store Connect (TestFlight); without them it's only checked.
     if: github.event_name == 'workflow_dispatch' && inputs.ios
-    # GitHub's Intel Macs by default: the Apple Silicon ones were often too busy to take the job at all ("apple_silicon"
-    # tries them anyway).
-    runs-on: ${{ inputs.apple_silicon && 'macos-latest' || 'macos-15-intel' }}
+    # GitHub's Xcode 27 Macs (Apple Silicon): App Store Connect wants the iOS 27 SDK from April 2027 and warns on every
+    # upload built with an older one. Only that image has Xcode 27 ("intel_mac": the Intel ones, Xcode 26, if it's busy).
+    runs-on: ${{ inputs.intel_mac && 'macos-15-intel' || 'xcode-27' }}
     # A build that hangs stops here instead of using up Mac minutes (which count 10x) for hours.
     timeout-minutes: 120
     # To add the iPhone's update post to the deploy branch once the build is uploaded.
@@ -812,7 +824,13 @@ jobs:
           # The app, its screen sharing extension (app/ios/Broadcast) and the extension that opens encrypted messages in
           # push notifications (app/ios/NotificationService). They share the app group group.com.destinovacall.app,
           # which is set up once on Apple's site (IPHONE_SETUP.md, steps 3b and 3c).
-          for id in com.destinovacall.app com.destinovacall.app.broadcast com.destinovacall.app.notifications; do
+          # The call's Live Activity on the lock screen (app/ios/CallActivity) needs no app group or capability, so its
+          # ID is registered here the first time instead of by hand.
+          if [ "$(app-store-connect bundle-ids list --bundle-id-identifier com.destinovacall.app.callactivity \
+              --strict-match-identifier --platform IOS --json | tr -d '[:space:]')" = "[]" ]; then
+            app-store-connect bundle-ids create com.destinovacall.app.callactivity --name "Destinova Call Activity" --platform IOS
+          fi
+          for id in com.destinovacall.app com.destinovacall.app.broadcast com.destinovacall.app.notifications com.destinovacall.app.callactivity; do
             app-store-connect fetch-signing-files "$id" --platform IOS --type IOS_APP_STORE \
               --certificate-key "@file:$RUNNER_TEMP/cert_key" --create
           done
@@ -823,10 +841,11 @@ jobs:
           if [ ${#profiles[@]} -eq 0 ]; then echo "::error::No signing profiles were saved."; exit 1; fi
           missing=""
           links=false
+          talk=false
           for f in "${profiles[@]}"; do
             security cms -D -i "$f" > "$RUNNER_TEMP/profile.plist"
-            if ! grep -q 'group.com.destinovacall.app' "$RUNNER_TEMP/profile.plist"; then
-              id=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/profile.plist" 2>/dev/null | cut -d. -f2- || true)
+            id=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/profile.plist" 2>/dev/null | cut -d. -f2- || true)
+            if [ "$id" != com.destinovacall.app.callactivity ] && ! grep -q 'group.com.destinovacall.app' "$RUNNER_TEMP/profile.plist"; then
               echo "Missing the app group: ${id:-$f}"
               missing="$missing ${id:-?}"
             fi
@@ -838,6 +857,8 @@ jobs:
             fi
             # Associated Domains on the App ID: invite and friend links can open the app (Universal Links).
             if [ "$id" = com.destinovacall.app ] && grep -q 'com.apple.developer.associated-domains' "$RUNNER_TEMP/profile.plist"; then links=true; fi
+            # Communication Notifications on the App ID: pushes show the sender's picture with the app's logo in its corner.
+            if [ "$id" = com.destinovacall.app ] && grep -q 'com.apple.developer.usernotifications.communication' "$RUNNER_TEMP/profile.plist"; then talk=true; fi
           done
           # Invite and friend links (…/invite/CODE, …/add/CODE) of this build's site open the app instead of Safari: the
           # site vouches for it in /.well-known/apple-app-site-association (server/app-links.mjs). Only added when the
@@ -850,6 +871,17 @@ jobs:
             echo "Invite and friend links of $host open the app."
           else
             echo "::warning::Associated Domains is off on the App ID com.destinovacall.app, so invite links open Safari instead of the app. On Apple's site (Certificates, IDs & Profiles → Identifiers → com.destinovacall.app), tick Associated Domains, save, then build again (IPHONE_SETUP.md, step 3d)."
+          fi
+          # The notification extension fetches the sender's picture from this build's server.
+          /usr/libexec/PlistBuddy -c "Set :DestinovaServer ${API_URL%/}" ios/NotificationService/Info.plist
+          # Pushes as messages from their sender (app/ios/NotificationService): only with Communication Notifications on
+          # the App ID (IPHONE_SETUP.md, step 3e), or Apple would refuse to sign the build.
+          if [ "$talk" = true ]; then
+            /usr/libexec/PlistBuddy -c "Delete :com.apple.developer.usernotifications.communication" ios/Runner/Runner.entitlements 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :com.apple.developer.usernotifications.communication bool true" ios/Runner/Runner.entitlements
+            echo "Notifications show the sender's picture with the app's logo."
+          else
+            echo "::warning::Communication Notifications is off on the App ID com.destinovacall.app, so notifications don't show the sender's picture with the app's logo. On Apple's site (Certificates, IDs & Profiles → Identifiers → com.destinovacall.app), tick Communication Notifications, save, then build again (IPHONE_SETUP.md, step 3e)."
           fi
           if [ -n "$missing" ]; then
             echo "::error::The app group is missing on:$missing. On Apple's site, give each of these App IDs the App Group group.com.destinovacall.app (steps 3b and 3c in IPHONE_SETUP.md), then build again."

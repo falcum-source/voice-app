@@ -18,6 +18,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'api.dart';
 import 'avatars.dart';
+import 'ui/gif_picker.dart' show isLoneGifLink;
 import 'desktop.dart';
 import 'notification_picture.dart';
 import 'page_title.dart';
@@ -93,6 +94,9 @@ class Alerts extends ChangeNotifier {
 
   /// Opens what a notification was about: `dm:ID` or `group:ID`.
   void Function(String target)? onOpen;
+
+  /// A chat was read ('dm:…', 'mention:…', 'update:…'): the iPhone also takes its pushes for it away (push.dart).
+  void Function(String about)? onDismiss;
 
   /// The iPhone gets push notifications from the server (see push.dart): while the app isn't in front, it then shows
   /// and sounds nothing itself, so nothing comes twice.
@@ -362,7 +366,8 @@ class Alerts extends ChangeNotifier {
           : (added == 1 ? 'You were mentioned in ${g.name}' : '$added new mentions in ${g.name}');
       // "Ann tagged you in Server", with the message under it (older servers only send the counts).
       final from = g.latestFrom;
-      final words = g.latestText?.trim() ?? '';
+      final latest = g.latestText?.trim() ?? '';
+      final words = latest.isEmpty ? '' : sentText(latest);
       final who = from == null ? null : g.latestFromName ?? shownName(from);
       unawaited(
         _tell(
@@ -404,7 +409,7 @@ class Alerts extends ChangeNotifier {
             sound: c.sound,
             notify: c.notify,
             title: from == null ? d.title : d.lastFromName ?? shownName(from),
-            body: d.lastText ?? 'New message',
+            body: sentText(d.lastText ?? 'New message'),
             target: 'dm:${d.id}',
             dmId: d.id,
             from: from,
@@ -429,6 +434,7 @@ class Alerts extends ChangeNotifier {
 
   /// Takes away the notifications about [about] (it's been read).
   void _dismiss(String about) {
+    onDismiss?.call(about);
     final ids = _showing.remove(about);
     if (ids == null || !_ready) return;
     for (final id in ids) {
@@ -576,4 +582,22 @@ class _Lifecycle extends WidgetsBindingObserver {
       alerts._cameBack();
     }
   }
+}
+
+/// A message's words for its notification: one that's only a picture, video, GIF, file or voice message (its preview,
+/// "📷 Photo", or only a GIF's link) says what was sent, as the iPhone's pushes do: "📷 Sent an image".
+String sentText(String text) {
+  final t = text.trim();
+  if (t.isEmpty) return 'New message';
+  if (isLoneGifLink(t)) return '📷 Sent a GIF';
+  final photos = RegExp(r'^📷 (\d+) photos$').firstMatch(t);
+  if (photos != null) return '📷 Sent ${photos[1]} images';
+  return const {
+        '📷 Photo': '📷 Sent an image',
+        '🎬 Video': '🎬 Sent a video',
+        '📷 GIF': '📷 Sent a GIF',
+        '📎 File': '📎 Sent a file',
+        '🎤 Voice message': '🎤 Sent a voice message',
+      }[t] ??
+      text;
 }

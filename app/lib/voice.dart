@@ -2795,6 +2795,7 @@ class VoiceController extends ChangeNotifier {
       return toggleDeafen();
     }
     micOn = !micOn;
+    Sounds.instance.muted(!micOn);
     notifyListeners();
     await _applyMic();
   }
@@ -2803,6 +2804,7 @@ class VoiceController extends ChangeNotifier {
   Future<void> toggleDeafen() async {
     deafened = !deafened;
     if (!deafened && !micOn) micOn = true;
+    Sounds.instance.deafened(deafened);
     notifyListeners();
     _applyListening();
     await _applyMic();

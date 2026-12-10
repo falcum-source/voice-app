@@ -1,6 +1,7 @@
 // A tickets channel: bug reports, feature requests and questions instead of messages. The most voted show first.
 // Everyone who can write in the channel opens tickets, votes for them and adds to them with replies; its moderators
-// set their status (open, being worked on, done, closed).
+// set their status (open, being worked on, done, closed). Each server sets up its own (ticket_settings.dart): its
+// types of ticket, private tickets, votes, words above the list, helper roles.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
@@ -14,29 +15,16 @@ import '../state.dart';
 import '../updater.dart';
 import 'theme.dart';
 import 'ticket_pictures.dart';
+import 'ticket_settings.dart';
 
-/// (id, name, icon, colour, what to write in the description).
-const ticketKinds = [
-  (
-    'bug',
-    'Bug',
-    Icons.bug_report_outlined,
-    Color(0xFFE5534B),
-    'What happened, and what did you expect? How can someone make it happen again?',
-  ),
-  (
-    'feature',
-    'Feature request',
-    Icons.lightbulb_outline,
-    Color(0xFFE3B341),
-    'What would you like, and what would you use it for?',
-  ),
-  ('question', 'Question', Icons.help_outline, Color(0xFF58A6FF), 'What do you want to know?'),
-  ('other', 'Other', Icons.notes_rounded, Color(0xFF9DA7B3), 'Tell us more.'),
-];
-
-(String, String, IconData, Color, String) _kind(String id) =>
-    ticketKinds.firstWhere((k) => k.$1 == id, orElse: () => ticketKinds.last);
+/// A ticket's type as shown: (name, icon, colour). The server names it (a type taken out shows as "Other"); from an
+/// older server, the channel's settings do.
+(String, IconData, Color) _kind(Ticket ticket, TicketSettings settings) {
+  final type = settings.types.where((t) => t.id == ticket.kind).firstOrNull ??
+      TicketSettings.defaultTypes.where((t) => t.id == ticket.kind).firstOrNull;
+  final (icon, color) = ticketIcon(ticket.kindIcon ?? type?.icon ?? 'note');
+  return (ticket.kindName ?? type?.name ?? 'Other', icon, color);
+}
 
 /// (id, name, colour).
 const ticketStatuses = [
@@ -151,8 +139,24 @@ class _TicketsViewState extends State<TicketsView> {
     }
   }
 
+  Future<void> _setUp() async {
+    final list = this.list;
+    if (list == null) return;
+    final saved = await showTicketSettings(
+      context,
+      widget.state.api,
+      widget.chat.channelId,
+      list.settings,
+      widget.state.group,
+    );
+    if (saved == null || !mounted) return;
+    if (kind != null && !saved.types.any((t) => t.id == kind)) setState(() => kind = null);
+    await _load();
+  }
+
   Future<void> _open() async {
-    final made = await openTicketDialog(context, widget.state, widget.chat.channelId, kind: kind);
+    final settings = list?.settings ?? const TicketSettings();
+    final made = await openTicketDialog(context, widget.state, widget.chat.channelId, settings, kind: kind);
     if (made == null || !mounted) return;
     await _load();
     if (mounted) await _show(made);
@@ -162,7 +166,9 @@ class _TicketsViewState extends State<TicketsView> {
     _prefetch(widget.state.api, ticket.id);
     await Navigator.push(
       context,
-      MaterialPageRoute<void>(builder: (_) => TicketScreen(widget.state, ticket.id, preview: ticket)),
+      MaterialPageRoute<void>(
+        builder: (_) => TicketScreen(widget.state, ticket.id, preview: ticket, settings: list?.settings),
+      ),
     );
     await _load();
   }
@@ -184,6 +190,8 @@ class _TicketsViewState extends State<TicketsView> {
               ),
             );
     }
+    final settings = list.settings;
+    // Without votes, "top" is the most recently active (as the server sends them).
     final finished = list.tickets.where((t) => t.status == 'done' || t.status == 'closed').length;
     final shown = list.tickets
         .where((t) => kind == null || t.kind == kind)
@@ -210,8 +218,8 @@ class _TicketsViewState extends State<TicketsView> {
                   child: Row(
                     children: [
                       _filter('All', null, null),
-                      for (final (id, name, icon, _, _) in ticketKinds)
-                        _filter(id == 'feature' ? 'Features' : '${name}s', id, icon),
+                      if (settings.types.length > 1)
+                        for (final type in settings.types) _filter(type.name, type.id, ticketIcon(type.icon).$1),
                       if (finished > 0)
                         Padding(
                           padding: const EdgeInsets.only(left: 6),
@@ -233,10 +241,16 @@ class _TicketsViewState extends State<TicketsView> {
                 initialValue: sort,
                 onSelected: (v) => setState(() => sort = v),
                 itemBuilder: (_) => [
-                  for (final (value, label) in const [('top', 'Most votes'), ('new', 'Newest first'), ('old', 'Oldest first')])
+                  for (final (value, label) in [
+                    ('top', settings.votes ? 'Most votes' : 'Recently active'),
+                    ('new', 'Newest first'),
+                    ('old', 'Oldest first'),
+                  ])
                     CheckedPopupMenuItem(value: value, checked: sort == value, child: Text(label)),
                 ],
               ),
+              if (list.canSetUp)
+                IconButton(tooltip: 'Set up tickets', onPressed: _setUp, icon: const Icon(Icons.tune_rounded)),
               if (list.canOpen) ...[
                 const SizedBox(width: 8),
                 FilledButton.icon(
@@ -248,6 +262,16 @@ class _TicketsViewState extends State<TicketsView> {
             ],
           ),
         ),
+        if (settings.intro.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: cardColor, borderRadius: BorderRadius.circular(12)),
+              child: SelectableText(settings.intro, style: const TextStyle(height: 1.35)),
+            ),
+          ),
         Expanded(
           child: shown.isEmpty
               ? Center(
@@ -255,9 +279,11 @@ class _TicketsViewState extends State<TicketsView> {
                     padding: const EdgeInsets.all(24),
                     child: Text(
                       list.tickets.isEmpty
-                          ? (list.canOpen
-                                ? 'No tickets yet. Found a bug or have an idea? Open a ticket.'
-                                : 'No tickets yet.')
+                          ? (!list.canOpen
+                                ? 'No tickets yet.'
+                                : settings.private && !list.canManage
+                                ? 'No tickets yet. Only you and the team see the ones you open.'
+                                : 'No tickets yet. Open one to get started.')
                           : 'No tickets here.',
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: mutedText),
@@ -271,11 +297,13 @@ class _TicketsViewState extends State<TicketsView> {
                     itemCount: shown.length,
                     itemBuilder: (context, i) => _TicketRow(
                       shown[i],
+                      settings,
                       isNew: _seenUpTo != null && shown[i].number > _seenUpTo! && shown[i].authorId != widget.chat.myId,
                       onTap: () => _show(shown[i]),
                       // On a PC it starts loading as the mouse comes over it, so it's ready (or nearly) on the click.
                       onHover: () => _prefetch(widget.state.api, shown[i].id),
                       onVote: list.canOpen ? () => _vote(shown[i]) : null,
+                      votes: settings.votes,
                     ),
                   ),
                 ),
@@ -357,8 +385,18 @@ class _Badge extends StatelessWidget {
 }
 
 class _TicketRow extends StatelessWidget {
-  const _TicketRow(this.ticket, {required this.onTap, this.onHover, this.onVote, this.isNew = false});
+  const _TicketRow(
+    this.ticket,
+    this.settings, {
+    required this.onTap,
+    this.onHover,
+    this.onVote,
+    this.isNew = false,
+    this.votes = true,
+  });
   final Ticket ticket;
+  final TicketSettings settings;
+  final bool votes;
   final bool isNew;
   final VoidCallback onTap;
   final VoidCallback? onHover;
@@ -366,7 +404,7 @@ class _TicketRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (_, kindName, kindIcon, kindColor, _) = _kind(ticket.kind);
+    final (kindName, kindIcon, kindColor) = _kind(ticket, settings);
     final (_, statusName, statusColor) = _status(ticket.status);
     final finished = ticket.status == 'done' || ticket.status == 'closed';
     return Padding(
@@ -382,8 +420,7 @@ class _TicketRow extends StatelessWidget {
             padding: const EdgeInsets.all(10),
             child: Row(
               children: [
-                _VoteButton(ticket, onVote),
-                const SizedBox(width: 12),
+                if (votes) ...[_VoteButton(ticket, onVote), const SizedBox(width: 12)],
                 Expanded(
                   child: Opacity(
                     opacity: finished ? .6 : 1,
@@ -436,18 +473,20 @@ class _TicketRow extends StatelessWidget {
   }
 }
 
-/// "New ticket": its kind, a title, a description and pictures (screenshots). The app's version and platform go with
-/// it on their own. With [editing]: the same form, filled in, to change that ticket.
+/// "New ticket": its type (one of the channel's), a title, a description and pictures (screenshots). The app's version
+/// and platform go with it on their own, if the channel takes them. With [editing]: the same form, filled in, to
+/// change that ticket.
 Future<Ticket?> openTicketDialog(
   BuildContext context,
   AppState state,
-  String channelId, {
+  String channelId,
+  TicketSettings settings, {
   String? kind,
   Ticket? editing,
 }) {
   final title = TextEditingController(text: editing?.title ?? '');
   final body = TextEditingController(text: editing?.body ?? '');
-  var chosen = editing?.kind ?? kind ?? 'bug';
+  var chosen = editing?.kind ?? kind ?? settings.types.first.id;
   var sending = false;
   final pictures = TicketPictureDraft(editing?.pictures ?? const []);
   // The channel pictures are uploaded to (unknown when editing a ticket from a server before pictures).
@@ -479,8 +518,8 @@ Future<Ticket?> openTicketDialog(
                       kind: chosen,
                       title: title.text.trim(),
                       body: body.text.trim(),
-                      appVersion: appVersion.isEmpty ? 'dev' : appVersion,
-                      platform: _platform,
+                      appVersion: settings.appInfo ? (appVersion.isEmpty ? 'dev' : appVersion) : null,
+                      platform: settings.appInfo ? _platform : null,
                       pictureIds: pictureIds ?? const [],
                     );
               if (context.mounted) Navigator.pop(context, ticket);
@@ -492,7 +531,7 @@ Future<Ticket?> openTicketDialog(
             }
           }
 
-          final hint = _kind(chosen).$5;
+          final hint = settings.types.where((t) => t.id == chosen).firstOrNull?.hint ?? '';
           return TicketPictureListener(
             draft: pictures,
             child: AlertDialog(
@@ -504,20 +543,31 @@ Future<Ticket?> openTicketDialog(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (final (id, name, icon, color, _) in ticketKinds)
-                            ChoiceChip(
-                              avatar: Icon(icon, size: 16, color: color),
-                              label: Text(name),
-                              selected: chosen == id,
-                              onSelected: (_) => setState(() => chosen = id),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
+                      if (editing == null && settings.intro.isNotEmpty) ...[
+                        Text(settings.intro, style: const TextStyle(fontSize: 13, color: mutedText)),
+                        const SizedBox(height: 12),
+                      ],
+                      if (settings.types.length > 1) ...[
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (final type in settings.types)
+                              Builder(
+                                builder: (_) {
+                                  final (icon, color) = ticketIcon(type.icon);
+                                  return ChoiceChip(
+                                    avatar: Icon(icon, size: 16, color: color),
+                                    label: Text(type.name),
+                                    selected: chosen == type.id,
+                                    onSelected: (_) => setState(() => chosen = type.id),
+                                  );
+                                },
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                      ],
                       TextField(
                         controller: title,
                         autofocus: true,
@@ -541,7 +591,11 @@ Future<Ticket?> openTicketDialog(
                         maxLength: 5000,
                         textCapitalization: TextCapitalization.sentences,
                         keyboardType: TextInputType.multiline,
-                        decoration: InputDecoration(labelText: 'Description', hintText: hint, alignLabelWithHint: true),
+                        decoration: InputDecoration(
+                          labelText: 'Description',
+                          hintText: hint.isEmpty ? null : hint,
+                          alignLabelWithHint: true,
+                        ),
                       ),
                       if (channel.isNotEmpty) ...[
                         TicketPictureDraftView(pictures, api: state.api),
@@ -555,7 +609,7 @@ Future<Ticket?> openTicketDialog(
                           ),
                         const SizedBox(height: 10),
                       ],
-                      if (editing == null)
+                      if (editing == null && settings.appInfo)
                         Text(
                           'Sent with it: $appName ${appVersion.isEmpty ? 'dev' : appVersion} on $_platform.',
                           style: const TextStyle(fontSize: 12, color: mutedText),
@@ -607,10 +661,20 @@ Future<TicketDetail> _fetchTicket(Api api, String id, {bool fresh = false}) {
 void _prefetch(Api api, String id) => unawaited(_fetchTicket(api, id).then((_) {}, onError: (Object _) {}));
 
 // What the list already knows about a ticket, shown while the rest of it loads.
-TicketDetail _placeholder(Ticket ticket) => TicketDetail(ticket, const [], canReply: false, canManage: false, mine: false);
+TicketDetail _placeholder(Ticket ticket, TicketSettings? settings) => TicketDetail(
+  ticket,
+  const [],
+  canReply: false,
+  canManage: false,
+  mine: false,
+  settings: settings ?? const TicketSettings(),
+);
 
 class TicketScreen extends StatefulWidget {
-  const TicketScreen(this.state, this.ticketId, {super.key, this.preview});
+  const TicketScreen(this.state, this.ticketId, {super.key, this.preview, this.settings});
+
+  /// The channel's settings as the list knows them, used while the ticket loads.
+  final TicketSettings? settings;
 
   /// The ticket as the list shows it: its title, status and author show at once while the rest loads.
   final Ticket? preview;
@@ -638,7 +702,7 @@ class _TicketScreenState extends State<TicketScreen> {
   void initState() {
     super.initState();
     final known = _tickets[widget.ticketId];
-    detail = known ?? (widget.preview == null ? null : _placeholder(widget.preview!));
+    detail = known ?? (widget.preview == null ? null : _placeholder(widget.preview!, widget.settings));
     loaded = known != null;
     _load();
     // Replies from others show while it's open.
@@ -713,7 +777,13 @@ class _TicketScreenState extends State<TicketScreen> {
 
   /// The same form as a new ticket, filled in: its type, title and description.
   Future<void> _edit(Ticket ticket) async {
-    final changed = await openTicketDialog(context, widget.state, '', editing: ticket);
+    final changed = await openTicketDialog(
+      context,
+      widget.state,
+      '',
+      detail?.settings ?? const TicketSettings(),
+      editing: ticket,
+    );
     if (changed == null || !mounted) return;
     _changes++;
     await _load(fresh: true);
@@ -825,15 +895,17 @@ class _TicketScreenState extends State<TicketScreen> {
   }
 
   Widget _head(TicketDetail detail, Ticket ticket) {
-    final (_, kindName, kindIcon, kindColor, _) = _kind(ticket.kind);
+    final (kindName, kindIcon, kindColor) = _kind(ticket, detail.settings);
     final (_, statusName, statusColor) = _status(ticket.status);
     final canClose = detail.mine && ticket.status != 'closed';
     final canReopen = detail.mine && ticket.status == 'closed';
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _VoteButton(ticket, detail.canReply ? () => _do(() => api.voteTicket(ticket.id, !ticket.voted)) : null),
-        const SizedBox(width: 14),
+        if (detail.settings.votes) ...[
+          _VoteButton(ticket, detail.canReply ? () => _do(() => api.voteTicket(ticket.id, !ticket.voted)) : null),
+          const SizedBox(width: 14),
+        ],
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -968,8 +1040,7 @@ class _TicketScreenState extends State<TicketScreen> {
     ),
   );
 
-  Widget _composer() => SafeArea(
-    top: false,
+  Widget _composer() => BottomBarSafeArea(
     child: TicketPictureListener(
       draft: replyPictures,
       child: Container(

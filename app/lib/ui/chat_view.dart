@@ -52,6 +52,7 @@ import 'snowfall.dart';
 import 'theme.dart';
 import 'tickets_view.dart';
 import 'media_download.dart';
+import 'picture_full.dart';
 import 'video_view.dart';
 import 'window_active.dart';
 import 'settled.dart';
@@ -61,8 +62,19 @@ const _theirBubble = Color(0xFF232428);
 const _theirBorder = Color(0xFF2F3136);
 Color get _myBubble => Color.alphaBlend(accent.withValues(alpha: .10), const Color(0xFF16171A));
 Color get _myBorder => Color.alphaBlend(accent.withValues(alpha: .18), const Color(0xFF222326));
-const _mentionBubble = Color(0xFF2C2A18);
-const _mentionBorder = Color(0xFF7A6E2A);
+
+/// A bubble's fill and outline: yours, theirs, or one that @mentions you or replies to you, in the highlight picked in
+/// Settings → Appearance (see [highlightDecoration]).
+BoxDecoration _bubbleDecoration({required bool mentionsMe, required bool mine, List<BoxShadow>? boxShadow}) =>
+    mentionsMe
+    ? highlightDecoration(boxShadow: boxShadow)
+    : BoxDecoration(
+        color: mine ? _myBubble : _theirBubble,
+        borderRadius: const BorderRadius.all(Radius.circular(14)),
+        border: Border.all(color: mine ? _myBorder : _theirBorder),
+        boxShadow: boxShadow,
+      );
+
 const _spring = Cubic(.2, 1.25, .35, 1);
 const _timeGap = Duration(minutes: 30);
 
@@ -451,6 +463,17 @@ class ChatView extends StatefulWidget {
 
   /// Whether a chat is on screen (it takes Ctrl+F; with none, the main screen does).
   static bool get anyOpen => _ChatViewState._open.isNotEmpty;
+
+  /// The search for the newest chat on screen (two thumbs dragged down on a phone), as its Ctrl+F does. False when
+  /// no chat is on screen; true (doing nothing) when one is but something covers it, such as a dialog.
+  static bool openSearch() {
+    final newest = _ChatViewState._open.lastOrNull;
+    if (newest == null) return false;
+    if (newest.mounted && !newest._isTickets && (ModalRoute.of(newest.context)?.isCurrent ?? true)) {
+      unawaited(showMessageSearch(newest.context, newest.widget.state, newest.chat));
+    }
+    return true;
+  }
   final AppState state;
   final ChannelChat chat;
   final bool showHeader;
@@ -515,6 +538,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Slow mode: redraws the message box each second while it counts down to when you can send again.
   Timer? _slowTick;
+
+  /// On a phone or tablet: the emojis ('emoji') or GIFs ('gif') showing where the keyboard was, or null.
+  String? _panel;
+
+  /// How tall the keyboard was when last up, so the panel takes its place exactly; and the inset last seen.
+  double _keyboardHeight = 300;
+  double _lastInset = 0;
+
+  /// The panel's own search box is being typed in (the keyboard is up under it): the panel is shorter meanwhile.
+  bool _panelSearching = false;
 
   ChannelChat get chat => widget.chat;
 
@@ -637,6 +670,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       _keepDraftSoon();
     });
     focus.onKeyEvent = _key;
+    // Tapping the message box brings the keyboard back in place of the emoji or GIF panel.
+    focus.addListener(() {
+      if (focus.hasFocus && _panel != null) setState(() => _panel = null);
+    });
     HardwareKeyboard.instance.addHandler(_typedAnywhere);
     _open.add(this);
     _stopBrowserPictures = listenForBrowserPictures(
@@ -774,6 +811,29 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     unawaited(recorder.cancel());
     recorder.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (!_touchDevice || !mounted) return;
+    final view = View.maybeOf(context);
+    if (view == null) return;
+    final inset = view.viewInsets.bottom / view.devicePixelRatio;
+    // Kept while the keyboard comes up (not while it goes down, which passes through smaller heights).
+    if (inset > 150 && inset >= _lastInset) _keyboardHeight = inset;
+    _lastInset = inset;
+  }
+
+  /// Shows the emojis or GIFs where the keyboard is, and puts the keyboard away.
+  void _openPanel(String which) {
+    setState(() => _panel = which);
+    focus.unfocus();
+  }
+
+  /// Back to the keyboard from the emoji or GIF panel.
+  void _backToKeyboard() {
+    setState(() => _panel = null);
+    focus.requestFocus();
   }
 
   @override
@@ -923,10 +983,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     });
   }
 
-  /// Picks a GIF and sends it (as its link, which shows as the GIF), answering the message being replied to.
+  /// Picks a GIF and sends it (as its link, which shows as the GIF), answering the message being replied to. On a
+  /// phone or tablet the GIFs show where the keyboard was.
   Future<void> _sendGif() async {
+    if (_touchDevice) return _openPanel('gif');
     final url = await pickGif(context, chat.api, server: _group);
     if (url == null || !mounted) return;
+    await _sendGifUrl(url);
+  }
+
+  Future<void> _sendGifUrl(String url) async {
     final answering = replyTo;
     final ping = _replyPing;
     setState(() => replyTo = null);
@@ -1052,6 +1118,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       ],
     );
     if (!mounted) return;
+    if (choice == 'emoji' && _touchDevice) return _openPanel('emoji');
     if (choice == 'emoji') {
       final picked = await pickEmoji(context, group: _group, custom: true);
       if (picked != null && mounted) _insertEmoji(picked);
@@ -2187,10 +2254,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     ),
                   ),
                   // Mentions, emojis and commands being typed: a small box floating over the newest messages, lined up
-                  // with the message box (past the + and emoji buttons), so the chat itself doesn't move.
+                  // with the message box (past the + button, and the GIF button on a computer; see _composer), so the
+                  // chat itself doesn't move.
                   if (suggestions.isNotEmpty && chat.error != 'This channel was deleted.')
                     Positioned(
-                      left: 112,
+                      left: _compact(context) ? 62 : 112,
                       right: 12,
                       bottom: 0,
                       child: Align(alignment: Alignment.bottomLeft, child: _suggestionList()),
@@ -2220,7 +2288,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   Widget _messageList() {
     final messages = chat.messages;
-    final myNewest = messages.where((m) => m.mine && !m.deleted).lastOrNull;
+    // Your newest real message: a notice in your name ("you pinned a message", a call) has no receipt of its own.
+    final myNewest = messages.where((m) => m.mine && !m.deleted && m.kind == null).lastOrNull;
     final firstUnread = chat.firstUnread;
     // The bar at the top goes by itself when the line is already on screen (a few new messages).
     if (firstUnread != null && !_newSeen) WidgetsBinding.instance.addPostFrameCallback((_) => _checkNewLine());
@@ -2416,7 +2485,68 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       selection: TextSelection.collapsed(offset: at.start + emoji.length),
     );
     chat.typingChanged(true);
-    focus.requestFocus();
+    // From the panel in the keyboard's place: the keyboard stays away, so more can be picked.
+    if (_panel == null) focus.requestFocus();
+  }
+
+  /// The emojis or GIFs, sized and placed as the keyboard was, with a tab for each.
+  Widget _keyboardPanel() {
+    final which = editing == null ? _panel! : 'emoji';
+    final screen = MediaQuery.sizeOf(context).height;
+    final double height = _panelSearching ? 230 : _keyboardHeight.clamp(220, math.max(220, screen * .55)).toDouble();
+    Widget tab(String value, String label, IconData icon) => Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: ChoiceChip(
+        avatar: Icon(icon, size: 16),
+        label: Text(label),
+        selected: which == value,
+        showCheckmark: false,
+        visualDensity: VisualDensity.compact,
+        onSelected: (_) => setState(() => _panel = value),
+      ),
+    );
+    // Back closes the panel first, as it would the keyboard.
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) setState(() => _panel = null);
+      },
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (searching) => setState(() => _panelSearching = searching),
+        child: SizedBox(
+          height: height,
+          child: Column(
+            children: [
+              const Divider(height: 1, color: _theirBorder),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                child: Row(
+                  children: [
+                    tab('emoji', 'Emoji', Icons.sentiment_satisfied_alt_outlined),
+                    if (editing == null) tab('gif', 'GIFs', Icons.gif_box_outlined),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: which == 'gif'
+                    ? GifPanel(
+                        key: const ValueKey('gif'),
+                        api: chat.api,
+                        server: _group,
+                        onPick: (url) {
+                          setState(() => _panel = null);
+                          unawaited(_sendGifUrl(url));
+                        },
+                      )
+                    : EmojiPanel(key: const ValueKey('emoji'), group: _group, onPick: _insertEmoji),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _suggestionList() => Container(
@@ -2674,8 +2804,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       return Container(
         color: panelColor,
         width: double.infinity,
-        child: SafeArea(
-          top: false,
+        child: BottomBarSafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 18),
             child: Row(
@@ -2714,8 +2843,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final mic = editing == null && wait == Duration.zero && (recording ? _touchDevice : !canSend);
     return Container(
       color: panelColor,
-      child: SafeArea(
-        top: false,
+      child: BottomBarSafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -2851,9 +2979,18 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     ),
                   ],
                   // The emoji button sits by Send. On a phone it makes room once you start typing; on a computer it stays.
-                  if (!recording && (!compact || input.text.isEmpty)) ...[
+                  if (!recording && (!compact || input.text.isEmpty || _panel != null)) ...[
                     const SizedBox(width: 8),
-                    _EmojiButton(onPick: _insertEmoji, group: _group),
+                    // On a phone or tablet it swaps the keyboard for the emojis and GIFs (and back), as a keyboard's
+                    // emoji key does.
+                    if (_touchDevice)
+                      _RoundButton(
+                        icon: _panel == null ? Icons.sentiment_satisfied_alt_outlined : Icons.keyboard_outlined,
+                        tooltip: _panel == null ? 'Emojis and GIFs' : 'Keyboard',
+                        onPressed: _panel == null ? () => _openPanel('emoji') : _backToKeyboard,
+                      )
+                    else
+                      _EmojiButton(onPick: _insertEmoji, group: _group),
                   ],
                   const SizedBox(width: 8),
                   if (mic)
@@ -2891,6 +3028,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 ],
               ),
             ),
+            if (_panel != null && !recording) _keyboardPanel(),
           ],
         ),
       ),
@@ -2910,6 +3048,14 @@ String _when(DateTime t) {
   if (_sameDay(t, now.subtract(const Duration(days: 1)))) return 'Yesterday ${_clock(t)}';
   if (now.difference(t).inDays < 6) return '${_weekdays[t.weekday - 1]} ${_clock(t)}';
   return '${t.day} ${_months[t.month - 1]}${t.year == now.year ? '' : ' ${t.year}'}, ${_clock(t)}';
+}
+
+/// "edited at 12:44" under an edited message (with the day when it wasn't today).
+String _edited(DateTime t) {
+  final now = DateTime.now();
+  if (_sameDay(t, now)) return 'edited at ${_clock(t)}';
+  if (_sameDay(t, now.subtract(const Duration(days: 1)))) return 'edited yesterday at ${_clock(t)}';
+  return 'edited ${_when(t)}';
 }
 
 /// A message picked in a search: lit up for a moment, and tells the chat where it is so it can scroll to it.
@@ -3193,8 +3339,8 @@ class _UpdatePostState extends State<_UpdatePost> {
   }
 }
 
-/// A server's notice that someone joined (green arrow in), left (grey arrow out), was muted (red) or pinned a message
-/// (pushpin), or a line of the audit log.
+/// A server's notice that someone joined (green arrow in), left (grey arrow out), was muted (red) or pinned or
+/// unpinned a message (pushpin), or a line of the audit log.
 class _Notice extends StatelessWidget {
   const _Notice(this.message, {required this.api, this.group, this.onPerson, this.onPins, super.key});
   final ChatMessage message;
@@ -3250,7 +3396,8 @@ class _Notice extends StatelessWidget {
   Widget _text(TextStyle style) {
     final text = message.text;
     final open = onPerson == null || message.userId.isEmpty ? null : () => onPerson!(message);
-    final pinsAt = message.kind == 'pin' && onPins != null ? text.indexOf('pinned') : -1;
+    final pinWord = text.contains('unpinned') ? 'unpinned' : 'pinned';
+    final pinsAt = message.kind == 'pin' && onPins != null ? text.indexOf(pinWord) : -1;
     if (open == null && pinsAt < 0) return Text(text, textAlign: TextAlign.center, style: style);
     final names = {group?.nameOf(message.username), shownName(message.username), message.username}
         .whereType<String>()
@@ -3274,8 +3421,8 @@ class _Notice extends StatelessWidget {
     // The tappable parts, in order: the person's name (their card) and, in a pin line, "pinned" (the pinned messages).
     final parts = <(int, int, VoidCallback, TextStyle)>[
       if (at >= 0) (at, at + name.length, open!, style.copyWith(fontWeight: FontWeight.w800)),
-      if (pinsAt >= 0 && (at < 0 || pinsAt >= at + name.length || pinsAt + 6 <= at))
-        (pinsAt, pinsAt + 6, onPins!, style.copyWith(fontWeight: FontWeight.w800, decoration: TextDecoration.underline)),
+      if (pinsAt >= 0 && (at < 0 || pinsAt >= at + name.length || pinsAt + pinWord.length <= at))
+        (pinsAt, pinsAt + pinWord.length, onPins!, style.copyWith(fontWeight: FontWeight.w800, decoration: TextDecoration.underline)),
     ]..sort((a, b) => a.$1.compareTo(b.$1));
     final spans = <InlineSpan>[];
     var from = 0;
@@ -3681,34 +3828,40 @@ class _MessageRowState extends State<_MessageRow> {
       ),
     );
 
-    final tools = MouseRegion(
-      onEnter: (_) => _hover(true),
-      onExit: (_) => _hover(false),
-      child: Material(
-        type: MaterialType.transparency,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
-          decoration: BoxDecoration(
-            color: const Color(0xFF1B1C20),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: _theirBorder),
-            boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 10, offset: Offset(0, 3))],
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (!m.deleted)
-                _ToolButton(
-                  Icons.sentiment_satisfied_outlined,
-                  'React',
-                  () => widget.onHold(m, bubbleKey, reactOnly: true),
-                ),
-              if (widget.onEdit != null) _ToolButton(Icons.edit_outlined, 'Edit', widget.onEdit!),
-              if (!m.deleted) _ToolButton(Icons.undo_rounded, 'Reply', widget.onReply),
-              if (!m.deleted) _ToolButton(Icons.redo_rounded, 'Forward', widget.onForward),
-              _ToolButton(Icons.delete_outline_rounded, 'Delete', widget.onDelete),
-              if (!m.mine && !m.deleted && m.kind == null) _ToolButton(Icons.flag_outlined, 'Report', widget.onReport),
-            ],
+    // The bar sits in the overlay, outside the chat's list, so a wheel or touchpad scroll over it reached nothing and
+    // the chat stopped scrolling while the pointer was on the bar. Pass those on to the list.
+    final tools = Listener(
+      onPointerSignal: (e) => _scrollList(context, e),
+      onPointerPanZoomUpdate: (e) => _panList(context, e),
+      child: MouseRegion(
+        onEnter: (_) => _hover(true),
+        onExit: (_) => _hover(false),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+            decoration: BoxDecoration(
+              color: const Color(0xFF1B1C20),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: _theirBorder),
+              boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 10, offset: Offset(0, 3))],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!m.deleted)
+                  _ToolButton(
+                    Icons.sentiment_satisfied_outlined,
+                    'React',
+                    () => widget.onHold(m, bubbleKey, reactOnly: true),
+                  ),
+                if (widget.onEdit != null) _ToolButton(Icons.edit_outlined, 'Edit', widget.onEdit!),
+                if (!m.deleted) _ToolButton(Icons.undo_rounded, 'Reply', widget.onReply),
+                if (!m.deleted) _ToolButton(Icons.redo_rounded, 'Forward', widget.onForward),
+                _ToolButton(Icons.delete_outline_rounded, 'Delete', widget.onDelete),
+                if (!m.mine && !m.deleted && m.kind == null) _ToolButton(Icons.flag_outlined, 'Report', widget.onReport),
+              ],
+            ),
           ),
         ),
       ),
@@ -3745,6 +3898,25 @@ class _MessageRowState extends State<_MessageRow> {
         child: _row(context, m, mine, bubble, time),
       ),
     );
+  }
+
+  /// A mouse wheel notch over the hover bar scrolls the chat, as it would over the message itself.
+  void _scrollList(BuildContext context, PointerSignalEvent event) {
+    if (event is! PointerScrollEvent) return;
+    final list = Scrollable.maybeOf(context);
+    if (list == null) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (e) {
+      final dy = (e as PointerScrollEvent).scrollDelta.dy;
+      list.position.pointerScroll(axisDirectionIsReversed(list.axisDirection) ? -dy : dy);
+    });
+  }
+
+  /// A touchpad swipe over the hover bar scrolls the chat too (the content follows the fingers).
+  void _panList(BuildContext context, PointerPanZoomUpdateEvent event) {
+    final list = Scrollable.maybeOf(context);
+    if (list == null) return;
+    final dy = event.localPanDelta.dy;
+    list.position.pointerScroll(axisDirectionIsReversed(list.axisDirection) ? dy : -dy);
   }
 
   /// Whether the sender's name shows above this message (the hover bar is then placed beside it).
@@ -3967,6 +4139,7 @@ class _Bubble extends StatelessWidget {
             m.replyTo?.mine == true ||
             _mentions(m.text, handleName(chat.myName)) ||
             myPlatformRoles.any((r) => _mentions(m.text, r.name)));
+    final tags = _tagsIn(chat, AppScope.of(context), group);
     const ink = Colors.white;
     const r = Radius.circular(14);
 
@@ -4017,21 +4190,17 @@ class _Bubble extends StatelessWidget {
             Container(
               margin: const EdgeInsets.only(top: 4),
               padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
-              decoration: BoxDecoration(
-                color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
-                borderRadius: const BorderRadius.all(r),
-                border: Border.all(color: mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
-              ),
+              decoration: _bubbleDecoration(mentionsMe: mentionsMe, mine: mine),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (m.text.isNotEmpty) _LinkText(m.text, color: ink, group: group),
+                  if (m.text.isNotEmpty) _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat),
                   if (m.text.isNotEmpty && !m.pending && !m.noEmbeds) LinkCardList(api: chat.api, text: m.text),
                   if (m.editedAt != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 2),
-                      child: Text('edited', style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
+                      child: Text(_edited(m.editedAt!), style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
                     ),
                 ],
               ),
@@ -4050,11 +4219,7 @@ class _Bubble extends StatelessWidget {
     } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && !m.pending && isLoneGifLink(m.text)) {
       // A message that's only a GIF's link shows the GIF bare, like a picture, without a bubble: the reply it answers
       // above it. The link (in a bubble) shows only if the GIF can't be loaded.
-      final decoration = BoxDecoration(
-        color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
-        borderRadius: const BorderRadius.all(r),
-        border: Border.all(color: mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
-      );
+      final decoration = _bubbleDecoration(mentionsMe: mentionsMe, mine: mine);
       body = Column(
         crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -4066,13 +4231,13 @@ class _Bubble extends StatelessWidget {
             orElse: Container(
               padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
               decoration: decoration,
-              child: _LinkText(m.text, color: ink, group: group),
+              child: _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat),
             ),
           ),
           if (m.editedAt != null)
             Padding(
               padding: const EdgeInsets.only(top: 2),
-              child: Text('edited', style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
+              child: Text(_edited(m.editedAt!), style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
             ),
         ],
       );
@@ -4101,10 +4266,9 @@ class _Bubble extends StatelessWidget {
           ? pictures
           : Container(
               padding: picture ? const EdgeInsets.all(3) : textPad,
-              decoration: BoxDecoration(
-                color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
-                borderRadius: const BorderRadius.all(r),
-                border: Border.all(color: mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
+              decoration: _bubbleDecoration(
+                mentionsMe: mentionsMe,
+                mine: mine,
                 boxShadow: lifted
                     ? const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))]
                     : null,
@@ -4138,19 +4302,22 @@ class _Bubble extends StatelessWidget {
                         children: [
                           // A GIF link (from the picker or pasted) shows as the GIF, without its link; the link
                           // shows only if the GIF can't be loaded.
-                          if (m.text.isNotEmpty && !isLoneGifLink(m.text)) _LinkText(m.text, color: ink, group: group),
+                          if (m.text.isNotEmpty && !isLoneGifLink(m.text))
+                            _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat),
                           if (m.text.isNotEmpty && !m.pending && (!m.noEmbeds || isLoneGifLink(m.text)))
                             LinkCardList(
                               api: chat.api,
                               text: m.text,
-                              orElse: isLoneGifLink(m.text) ? _LinkText(m.text, color: ink, group: group) : null,
+                              orElse: isLoneGifLink(m.text)
+                                  ? _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat)
+                                  : null,
                             )
                           else if (isLoneGifLink(m.text))
-                            _LinkText(m.text, color: ink, group: group),
+                            _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat),
                           if (m.editedAt != null)
                             Padding(
                               padding: const EdgeInsets.only(top: 2),
-                              child: Text('edited', style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
+                              child: Text(_edited(m.editedAt!), style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
                             ),
                         ],
                       ),
@@ -4338,9 +4505,15 @@ class _ReplyQuote extends StatelessWidget {
 
 /// Words with web addresses that open when tapped.
 class _LinkText extends StatefulWidget {
-  const _LinkText(this.text, {required this.color, this.group});
+  const _LinkText(this.text, {required this.color, this.group, this.tags = const {}, this.chat});
   final String text;
   final Color color;
+
+  /// The names an @ can tag here (lowercase): only those show as tags, not any word after an @.
+  final Set<String> tags;
+
+  /// The chat it's in: tapping an @mention of someone opens their profile card.
+  final ChannelChat? chat;
 
   /// Whose own emojis show as pictures.
   final Group? group;
@@ -4486,9 +4659,23 @@ class _LinkTextState extends State<_LinkText> {
       if (match.start > at) spans.addAll(_words(text.substring(at, match.start)));
       final url = match[0]!;
       if (url.startsWith('@')) {
+        if (!widget.tags.contains(url.substring(1).toLowerCase())) {
+          spans.addAll(_words(url));
+          at = match.end;
+          continue;
+        }
+        final chat = widget.chat;
+        final person = chat == null ? null : _mentioned(AppScope.of(context), chat, url.substring(1));
+        TapGestureRecognizer? tap;
+        if (person != null) {
+          tap = TapGestureRecognizer()..onTap = () => _openMentioned(context, chat!, person);
+          _taps.add(tap);
+        }
         spans.add(
           TextSpan(
             text: url,
+            recognizer: tap,
+            mouseCursor: tap == null ? null : SystemMouseCursors.click,
             style: TextStyle(
               color: accent,
               fontWeight: FontWeight.w700,
@@ -4527,6 +4714,35 @@ class _LinkTextState extends State<_LinkText> {
   List<InlineSpan> _words(String words) => withCustomEmojis(words, widget.group, 22);
 }
 
+/// Who an @mention in [chat] names: someone in this server or group chat, in the DM, a friend, or you (by the
+/// username without its #tag, as mentions are written); null for a role, @everyone / @here or someone unknown.
+User? _mentioned(AppState state, ChannelChat chat, String handle) {
+  final h = handle.toLowerCase();
+  bool named(User u) => u.handle.toLowerCase() == h;
+  final dm = chat.isServer ? null : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
+  final me = state.user;
+  return [
+    if (chat.isServer) ...?state.group?.members,
+    ...?dm?.members,
+    ...state.friends.friends,
+    ?me,
+  ].where(named).firstOrNull;
+}
+
+/// The card of someone @mentioned in [chat], with that server (or group chat) so its owner can remove them there.
+void _openMentioned(BuildContext context, ChannelChat chat, User person) {
+  final state = AppScope.of(context);
+  unawaited(
+    personMenu(
+      context,
+      state,
+      person,
+      server: chat.isServer ? state.group : null,
+      groupChat: chat.kind == 'group' ? state.dms.where((d) => d.channelId == chat.channelId).firstOrNull : null,
+    ),
+  );
+}
+
 /// "ana is typing" with three bouncing dots, at the bottom of the chat.
 class _TypingRow extends StatefulWidget {
   const _TypingRow(this.names, {this.nameOf = shownName});
@@ -4559,7 +4775,7 @@ class _TypingRowState extends State<_TypingRow> {
       child: names.isEmpty
           ? const SizedBox(width: double.infinity)
           : Padding(
-              padding: const EdgeInsets.fromLTRB(50, 6, 12, 4),
+              padding: const EdgeInsets.fromLTRB(10, 6, 12, 4),
               child: Row(
                 children: [
                   Container(
@@ -5128,6 +5344,34 @@ class _QuickEmojisState extends State<_QuickEmojis> {
   }
 }
 
+/// The names an @ can tag in [chat] (lowercase): its people, the server's roles, @everyone and @here. Kept while
+/// the member list and roles stay the same, as every bubble asks.
+Set<String> _tagsIn(ChannelChat chat, AppState state, Group? group) {
+  final members = chat.isServer
+      ? state.group?.members ?? const <User>[]
+      : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[];
+  final roles = group?.roles ?? const <Role>[];
+  final key = (members, roles, '${chat.myName} ${members.length} ${roles.length}', chat.isServer);
+  final cached = _tagCache;
+  if (cached != null &&
+      identical(cached.$1.$1, members) &&
+      identical(cached.$1.$2, roles) &&
+      cached.$1.$3 == key.$3 &&
+      cached.$1.$4 == chat.isServer) {
+    return cached.$2;
+  }
+  final tags = <String>{
+    handleName(chat.myName).toLowerCase(),
+    for (final p in members) ...[p.handle.toLowerCase(), p.username.toLowerCase()],
+    for (final r in roles) r.name.toLowerCase(),
+    if (chat.isServer) ...['everyone', 'here'],
+  };
+  _tagCache = (key, tags);
+  return tags;
+}
+
+((List<User>, List<Role>, String, bool), Set<String>)? _tagCache;
+
 /// Whether [text] @mentions [username].
 bool _mentions(String text, String username) => RegExp(
   '(?<![\\w@])@${RegExp.escape(username)}(?![A-Za-z0-9_]|\\.[A-Za-z0-9_])',
@@ -5260,81 +5504,6 @@ class _Album extends StatelessWidget {
   Widget _tile(ChatMessage part, Size size) => part.hasVideo
       ? ChatVideo(part, api: api, tile: size, key: ValueKey('video:${part.picture?.id ?? part.id}'))
       : _PictureView(part, api: api, tile: size, key: ValueKey('picture:${part.picture?.id ?? part.id}'));
-}
-
-/// The picture over everything, as big as fits; pinch or scroll to zoom. Tap outside it, or ✕, to close; the copy
-/// button puts it on the clipboard, the download button saves it (on a phone, into its photos). A GIF sent in a chat ([api] and [pictureId] given) also has a star, to favourite
-/// it (phones have no hover star).
-void showPictureFull(BuildContext context, Uint8List bytes, {Api? api, String? pictureId}) {
-  final favourite = api != null && pictureId != null && pictureType(bytes) == 'image/gif';
-  showAppDialog<void>(
-    context: context,
-    barrierColor: Colors.black.withValues(alpha: .92),
-    builder: (context) => Stack(
-      children: [
-        Positioned.fill(
-          child: GestureDetector(
-            onTap: () => Navigator.pop(context),
-            child: InteractiveViewer(
-              maxScale: 5,
-              // At most twice the screen's size (sharp when zoomed in a little), not a big photo's full size.
-              child: Center(
-                child: Image(
-                  image: ResizeImage(
-                    MemoryImage(bytes),
-                    width: (MediaQuery.sizeOf(context).width * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
-                    height: (MediaQuery.sizeOf(context).height * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
-                    policy: ResizeImagePolicy.fit,
-                  ),
-                  fit: BoxFit.contain,
-                ),
-              ),
-            ),
-          ),
-        ),
-        Positioned(
-          top: 12,
-          right: 12,
-          child: SafeArea(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              spacing: 8,
-              children: [
-                if (favourite)
-                  IconButton.filledTonal(
-                    tooltip: 'Add to favourite GIFs',
-                    onPressed: () => favouriteGifPicture(context, api, bytes, pictureId: pictureId),
-                    icon: const Icon(Icons.star_border_rounded),
-                  ),
-                IconButton.filledTonal(
-                  tooltip: saveMediaLabel,
-                  onPressed: () => downloadPicture(context, bytes),
-                  icon: const Icon(Icons.download_rounded),
-                ),
-                IconButton.filledTonal(
-                  tooltip: 'Copy image',
-                  onPressed: () async {
-                    try {
-                      await copyPicture(bytes);
-                      if (context.mounted) showMessage(context, 'Copied');
-                    } catch (e) {
-                      if (context.mounted) showError(context, e);
-                    }
-                  },
-                  icon: const Icon(Icons.copy_rounded),
-                ),
-                IconButton.filledTonal(
-                  tooltip: 'Close',
-                  onPressed: () => Navigator.pop(context),
-                  icon: const Icon(Icons.close),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
 }
 
 /// A round outlined button beside the message box.

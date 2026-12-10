@@ -210,6 +210,10 @@ GIPHY_API_KEY=
 # Critical Ops API token for /search (made in the game's settings).
 COPS_API_KEY=
 TICKETS_KEY=
+# iPhone push notifications: Apple's push key (.p8 copied to /etc/destinova/apns.p8, see vps/README.md).
+APNS_KEY_ID=
+APNS_TEAM_ID=
+APNS_KEY_FILE=/etc/destinova/apns.p8
 # Checks pictures and videos for sexual content (0 turns it off).
 SCAN_PICTURES=1
 EOF

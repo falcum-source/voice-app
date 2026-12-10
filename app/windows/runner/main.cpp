@@ -28,10 +28,20 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
 
-  // Opened with an invite or friend link (destinova://…, from the website) while the app is already open: the open
-  // app takes it and comes forward, and this copy closes (see links_windows.h).
+  // Opened again while the app is already open (from the Start menu, the desktop, the taskbar, or with an invite or
+  // friend link from the website): the open app comes forward (and takes the link), and this copy closes, so there's
+  // only ever one window (see links_windows.h). The app restarting itself passes --restart: it waits for the old copy.
   const std::string link = links::LinkArgument(command_line_arguments);
-  if (!link.empty() && links::PassToRunningApp(link)) {
+  bool restarting = false;
+  for (auto it = command_line_arguments.begin(); it != command_line_arguments.end();) {
+    if (*it == "--restart") {
+      restarting = true;
+      it = command_line_arguments.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  if (links::HandOverToRunningApp(link, restarting)) {
     ::CoUninitialize();
     return EXIT_SUCCESS;
   }

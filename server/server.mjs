@@ -49,6 +49,7 @@ function readUpdateNotes() {
   }
 }
 
+let apns = null; // iPhone push notifications through Apple; null: off (see below)
 const app = createApp({
   db,
   // Trimmed: a stray space or line break pasted with a key makes LiveKit reject every pass.
@@ -61,6 +62,9 @@ const app = createApp({
   legal: { name: env.LEGAL_NAME?.trim(), address: env.LEGAL_ADDRESS?.trim(), number: env.LEGAL_NUMBER?.trim(), email: env.LEGAL_EMAIL?.trim() },
   adminEmails: (env.ADMIN_EMAILS ?? '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean),
   trustProxy: env.TRUST_PROXY === '1',
+  // Everyone with an account from before Destinova went public is one of the app's testers (see moderation.mjs);
+  // TESTERS_BEFORE (a date, like 2026-12-09T00:00+01:00) moves that moment.
+  ...(env.TESTERS_BEFORE?.trim() && { testersBefore: Date.parse(env.TESTERS_BEFORE.trim()) }),
   // On the test site: the live site's address, so people can sign in there with their live account (see app.mjs).
   accountsFrom: env.ACCOUNTS_FROM?.trim() || null,
   // Join as a guest: on for the test site (it has ACCOUNTS_FROM) unless GUESTS=0; GUESTS=1 turns it on anywhere.
@@ -86,7 +90,7 @@ const app = createApp({
   // 20 TB on Hetzner's CCX13), speed, CPU, memory, disk (see machine.mjs).
   machine: machineStats({ dataDir, trafficLimitTB: Number(env.TRAFFIC_LIMIT_TB) || 20 }),
   // iPhone push notifications through Apple (see push.mjs): the key made on Apple's developer site (Keys → APNs).
-  apns: apnsSender({ keyId: env.APNS_KEY_ID, teamId: env.APNS_TEAM_ID, key: env.APNS_KEY, keyFile: env.APNS_KEY_FILE,
+  apns: apns = apnsSender({ keyId: env.APNS_KEY_ID, teamId: env.APNS_TEAM_ID, key: env.APNS_KEY, keyFile: env.APNS_KEY_FILE,
     topic: env.APNS_TOPIC?.trim() || undefined }),
   // Invite and friend links open the apps (see app-links.mjs). Android: the SHA-256 fingerprint of the key the APK is
   // signed with (comma-separated for more than one); the Android build also leaves it in downloads/ by itself.
@@ -97,5 +101,7 @@ const app = createApp({
 const port = Number(env.PORT) || 8080;
 app.listen(port, () => {
   console.log(`Destinova server on http://localhost:${port}`);
+  console.log(apns ? 'iPhone push notifications are on.'
+    : 'iPhone push notifications are off: APNS_KEY_ID, APNS_TEAM_ID and APNS_KEY_FILE (or APNS_KEY) are not all set.');
   scanner.warm().then(() => scanner.enabled && console.log(`Picture checking is on (${scanner.backend === 'tensorflow' ? 'native' : 'JavaScript'}).`));
 });

@@ -159,7 +159,15 @@ class PacedBinding extends WidgetsFlutterBinding {
   // of a second in all), and notches that come while it glides add to it, so spinning the wheel fast goes further.
   // Touchpads already glide (Windows sends them as pan/zoom, not wheel notches). With Ctrl held the wheel zooms, so
   // it's left as it is.
+  //
+  // Spinning the wheel fast comes as flicks: a few notches at once, then a pause while the finger goes back up. With
+  // a short glide the list stopped in each pause and shot off again at the next flick (stop-start stutter). So while
+  // notches keep coming the glide grows longer, up to [_wheelEaseFast], carrying the list on through the pauses at
+  // an even speed; a single notch still glides quickly, and stopping the wheel stops the list soon after.
   static const _wheelEase = 0.055; // seconds: how quickly a notch is used up (the time to go ~63% of the way)
+  static const _wheelEaseFast = 0.16; // the longest, while spinning fast
+  static const _wheelEaseStep = 0.025; // added for each notch that comes soon after the one before
+  static const _wheelStreak = Duration(milliseconds: 280); // notches this close together are one spin
 
   final _wheels = <int, _Wheel>{};
   bool _wheelFrame = false;
@@ -172,6 +180,12 @@ class PacedBinding extends WidgetsFlutterBinding {
     // The other way, or over somewhere else: start again from this notch.
     final turned = left.dx * event.scrollDelta.dx < 0 || left.dy * event.scrollDelta.dy < 0;
     final moved = wheel.event != null && (wheel.event!.position - event.position).distance > 40;
+    final now = _clock.elapsed;
+    final before = wheel.event?.scrollDelta ?? Offset.zero; // the last notch, even once its glide is over
+    final back = before.dx * event.scrollDelta.dx < 0 || before.dy * event.scrollDelta.dy < 0;
+    final spinning = !turned && !back && !moved && wheel.last != null && now - wheel.last! < _wheelStreak;
+    wheel.ease = spinning ? math.min(_wheelEaseFast, wheel.ease + _wheelEaseStep) : _wheelEase;
+    wheel.last = now;
     wheel.left = turned || moved ? event.scrollDelta : left + event.scrollDelta;
     wheel.event = event;
     if (!_wheelFrame) {
@@ -188,14 +202,15 @@ class PacedBinding extends WidgetsFlutterBinding {
     // The first frame after a notch moves by one 144th of a second's share, so it starts at once.
     final dt = _lastWheelFrame == null ? 1 / 144 : (now - _lastWheelFrame!).inMicroseconds / 1e6;
     _lastWheelFrame = now;
-    final share = 1 - math.exp(-dt.clamp(0, 0.1) / _wheelEase);
-    for (final id in _wheels.keys.toList()) {
-      final wheel = _wheels[id]!;
+    var gliding = false;
+    for (final wheel in _wheels.values.toList()) {
+      if (wheel.left == Offset.zero) continue;
+      final share = 1 - math.exp(-dt.clamp(0, 0.1) / wheel.ease);
       var step = wheel.left * share;
       if ((wheel.left - step).distance < 0.5) step = wheel.left; // the last bit
       wheel.left -= step;
       final from = wheel.event!;
-      if (wheel.left == Offset.zero) _wheels.remove(id);
+      if (wheel.left != Offset.zero) gliding = true;
       if (step == Offset.zero) continue;
       _touched(_scrollGrace);
       super.handlePointerEvent(PointerScrollEvent(
@@ -208,7 +223,7 @@ class PacedBinding extends WidgetsFlutterBinding {
         embedderId: from.embedderId,
       ));
     }
-    if (_wheels.isEmpty) {
+    if (!gliding) {
       _wheelFrame = false;
     } else {
       SchedulerBinding.instance.scheduleFrameCallback(_glide);
@@ -249,8 +264,11 @@ class PacedBinding extends WidgetsFlutterBinding {
   }
 }
 
-/// A mouse wheel's notches still to glide through: what's left to scroll, and the last notch (where it was).
+/// A mouse wheel's notches still to glide through: what's left to scroll, the last notch (where it was, and when),
+/// and how long the glide is now (longer while the wheel spins fast).
 class _Wheel {
   Offset left = Offset.zero;
   PointerScrollEvent? event;
+  Duration? last;
+  double ease = PacedBinding._wheelEase;
 }

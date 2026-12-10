@@ -26,6 +26,7 @@ import 'ui/auth_screen.dart';
 import 'ui/call_banner.dart';
 import 'ui/download_screen.dart';
 import 'ui/home_screen.dart';
+import 'ui/middle_click_scroll.dart';
 import 'ui/mini_player.dart';
 import 'ui/snowfall.dart';
 import 'ui/theme.dart';
@@ -177,6 +178,7 @@ class _UpdateScreenState extends State<UpdateScreen> {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
+      scrollBehavior: const AppScrollBehavior(),
       builder: (context, child) => AppBackground(child: WindowFrame(child: child!)),
       home: Scaffold(
         backgroundColor: railColor,
@@ -290,9 +292,10 @@ class DestinovaApp extends StatelessWidget {
         navigatorKey: _navigator,
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
+        scrollBehavior: const AppScrollBehavior(),
         // On the website, a bar along the top offers the apps until it's closed.
         // The "… is calling" popup sits above every page.
-        builder: (context, child) => _sized(context, SeasonalOverlay(child: AppBackground(child: !kIsWeb
+        builder: (context, child) => _sized(context, MiddleClickScroll(child: SeasonalOverlay(child: AppBackground(child: !kIsWeb
             ? WindowFrame(child: _withCalls(child!))
             : ListenableBuilder(
                 listenable: state,
@@ -307,7 +310,7 @@ class DestinovaApp extends StatelessWidget {
                     Expanded(child: _withCalls(child!)),
                   ],
                 )),
-              )))),
+              ))))),
         home: ListenableBuilder(
           listenable: state,
           builder: (context, _) => state.signedIn ? const HomeScreen() : const AuthScreen(),
@@ -384,7 +387,7 @@ class AppScope extends InheritedWidget {
 /// Hangs up voice when the app closes, so you don't stay in the room for everyone else:
 /// the Windows close button, quitting on Mac/Linux, and the phone app being closed.
 void hangUpOnExit(AppState state) {
-  unawaited(runBeforeWindowCloses(state.leaveVoiceBeforeExit));
+  unawaited(runBeforeWindowCloses(state.prefs, state.leaveVoiceBeforeExit));
   AppLifecycleListener(
     onExitRequested: () async {
       await state.leaveVoiceBeforeExit();

@@ -25,6 +25,10 @@ import 'theme.dart';
 import 'voice_view.dart' show PersonVoiceControls;
 import 'swipe_back.dart';
 
+/// The colours of the Destinova Admin and Tester badges (on the card, and their switches in Settings → Profile).
+const adminBadgeColor = Color(0xFFE5A50A);
+const testerBadgeColor = Color(0xFF2EC4B6);
+
 const _section = TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8);
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -61,7 +65,8 @@ Future<void> showProfile(BuildContext context, AppState state, User person, {Gro
           // On a phone the DM opens as its own page, from the main screen.
           final navigator = Navigator.of(context);
           navigator.popUntil((route) => route.isFirst);
-          await navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+          final chat = state.chat!;
+          await navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, chat)));
         }
       case _OpenProfile(:final user):
         await showProfile(context, state, user, server: server, groupChat: groupChat);
@@ -212,7 +217,15 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
         builder: (context) => SimpleDialog(
           title: Text('Mute $name for…'),
           children: [
-            for (final (label, minutes) in const [('10 minutes', 10), ('1 hour', 60), ('1 day', 24 * 60), ('1 week', 7 * 24 * 60)])
+            for (final (label, minutes) in const [
+              ('1 minute', 1),
+              ('5 minutes', 5),
+              ('10 minutes', 10),
+              ('1 hour', 60),
+              ('1 day', 24 * 60),
+              ('1 week', 7 * 24 * 60),
+              ('28 days', 28 * 24 * 60),
+            ])
               SimpleDialogOption(onPressed: () => Navigator.pop(context, minutes), child: Text(label)),
           ],
         ),
@@ -268,6 +281,43 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
       )) {
         await state.removeFromDm(groupChat, person.id);
       }
+  }
+}
+
+/// Something a moderator can do to a member of a server, for menus: [action] goes to [actOnMember].
+typedef MemberAction = ({String action, IconData icon, String label, bool red});
+
+/// What you ([me]) can do to [personId] in [server]: mute or unmute, nickname, move, disconnect, kick and ban. Each
+/// needs its permission, and (but your own nickname) that they're below you in the server's roles.
+List<MemberAction> memberActions(Group server, String me, String personId) {
+  final inServer = server.members.any((m) => m.id == personId);
+  final above = inServer && personId != me && server.outranks(me, personId);
+  final muted = inServer && server.members.any((m) => m.id == personId && m.muted);
+  final canMute = above && server.can(ServerPermission.mute);
+  final inVoice = server.rooms.any((r) => r.inVoice.any((u) => u.id == personId));
+  return [
+    if (canMute && muted)
+      (action: 'unmute', icon: Icons.volume_up_outlined, label: 'Unmute in ${server.name}', red: false),
+    if (canMute && !muted)
+      (action: 'mute', icon: Icons.volume_off_outlined, label: 'Mute in ${server.name}…', red: false),
+    if (canNickname(server, me, personId))
+      (action: 'nickname', icon: Icons.badge_outlined, label: 'Change nickname', red: false),
+    if (canMoveIn(server, me, personId)) (action: 'move', icon: Icons.move_down, label: 'Move to…', red: false),
+    if (above && inVoice && server.can(ServerPermission.disconnect))
+      (action: 'disconnect', icon: Icons.phone_disabled_outlined, label: 'Disconnect from voice', red: false),
+    if (above && server.can(ServerPermission.kick))
+      (action: 'remove', icon: Icons.person_remove_outlined, label: 'Kick from ${server.name}', red: true),
+    if (above && server.can(ServerPermission.ban))
+      (action: 'ban', icon: Icons.gavel, label: 'Ban from ${server.name}', red: true),
+  ];
+}
+
+/// Does one of [memberActions] to [person] in [server] (asking first where it should), and shows what went wrong.
+Future<void> actOnMember(BuildContext context, AppState state, Group server, User person, String action) async {
+  try {
+    await _act(context, state, person, action, server: server);
+  } catch (e) {
+    if (context.mounted) showError(context, e);
   }
 }
 
@@ -472,7 +522,7 @@ class _ProfileCardState extends State<_ProfileCard> {
 
   Future<void> _load() async {
     try {
-      final loaded = await state.api.profile(widget.person.id);
+      final loaded = await state.api.profile(widget.person.id, serverId: widget.server?.id);
       if (mounted) setState(() => profile = loaded);
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
@@ -526,7 +576,8 @@ class _ProfileCardState extends State<_ProfileCard> {
               builder: (context, box) {
                 final bannerHeight = ProfileBanner.heightFor(box.maxWidth);
                 return SizedBox(
-              height: bannerHeight + 44,
+              // Room for the whole picture: 84 + 2 × 5 ring, starting 46 above the banner's bottom edge.
+              height: bannerHeight + 52,
               child: Stack(
                 children: [
                   ProfileBanner(userId: person.id, username: person.username, look: p?.look, height: bannerHeight),
@@ -558,7 +609,10 @@ class _ProfileCardState extends State<_ProfileCard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  // The chips sit on the name's baseline, so they line up with it whatever its font.
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
                     children: [
                       // In a server, in their highest role's colours there, as in its member list and chat.
                       Flexible(
@@ -575,6 +629,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                       if (p?.blocked ?? false) const _Chip('Blocked', color: danger),
                       if (widget.server != null && widget.server!.ownerId == person.id)
                         const _Chip('Owner', icon: Icons.star_rounded),
+
                     ],
                   ),
                   // Small, under the name: their name with its # number, what people add them with (tap to copy).
@@ -589,6 +644,16 @@ class _ProfileCardState extends State<_ProfileCard> {
                       },
                       child: Text(person.username, style: const TextStyle(color: mutedText, fontSize: 13)),
                     ),
+                  // Badges they chose to show: one of Destinova's admins (not a server's), one of the app's testers.
+                  if (p != null && p.badges.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Wrap(runSpacing: 4, children: [
+                      if (p.badges.contains('admin'))
+                        const _Chip('Destinova Admin', icon: Icons.verified_user_rounded, color: adminBadgeColor),
+                      if (p.badges.contains('tester'))
+                        const _Chip('Tester', icon: Icons.science_rounded, color: testerBadgeColor),
+                    ]),
+                  ],
                   // Their custom status, if they have one.
                   if (_customStatus case final custom?) ...[
                     const SizedBox(height: 6),
@@ -637,6 +702,13 @@ class _ProfileCardState extends State<_ProfileCard> {
                       const Text('MEMBER SINCE', style: _section),
                       const SizedBox(height: 6),
                       Text('${p.joinedAt.day} ${_months[p.joinedAt.month - 1]} ${p.joinedAt.year}'),
+                      // When they joined the server the card was opened in.
+                      if ((p.serverJoinedAt, widget.server) case (final joined?, final server?)) ...[
+                        const SizedBox(height: 12),
+                        Text('JOINED ${server.name.toUpperCase()}', style: _section, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        const SizedBox(height: 6),
+                        Text('${joined.day} ${_months[joined.month - 1]} ${joined.year}'),
+                      ],
                     ]),
                     // Their level in the server they were clicked in, when it has levels on.
                     if (widget.server?.members.where((m) => m.id == person.id).firstOrNull?.level case final level?
@@ -815,17 +887,7 @@ class _ProfileCardState extends State<_ProfileCard> {
   Widget _moreMenu(Profile p) {
     final server = widget.server;
     final chat = widget.groupChat;
-    // Kicking, banning and disconnecting: with the permission, and only people below you in the server's roles.
     final me = state.user?.id ?? '';
-    final inServer = server != null && server.members.any((m) => m.id == widget.person.id);
-    final above = inServer && server.outranks(me, widget.person.id);
-    final canKick = above && server.can(ServerPermission.kick);
-    final canBan = above && server.can(ServerPermission.ban);
-    final canDisconnect = above && server.can(ServerPermission.disconnect);
-    final canMute = above && server.can(ServerPermission.mute);
-    final canMove = server != null && canMoveIn(server, me, widget.person.id);
-    final canNick = server != null && canNickname(server, me, widget.person.id);
-    final muted = inServer && server.members.any((m) => m.id == widget.person.id && m.muted);
     final ownsChat = chat != null && chat.isOwner && chat.members.any((m) => m.id == widget.person.id);
     PopupMenuItem<String> item(String value, IconData icon, String label, {bool red = false}) => PopupMenuItem(
       value: value,
@@ -842,13 +904,8 @@ class _ProfileCardState extends State<_ProfileCard> {
         if (p.blocked) item('unblock', Icons.volume_up_outlined, 'Unblock') else item('block', Icons.block, 'Block', red: true),
         item('report', Icons.flag_outlined, 'Report', red: true),
         if (ownsChat) item('removeFromChat', Icons.person_remove_outlined, 'Remove from group chat', red: true),
-        if (canMute && muted) item('unmute', Icons.volume_up_outlined, 'Unmute in ${server.name}'),
-        if (canMute && !muted) item('mute', Icons.volume_off_outlined, 'Mute in ${server.name}…'),
-        if (canNick) item('nickname', Icons.badge_outlined, 'Change nickname'),
-        if (canMove) item('move', Icons.move_down, 'Move to…'),
-        if (canDisconnect) item('disconnect', Icons.phone_disabled_outlined, 'Disconnect from voice'),
-        if (canKick) item('remove', Icons.person_remove_outlined, 'Kick from ${server.name}', red: true),
-        if (canBan) item('ban', Icons.gavel, 'Ban from ${server.name}', red: true),
+        if (server != null)
+          for (final a in memberActions(server, me, widget.person.id)) item(a.action, a.icon, a.label, red: a.red),
       ],
     );
   }
@@ -865,15 +922,22 @@ class _Chip extends StatelessWidget {
     margin: const EdgeInsets.only(right: 6),
     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
     decoration: BoxDecoration(color: (color ?? accent).withValues(alpha: .16), borderRadius: BorderRadius.circular(8)),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (icon != null) ...[Icon(icon, size: 13, color: color ?? accent), const SizedBox(width: 3)],
-        Text(
-          label,
-          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color ?? accent),
-        ),
-      ],
+    // One line of text (the icon inline, centred on it), so the chip's baseline is its label's.
+    child: Text.rich(
+      TextSpan(
+        children: [
+          if (icon != null)
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Padding(
+                padding: const EdgeInsets.only(right: 3),
+                child: Icon(icon, size: 13, color: color ?? accent),
+              ),
+            ),
+          TextSpan(text: label),
+        ],
+      ),
+      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color ?? accent),
     ),
   );
 }

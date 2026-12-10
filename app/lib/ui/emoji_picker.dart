@@ -147,6 +147,32 @@ Future<String?> _showPicker(BuildContext context, Group? group, bool custom) => 
   pageBuilder: (context, _, _) => _EmojiPicker(group, custom: custom),
 );
 
+/// The emoji grid on its own, to sit where the keyboard was (on a phone): each emoji tapped goes to [onPick] and it
+/// stays open, as a keyboard would.
+class EmojiPanel extends StatefulWidget {
+  const EmojiPanel({super.key, required this.onPick, this.group});
+  final ValueChanged<String> onPick;
+  final Group? group;
+
+  @override
+  State<EmojiPanel> createState() => _EmojiPanelState();
+}
+
+class _EmojiPanelState extends State<EmojiPanel> {
+  bool _loading = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_loading) return;
+    _loading = true;
+    unawaited(AppScope.of(context).loadMyEmojis().catchError((Object _) {}));
+  }
+
+  @override
+  Widget build(BuildContext context) => _EmojiPicker(widget.group, custom: true, onPick: widget.onPick);
+}
+
 /// Emojis whose names match [query] (":fire", "thumbs up", "joy"): [group]'s own first (as [CustomEmoji]), then those
 /// of [anywhere] (yours and your servers', as <:name:id> strings), then standard ones (as strings), names starting
 /// with it before names containing it. Each emoji once.
@@ -231,9 +257,12 @@ Widget? emojiFace(String code, Group? group, {double size = 26}) {
 }
 
 class _EmojiPicker extends StatefulWidget {
-  const _EmojiPicker(this.group, {this.custom = false});
+  const _EmojiPicker(this.group, {this.custom = false, this.onPick});
   final Group? group;
   final bool custom;
+
+  /// Set in the keyboard-place panel: each emoji tapped goes here and the picker stays open.
+  final ValueChanged<String>? onPick;
   @override
   State<_EmojiPicker> createState() => _EmojiPickerState();
 }
@@ -259,6 +288,171 @@ class _EmojiPickerState extends State<_EmojiPicker> {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
+    final content = ListenableBuilder(
+      listenable: Listenable.merge([state, search]),
+      builder: (context, _) {
+        final favorites = [
+          for (final code in state.favoriteEmojis)
+            if (emojiFace(code, widget.group) != null &&
+                (widget.custom || CustomEmoji.fromToken(code) == null))
+              code,
+        ];
+        // Yours, then each server's (the open one has its own tab).
+        final anywhere = widget.custom ? state.myEmojis : null;
+        final sections = <(String, List<CustomEmoji>)>[
+          if (anywhere != null && anywhere.mine.isNotEmpty) ('Your emojis', anywhere.mine),
+          for (final server in anywhere?.servers ?? const <ServerEmojis>[])
+            if (server.id != widget.group?.id && server.emojis.isNotEmpty) (server.name, server.emojis),
+        ];
+        // Favourites first when you have some, else the server's own, else smileys.
+        final showing =
+            category ??
+            (favorites.isNotEmpty
+                ? _favorites
+                : own.isNotEmpty
+                ? _own
+                : sections.isNotEmpty
+                ? _anywhere
+                : 0);
+        final query = search.text.trim();
+        final (String name, List<Widget> cells) = query.isNotEmpty
+            ? (
+                'Results',
+                [
+                  for (final found in searchEmojis(query, widget.group, anywhere: anywhere))
+                    switch (found) {
+                      CustomEmoji e => _cell(e.code, CustomEmojiImage(e, size: 30)),
+                      _ => _cell(found as String, emojiFace(found, widget.group)!),
+                    },
+                ],
+              )
+            : showing == _favorites
+            ? ('Favourites', [for (final code in favorites) _cell(code, emojiFace(code, widget.group)!)])
+            : showing == _own
+            ? (widget.group!.name, [for (final e in own) _cell(e.code, CustomEmojiImage(e, size: 30))])
+            : showing == _anywhere
+            ? ('Custom emojis', const <Widget>[])
+            : (
+                _categories[showing].$1,
+                [
+                  for (final e in _categories[showing].$3.split(' '))
+                    if (e.isNotEmpty) _cell(e, Text(e, style: const TextStyle(fontSize: 26))),
+                ],
+              );
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+              child: TextField(
+                controller: search,
+                autofocus: !_touch,
+                style: const TextStyle(fontSize: 14),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: 'Search emoji',
+                  prefixIcon: const Icon(Icons.search, size: 20),
+                  suffixIcon: query.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Clear',
+                          icon: const Icon(Icons.close, size: 18),
+                          onPressed: search.clear,
+                        ),
+                  filled: true,
+                  fillColor: const Color(0x33000000),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              ),
+            ),
+            // The categories, as a row of icons.
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 6, 6, 0),
+              child: Row(
+                children: [
+                  _tab(
+                    'Favourites',
+                    Icons.star_border_rounded,
+                    Icons.star_rounded,
+                    query.isEmpty && showing == _favorites,
+                    _favorites,
+                  ),
+                  if (own.isNotEmpty)
+                    _tab(
+                      widget.group!.name,
+                      Icons.dns_outlined,
+                      Icons.dns_rounded,
+                      query.isEmpty && showing == _own,
+                      _own,
+                    ),
+                  if (widget.custom)
+                    _tab(
+                      'Your emojis and your servers’',
+                      Icons.face_outlined,
+                      Icons.face,
+                      query.isEmpty && showing == _anywhere,
+                      _anywhere,
+                    ),
+                  for (final (i, (label, icon, _)) in _categories.indexed)
+                    _tab(label, icon, icon, query.isEmpty && showing == i, i),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      name,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    _touch ? 'Hold one to favourite it' : 'Right-click one to favourite it',
+                    style: const TextStyle(color: Colors.white54, fontSize: 11.5),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: query.isEmpty && showing == _anywhere
+                  ? _anywhereList(sections)
+                  : cells.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          query.isNotEmpty
+                              ? 'No emoji called “$query”.'
+                              : _touch
+                              ? 'No favourites yet. Hold any emoji to add it here.'
+                              : 'No favourites yet. Right-click any emoji to add it here.',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Colors.white70),
+                        ),
+                      ),
+                    )
+                  : GridView.extent(
+                      key: ValueKey(query.isNotEmpty ? 'search' : showing),
+                      maxCrossAxisExtent: 44,
+                      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                      children: cells,
+                    ),
+            ),
+          ],
+        );
+      },
+    );
+    // In the panel that takes the keyboard's place: no box of its own.
+    if (widget.onPick != null) return Material(type: MaterialType.transparency, child: content);
     final screen = MediaQuery.sizeOf(context);
     return Center(
       child: Material(
@@ -271,169 +465,7 @@ class _EmojiPickerState extends State<_EmojiPicker> {
             // Nearly solid: the chat behind mustn't show through the emojis.
             child: DecoratedBox(
               decoration: BoxDecoration(color: const Color(0xE6111216), borderRadius: BorderRadius.circular(20)),
-              child: ListenableBuilder(
-                listenable: Listenable.merge([state, search]),
-                builder: (context, _) {
-                  final favorites = [
-                    for (final code in state.favoriteEmojis)
-                      if (emojiFace(code, widget.group) != null &&
-                          (widget.custom || CustomEmoji.fromToken(code) == null))
-                        code,
-                  ];
-                  // Yours, then each server's (the open one has its own tab).
-                  final anywhere = widget.custom ? state.myEmojis : null;
-                  final sections = <(String, List<CustomEmoji>)>[
-                    if (anywhere != null && anywhere.mine.isNotEmpty) ('Your emojis', anywhere.mine),
-                    for (final server in anywhere?.servers ?? const <ServerEmojis>[])
-                      if (server.id != widget.group?.id && server.emojis.isNotEmpty) (server.name, server.emojis),
-                  ];
-                  // Favourites first when you have some, else the server's own, else smileys.
-                  final showing =
-                      category ??
-                      (favorites.isNotEmpty
-                          ? _favorites
-                          : own.isNotEmpty
-                          ? _own
-                          : sections.isNotEmpty
-                          ? _anywhere
-                          : 0);
-                  final query = search.text.trim();
-                  final (String name, List<Widget> cells) = query.isNotEmpty
-                      ? (
-                          'Results',
-                          [
-                            for (final found in searchEmojis(query, widget.group, anywhere: anywhere))
-                              switch (found) {
-                                CustomEmoji e => _cell(e.code, CustomEmojiImage(e, size: 30)),
-                                _ => _cell(found as String, emojiFace(found, widget.group)!),
-                              },
-                          ],
-                        )
-                      : showing == _favorites
-                      ? ('Favourites', [for (final code in favorites) _cell(code, emojiFace(code, widget.group)!)])
-                      : showing == _own
-                      ? (widget.group!.name, [for (final e in own) _cell(e.code, CustomEmojiImage(e, size: 30))])
-                      : showing == _anywhere
-                      ? ('Custom emojis', const <Widget>[])
-                      : (
-                          _categories[showing].$1,
-                          [
-                            for (final e in _categories[showing].$3.split(' '))
-                              if (e.isNotEmpty) _cell(e, Text(e, style: const TextStyle(fontSize: 26))),
-                          ],
-                        );
-                  return Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-                        child: TextField(
-                          controller: search,
-                          autofocus: !_touch,
-                          style: const TextStyle(fontSize: 14),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            hintText: 'Search emoji',
-                            prefixIcon: const Icon(Icons.search, size: 20),
-                            suffixIcon: query.isEmpty
-                                ? null
-                                : IconButton(
-                                    tooltip: 'Clear',
-                                    icon: const Icon(Icons.close, size: 18),
-                                    onPressed: search.clear,
-                                  ),
-                            filled: true,
-                            fillColor: const Color(0x33000000),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide: BorderSide.none,
-                            ),
-                          ),
-                        ),
-                      ),
-                      // The categories, as a row of icons.
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(6, 6, 6, 0),
-                        child: Row(
-                          children: [
-                            _tab(
-                              'Favourites',
-                              Icons.star_border_rounded,
-                              Icons.star_rounded,
-                              query.isEmpty && showing == _favorites,
-                              _favorites,
-                            ),
-                            if (own.isNotEmpty)
-                              _tab(
-                                widget.group!.name,
-                                Icons.dns_outlined,
-                                Icons.dns_rounded,
-                                query.isEmpty && showing == _own,
-                                _own,
-                              ),
-                            if (widget.custom)
-                              _tab(
-                                'Your emojis and your servers’',
-                                Icons.face_outlined,
-                                Icons.face,
-                                query.isEmpty && showing == _anywhere,
-                                _anywhere,
-                              ),
-                            for (final (i, (label, icon, _)) in _categories.indexed)
-                              _tab(label, icon, icon, query.isEmpty && showing == i, i),
-                          ],
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                name,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 13,
-                                ),
-                              ),
-                            ),
-                            Text(
-                              _touch ? 'Hold one to favourite it' : 'Right-click one to favourite it',
-                              style: const TextStyle(color: Colors.white54, fontSize: 11.5),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Expanded(
-                        child: query.isEmpty && showing == _anywhere
-                            ? _anywhereList(sections)
-                            : cells.isEmpty
-                            ? Center(
-                                child: Padding(
-                                  padding: const EdgeInsets.all(24),
-                                  child: Text(
-                                    query.isNotEmpty
-                                        ? 'No emoji called “$query”.'
-                                        : _touch
-                                        ? 'No favourites yet. Hold any emoji to add it here.'
-                                        : 'No favourites yet. Right-click any emoji to add it here.',
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(color: Colors.white70),
-                                  ),
-                                ),
-                              )
-                            : GridView.extent(
-                                key: ValueKey(query.isNotEmpty ? 'search' : showing),
-                                maxCrossAxisExtent: 44,
-                                padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-                                children: cells,
-                              ),
-                      ),
-                    ],
-                  );
-                },
-              ),
+              child: content,
             ),
           ),
         ),
@@ -484,7 +516,11 @@ class _EmojiPickerState extends State<_EmojiPicker> {
   }
 
   Widget _cell(String code, Widget face) =>
-      EmojiCell(code: code, onPick: () => Navigator.pop(context, code), child: face);
+      EmojiCell(
+    code: code,
+    onPick: () => widget.onPick != null ? widget.onPick!(code) : Navigator.pop(context, code),
+    child: face,
+  );
 
   Widget _tab(String label, IconData icon, IconData selectedIcon, bool selected, int value) => Expanded(
     child: IconButton(

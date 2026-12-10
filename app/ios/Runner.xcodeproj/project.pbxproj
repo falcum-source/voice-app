@@ -28,6 +28,11 @@
 		DBBDD122FF7FC26E7A3E0C28 /* DarwinNotificationCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = D69F8E7B59CFDFA54E49288A /* DarwinNotificationCenter.swift */; };
 		A1B2C3D4E5F6000000000002 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000000000001 /* NotificationService.swift */; };
 		A1B2C3D4E5F6000000000007 /* NotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000000000006 /* NotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		CA11AC710000000000000011 /* CallActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA11AC710000000000000001 /* CallActivityWidget.swift */; };
+		CA11AC710000000000000012 /* CallActivityShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA11AC710000000000000002 /* CallActivityShared.swift */; };
+		CA11AC710000000000000013 /* CallActivityShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA11AC710000000000000002 /* CallActivityShared.swift */; };
+		CA11AC710000000000000014 /* CallActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA11AC710000000000000006 /* CallActivityManager.swift */; };
+		CA11AC710000000000000015 /* CallActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CA11AC710000000000000005 /* CallActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -52,6 +57,13 @@
 			remoteGlobalIDString = A1B2C3D4E5F600000000000B;
 			remoteInfo = NotificationService;
 		};
+		CA11AC710000000000000020 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 97C146E61CF9000F007C117D /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = CA11AC710000000000000023;
+			remoteInfo = CallActivity;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -63,6 +75,7 @@
 			files = (
 				D23AC067C63A11585B59261F /* Broadcast.appex in Embed Foundation Extensions */,
 				A1B2C3D4E5F6000000000007 /* NotificationService.appex in Embed Foundation Extensions */,
+				CA11AC710000000000000015 /* CallActivity.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -117,6 +130,12 @@
 		A1B2C3D4E5F6000000000004 /* NotificationService.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = NotificationService.entitlements; sourceTree = "<group>"; };
 		A1B2C3D4E5F6000000000005 /* NotificationService.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; path = NotificationService.xcconfig; sourceTree = "<group>"; };
 		A1B2C3D4E5F6000000000006 /* NotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		CA11AC710000000000000001 /* CallActivityWidget.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CallActivityWidget.swift; sourceTree = "<group>"; };
+		CA11AC710000000000000002 /* CallActivityShared.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CallActivityShared.swift; sourceTree = "<group>"; };
+		CA11AC710000000000000003 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		CA11AC710000000000000004 /* CallActivity.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; path = CallActivity.xcconfig; sourceTree = "<group>"; };
+		CA11AC710000000000000005 /* CallActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = CallActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		CA11AC710000000000000006 /* CallActivityManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CallActivityManager.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -138,6 +157,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A1B2C3D4E5F600000000000D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CA11AC710000000000000025 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -183,6 +209,18 @@
 			path = NotificationService;
 			sourceTree = "<group>";
 		};
+		CA11AC710000000000000022 /* CallActivity */ = {
+			isa = PBXGroup;
+			children = (
+				CA11AC710000000000000004 /* CallActivity.xcconfig */,
+				CA11AC710000000000000003 /* Info.plist */,
+				CA11AC710000000000000002 /* CallActivityShared.swift */,
+				CA11AC710000000000000001 /* CallActivityWidget.swift */,
+			);
+			name = CallActivity;
+			path = CallActivity;
+			sourceTree = "<group>";
+		};
 		7AD56DD73893DC249D001516 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
@@ -212,6 +250,7 @@
 				331C8082294A63A400263BE5 /* RunnerTests */,
 				3342AE498FE585F292F93D26 /* Broadcast */,
 				A1B2C3D4E5F600000000000A /* NotificationService */,
+				CA11AC710000000000000022 /* CallActivity */,
 				7AD56DD73893DC249D001516 /* Frameworks */,
 			);
 			sourceTree = "<group>";
@@ -223,6 +262,7 @@
 				331C8081294A63A400263BE5 /* RunnerTests.xctest */,
 				6E5BE9DF19DD6B4890E3BDCC /* Broadcast.appex */,
 				A1B2C3D4E5F6000000000006 /* NotificationService.appex */,
+				CA11AC710000000000000005 /* CallActivity.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -238,6 +278,7 @@
 				1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */,
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
+				CA11AC710000000000000006 /* CallActivityManager.swift */,
 				4D1C0A122F0E000100A1B2C3 /* MicCleanup.h */,
 				4D1C0A112F0E000100A1B2C3 /* MicCleanup.m */,
 				4D1C0A142F0E000100A1B2C3 /* RNNoise.c */,
@@ -293,6 +334,7 @@
 			dependencies = (
 				F42E42BCFDEB632D5B648A79 /* PBXTargetDependency */,
 				A1B2C3D4E5F6000000000009 /* PBXTargetDependency */,
+				CA11AC710000000000000021 /* PBXTargetDependency */,
 			);
 			name = Runner;
 			packageProductDependencies = (
@@ -336,6 +378,23 @@
 			productReference = A1B2C3D4E5F6000000000006 /* NotificationService.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		CA11AC710000000000000023 /* CallActivity */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CA11AC71000000000000002A /* Build configuration list for PBXNativeTarget "CallActivity" */;
+			buildPhases = (
+				CA11AC710000000000000024 /* Sources */,
+				CA11AC710000000000000025 /* Frameworks */,
+				CA11AC710000000000000026 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = CallActivity;
+			productName = CallActivity;
+			productReference = CA11AC710000000000000005 /* CallActivity.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -376,6 +435,7 @@
 				331C8080294A63A400263BE5 /* RunnerTests */,
 				FB52D80C8FA4DF64261CB678 /* Broadcast */,
 				A1B2C3D4E5F600000000000B /* NotificationService */,
+				CA11AC710000000000000023 /* CallActivity */,
 			);
 		};
 /* End PBXProject section */
@@ -407,6 +467,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A1B2C3D4E5F600000000000E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CA11AC710000000000000026 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -467,6 +534,8 @@
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
 				4D1C0A102F0E000100A1B2C3 /* MicCleanup.m in Sources */,
 				4D1C0A132F0E000100A1B2C3 /* RNNoise.c in Sources */,
+				CA11AC710000000000000014 /* CallActivityManager.swift in Sources */,
+				CA11AC710000000000000013 /* CallActivityShared.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -490,6 +559,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CA11AC710000000000000024 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CA11AC710000000000000012 /* CallActivityShared.swift in Sources */,
+				CA11AC710000000000000011 /* CallActivityWidget.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -509,6 +587,12 @@
 			name = NotificationService;
 			target = A1B2C3D4E5F600000000000B /* NotificationService */;
 			targetProxy = A1B2C3D4E5F6000000000008 /* PBXContainerItemProxy */;
+		};
+		CA11AC710000000000000021 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = CallActivity;
+			target = CA11AC710000000000000023 /* CallActivity */;
+			targetProxy = CA11AC710000000000000020 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -626,6 +710,13 @@
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-weak_framework",
+					ActivityKit,
+					"-weak_framework",
+					AppIntents,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.destinovacall.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -836,6 +927,13 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-weak_framework",
+					ActivityKit,
+					"-weak_framework",
+					AppIntents,
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.destinovacall.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
@@ -858,6 +956,13 @@
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-weak_framework",
+					ActivityKit,
+					"-weak_framework",
+					AppIntents,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.destinovacall.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -978,6 +1083,89 @@
 			};
 			name = Profile;
 		};
+		CA11AC710000000000000027 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = CA11AC710000000000000004 /* CallActivity.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CallActivity/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Destinova;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.1;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.destinovacall.app.callactivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		CA11AC710000000000000028 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = CA11AC710000000000000004 /* CallActivity.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CallActivity/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Destinova;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.1;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.destinovacall.app.callactivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		CA11AC710000000000000029 /* Profile */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = CA11AC710000000000000004 /* CallActivity.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CallActivity/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Destinova;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.1;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.destinovacall.app.callactivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Profile;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -1027,6 +1215,16 @@
 				A1B2C3D4E5F600000000000F /* Release */,
 				A1B2C3D4E5F6000000000010 /* Debug */,
 				A1B2C3D4E5F6000000000011 /* Profile */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CA11AC71000000000000002A /* Build configuration list for PBXNativeTarget "CallActivity" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CA11AC710000000000000027 /* Release */,
+				CA11AC710000000000000028 /* Debug */,
+				CA11AC710000000000000029 /* Profile */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

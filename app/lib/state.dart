@@ -12,7 +12,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'alerts.dart';
 import 'audio_mode.dart';
 import 'api.dart';
+import 'call_activity.dart';
 import 'live.dart';
+import 'server_folders.dart';
 import 'settings_sync.dart';
 import 'avatars.dart';
 import 'chat.dart';
@@ -51,6 +53,18 @@ class AppState extends ChangeNotifier {
       roomSounds.follow(voice.connected && !voice.dmCall ? voice.roomId : null);
       roomSounds.deafened = voice.deafened;
     });
+    // iPhone: the call on the lock screen and in the Dynamic Island (call_activity.dart).
+    CallActivity.follow(voice, () {
+      if (voice.dmCall) {
+        // A one-to-one call shows the other person's picture.
+        final dm = dms.where((d) => d.id == voice.roomId).firstOrNull;
+        final me = user?.id;
+        final other = dm == null || dm.isGroup || me == null ? null : dm.other(me)?.username;
+        return (room: voice.roomName ?? '', server: '', picture: other);
+      }
+      final server = groups.where((g) => g.id == voice.groupId).firstOrNull?.name ?? '';
+      return (room: voice.roomName ?? '', server: server, picture: null);
+    });
     Avatars.instance.api = api;
     push = Push(api)..onOpen = _openFromNotification;
     alerts = Alerts(_prefs)
@@ -58,10 +72,13 @@ class AppState extends ChangeNotifier {
       ..openDm = (() => openDm?.id)
       ..onOpen = _openFromNotification
       ..pushActive = (() => push.active)
+      ..onDismiss = push.read
       ..onNotificationsChanged = ((on) => unawaited(push.set(on && signedIn)));
     settingsSync = SettingsSync(api, alerts)
       ..favorites = (() => favoriteEmojis)
-      ..applyFavorites = _applyFavorites;
+      ..applyFavorites = _applyFavorites
+      ..serverFolders = (() => serverLayout.toJson())
+      ..applyServerFolders = _applyServerLayout;
     alerts.addListener(notifyListeners); // muting a server shows on its icon
     // Being in a voice channel or call shows on the Windows app's taskbar button.
     voice.addListener(() => alerts.inCall = voice.connected);
@@ -73,8 +90,19 @@ class AppState extends ChangeNotifier {
   /// iPhone push notifications through Apple (see push.dart).
   late final Push push;
 
+  /// Set by the home screen: opens a tapped notification's chat there (on a phone as its own page, the pages on top
+  /// closed first). Without it, only the state changes.
+  void Function(String target)? showFromNotification;
+
   // A notification was clicked: opens the DM or server it was about.
   void _openFromNotification(String target) {
+    final show = showFromNotification;
+    if (show != null) return show(target);
+    openTarget(target);
+  }
+
+  /// Opens a notification's DM ('dm:…') or server ('group:…').
+  void openTarget(String target) {
     if (target.startsWith('dm:')) {
       final dm = dms.where((d) => d.id == target.substring(3)).firstOrNull;
       if (dm != null) openDmChat(dm);
@@ -100,6 +128,9 @@ class AppState extends ChangeNotifier {
     state.askBeforeJoining = prefs.getBool('askBeforeJoining') ?? true;
     state.emojiHistory = prefs.getStringList('emojiHistory') ?? [];
     state.favoriteEmojis = prefs.getStringList('favoriteEmojis') ?? [];
+    try {
+      state.serverLayout = ServerLayout.fromJson(jsonDecode(prefs.getString('serverFolders') ?? '[]'));
+    } catch (_) {}
     state.voice.processing = MicProcessing(
       // Before there were strengths, noise suppression was only on or off.
       noiseStrength: prefs.getInt('noiseStrength') ?? ((prefs.getBool('noiseSuppression') ?? true) ? 2 : 0),
@@ -399,6 +430,48 @@ class AppState extends ChangeNotifier {
     _applyFavorites(adding ? [...favoriteEmojis, emoji] : [...favoriteEmojis.where((e) => e != emoji)]);
     settingsSync.favoritesChanged();
     return adding;
+  }
+
+  /// Your order of the server list and its folders (see server_folders.dart). Kept on your account.
+  ServerLayout serverLayout = ServerLayout();
+
+  /// The server list as it shows.
+  List<RailEntry> get rail => serverLayout.arrange(groups);
+
+  /// Moves a server (its id) or a folder (`folder:<id>`) in the server list.
+  void moveInRail(String dragged, RailDrop drop) {
+    final next = serverLayout.moved(groups, dragged, drop);
+    if (next == null) return;
+    // A folder emptied by the move is gone: so is its picture.
+    final kept = {for (final f in next.items.whereType<ServerFolder>()) f.id};
+    for (final f in serverLayout.items.whereType<ServerFolder>()) {
+      if (f.picture != null && !kept.contains(f.id)) unawaited(api.removeFolderPicture(f.id).catchError((Object _) {}));
+    }
+    serverLayout = next;
+    serverFoldersChanged();
+  }
+
+  /// A folder was changed (named, coloured, opened...) or the list moved: saved here and to your account.
+  void serverFoldersChanged() {
+    unawaited(_prefs.setString('serverFolders', jsonEncode(serverLayout.toJson())));
+    settingsSync.serverFoldersChanged();
+    notifyListeners();
+  }
+
+  /// Takes a folder away; its servers stay where it was.
+  void removeServerFolder(String folderId) {
+    final f = serverLayout.folder(folderId);
+    final next = serverLayout.withoutFolder(folderId);
+    if (next == null) return;
+    if (f?.picture != null) unawaited(api.removeFolderPicture(folderId).catchError((Object _) {}));
+    serverLayout = next;
+    serverFoldersChanged();
+  }
+
+  void _applyServerLayout(Object? json) {
+    serverLayout = ServerLayout.fromJson(json);
+    unawaited(_prefs.setString('serverFolders', jsonEncode(serverLayout.toJson())));
+    notifyListeners();
   }
 
   void _applyFavorites(List<String> emojis) {
@@ -720,6 +793,8 @@ class AppState extends ChangeNotifier {
     // The next account brings its own favourites (and mustn't be given these).
     favoriteEmojis = [];
     unawaited(_prefs.remove('favoriteEmojis'));
+    serverLayout = ServerLayout();
+    unawaited(_prefs.remove('serverFolders'));
     showFriends = false;
     _lastDmId = null;
     alerts.clear();
@@ -1191,6 +1266,7 @@ class AppState extends ChangeNotifier {
     unawaited(_prefs.setString('lastView', 'dm:${dm.id}'));
     // Opening it reads it: its count (and its picture under Home in the left bar) goes at once, not at the next poll.
     dms = [for (final d in dms) d.id == dm.id && d.unread > 0 ? d.read() : d];
+    push.read('dm:${dm.id}');
     if (chat?.channelId != dm.channelId) {
       _leaveChat();
       chat = ChannelChat(
@@ -1482,9 +1558,13 @@ class AppState extends ChangeNotifier {
   void openFriends() {
     _lastDmId = null;
     _opening = null;
+    // Back from a server: its dot in the server list shows again, so it's put right at once (see _leftGroup), not
+    // left as the last check said until the next one.
+    final left = showFriends ? null : group;
     showFriends = true;
     unawaited(_prefs.setString('lastView', 'home'));
     closeChannel(notify: false);
+    if (left != null) _leftGroup(left);
     unawaited(loadDms().catchError((Object _) {}));
     notifyListeners();
     unawaited(loadFriends().catchError((Object _) {}));

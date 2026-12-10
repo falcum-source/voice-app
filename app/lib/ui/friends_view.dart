@@ -211,9 +211,10 @@ class _FriendsViewState extends State<FriendsView> {
                     onPressed: () => run(() async {
                       await state.messageUser(u.id);
                       if (context.mounted && MediaQuery.sizeOf(context).width < 820 && state.chat != null) {
+                        final chat = state.chat!;
                         await Navigator.push(
                           context,
-                          SwipeBackRoute<void>(builder: (_) => ChatScreen(state, state.chat!)),
+                          SwipeBackRoute<void>(builder: (_) => ChatScreen(state, chat)),
                         );
                       }
                     }),

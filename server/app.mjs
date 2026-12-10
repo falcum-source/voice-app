@@ -3,7 +3,7 @@
 // groups table, told apart by their kind.)
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
 import express from 'express';
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
@@ -12,7 +12,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { codeEmail } from './mail.mjs';
 import { createMedia } from './media.mjs';
 import { createPieces } from './pieces.mjs';
-import { createChat, isEmoji, readsEncrypted, viewer, viewerPlatform } from './chat.mjs';
+import { createChat, isEmoji, isLoneGifLink, readsEncrypted, viewer, viewerPlatform } from './chat.mjs';
 import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunishment } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
@@ -92,7 +92,11 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null }) {
+// When Destinova went public (the Microsoft Store, 9 December 2026, midnight in Belgium): everyone with an account from
+// before then counts as one of the app's testers.
+export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
+
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -167,6 +171,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     setInvite: db.prepare('UPDATE groups SET invite_code = ? WHERE id = ?'),
     deleteGroup: db.prepare('DELETE FROM groups WHERE id = ?'),
     member: db.prepare('SELECT 1 FROM members WHERE group_id = ? AND user_id = ?'),
+    memberSince: db.prepare(`SELECT m.joined_at FROM members m JOIN groups g ON g.id = m.group_id
+      WHERE m.group_id = ? AND m.user_id = ? AND g.kind = 'server'`),
     members: db.prepare(`SELECT u.id, u.username, u.status FROM members m JOIN users u ON u.id = m.user_id
       WHERE m.group_id = ? ORDER BY u.username COLLATE NOCASE`),
     insertMember: db.prepare('INSERT OR IGNORE INTO members (group_id, user_id, joined_at) VALUES (?, ?, ?)'),
@@ -252,6 +258,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     insertFriend: db.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)'),
     dropFriends: db.prepare('DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)'),
     avatar: db.prepare('SELECT a.image, a.type, a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
+    hasAvatar: db.prepare('SELECT 1 AS yes FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
     putAvatar: db.prepare(`INSERT INTO avatars (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     dropAvatar: db.prepare('DELETE FROM avatars WHERE user_id = ?'),
@@ -260,7 +267,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     putBanner: db.prepare(`INSERT INTO banners (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     dropBanner: db.prepare('DELETE FROM banners WHERE user_id = ?'),
-    profileOf: db.prepare('SELECT bio, banner_color, card_style FROM users WHERE id = ?'),
+    profileOf: db.prepare('SELECT bio, banner_color, card_style, email, site_admin, app_tester, badges, created_at FROM users WHERE id = ?'),
+    setBadges: db.prepare('UPDATE users SET badges = ? WHERE id = ?'),
     setCardStyle: db.prepare('UPDATE users SET card_style = ? WHERE id = ?'),
     setProfile: db.prepare('UPDATE users SET bio = ?, banner_color = ? WHERE id = ?'),
     settingsOf: db.prepare('SELECT settings FROM users WHERE id = ?'),
@@ -532,7 +540,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
   // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
-  const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner,
+  const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner, testersBefore,
     mediaDir: media.dir, evidenceDir: `${media.dir}-evidence` });
 
   function memberOfAny(req, groupId) {
@@ -711,7 +719,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id) }),
       emojis: eq.list.all(group.id).map(e => ({ id: e.id, name: e.name })),
       ...soundboardOf(group.id),
-      ...(eq.iconAt.get(group.id) && { icon: eq.iconAt.get(group.id).updated_at.toString(36) }) };
+      ...(eq.iconAt.get(group.id) && { icon: eq.iconAt.get(group.id).updated_at.toString(36) }),
+      ...(eq.bannerAt.get(group.id) && { banner: eq.bannerAt.get(group.id).updated_at.toString(36) }) };
   }
 
   // ---------- Roles and join/leave messages ----------
@@ -1077,7 +1086,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   };
   app.get('/api/me', auth, route(req => ({ user: publicUser(req.user), admin: moderation.isAdmin(req.user),
     owner: moderation.isOwner(req.user),
-    settings: settingsOf(req.user.id), profile: profileShape(req.user.id) })));
+    settings: settingsOf(req.user.id), profile: profileShape(req.user.id), badges: badgesOf(req.user.id) })));
   // Saves the app's settings for your account (an object of up to 32 KB, such as the accent colour), replacing them.
   app.put('/api/me/settings', auth, limiter(120, 600e3, req => req.user.id), route(req => {
     const settings = req.body?.settings;
@@ -1241,15 +1250,58 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     res.set('content-type', avatar.type).end(Buffer.from(avatar.image));
   });
 
+  // A profile picture for an iPhone push notification: the app's notification extension shows the sender's picture
+  // with the app's logo in its corner (an iOS "communication notification"), but it has no sign-in of its own, so the
+  // push carries this link, signed by the server and good for a day. The key is new each start; older links stop.
+  const pushPictureKey = randomBytes(32);
+  const pushPictureSig = (username, until) =>
+    createHmac('sha256', pushPictureKey).update(`${username}\n${until}`).digest('base64url');
+  function pushPicture(username) {
+    if (!q.hasAvatar.get(username)) return null;
+    const until = now() + 24 * 3600e3;
+    return `/api/push-pictures/${encodeURIComponent(username)}?until=${until}&sig=${pushPictureSig(username, until)}`;
+  }
+  app.get('/api/push-pictures/:username', (req, res, next) => {
+    const until = Number(req.query.until);
+    const sig = Buffer.from(String(req.query.sig ?? ''));
+    const want = Buffer.from(pushPictureSig(req.params.username, String(req.query.until ?? '')));
+    if (!(until > now()) || sig.length !== want.length || !timingSafeEqual(sig, want)) return next(new ApiError(404, 'No picture.'));
+    const avatar = q.avatar.get(req.params.username);
+    if (!avatar) return next(new ApiError(404, 'No picture.'));
+    res.set({ 'cache-control': 'private, max-age=3600', 'content-type': avatar.type }).end(Buffer.from(avatar.image));
+  });
+
   // ---------- Bio and banner ----------
   // What a profile card shows besides the name: a short bio, a banner colour, and when the banner picture last
   // changed (base 36, for GET /api/banners/:userId; absent without one).
   function profileShape(userId) {
     const row = q.profileOf.get(userId) ?? {};
     const bannerAt = q.bannerAt.get(userId)?.updated_at;
+    const badges = shownBadges(row);
     return { ...(row.bio && { bio: row.bio }), ...(row.banner_color != null && { bannerColor: row.banner_color }),
-      ...(bannerAt && { banner: bannerAt.toString(36) }), ...(row.card_style && { cardStyle: row.card_style }) };
+      ...(bannerAt && { banner: bannerAt.toString(36) }), ...(row.card_style && { cardStyle: row.card_style }),
+      ...(badges.length && { badges }) };
   }
+  // Badges on the profile card: 'admin' for Destinova's admins (the owners and those they made admins; not a server's
+  // admins) and 'tester' for the app's testers (everyone from before it went public, and whoever an admin adds in
+  // Settings → Admins). Each shows only once they turn it on (PUT /api/me/badges), and only while they still are one.
+  const heldBadges = row => [...(moderation.isAdmin(row) ? ['admin'] : []), ...(moderation.isTester(row) ? ['tester'] : [])];
+  const shownBadges = row => {
+    const chosen = String(row.badges ?? '').split(',');
+    return heldBadges(row).filter(b => chosen.includes(b));
+  };
+  const badgesOf = userId => {
+    const row = q.profileOf.get(userId) ?? {};
+    return { available: heldBadges(row), shown: shownBadges(row) };
+  };
+  // Which of your badges show: { badges: ['admin', 'tester'] } (any you don't hold are left out).
+  app.put('/api/me/badges', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
+    const wanted = req.body?.badges;
+    if (!Array.isArray(wanted)) fail(400, 'Bad request.');
+    const held = heldBadges(q.profileOf.get(req.user.id) ?? {});
+    q.setBadges.run(held.filter(b => wanted.includes(b)).join(',') || null, req.user.id);
+    return { badges: badgesOf(req.user.id), profile: profileShape(req.user.id) };
+  }));
   // The style of your profile card: one of the app's styles by name (apps show ones they don't know as the plain
   // card), or null for the plain one.
   app.put('/api/me/card-style', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
@@ -1395,8 +1447,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.get('/api/invites/:code', auth, lookupLimit, route(req => {
     const group = q.groupByCode.get(codeOf(req.params.code));
     if (!group) fail(404, 'This invite link doesn’t work anymore. Ask for a new one.');
+    const iconAt = eq.iconAt.get(group.id)?.updated_at;
+    const bannerAt = eq.bannerAt.get(group.id)?.updated_at;
     return { invite: { code: group.invite_code, groupId: group.id, name: group.name, members: q.memberCount.get(group.id).n,
-      joined: Boolean(q.member.get(group.id, req.user.id)) } };
+      joined: Boolean(q.member.get(group.id, req.user.id)),
+      ...(iconAt && { icon: iconAt.toString(36) }), ...(bannerAt && { banner: bannerAt.toString(36) }) } };
   }));
 
   // With `mark`, waits until the group has changed since then (see Live group marks).
@@ -1755,6 +1810,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       || q.request.get(other.id, me) || q.sharesAny.get(other.id, me));
     if (!knows) fail(404, 'That person was not found.');
     const friend = q.isFriend.get(me, other.id) ? 'friends' : q.request.get(other.id, me) ? 'incoming' : q.request.get(me, other.id) ? 'outgoing' : null;
+    // Opened from a server (?server=id) both are in: when they joined it.
+    const server = typeof req.query.server === 'string' && q.member.get(req.query.server, me) ? req.query.server : null;
+    const serverJoinedAt = server ? q.memberSince.get(server, other.id)?.joined_at : undefined;
     return {
       user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status),
         ...withCustomStatus(other.id), ...profileShape(other.id) },
@@ -1762,6 +1820,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
       friend, blocked: q.blocks.all(me).some(u => u.id === other.id),
+      ...(serverJoinedAt && { serverJoinedAt }),
       ...(other.id !== me && friendsOnlyFor(me, other.id) && { friendsOnly: true }),
       ...(other.id !== me && !q.isFriend.get(me, other.id) && q.dmsFriendsOnly.get(other.id)?.on_ === 2 && { messageRequests: true }),
     };
@@ -1780,12 +1839,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // whoever it @mentions or replies to (`pinged`, `tagged` the ones it @names). Encrypted words can't be read here: they
   // go along scrambled (`e`), with the conversation's key locked for that person, and the iPhone opens them itself
   // (the app's ios/NotificationService), showing "New message" if it can't. Left out when too long for a push.
-  function pushMessage({ group, channel, sender, words, enc, picture, pinged = null, tagged = new Set() }) {
+  // A picture, video or GIF without words (`media`, see sentNote in chat.mjs) says so: "📷 Sent an image".
+  function pushMessage({ group, channel, sender, words, enc, media, pinged = null, tagged = new Set() }) {
     if (!push.on) return;
     const plain = String(words ?? '').replace(/<:([A-Za-z0-9_]{2,32}):[A-Za-z0-9-]{8,64}>/g, ':$1:')
       .replace(/(\*\*|__|~~|\|\||`)/g, '').replace(/\s+/g, ' ').trim();
-    const body = (enc ? '' : plain.slice(0, 300)) || (picture && !enc ? 'Sent a picture' : 'New message');
+    const body = (media && (enc || !plain || isLoneGifLink(plain)) ? media : enc ? '' : plain.slice(0, 300)) || 'New message';
     const title = seenName(sender.username);
+    // Who sent it, for the iPhone to show their picture (`p`) with the app's logo in its corner.
+    const from = { u: sender.username, p: pushPicture(sender.username) };
     if (group.kind !== 'server') {
       const sealed = m => {
         if (!enc || words.length > 3000) return null;
@@ -1795,13 +1857,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       push.tell(q.members.all(group.id).filter(m => m.id !== sender.id && !blockedEither(m.id, sender.id) && !requestFor(group, m.id)).map(m => ({
         userId: m.id, kind: group.kind === 'dm' ? 'dm' : 'groupChat', title, body, target: `dm:${group.id}`, groupId: group.id,
         ...(group.kind !== 'dm' && { subtitle: chatTitle(group, m.id) }),
-        sealed: sealed(m),
+        sealed: sealed(m), from,
       })));
       return;
     }
     push.tell((pinged ?? []).map(id => ({
       userId: id, kind: tagged.has(id) ? 'mention' : 'reply', title, body, target: `group:${group.id}`, groupId: group.id,
-      subtitle: `${group.name} · #${channel.name}`,
+      subtitle: `${group.name} · #${channel.name}`, from,
     })));
   }
   function dmSummary(group, viewerId, encrypted = false) {
@@ -2143,6 +2205,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     putIcon: db.prepare(`INSERT INTO group_icons (group_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(group_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     dropIcon: db.prepare('DELETE FROM group_icons WHERE group_id = ?'),
+    bannerAt: db.prepare('SELECT updated_at FROM group_banners WHERE group_id = ?'),
+    banner: db.prepare('SELECT image, type, updated_at FROM group_banners WHERE group_id = ?'),
+    putBanner: db.prepare(`INSERT INTO group_banners (group_id, image, type, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
+    dropBanner: db.prepare('DELETE FROM group_banners WHERE group_id = ?'),
   };
   const emojiNameIn = value => /^:([A-Za-z0-9_]{2,32}):$/.exec(String(value))?.[1] ?? '';
   const emojiName = value => {
@@ -2357,6 +2424,75 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const icon = eq.icon.get(req.params.groupId);
     if (!icon) return next(new ApiError(404, 'No icon.'));
     sendPicture(req, res, icon, icon.updated_at.toString(36));
+  });
+
+  // The server's banner: a wide picture (made 16:9 by the app; GIFs and moving WebPs go up as they are, so up to
+  // 10 MB, like profile banners) across the top of its channel list and on its invites.
+  const groupBannerBody = express.raw({ type: () => true, limit: MAX_BANNER_BYTES });
+  const readGroupBanner = (req, res, next) => groupBannerBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Banners can be up to 10 MB.') : error));
+  app.put('/api/groups/:groupId/banner', auth, limiter(30, 3600e3, req => req.user.id), readGroupBanner, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    const { bytes, type } = pictureIn(req);
+    await moderation.checkPicture(bytes, type, req.user, { where: 'a server banner', groupId: group.id });
+    eq.putBanner.run(group.id, bytes, type, now());
+    audit(group, req, 'changed the server banner');
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  app.delete('/api/groups/:groupId/banner', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    eq.dropBanner.run(group.id);
+    audit(group, req, 'removed the server banner');
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  // Anyone signed in can see a server's banner (it shows on invites too).
+  app.get('/api/groups/:groupId/banner', auth, (req, res, next) => {
+    const banner = eq.banner.get(req.params.groupId);
+    if (!banner) return next(new ApiError(404, 'No banner.'));
+    sendPicture(req, res, banner, banner.updated_at.toString(36));
+  });
+  // And without signing in, to whoever has a working invite: the picture a shared invite link shows in other apps.
+  app.get('/invite/:code/banner', (req, res, next) => {
+    const group = q.groupByCode.get(codeOf(req.params.code));
+    const banner = group && eq.banner.get(group.id);
+    if (!banner) return next(new ApiError(404, 'No banner.'));
+    res.set({ 'cache-control': 'public, max-age=3600', 'content-type': banner.type }).end(Buffer.from(banner.image));
+  });
+
+  // A picture for one of your server folders (see db.mjs folder_pictures): yours alone, up to 100 folders.
+  const fpq = {
+    one: db.prepare('SELECT image, type, updated_at FROM folder_pictures WHERE user_id = ? AND folder_id = ?'),
+    count: db.prepare('SELECT COUNT(*) AS n FROM folder_pictures WHERE user_id = ?'),
+    put: db.prepare(`INSERT INTO folder_pictures (user_id, folder_id, image, type, updated_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, folder_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
+    drop: db.prepare('DELETE FROM folder_pictures WHERE user_id = ? AND folder_id = ?'),
+  };
+  const folderIdIn = req => {
+    const id = String(req.params.folderId ?? '');
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) fail(400, 'Bad request.');
+    return id;
+  };
+  app.put('/api/me/folders/:folderId/picture', auth, limiter(60, 3600e3, req => req.user.id), readServerPicture, route(async req => {
+    const id = folderIdIn(req);
+    const { bytes, type } = pictureIn(req);
+    if (!fpq.one.get(req.user.id, id) && fpq.count.get(req.user.id).n >= 100) fail(400, 'You have too many folder pictures.');
+    await moderation.checkPicture(bytes, type, req.user, { where: 'a folder picture' });
+    const at = now();
+    fpq.put.run(req.user.id, id, bytes, type, at);
+    return { picture: at.toString(36) };
+  }));
+  app.delete('/api/me/folders/:folderId/picture', auth, route(req => {
+    fpq.drop.run(req.user.id, folderIdIn(req));
+    return {};
+  }));
+  app.get('/api/me/folders/:folderId/picture', auth, (req, res, next) => {
+    try {
+      const picture = fpq.one.get(req.user.id, folderIdIn(req));
+      if (!picture) return next(new ApiError(404, 'No picture.'));
+      sendPicture(req, res, picture, picture.updated_at.toString(36));
+    } catch (e) { next(e); }
   });
 
   app.delete('/api/roles/:roleId', auth, route(async req => {
@@ -3435,6 +3571,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       next(error);
     }
   });
+  // iPhone push notifications, for checking from afar why they don't arrive (see push.mjs): whether Apple's key is set,
+  // the saved iPhones and what Apple answered for the last pushes. POST { username } sends that person a test push.
+  app.get('/api/admin/push', limiter(30, 60e3, req => req.ip), route(req => {
+    ticketsKeyOk(req);
+    return push.report();
+  }));
+  app.post('/api/admin/push/test', limiter(10, 60e3, req => req.ip), route(req => {
+    ticketsKeyOk(req);
+    return push.test(req.body?.username);
+  }));
   app.get('/api/admin/tickets', limiter(30, 60e3, req => req.ip), route(req => {
     ticketsKeyOk(req);
     const statuses = String(req.query.status ?? '').split(',').map(x => x.trim()).filter(Boolean);
@@ -3722,18 +3868,28 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }));
     // Invite and friend links open the site, which asks "Join …?" or "Add … as a friend?". Shared in a chat app, they
     // show a card saying what they are.
-    const page = (title, description) => {
+    // [image]: a wide picture (a server's banner) shown big on the card instead of the app's icon.
+    const page = (title, description, image = null) => {
       const html = readFileSync(`${webDir}/index.html`, 'utf8');
       const safe = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-      return html
+      let out = html
         .replace(/(<meta property="og:title" content=")[^"]*/, `$1${safe(title)}`)
         .replace(/(<meta property="og:description" content=")[^"]*/, `$1${safe(description)}`);
+      if (image) {
+        out = out
+          .replace(/(<meta property="og:image" content=")[^"]*/, `$1${safe(image)}`)
+          .replace(/\s*<meta property="og:image:(width|height)" content="[^"]*">/g, '')
+          .replace(/(<meta name="twitter:card" content=")[^"]*/, '$1summary_large_image');
+      }
+      return out;
     };
     app.get('/invite/:code', (req, res) => {
       const group = q.groupByCode.get(codeOf(req.params.code));
       const members = group ? q.memberCount.get(group.id).n : 0;
+      const bannerAt = group && eq.bannerAt.get(group.id)?.updated_at;
+      const banner = bannerAt && `https://${req.get('host')}/invite/${encodeURIComponent(group.invite_code)}/banner?v=${bannerAt.toString(36)}`;
       res.set('cache-control', 'no-cache').type('html').send(group
-        ? page(`Join ${group.name} on Destinova`, `You’re invited to ${group.name} (${members} ${members === 1 ? 'member' : 'members'}).`)
+        ? page(`Join ${group.name} on Destinova`, `You’re invited to ${group.name} (${members} ${members === 1 ? 'member' : 'members'}).`, banner)
         : page('Destinova', 'This invite link doesn’t work anymore.'));
     });
     app.get('/add/:code', (req, res) => {

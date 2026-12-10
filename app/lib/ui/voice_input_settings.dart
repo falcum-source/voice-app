@@ -61,7 +61,7 @@ Widget pushToTalkSection(BuildContext context, VoiceController voice) {
         trailing: OutlinedButton(onPressed: () => _recordKey(context, voice), child: Text(key?.name ?? 'Set a key')),
         isThreeLine: kIsWeb,
       ),
-      SwitchListTile(
+      AppSwitchTile(
         value: voice.talkReleaseDelay,
         onChanged: (on) => voice.setPushToTalk(releaseDelay: on),
         secondary: const Icon(Icons.timer_outlined),
@@ -409,7 +409,7 @@ class _WindowsDuckingTileState extends State<WindowsDuckingTile> {
   Widget build(BuildContext context) {
     final setting = _setting;
     if (setting == null) return const SizedBox.shrink();
-    return SwitchListTile(
+    return AppSwitchTile(
       value: setting == 3,
       onChanged: _set,
       secondary: const Icon(Icons.volume_up_outlined),

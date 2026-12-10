@@ -4,6 +4,7 @@ import 'dart:ui' show ImageFilter;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPageTransitionsBuilder, CupertinoSwitch;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -90,6 +91,46 @@ const seasonalThemes = <SeasonalTheme>[
   ),
 ];
 
+/// How a message that @mentions you, or replies to one of yours, stands out (Settings → Appearance → Mentions and
+/// replies): 'classic' (the gold it always had), 'theme' (the accent, or the seasonal theme's colours), one of
+/// [highlightPresets], or 'custom' (two colours of your own, see [Appearance.highlightFrom]).
+const highlightPresets = <(String, String, List<Color>)>[
+  ('sunset', 'Sunset', [Color(0xFFFF5F6D), Color(0xFFFFC371)]),
+  ('ocean', 'Ocean', [Color(0xFF2E9BFF), Color(0xFF5EEAD4)]),
+  ('aurora', 'Aurora', [Color(0xFF6EE7B7), Color(0xFF8A7CFF)]),
+  ('candy', 'Candy', [Color(0xFFF472B6), Color(0xFFA78BFA)]),
+  ('ember', 'Ember', [Color(0xFFFF3D3D), Color(0xFFFF9A3D)]),
+  ('ice', 'Ice', [Color(0xFFBFE6FF), Color(0xFF7C8CFF)]),
+];
+
+/// A message bubble that @mentions you or replies to you: the classic gold, or the picked colours as a gradient, dark
+/// enough for white text, with a brighter outline in the same colours.
+BoxDecoration highlightDecoration({
+  BorderRadius borderRadius = const BorderRadius.all(Radius.circular(14)),
+  List<BoxShadow>? boxShadow,
+}) {
+  final colors = Appearance.instance.highlightColors;
+  if (colors.isEmpty) {
+    return BoxDecoration(
+      color: const Color(0xFF2C2A18),
+      borderRadius: borderRadius,
+      border: Border.all(color: const Color(0xFF7A6E2A)),
+      boxShadow: boxShadow,
+    );
+  }
+  const dark = Color(0xFF17181C);
+  return BoxDecoration(
+    gradient: LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: [for (final c in colors) Color.alphaBlend(c.withValues(alpha: .25), dark)],
+    ),
+    borderRadius: borderRadius,
+    border: GradientBoxBorder([for (final c in colors) Color.lerp(dark, c, .75)!]),
+    boxShadow: boxShadow,
+  );
+}
+
 SeasonalTheme? seasonalTheme(String? id) {
   for (final theme in seasonalThemes) {
     if (theme.id == id) return theme;
@@ -126,6 +167,45 @@ class Appearance extends ChangeNotifier {
   // Effects (snow, moving profile cards, sliding role names) only move while the app is the window you're using (on
   // a phone: open), and stop as soon as you switch away. Kept per device, not on the account.
   bool effectsOnlyInFront = true;
+  // How messages that @mention you or reply to you stand out (see [highlightPresets]), and the custom one's colours.
+  String highlight = 'classic';
+  int highlightFrom = 0xFF5F6D;
+  int highlightTo = 0xFFC371;
+
+  static String _knownHighlight(Object? v) =>
+      v == 'theme' || v == 'custom' || highlightPresets.any((p) => p.$1 == v) ? v as String : 'classic';
+
+  /// The colours of the highlight in use, from one side of the message to the other: empty for the classic gold.
+  List<Color> get highlightColors {
+    switch (highlight) {
+      case 'theme':
+        final theme = seasonTheme;
+        return theme != null ? [theme.glows[0], theme.glows[1]] : [accentColor, accentColor];
+      case 'custom':
+        return [Color(0xFF000000 | highlightFrom), Color(0xFF000000 | highlightTo)];
+    }
+    for (final (id, _, colors) in highlightPresets) {
+      if (id == highlight) return colors;
+    }
+    return const [];
+  }
+
+  void setHighlight(String choice) {
+    highlight = _knownHighlight(choice);
+    unawaited(_prefs?.setString('appearance.highlight', highlight));
+    _changed(byUser: true);
+  }
+
+  /// The custom highlight's two colours (RGB, no alpha); picking one also picks the custom highlight.
+  void setHighlightColors({int? from, int? to}) {
+    highlightFrom = (from ?? highlightFrom) & 0xFFFFFF;
+    highlightTo = (to ?? highlightTo) & 0xFFFFFF;
+    highlight = 'custom';
+    unawaited(_prefs?.setInt('appearance.highlightFrom', highlightFrom));
+    unawaited(_prefs?.setInt('appearance.highlightTo', highlightTo));
+    unawaited(_prefs?.setString('appearance.highlight', highlight));
+    _changed(byUser: true);
+  }
 
   /// The snow's quality choices: id, name and what it does.
   static const snowQualities = [
@@ -191,6 +271,9 @@ class Appearance extends ChangeNotifier {
     snowQuality = _knownQuality(prefs.getString('appearance.snowQuality'));
     snowPauseSharing = prefs.getBool('appearance.snowPauseSharing') ?? true;
     effectsOnlyInFront = prefs.getBool('appearance.effectsOnlyInFront') ?? true;
+    highlight = _knownHighlight(prefs.getString('appearance.highlight'));
+    highlightFrom = (prefs.getInt('appearance.highlightFrom') ?? highlightFrom) & 0xFFFFFF;
+    highlightTo = (prefs.getInt('appearance.highlightTo') ?? highlightTo) & 0xFFFFFF;
     _apply();
     if (seeThrough) unawaited(setSeeThrough(true, style: glassStyle));
   }
@@ -354,7 +437,10 @@ class Appearance extends ChangeNotifier {
     snowQuality = 'medium';
     snowPauseSharing = true;
     effectsOnlyInFront = true;
-    for (final key in ['appearance.snowQuality', 'appearance.snowPauseSharing', 'appearance.effectsOnlyInFront', 'appearance.season', 'appearance.snow', 'appearance.snowAlone', 'appearance.seasonSounds', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
+    highlight = 'classic';
+    highlightFrom = 0xFF5F6D;
+    highlightTo = 0xFFC371;
+    for (final key in ['appearance.highlight', 'appearance.highlightFrom', 'appearance.highlightTo', 'appearance.snowQuality', 'appearance.snowPauseSharing', 'appearance.effectsOnlyInFront', 'appearance.season', 'appearance.snow', 'appearance.snowAlone', 'appearance.seasonSounds', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
       unawaited(_prefs?.remove(key));
     }
     _changed(byUser: byUser);
@@ -375,6 +461,9 @@ class Appearance extends ChangeNotifier {
     'snowSpeed': snowSpeed,
     'snowAmount': snowAmount,
     'snowSize': snowSize,
+    'highlight': highlight,
+    'highlightFrom': highlightFrom,
+    'highlightTo': highlightTo,
     if (canSeeThrough) 'seeThrough': seeThrough,
     if (canSeeThrough) 'glassStyle': glassStyle,
     if (canSeeThrough) 'glassDarkness': glassDarkness,
@@ -396,6 +485,9 @@ class Appearance extends ChangeNotifier {
     if (json['snowSpeed'] is num) snowSpeed = _snowValue(json['snowSpeed']);
     if (json['snowAmount'] is num) snowAmount = _snowValue(json['snowAmount']);
     if (json['snowSize'] is num) snowSize = _snowValue(json['snowSize']);
+    if (json['highlight'] is String) highlight = _knownHighlight(json['highlight']);
+    if (json['highlightFrom'] is int) highlightFrom = (json['highlightFrom'] as int) & 0xFFFFFF;
+    if (json['highlightTo'] is int) highlightTo = (json['highlightTo'] as int) & 0xFFFFFF;
     final darkness = json['glassDarkness'];
     if (canSeeThrough && darkness is num) glassDarkness = darkness.toDouble().clamp(0, 1);
     if (canSeeThrough) {
@@ -423,6 +515,9 @@ class Appearance extends ChangeNotifier {
       unawaited(prefs.setDouble('appearance.snowSpeed', snowSpeed));
       unawaited(prefs.setDouble('appearance.snowAmount', snowAmount));
       unawaited(prefs.setDouble('appearance.snowSize', snowSize));
+      unawaited(prefs.setString('appearance.highlight', highlight));
+      unawaited(prefs.setInt('appearance.highlightFrom', highlightFrom));
+      unawaited(prefs.setInt('appearance.highlightTo', highlightTo));
       unawaited(season == null ? prefs.remove('appearance.season') : prefs.setString('appearance.season', season!));
     }
     _changed(byUser: false);
@@ -591,42 +686,522 @@ ThemeData buildTheme() {
     surfaceContainerHigh: dialogColor,
     surfaceContainerHighest: const Color(0xFF262930),
   );
-  return ThemeData(
-    colorScheme: scheme,
-    // In frosted glass, pages open at once: the usual zoom paints a solid backdrop over the glow while it runs,
-    // and a fade over the glass was slow and choppy.
-    pageTransitionsTheme: Appearance.instance.glassy
-        ? PageTransitionsTheme(builders: {for (final p in TargetPlatform.values) p: const _NoTransitions()})
+  // The controls look like Apple's (iPhone and Mac) rather than Android's: continuous, gently rounded corners (the
+  // squircle Apple uses, see [soft]) instead of circles and pills, filled controls without outlines, the iPhone's
+  // switch and segmented control, a white slider knob, and no ripples.
+  final phone = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+  final control = soft(8);
+  final framed = soft(12, side: const BorderSide(color: lineColor));
+  WidgetStateProperty<T> by<T>(T Function(Set<WidgetState> s) f) => WidgetStateProperty.resolveWith(f);
+  final hover = Colors.white.withValues(alpha: .06), press = Colors.white.withValues(alpha: .1);
+  final overlay = by<Color?>(
+    (s) => s.contains(WidgetState.pressed)
+        ? press
+        : s.contains(WidgetState.hovered) || s.contains(WidgetState.focused)
+        ? hover
         : null,
+  );
+  // Apple's buttons dim a little when pressed rather than getting a coloured wash.
+  final dim = by<Color?>(
+    (s) => s.contains(WidgetState.pressed)
+        ? Colors.black.withValues(alpha: .14)
+        : s.contains(WidgetState.hovered)
+        ? Colors.white.withValues(alpha: .07)
+        : null,
+  );
+  TextStyle font(double size, FontWeight weight, [Color? color]) =>
+      TextStyle(fontFamily: 'Inter', fontSize: size, fontWeight: weight, color: color, letterSpacing: -.1);
+  final menuStyle = MenuStyle(
+    backgroundColor: WidgetStatePropertyAll(dialogColor),
+    surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+    shape: WidgetStatePropertyAll(framed),
+    elevation: const WidgetStatePropertyAll(12),
+    shadowColor: const WidgetStatePropertyAll(Colors.black),
+    padding: const WidgetStatePropertyAll(EdgeInsets.all(5)),
+  );
+  final density = phone ? const VisualDensity(horizontal: -1, vertical: -2) : VisualDensity.compact;
+  final theme = ThemeData(
+    colorScheme: scheme,
+    fontFamily: 'Inter',
+    visualDensity: density,
+    materialTapTargetSize: phone ? MaterialTapTargetSize.padded : MaterialTapTargetSize.shrinkWrap,
+    // In frosted glass, pages open at once: the usual zoom paints a solid backdrop over the glow while it runs,
+    // and a fade over the glass was slow and choppy. Otherwise phones slide pages in as on the iPhone (Android
+    // too), and PCs and the website fade them in, as on a Mac.
+    pageTransitionsTheme: PageTransitionsTheme(
+      builders: {
+        for (final p in TargetPlatform.values)
+          p: Appearance.instance.glassy
+              ? const _NoTransitions()
+              : p == TargetPlatform.android || p == TargetPlatform.iOS
+              ? const CupertinoPageTransitionsBuilder()
+              : const _SoftTransitions(),
+      },
+    ),
     scaffoldBackgroundColor: surfaceColor,
     canvasColor: panelColor,
     dividerColor: Colors.white10,
-    appBarTheme: AppBarTheme(backgroundColor: panelColor, elevation: 0, centerTitle: false),
+    splashFactory: NoSplash.splashFactory,
+    splashColor: Colors.transparent,
+    highlightColor: press,
+    hoverColor: hover,
+    focusColor: hover,
+    textSelectionTheme: TextSelectionThemeData(
+      cursorColor: accent,
+      selectionColor: accent.withValues(alpha: .3),
+      selectionHandleColor: accent,
+    ),
+    appBarTheme: AppBarTheme(
+      backgroundColor: panelColor,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      surfaceTintColor: Colors.transparent,
+      centerTitle: defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android,
+      toolbarHeight: phone ? 50 : 46,
+      titleTextStyle: font(16, FontWeight.w600, Colors.white),
+    ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: railColor,
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+      hintStyle: TextStyle(color: mutedText.withValues(alpha: .7)),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
     ),
     filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(
-        minimumSize: const Size(0, 48),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      style: ButtonStyle(
+        minimumSize: WidgetStatePropertyAll(Size(0, phone ? 40 : 34)),
+        padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 16)),
+        shape: WidgetStatePropertyAll(control),
+        overlayColor: dim,
+        textStyle: WidgetStatePropertyAll(font(14, FontWeight.w600)),
+        splashFactory: NoSplash.splashFactory,
       ),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: ButtonStyle(
+        shape: WidgetStatePropertyAll(control),
+        overlayColor: by(
+          (s) => s.contains(WidgetState.pressed)
+              ? accent.withValues(alpha: .14)
+              : s.contains(WidgetState.hovered)
+              ? accent.withValues(alpha: .08)
+              : null,
+        ),
+        textStyle: WidgetStatePropertyAll(font(14, FontWeight.w500)),
+        splashFactory: NoSplash.splashFactory,
+      ),
+    ),
+    // Apple's grey "bordered" button: filled, no outline.
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: ButtonStyle(
+        minimumSize: WidgetStatePropertyAll(Size(0, phone ? 40 : 34)),
+        padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 16)),
+        shape: WidgetStatePropertyAll(control),
+        foregroundColor: by((s) => s.contains(WidgetState.disabled) ? Colors.white38 : Colors.white),
+        backgroundColor: by((s) => Colors.white.withValues(alpha: s.contains(WidgetState.disabled) ? .05 : .11)),
+        side: const WidgetStatePropertyAll(BorderSide.none),
+        overlayColor: dim,
+        textStyle: WidgetStatePropertyAll(font(14, FontWeight.w500)),
+        splashFactory: NoSplash.splashFactory,
+      ),
+    ),
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ButtonStyle(
+        shape: WidgetStatePropertyAll(control),
+        elevation: const WidgetStatePropertyAll(0),
+        backgroundColor: WidgetStatePropertyAll(Colors.white.withValues(alpha: .11)),
+        foregroundColor: const WidgetStatePropertyAll(Colors.white),
+        overlayColor: dim,
+        textStyle: WidgetStatePropertyAll(font(14, FontWeight.w500)),
+        splashFactory: NoSplash.splashFactory,
+      ),
+    ),
+    iconButtonTheme: IconButtonThemeData(
+      style: ButtonStyle(
+        shape: WidgetStatePropertyAll(control),
+        overlayColor: overlay,
+        splashFactory: NoSplash.splashFactory,
+      ),
+    ),
+    floatingActionButtonTheme: FloatingActionButtonThemeData(
+      backgroundColor: accent,
+      foregroundColor: accentInk,
+      elevation: 3,
+      focusElevation: 3,
+      hoverElevation: 5,
+      highlightElevation: 2,
+      splashColor: Colors.transparent,
+      shape: soft(14),
+      smallSizeConstraints: const BoxConstraints.tightFor(width: 38, height: 38),
+      extendedTextStyle: font(14, FontWeight.w600),
+    ),
+    // The few plain switches left look like the iPhone's: a white knob, the accent when on, grey when off (most use
+    // [SmallSwitch], the iPhone's switch itself).
+    switchTheme: SwitchThemeData(
+      thumbColor: by((s) => s.contains(WidgetState.disabled) ? const Color(0xFF9A9DA4) : Colors.white),
+      trackColor: by(
+        (s) => s.contains(WidgetState.selected)
+            ? accent.withValues(alpha: s.contains(WidgetState.disabled) ? .35 : 1)
+            : Colors.white.withValues(alpha: .16),
+      ),
+      trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+      trackOutlineWidth: const WidgetStatePropertyAll(0),
+      thumbIcon: const WidgetStatePropertyAll(Icon(null)), // one knob size, on and off
+      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+      splashRadius: 0,
+    ),
+    checkboxTheme: CheckboxThemeData(
+      shape: soft(5),
+      side: WidgetStateBorderSide.resolveWith(
+        (s) => s.contains(WidgetState.selected)
+            ? BorderSide.none
+            : BorderSide(color: Colors.white.withValues(alpha: s.contains(WidgetState.hovered) ? .45 : .3), width: 1.4),
+      ),
+      fillColor: by(
+        (s) => s.contains(WidgetState.selected)
+            ? accent.withValues(alpha: s.contains(WidgetState.disabled) ? .35 : 1)
+            : Colors.white.withValues(alpha: .06),
+      ),
+      checkColor: WidgetStatePropertyAll(accentInk),
+      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+      splashRadius: 0,
+    ),
+    radioTheme: RadioThemeData(
+      fillColor: by((s) => s.contains(WidgetState.selected) ? accent : Colors.white.withValues(alpha: .3)),
+      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+      splashRadius: 0,
+    ),
+    // Apple's slider: a thin track and a plain white knob with a soft shadow, no glow around it.
+    sliderTheme: SliderThemeData(
+      trackHeight: 4,
+      activeTrackColor: accent,
+      inactiveTrackColor: Colors.white.withValues(alpha: .14),
+      secondaryActiveTrackColor: accent.withValues(alpha: .35),
+      disabledActiveTrackColor: Colors.white24,
+      disabledInactiveTrackColor: Colors.white10,
+      thumbColor: Colors.white,
+      disabledThumbColor: const Color(0xFF8A8D94),
+      overlayColor: Colors.transparent,
+      trackShape: const RoundedRectSliderTrackShape(),
+      thumbShape: RoundSliderThumbShape(enabledThumbRadius: phone ? 11 : 9, elevation: 3, pressedElevation: 4),
+      overlayShape: RoundSliderOverlayShape(overlayRadius: phone ? 16 : 12),
+      tickMarkShape: SliderTickMarkShape.noTickMark,
+      valueIndicatorShape: const RectangularSliderValueIndicatorShape(),
+      valueIndicatorColor: dialogColor,
+      valueIndicatorTextStyle: font(12, FontWeight.w600, Colors.white),
+      showValueIndicator: ShowValueIndicator.onlyForDiscrete,
+    ),
+    progressIndicatorTheme: ProgressIndicatorThemeData(
+      color: accent,
+      linearTrackColor: Colors.white.withValues(alpha: .12),
+      circularTrackColor: Colors.transparent,
+      linearMinHeight: 4,
+      borderRadius: BorderRadius.circular(2),
+      strokeCap: StrokeCap.round,
+      strokeWidth: 2.5,
+    ),
+    // The iPhone's segmented control: a grey track, the chosen part a lighter raised grey with white text, no
+    // outlines and no tick.
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: ButtonStyle(
+        shape: WidgetStatePropertyAll(control),
+        side: WidgetStatePropertyAll(BorderSide(color: Colors.white.withValues(alpha: .07), width: 2)),
+        backgroundColor: by(
+          (s) => s.contains(WidgetState.selected)
+              ? const Color(0xFF5B5E66).withValues(alpha: .75)
+              : Colors.white.withValues(alpha: .07),
+        ),
+        foregroundColor: by(
+          (s) => s.contains(WidgetState.disabled)
+              ? Colors.white38
+              : s.contains(WidgetState.selected)
+              ? Colors.white
+              : mutedText,
+        ),
+        iconColor: by((s) => s.contains(WidgetState.selected) ? Colors.white : mutedText),
+        overlayColor: overlay,
+        textStyle: WidgetStatePropertyAll(font(13, FontWeight.w600)),
+        splashFactory: NoSplash.splashFactory,
+      ),
+    ),
+    chipTheme: ChipThemeData(
+      showCheckmark: false,
+      backgroundColor: Colors.white.withValues(alpha: .08),
+      selectedColor: accent.withValues(alpha: .22),
+      disabledColor: Colors.white.withValues(alpha: .04),
+      side: BorderSide.none,
+      shape: soft(8),
+      labelStyle: font(13, FontWeight.w500, Colors.white),
+      secondaryLabelStyle: font(13, FontWeight.w600, accent),
+      iconTheme: const IconThemeData(size: 16, color: mutedText),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    ),
+    listTileTheme: ListTileThemeData(
+      shape: control,
+      iconColor: mutedText,
+      selectedColor: accent,
+      selectedTileColor: cardColor,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+      horizontalTitleGap: 12,
+      minLeadingWidth: 22,
+      minVerticalPadding: 6,
+      titleTextStyle: font(14, FontWeight.w500, Colors.white),
+      subtitleTextStyle: font(12.5, FontWeight.w400, mutedText).copyWith(height: 1.35),
+    ),
+    expansionTileTheme: ExpansionTileThemeData(
+      shape: const Border(),
+      collapsedShape: const Border(),
+      iconColor: accent,
+      collapsedIconColor: mutedText,
+    ),
+    tooltipTheme: TooltipThemeData(
+      decoration: ShapeDecoration(
+        color: dialogColor.withValues(alpha: 1),
+        shape: soft(6, side: const BorderSide(color: lineColor)),
+        shadows: const [BoxShadow(color: Colors.black45, blurRadius: 10, offset: Offset(0, 3))],
+      ),
+      textStyle: font(12, FontWeight.w500, Colors.white),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      waitDuration: const Duration(milliseconds: 450),
+      exitDuration: Duration.zero,
+    ),
+    scrollbarTheme: ScrollbarThemeData(
+      thickness: const WidgetStatePropertyAll(6),
+      radius: const Radius.circular(3),
+      thumbColor: by(
+        (s) => Colors.white.withValues(alpha: s.contains(WidgetState.dragged) || s.contains(WidgetState.hovered) ? .32 : .18),
+      ),
+      crossAxisMargin: 2,
+    ),
+    dividerTheme: const DividerThemeData(color: Color(0x14FFFFFF), thickness: 1, space: 1),
+    cardTheme: CardThemeData(
+      color: surfaceColor,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      shape: soft(12, side: const BorderSide(color: lineColor)),
+    ),
+    tabBarTheme: TabBarThemeData(
+      labelColor: Colors.white,
+      unselectedLabelColor: mutedText,
+      indicatorColor: accent,
+      indicatorSize: TabBarIndicatorSize.label,
+      dividerColor: Colors.transparent,
+      labelStyle: font(14, FontWeight.w600),
+      unselectedLabelStyle: font(14, FontWeight.w500),
+      overlayColor: overlay,
+      splashFactory: NoSplash.splashFactory,
     ),
     dialogTheme: DialogThemeData(
       backgroundColor: dialogColor,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: lineColor)),
-      titleTextStyle: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: Colors.white),
-      barrierColor: Colors.black.withValues(alpha: .6),
+      shape: soft(16, side: const BorderSide(color: lineColor)),
+      titleTextStyle: font(17, FontWeight.w600, Colors.white).copyWith(letterSpacing: -.3),
+      actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+      barrierColor: Colors.black.withValues(alpha: .5),
     ),
     popupMenuTheme: PopupMenuThemeData(
       color: dialogColor,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: const BorderSide(color: lineColor)),
+      shape: framed,
+      elevation: 12,
+      shadowColor: Colors.black,
+      menuPadding: const EdgeInsets.all(5),
+      labelTextStyle: WidgetStatePropertyAll(font(13.5, FontWeight.w400, Colors.white)),
     ),
-    bottomSheetTheme: BottomSheetThemeData(backgroundColor: dialogColor, surfaceTintColor: Colors.transparent),
-    snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
+    menuTheme: MenuThemeData(style: menuStyle),
+    dropdownMenuTheme: DropdownMenuThemeData(menuStyle: menuStyle),
+    menuButtonTheme: MenuButtonThemeData(
+      style: ButtonStyle(
+        shape: WidgetStatePropertyAll(soft(6)),
+        overlayColor: by((s) => s.contains(WidgetState.hovered) || s.contains(WidgetState.focused) ? accent.withValues(alpha: .2) : null),
+        splashFactory: NoSplash.splashFactory,
+      ),
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: dialogColor,
+      surfaceTintColor: Colors.transparent,
+      dragHandleColor: Colors.white24,
+      dragHandleSize: const Size(36, 5),
+      shape: const RoundedSuperellipseBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        side: BorderSide(color: lineColor),
+      ),
+      clipBehavior: Clip.antiAlias,
+    ),
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: dialogColor.withValues(alpha: 1),
+      contentTextStyle: font(14, FontWeight.w400, Colors.white),
+      actionTextColor: accent,
+      elevation: 8,
+      shape: soft(14, side: const BorderSide(color: lineColor)),
+    ),
+    datePickerTheme: DatePickerThemeData(
+      backgroundColor: dialogColor,
+      surfaceTintColor: Colors.transparent,
+      shape: soft(16, side: const BorderSide(color: lineColor)),
+      headerBackgroundColor: panelColor,
+      headerForegroundColor: Colors.white,
+      dividerColor: lineColor,
+      dayShape: const WidgetStatePropertyAll(CircleBorder()),
+      dayOverlayColor: overlay,
+      yearShape: WidgetStatePropertyAll(control),
+      todayBorder: BorderSide.none,
+      todayForegroundColor: by((s) => s.contains(WidgetState.selected) ? accentInk : accent),
+      cancelButtonStyle: ButtonStyle(foregroundColor: const WidgetStatePropertyAll(mutedText), shape: WidgetStatePropertyAll(control)),
+      confirmButtonStyle: ButtonStyle(shape: WidgetStatePropertyAll(control)),
+    ),
+    badgeTheme: BadgeThemeData(backgroundColor: danger, textColor: Colors.white),
+  );
+  // Tighter letters than Android's (it spaces small text out), titles semibold as on Apple's, list titles a size
+  // down.
+  TextStyle? tight(TextStyle? t) =>
+      t?.copyWith(letterSpacing: (t.fontSize ?? 14) >= 20 ? -.4 : ((t.fontSize ?? 14) >= 15 ? -.2 : -.08));
+  final text = theme.textTheme;
+  return theme.copyWith(
+    textTheme: text.copyWith(
+      displayLarge: tight(text.displayLarge),
+      displayMedium: tight(text.displayMedium),
+      displaySmall: tight(text.displaySmall),
+      headlineLarge: tight(text.headlineLarge),
+      headlineMedium: tight(text.headlineMedium),
+      headlineSmall: tight(text.headlineSmall),
+      titleLarge: tight(text.titleLarge?.copyWith(fontSize: 19, fontWeight: FontWeight.w600)),
+      titleMedium: tight(text.titleMedium?.copyWith(fontSize: 15, fontWeight: FontWeight.w600)),
+      titleSmall: tight(text.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
+      bodyLarge: tight(text.bodyLarge?.copyWith(fontSize: 15)),
+      bodyMedium: tight(text.bodyMedium),
+      bodySmall: tight(text.bodySmall),
+      labelLarge: tight(text.labelLarge?.copyWith(fontWeight: FontWeight.w600)),
+      labelMedium: tight(text.labelMedium),
+      labelSmall: tight(text.labelSmall),
+    ),
+  );
+}
+
+/// Apple's rounded corner: a continuous curve (a squircle) rather than a quarter circle, so a corner flows into
+/// its sides instead of looking stuck on.
+RoundedSuperellipseBorder soft(double radius, {BorderSide side = BorderSide.none}) =>
+    RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(radius), side: side);
+
+/// Scrolling as on the iPhone everywhere it's done by finger: lists bounce at their ends, instead of Android's
+/// stretch.
+class AppScrollBehavior extends MaterialScrollBehavior {
+  const AppScrollBehavior();
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) => switch (getPlatform(context)) {
+    TargetPlatform.android || TargetPlatform.iOS => const BouncingScrollPhysics(),
+    _ => super.getScrollPhysics(context),
+  };
+
+  @override
+  Widget buildOverscrollIndicator(BuildContext context, Widget child, ScrollableDetails details) =>
+      getPlatform(context) == TargetPlatform.android ? child : super.buildOverscrollIndicator(context, child, details);
+}
+
+/// A settings row with a switch: a list row with the iPhone's switch on the right, a size smaller on a PC (as on a
+/// Mac). The whole row toggles it.
+class AppSwitchTile extends StatelessWidget {
+  const AppSwitchTile({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    this.title,
+    this.subtitle,
+    this.secondary,
+    this.isThreeLine = false,
+    this.contentPadding,
+  });
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+  final Widget? title;
+  final Widget? subtitle;
+  final Widget? secondary;
+  final bool isThreeLine;
+  final EdgeInsetsGeometry? contentPadding;
+
+  @override
+  Widget build(BuildContext context) => MergeSemantics(
+    child: ListTile(
+      leading: secondary,
+      title: title,
+      subtitle: subtitle,
+      isThreeLine: isThreeLine,
+      contentPadding: contentPadding,
+      enabled: onChanged != null,
+      onTap: onChanged == null ? null : () => onChanged!(!value),
+      trailing: SmallSwitch(value: value, onChanged: onChanged),
+    ),
+  );
+}
+
+/// The app's switch: the iPhone's, in the accent colour; smaller on a PC.
+class SmallSwitch extends StatelessWidget {
+  const SmallSwitch({super.key, required this.value, required this.onChanged});
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final phone = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+    return SizedBox(
+      width: phone ? 46 : 36,
+      height: phone ? 28 : 22,
+      child: FittedBox(
+        child: CupertinoSwitch(
+          value: value,
+          onChanged: onChanged,
+          activeTrackColor: accent,
+          inactiveTrackColor: Colors.white.withValues(alpha: .16),
+          thumbColor: Colors.white,
+        ),
+      ),
+    );
+  }
+}
+
+/// A dropdown button in a rounded filled box, with its menu rounded too (instead of Android's underlined one).
+class DropdownBox<T> extends StatelessWidget {
+  const DropdownBox({
+    super.key,
+    required this.value,
+    required this.items,
+    required this.onChanged,
+    this.isExpanded = false,
+  });
+  final T value;
+  final List<DropdownMenuItem<T>> items;
+  final ValueChanged<T?>? onChanged;
+  final bool isExpanded;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: railColor,
+      borderRadius: BorderRadius.circular(8),
+      border: Border.all(color: lineColor),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.only(left: 12, right: 6),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<T>(
+          value: value,
+          items: items,
+          onChanged: onChanged,
+          isExpanded: isExpanded,
+          isDense: true,
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          borderRadius: BorderRadius.circular(10),
+          dropdownColor: dialogColor.withValues(alpha: 1),
+          icon: const Icon(Icons.unfold_more_rounded, color: mutedText, size: 16),
+          style: const TextStyle(fontFamily: 'Inter', fontSize: 13.5, fontWeight: FontWeight.w500, color: Colors.white),
+          focusColor: Colors.transparent,
+        ),
+      ),
+    ),
   );
 }
 
@@ -967,6 +1542,32 @@ class StatusDot extends StatelessWidget {
   }
 }
 
+/// Pages fade in while sliding a little from the right, and fade out the same way (instead of Android's zoom).
+class _SoftTransitions extends PageTransitionsBuilder {
+  const _SoftTransitions();
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 220);
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final curve = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+    return FadeTransition(
+      opacity: curve,
+      child: SlideTransition(
+        position: Tween(begin: const Offset(.04, 0), end: Offset.zero).animate(curve),
+        child: child,
+      ),
+    );
+  }
+}
+
 /// Pages appear and go at once, with nothing drawn behind them, so the frosted glow stays in view.
 class _NoTransitions extends PageTransitionsBuilder {
   const _NoTransitions();
@@ -984,3 +1585,66 @@ class _NoTransitions extends PageTransitionsBuilder {
   ) => child;
 }
 
+
+/// For a bar at the bottom of the screen (the message box): like SafeArea, but only a little of the home indicator's
+/// gap is kept under it, so the bar sits low, just clear of the indicator, with no empty band below (as your bar).
+class BottomBarSafeArea extends StatelessWidget {
+  const BottomBarSafeArea({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    bottom: false,
+    child: Padding(padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom * .4), child: child),
+  );
+}
+
+/// A thin outline that runs through [colors] from the top left to the bottom right, for a box with rounded corners
+/// (a highlighted message's bubble, see [Appearance.highlightColors]).
+class GradientBoxBorder extends BoxBorder {
+  const GradientBoxBorder(this.colors, {this.width = 1});
+  final List<Color> colors;
+  final double width;
+
+  @override
+  BorderSide get top => BorderSide(width: width);
+
+  @override
+  BorderSide get bottom => BorderSide(width: width);
+
+  @override
+  bool get isUniform => true;
+
+  @override
+  EdgeInsetsGeometry get dimensions => EdgeInsets.all(width);
+
+  @override
+  ShapeBorder scale(double t) => GradientBoxBorder(colors, width: width * t);
+
+  @override
+  void paint(
+    Canvas canvas,
+    Rect rect, {
+    TextDirection? textDirection,
+    BoxShape shape = BoxShape.rectangle,
+    BorderRadius? borderRadius,
+  }) {
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = width
+      ..shader = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: colors.length == 1 ? [colors[0], colors[0]] : colors,
+      ).createShader(rect);
+    final inner = rect.deflate(width / 2);
+    if (shape == BoxShape.circle) {
+      canvas.drawCircle(inner.center, inner.shortestSide / 2, paint);
+    } else if (borderRadius != null) {
+      canvas.drawRRect(borderRadius.toRRect(rect).deflate(width / 2), paint);
+    } else {
+      canvas.drawRect(inner, paint);
+    }
+  }
+}

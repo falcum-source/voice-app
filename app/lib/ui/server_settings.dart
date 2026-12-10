@@ -8,14 +8,18 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../avatars.dart' show isGif, squarePicture;
+import '../banners.dart';
 import '../main.dart';
 import '../state.dart';
 import 'custom_emoji.dart';
 import 'dialogs.dart';
 import 'emoji_picker.dart' show pickEmoji;
 import 'levels_view.dart';
+import 'picture_framer.dart';
 import 'my_emojis.dart' show pickEmojiPicture;
+import 'profile_card.dart' show actOnMember, memberActions;
 import 'role_name.dart';
+import 'server_banner.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
 
@@ -51,10 +55,10 @@ class ServerSettingsScreen extends StatelessWidget {
               title: 'Soundboard',
               onTap: () => open(const _SoundboardSettings()),
             ),
-          if (group.can(ServerPermission.manageRoles)) ...[
+          if (group.can(ServerPermission.manageRoles))
             SettingsNavRow(icon: Icons.sell_outlined, title: 'Roles', onTap: () => open(const _RoleSettings())),
+          if (_MemberSettings.permissions.any(group.can))
             SettingsNavRow(icon: Icons.people_alt_outlined, title: 'Members', onTap: () => open(const _MemberSettings())),
-          ],
           if (group.can(ServerPermission.ban))
             SettingsNavRow(icon: Icons.gavel, title: 'Bans', onTap: () => open(const _BanSettings())),
           if (group.can(ServerPermission.mute))
@@ -83,10 +87,13 @@ class ServerSettingsScreen extends StatelessWidget {
 /// A server settings page: shown to the owner, and to people whose roles let them manage [permission] (with none given,
 /// any part of the server).
 class _ManagePage extends StatelessWidget {
-  const _ManagePage({required this.title, required this.sections, this.permission});
+  const _ManagePage({required this.title, required this.sections, this.permission, this.anyOf});
   final String title;
   final List<Widget> Function(AppState state, Group group) sections;
   final String? permission;
+
+  /// Instead of [permission]: any one of these is enough.
+  final List<String>? anyOf;
 
   @override
   Widget build(BuildContext context) {
@@ -96,7 +103,15 @@ class _ManagePage extends StatelessWidget {
       builder: () {
         final group = state.group;
         final permission = this.permission;
-        if (group == null || !(permission == null ? group.canManage : group.can(permission))) {
+        final anyOf = this.anyOf;
+        final allowed = group == null
+            ? false
+            : anyOf != null
+            ? anyOf.any(group.can)
+            : permission == null
+            ? group.canManage
+            : group.can(permission);
+        if (group == null || !allowed) {
           return const [
             Padding(
               padding: EdgeInsets.all(32),
@@ -114,7 +129,7 @@ class _ManagePage extends StatelessWidget {
 
 /// Picks a picture for the server (its icon, or an emoji): a GIF as it is (it stays animated), anything else made a
 /// [size] square PNG. Null if none was picked, or it can't be used (said why).
-Future<(Uint8List, String, String)?> _pickServerPicture(BuildContext context, {required int size}) async {
+Future<(Uint8List, String, String)?> pickServerPicture(BuildContext context, {required int size}) async {
   XFile? file;
   try {
     file = await ImagePicker().pickImage(source: ImageSource.gallery);
@@ -134,7 +149,7 @@ Future<(Uint8List, String, String)?> _pickServerPicture(BuildContext context, {r
   }
 }
 
-/// The server's name and icon.
+/// The server's name, icon and banner.
 class _OverviewSettings extends StatelessWidget {
   const _OverviewSettings();
 
@@ -167,12 +182,13 @@ class _OverviewSettings extends StatelessWidget {
                 ),
           onTap: () => _uploadIcon(context, state, group),
         ),
+        _BannerSetting(state, group),
       ]),
     ],
   );
 
   Future<void> _uploadIcon(BuildContext context, AppState state, Group group) async {
-    final picked = await _pickServerPicture(context, size: 256);
+    final picked = await pickServerPicture(context, size: 256);
     if (picked == null) return;
     try {
       state.setGroup(await state.api.setGroupIcon(group.id, picked.$1, picked.$2));
@@ -199,6 +215,106 @@ class _OverviewSettings extends StatelessWidget {
     } catch (e) {
       if (context.mounted) showError(context, e);
     }
+  }
+}
+
+/// The server's banner: a wide picture across the top of its channel list and on its invites, framed 16:9 like a
+/// profile banner (GIFs keep moving).
+class _BannerSetting extends StatefulWidget {
+  const _BannerSetting(this.state, this.group);
+  final AppState state;
+  final Group group;
+
+  @override
+  State<_BannerSetting> createState() => _BannerSettingState();
+}
+
+class _BannerSettingState extends State<_BannerSetting> {
+  bool busy = false;
+
+  Future<void> _choose() async {
+    final XFile? file;
+    try {
+      file = await ImagePicker().pickImage(source: ImageSource.gallery);
+    } catch (_) {
+      if (mounted) showError(context, 'Couldn’t open your pictures. Check that the app is allowed to see them.');
+      return;
+    }
+    if (file == null || !mounted) return;
+    final chosen = await file.readAsBytes();
+    if (!mounted) return;
+    final Rect? area;
+    try {
+      area = await framePicture(context, chosen, aspect: bannerAspect);
+    } catch (_) {
+      if (mounted) showError(context, 'That file isn’t a picture the app can read. Try a JPEG, PNG or GIF.');
+      return;
+    }
+    if (area == null || !mounted) return;
+    setState(() => busy = true);
+    try {
+      final (bytes, type) = await prepareBanner(chosen, area: area);
+      final group = await widget.state.api.setGroupBanner(widget.group.id, bytes, type);
+      if (group.banner case final version?) Banners.instance.putServer(group.id, version, bytes);
+      widget.state.setGroup(group);
+      if (mounted) showMessage(context, 'Server banner updated.');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _remove() async {
+    setState(() => busy = true);
+    try {
+      widget.state.setGroup(await widget.state.api.removeGroupBanner(widget.group.id));
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final version = widget.group.banner;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ListTile(
+          leading: const Icon(Icons.panorama_outlined),
+          title: const Text('Server banner'),
+          subtitle: const Text(
+            'A wide picture at the top of the channel list and on invites (GIFs move)',
+            style: TextStyle(color: mutedText),
+          ),
+          trailing: busy
+              ? const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.4))
+              : version == null
+              ? const Icon(Icons.upload_outlined, color: mutedText)
+              : IconButton(tooltip: 'Remove banner', icon: const Icon(Icons.delete_outline), onPressed: _remove),
+          onTap: busy ? null : _choose,
+        ),
+        if (version != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 360),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: InkWell(
+                    onTap: busy ? null : _choose,
+                    child: ServerBanner(groupId: widget.group.id, version: version),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
   }
 }
 
@@ -489,7 +605,7 @@ class _RoleSettings extends StatelessWidget {
         // roles with "Mention @everyone, @here and all roles" can.
         if (group.settings case final settings?)
           SettingsSection('Everyone · all members, whatever their roles', [
-            SwitchListTile(
+            AppSwitchTile(
               secondary: const Icon(Icons.campaign_outlined),
               title: const Text('Mention @everyone, @here and all roles'),
               subtitle: const Text(
@@ -509,7 +625,7 @@ class _RoleSettings extends StatelessWidget {
         // admin's @Android (etc.) pings.
         if (state.admin)
           SettingsSection('Site admin', [
-            SwitchListTile(
+            AppSwitchTile(
               secondary: const Icon(Icons.devices_outlined),
               title: const Text('Platform roles'),
               subtitle: const Text(
@@ -569,19 +685,85 @@ class _RoleSettings extends StatelessWidget {
   }
 }
 
-/// Everyone in the server, and their roles.
-class _MemberSettings extends StatelessWidget {
+/// Everyone in the server, with a search: tap someone to give them roles, change their nickname, mute, move,
+/// disconnect, kick or ban them (what your roles allow, and only people below you).
+class _MemberSettings extends StatefulWidget {
   const _MemberSettings();
+
+  /// Any of these opens the page.
+  static const permissions = [
+    ServerPermission.manageRoles,
+    ServerPermission.kick,
+    ServerPermission.ban,
+    ServerPermission.mute,
+    ServerPermission.disconnect,
+    ServerPermission.move,
+    ServerPermission.manageNicknames,
+  ];
+
+  @override
+  State<_MemberSettings> createState() => _MemberSettingsState();
+}
+
+class _MemberSettingsState extends State<_MemberSettings> {
+  final search = TextEditingController();
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => _ManagePage(
     title: 'Members',
-    permission: ServerPermission.manageRoles,
-    sections: (state, group) => [
-      SettingsSection('Members — ${group.members.length} · tap someone to give them roles', [
-        for (final m in group.members) _MemberRow(state, group, m),
-      ]),
-    ],
+    anyOf: _MemberSettings.permissions,
+    sections: (state, group) {
+      final words = search.text.trim().toLowerCase();
+      final shown = words.isEmpty
+          ? group.members
+          : group.members
+                .where(
+                  (m) =>
+                      m.username.toLowerCase().contains(words) ||
+                      m.name.toLowerCase().contains(words) ||
+                      (group.nicknameOf(m.username)?.toLowerCase().contains(words) ?? false),
+                )
+                .toList();
+      return [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: TextField(
+            controller: search,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search),
+              hintText: 'Search members',
+              suffixIcon: search.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear',
+                      icon: const Icon(Icons.close),
+                      onPressed: () => setState(search.clear),
+                    ),
+            ),
+          ),
+        ),
+        SettingsSection(
+          words.isEmpty
+              ? 'Members — ${group.members.length} · tap someone to manage them'
+              : 'Found ${shown.length} of ${group.members.length}',
+          [
+            if (shown.isEmpty)
+              const ListTile(
+                title: Text('Nobody matches', style: TextStyle(color: mutedText)),
+              )
+            else
+              for (final m in shown) _MemberRow(state, group, m),
+          ],
+        ),
+      ];
+    },
   );
 }
 
@@ -861,7 +1043,7 @@ class _LevelSettingsBodyState extends State<_LevelSettingsBody> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SettingsSection('Levels', [
-          SwitchListTile(
+          AppSwitchTile(
             value: s.levelsOn,
             secondary: const Icon(Icons.military_tech_outlined),
             title: const Text('Levels'),
@@ -881,7 +1063,7 @@ class _LevelSettingsBodyState extends State<_LevelSettingsBody> {
         ]),
         if (s.levelsOn) ...[
           SettingsSection('Level-up message', [
-            SwitchListTile(
+            AppSwitchTile(
               value: s.levelAnnounce,
               title: const Text('Post a message when someone levels up'),
               onChanged: busy ? null : (on) => _save({'levelAnnounce': on}),
@@ -893,6 +1075,8 @@ class _LevelSettingsBodyState extends State<_LevelSettingsBody> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     DropdownButtonFormField<String>(
+                      borderRadius: BorderRadius.circular(10),
+                      dropdownColor: dialogColor.withValues(alpha: 1),
                       key: ValueKey('level-channel-$channelId'),
                       initialValue: channelId,
                       decoration: const InputDecoration(labelText: 'Channel'),
@@ -1055,7 +1239,7 @@ class _WordFilterBodyState extends State<_WordFilterBody> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SettingsSection('Profanity', [
-          SwitchListTile(
+          AppSwitchTile(
             secondary: const Icon(Icons.do_not_disturb_on_outlined),
             title: const Text('Profanity filter'),
             subtitle: const Text(
@@ -1162,6 +1346,8 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       child: DropdownButtonFormField<int>(
+        borderRadius: BorderRadius.circular(10),
+        dropdownColor: dialogColor.withValues(alpha: 1),
         key: ValueKey('$key-$value'),
         initialValue: value,
         decoration: InputDecoration(labelText: label),
@@ -1178,7 +1364,7 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
     final p = widget.group.settings?.filterPunish ?? const FilterPunishment();
     final mutes = [for (final m in _mutes) (m, _time(m))];
     return SettingsSection('When someone uses a blocked word', [
-      SwitchListTile(
+      AppSwitchTile(
         secondary: const Icon(Icons.volume_off_outlined),
         title: const Text('Mute them'),
         subtitle: const Text(
@@ -1197,6 +1383,8 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
           child: DropdownButtonFormField<String>(
+            borderRadius: BorderRadius.circular(10),
+            dropdownColor: dialogColor.withValues(alpha: 1),
             key: ValueKey('growth-${p.growth}'),
             initialValue: p.growth,
             decoration: const InputDecoration(labelText: 'Each mute after that'),
@@ -1218,6 +1406,8 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: DropdownButtonFormField<String>(
+              borderRadius: BorderRadius.circular(10),
+              dropdownColor: dialogColor.withValues(alpha: 1),
               key: ValueKey('removal-${p.removal}'),
               initialValue: p.removal,
               decoration: const InputDecoration(labelText: 'Remove by'),
@@ -1315,6 +1505,8 @@ class _RewardDialogState extends State<_RewardDialog> {
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
+              borderRadius: BorderRadius.circular(10),
+              dropdownColor: dialogColor.withValues(alpha: 1),
               initialValue: roleId,
               decoration: const InputDecoration(labelText: 'Role'),
               items: [
@@ -2040,7 +2232,7 @@ class _RolePageState extends State<_RolePage> {
             ],
           ),
           if (color2 != null)
-            SwitchListTile(
+            AppSwitchTile(
               value: animated,
               onChanged: (on) => setState(() => animated = on),
               secondary: const Icon(Icons.auto_awesome_outlined),
@@ -2093,14 +2285,14 @@ class _RolePageState extends State<_RolePage> {
           ),
         ]),
         SettingsSection('Display', [
-          SwitchListTile(
+          AppSwitchTile(
             value: !plain,
             onChanged: (on) => setState(() => plain = !on),
             secondary: const Icon(Icons.palette_outlined),
             title: const Text('Colour names'),
             subtitle: const Text('Off: people with this role keep the colour of their next role down, or none.'),
           ),
-          SwitchListTile(
+          AppSwitchTile(
             value: !hidden,
             onChanged: (on) => setState(() => hidden = !on),
             secondary: const Icon(Icons.badge_outlined),
@@ -2111,7 +2303,7 @@ class _RolePageState extends State<_RolePage> {
         // Platform roles are pinged only by site admins, so this doesn't apply to them.
         if (widget.role?.platform == null)
           SettingsSection('Mentions', [
-            SwitchListTile(
+            AppSwitchTile(
               value: mentionable,
               onChanged: (on) => setState(() => mentionable = on),
               secondary: const Icon(Icons.alternate_email),
@@ -2123,14 +2315,14 @@ class _RolePageState extends State<_RolePage> {
             ),
           ]),
         SettingsSection('Links', [
-          SwitchListTile(
+          AppSwitchTile(
             value: noLinks,
             onChanged: (on) => setState(() => noLinks = on),
             secondary: const Icon(Icons.link_off),
             title: const Text('Can’t send links'),
             subtitle: const Text('Messages with links are refused. GIFs still work. Not for the owner, admins or moderators.'),
           ),
-          SwitchListTile(
+          AppSwitchTile(
             value: noEmbeds,
             onChanged: (on) => setState(() => noEmbeds = on),
             secondary: const Icon(Icons.visibility_off_outlined),
@@ -2139,7 +2331,7 @@ class _RolePageState extends State<_RolePage> {
           ),
         ]),
         SettingsSection('New members', [
-          SwitchListTile(
+          AppSwitchTile(
             value: auto,
             onChanged: (on) => setState(() => auto = on),
             secondary: const Icon(Icons.person_add_alt_1_outlined),
@@ -2149,7 +2341,7 @@ class _RolePageState extends State<_RolePage> {
         ]),
         SettingsSection('Permissions', [
           for (final (p, title, about) in ServerPermission.all)
-            SwitchListTile(
+            AppSwitchTile(
               // Administrator turns everything on; the others show as on (and fixed) while it is.
               value: perms.contains(p) || (admin && p != ServerPermission.admin),
               onChanged: !group.can(p) || (admin && p != ServerPermission.admin)
@@ -2384,7 +2576,9 @@ class _MemberRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final roles = group.rolesOf(member);
     final me = state.user?.id ?? '';
-    final canPick = group.roles.isNotEmpty && (member.id == me || group.outranks(me, member.id));
+    final canPick = _canPickRoles;
+    final actions = memberActions(group, me, member.id);
+    final muted = member.muted;
     return ListTile(
       leading: Avatar(member.username, size: 36),
       title: Align(
@@ -2397,15 +2591,76 @@ class _MemberRow extends StatelessWidget {
           style: const TextStyle(fontWeight: FontWeight.w600),
         ),
       ),
-      subtitle: roles.isEmpty
+      subtitle: roles.isEmpty && !muted
           ? const Text('No roles', style: TextStyle(color: mutedText))
           : Padding(
               padding: const EdgeInsets.only(top: 4),
-              child: Wrap(spacing: 6, runSpacing: 4, children: [for (final r in roles) RoleChip(r)]),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [if (muted) _MutedChip(member.mutedUntil!), for (final r in roles) RoleChip(r)],
+              ),
             ),
-      trailing: !canPick ? null : const Icon(Icons.chevron_right, color: mutedText),
-      onTap: !canPick ? null : () => _pickRoles(context),
+      trailing: !canPick && actions.isEmpty ? null : const Icon(Icons.more_horiz, color: mutedText),
+      onTap: !canPick && actions.isEmpty ? null : () => _manage(context),
     );
+  }
+
+  bool get _canPickRoles {
+    final me = state.user?.id ?? '';
+    return group.can(ServerPermission.manageRoles) &&
+        group.roles.isNotEmpty &&
+        (member.id == me || group.outranks(me, member.id));
+  }
+
+  /// What you can do to them: their roles, and the moderation [memberActions] (from the newest copy of the server).
+  Future<void> _manage(BuildContext context) async {
+    final me = state.user?.id ?? '';
+    final canPick = _canPickRoles;
+    final actions = memberActions(group, me, member.id);
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+                child: Text(member.name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+              ),
+              ListTile(
+                leading: const Icon(Icons.person_outline),
+                title: const Text('View profile'),
+                onTap: () => Navigator.pop(context, 'profile'),
+              ),
+              if (canPick)
+                ListTile(
+                  leading: const Icon(Icons.sell_outlined),
+                  title: const Text('Roles…'),
+                  onTap: () => Navigator.pop(context, 'roles'),
+                ),
+              for (final a in actions)
+                ListTile(
+                  leading: Icon(a.icon, color: a.red ? danger : null),
+                  title: Text(a.label, style: TextStyle(color: a.red ? danger : null)),
+                  onTap: () => Navigator.pop(context, a.action),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked == null || !context.mounted) return;
+    switch (picked) {
+      case 'profile':
+        await personMenu(context, state, member, server: group);
+      case 'roles':
+        await _pickRoles(context);
+      default:
+        await actOnMember(context, state, state.group?.id == group.id ? state.group! : group, member, picked);
+    }
   }
 
   Future<void> _pickRoles(BuildContext context) async {
@@ -2465,6 +2720,33 @@ class _MemberRow extends StatelessWidget {
       if (context.mounted) showError(context, e);
     }
   }
+}
+
+/// "Muted until 14:30" in a small pill, in the member list.
+class _MutedChip extends StatelessWidget {
+  const _MutedChip(this.until);
+  final DateTime until;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+    decoration: BoxDecoration(
+      color: danger.withValues(alpha: .14),
+      borderRadius: BorderRadius.circular(10),
+      border: Border.all(color: danger.withValues(alpha: .5)),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.volume_off_outlined, size: 12, color: danger),
+        const SizedBox(width: 4),
+        Text(
+          'Muted until ${_MuteSettings._until(until)}',
+          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: danger),
+        ),
+      ],
+    ),
+  );
 }
 
 /// A role's name in a small pill of its colour.
@@ -2557,7 +2839,7 @@ class _NoticeSettingState extends State<_NoticeSetting> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SwitchListTile(
+          AppSwitchTile(
             value: on,
             title: Text(widget.label),
             onChanged: busy || group.channels.isEmpty
@@ -2571,6 +2853,8 @@ class _NoticeSettingState extends State<_NoticeSetting> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   DropdownButtonFormField<String>(
+                    borderRadius: BorderRadius.circular(10),
+                    dropdownColor: dialogColor.withValues(alpha: 1),
                     key: ValueKey(widget.channelId),
                     initialValue: widget.channelId,
                     decoration: const InputDecoration(labelText: 'Channel'),
@@ -2633,11 +2917,26 @@ Future<void> showMemberMenu(BuildContext context, AppState state, Group group, U
     }
   }
 
+  final actions = memberActions(group, me, person.id);
   final picked = await showMenu<String>(
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
     items: [
       const PopupMenuItem(value: 'profile', child: Text('View profile')),
+      if (actions.isNotEmpty) ...[
+        const PopupMenuDivider(),
+        for (final a in actions)
+          PopupMenuItem(
+            value: 'act:${a.action}',
+            child: Row(
+              children: [
+                Icon(a.icon, size: 18, color: a.red ? danger : null),
+                const SizedBox(width: 10),
+                Text(a.label, style: TextStyle(color: a.red ? danger : null)),
+              ],
+            ),
+          ),
+      ],
       if (showRoles) ...[
         const PopupMenuDivider(),
         _MenuBlock(
@@ -2690,7 +2989,13 @@ Future<void> showMemberMenu(BuildContext context, AppState state, Group group, U
       ],
     ],
   );
-  if (picked == 'profile' && context.mounted) await personMenu(context, state, person, server: group);
+  if (picked == null || !context.mounted) return;
+  if (picked == 'profile') {
+    await personMenu(context, state, person, server: group);
+  } else if (picked.startsWith('act:')) {
+    final fresh = state.group?.id == group.id ? state.group! : group;
+    await actOnMember(context, state, fresh, person, picked.substring(4));
+  }
 }
 
 /// A live block inside a popup menu: not a menu item, so it isn't greyed out and taps don't close the menu.

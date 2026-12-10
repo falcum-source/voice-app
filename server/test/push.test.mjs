@@ -65,6 +65,26 @@ test('push notifications for DMs, group chats, mentions and replies', async () =
   assert.deepEqual(sent[0].payload.aps.alert, { title: 'pushana', body: 'hey there' });
   assert.equal(sent[0].payload.aps.sound, 'default');
   assert.equal(sent[0].payload.target, `dm:${dm.id}`);
+  // Who sent it, for the iPhone's picture-and-logo look (no picture yet: none to show).
+  assert.equal(sent[0].payload.aps['mutable-content'], 1);
+  assert.deepEqual(sent[0].payload.f, { u: ana.username, p: null });
+
+  // With a picture: a signed link to it, which works without signing in; a changed or old one doesn't.
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4ad0000000049454e44ae426082', 'hex');
+  assert.equal((await fetch(base + '/api/me/avatar', { method: 'PUT', headers: { 'content-type': 'image/png', authorization: 'Bearer ' + ana.token }, body: png })).status < 300, true);
+  sent.length = 0;
+  await say(ana, dm.channelId, 'pic');
+  await settle();
+  const link = sent[0].payload.f.p;
+  assert.ok(link.startsWith(`/api/push-pictures/${encodeURIComponent(ana.username)}?until=`));
+  const got = await fetch(base + link);
+  assert.equal(got.status, 200);
+  assert.ok((await got.arrayBuffer()).byteLength > 0);
+  assert.equal((await fetch(base + link.replace('pushana', 'pushben'))).status, 404);
+  assert.equal((await fetch(base + link.replace(/until=\d+/, 'until=1'))).status, 404);
+  sent.length = 0;
+  await say(ana, dm.channelId, 'hey **there**');
+  await settle();
 
   // A group chat: both phones, with the chat's name under the sender's.
   sent.length = 0;
@@ -232,7 +252,6 @@ test('encrypted messages go along scrambled, for the iPhone to open itself', asy
   await api('POST', `/api/channels/${dm.channelId}/messages`, { token: ana.token, body: { cipher: b64(2400), enc: 1 } });
   await settle();
   assert.equal(sent[0].payload.e, undefined);
-  assert.equal(sent[0].payload.aps['mutable-content'], undefined);
 
   // Unencrypted words are in the push as they are.
   sent.length = 0;
@@ -240,4 +259,28 @@ test('encrypted messages go along scrambled, for the iPhone to open itself', asy
   await settle();
   assert.equal(sent[0].payload.aps.alert.body, 'plain');
   assert.equal(sent[0].payload.e, undefined);
+});
+
+test('a picture, video or GIF without words says what was sent', async () => {
+  const [ana, ben] = [await person('mediaana'), await person('mediaben')];
+  await befriend(ana, ben);
+  await api('POST', '/api/me/push', { token: ben.token, body: { token: tokenFor(9) } });
+  const dm = (await api('POST', '/api/dms', { token: ana.token, body: { userIds: [ben.id] } })).body.dm;
+  const upload = async bytes => (await (await fetch(`${base}/api/channels/${dm.channelId}/pictures?width=64&height=64`, {
+    method: 'POST', headers: { 'content-type': 'application/octet-stream', authorization: 'Bearer ' + ana.token }, body: bytes,
+  })).json()).picture;
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 7)]);
+  const gif = Buffer.concat([Buffer.from('GIF89a', 'latin1'), Buffer.alloc(64, 7)]);
+  const bodyOf = async body => {
+    sent.length = 0;
+    assert.equal((await api('POST', `/api/channels/${dm.channelId}/messages`, { token: ana.token, body })).status, 200);
+    await settle();
+    return sent[0].payload.aps.alert.body;
+  };
+  assert.equal(await bodyOf({ pictureId: (await upload(png)).id }), '📷 Sent an image');
+  assert.equal(await bodyOf({ pictureId: (await upload(gif)).id }), '📷 Sent a GIF');
+  assert.equal(await bodyOf({ pictureId: (await upload(png)).id, morePictureIds: [(await upload(png)).id] }), '📷 Sent 2 images');
+  assert.equal(await bodyOf({ text: 'https://media2.giphy.com/media/abc123/giphy.gif' }), '📷 Sent a GIF');
+  // With words, the words show.
+  assert.equal(await bodyOf({ text: 'look', pictureId: (await upload(png)).id }), 'look');
 });

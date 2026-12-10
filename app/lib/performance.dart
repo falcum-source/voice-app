@@ -13,6 +13,7 @@ import 'package:flutter/scheduler.dart';
 import 'api.dart';
 import 'app_usage.dart';
 import 'device_heat.dart';
+import 'perf_context.dart';
 import 'ui/theme.dart' show Appearance;
 import 'ui/window_active.dart' show windowActive;
 import 'updater.dart' show appVersion;
@@ -100,6 +101,7 @@ class PerfSample {
     this.watched = const [],
     this.frames,
     this.inFront,
+    this.context,
   });
 
   final DateTime time;
@@ -109,6 +111,9 @@ class PerfSample {
   /// window you were using.
   final double? frames;
   final bool? inFront;
+
+  /// What the app was doing: where you were, input, frame times, pictures held, requests (perf_context.dart).
+  final PerfContext? context;
 
   /// Your shared screen as captured, before it's made into copies.
   final ({int? width, int? height, double? fps})? captured;
@@ -242,6 +247,9 @@ class PerformanceRecorder extends ChangeNotifier {
     _lastSending.clear();
     _wasSharing = null;
     _wasWatching.clear();
+    _lastPlace = null;
+    _lastMemory = null;
+    _wasInCall = null;
     recording = true;
     recordingStarted = DateTime.now();
     recordingStopped = null;
@@ -313,18 +321,22 @@ class PerformanceRecorder extends ChangeNotifier {
       _framesSince = Stopwatch()..start();
       _frameCount = 0;
       SchedulerBinding.instance.addTimingsCallback(_countFrames);
+      PerfContextCollector.instance.start();
       unawaited(_sample());
       _timer = Timer.periodic(interval, (_) => unawaited(_sample()));
       if (machine == null) {
-        unawaited(readMachine().then((m) {
-          machine = m;
-          notifyListeners();
-        }));
+        unawaited(
+          readMachine().then((m) {
+            machine = m;
+            notifyListeners();
+          }),
+        );
       }
     } else if (!run && _timer != null) {
       _timer!.cancel();
       _timer = null;
       SchedulerBinding.instance.removeTimingsCallback(_countFrames);
+      PerfContextCollector.instance.stop();
     }
   }
 
@@ -479,6 +491,7 @@ class PerformanceRecorder extends ChangeNotifier {
         watched: watched,
         frames: _framesPerSecond(),
         inFront: windowActive.value,
+        context: PerfContextCollector.instance.take(),
       );
       latest = sample;
       recent.add(sample);
@@ -502,8 +515,57 @@ class PerformanceRecorder extends ChangeNotifier {
   }
 
   int? _lastHeat;
+  String? _lastPlace;
+  double? _lastMemory;
+  bool? _wasInCall;
+
+  /// Where you were, as one line: the app's own place and the screens, dialogs and pickers showing.
+  static String placeOf(PerfContext c) {
+    final screens = c.onScreen.join(', ');
+    final place = c.place ?? '';
+    if (place.isEmpty) return screens.isEmpty ? '?' : screens;
+    return screens.isEmpty ? place : '$place ($screens)';
+  }
+
+  void _noteContext(PerfSample s, VoiceController voice) {
+    final c = s.context;
+    if (c != null) {
+      final place = placeOf(c);
+      if (place != _lastPlace) _event(s.time, 'Now on: $place');
+      _lastPlace = place;
+      if (c.stall != null) _event(s.time, c.stall!);
+      final big = c.biggestRequest;
+      if (big != null && big.kb >= 1024) {
+        _event(s.time, 'Big download: ${big.path}, ${(big.kb / 1024).toStringAsFixed(1)} MB in ${big.ms} ms');
+      }
+      final slow = c.slowestRequest;
+      if (slow != null && slow.ms >= 3000) _event(s.time, 'Slow request: ${slow.path}, ${slow.ms} ms');
+    }
+    final memory = s.usage?.memoryMb;
+    if (memory != null) {
+      final before = _lastMemory;
+      if (before != null && memory - before >= 150) {
+        _event(
+          s.time,
+          'Memory up ${(memory - before).round()} MB to ${memory.round()} MB'
+          '${c == null ? '' : ' (pictures held ${c.pictureCacheMb?.round() ?? '?'} MB, ${c.pictures} on screen;'
+                    ' ${c.receivedKb} KB from the server; ${c.hadInput ? 'while in use' : 'with no input'})'}',
+        );
+      } else if (before != null && before - memory >= 150) {
+        _event(s.time, 'Memory down ${(before - memory).round()} MB to ${memory.round()} MB');
+      }
+      _lastMemory = memory;
+    }
+    final inCall = voice.connected;
+    if (_wasInCall != null && inCall != _wasInCall) {
+      _event(s.time, inCall ? 'Joined a voice room' : 'Left the voice room');
+    }
+    if (_wasInCall == null && inCall) _event(s.time, 'In a voice room');
+    _wasInCall = inCall;
+  }
 
   void _noteChanges(PerfSample s, VoiceController voice) {
+    _noteContext(s, voice);
     final heat = s.usage?.heat;
     if (heat != null && heat != _lastHeat) {
       if (_lastHeat != null || heat > 0) _event(s.time, 'Device heat: ${DeviceHeat.nameOf(heat)}');
@@ -665,6 +727,107 @@ class PerformanceRecorder extends ChangeNotifier {
     return [...known.where(all.contains), ...(all.difference(known.toSet()).toList()..sort())];
   }
 
+  static String _one(double? v, [int digits = 1]) => v == null ? '-' : v.toStringAsFixed(digits);
+
+  static double? _avg(Iterable<double?> values) => _stats(values)?.avg;
+
+  /// Frame times, input, pictures, the server and the report's own cost, for the summary.
+  void _contextSummary(StringBuffer b, List<PerfSample> list) {
+    final got = [
+      for (final s in list)
+        if (s.context != null) (s, s.context!),
+    ];
+    if (got.isEmpty) return;
+    final framed = [
+      for (final (s, c) in got)
+        if (c.frameMs != null) (s, c),
+    ];
+    if (framed.isNotEmpty) {
+      final slow = framed.fold(0, (a, e) => a + e.$2.slowFrames);
+      final worst = framed.map((e) => e.$2.worstFrameMs!).reduce(max);
+      b.writeln(
+        '  Frame time: ${_one(_avg(framed.map((e) => e.$2.frameMs)))} ms average'
+        ' (app\'s own work ${_one(_avg(framed.map((e) => e.$2.buildMs)))} ms,'
+        ' drawing ${_one(_avg(framed.map((e) => e.$2.rasterMs)))} ms), worst ${worst.round()} ms;'
+        ' $slow frames missed the screen\'s refresh',
+      );
+    }
+    void part(String label, List<(PerfSample, PerfContext)> some) {
+      if (some.isEmpty) return;
+      b.writeln(
+        '  $label (${some.length} readings): app processor ${_pct(_avg(some.map((e) => e.$1.usage?.cpuOfOneCore)))}'
+        ' of one core, ${_avg(some.map((e) => e.$1.frames))?.round() ?? '-'} frames/s,'
+        ' ${_one(_avg(some.map((e) => e.$2.frameMs)))} ms per frame average',
+      );
+    }
+
+    final front = [
+      for (final e in got)
+        if (e.$1.inFront != false) e,
+    ];
+    part('In front, being used (mouse, wheel or keys)', [
+      for (final e in front)
+        if (e.$2.hadInput) e,
+    ]);
+    part('In front, no input (anything drawn moved by itself)', [
+      for (final e in front)
+        if (!e.$2.hadInput) e,
+    ]);
+    part('Behind another window', [
+      for (final e in got)
+        if (e.$1.inFront == false) e,
+    ]);
+    final pictures = _stats(got.map((e) => e.$2.pictureCacheMb));
+    if (pictures != null) {
+      b.writeln(
+        '  Decoded pictures held: ${pictures.avg.round()} MB average, ${pictures.top.round()} MB highest;'
+        ' ${got.map((e) => e.$2.pictures).reduce(max)} pictures on screen at most',
+      );
+    }
+    final blurs = got.map((e) => e.$2.blurs).reduce(max);
+    if (blurs > 0) b.writeln('  See-through blurs on screen: $blurs at most');
+    final requests = got.fold(0, (a, e) => a + e.$2.requests);
+    final kb = got.fold(0, (a, e) => a + e.$2.receivedKb);
+    b.writeln('  Server: $requests requests, ${(kb / 1024).toStringAsFixed(1)} MB received');
+    final walk = _stats(got.map((e) => e.$2.walkMs));
+    final elements = _stats(got.map((e) => e.$2.elements.toDouble()));
+    if (walk != null && elements != null) {
+      b.writeln(
+        '  Widgets on screen: ${elements.avg.round()} average, ${elements.top.round()} most'
+        ' (looking through them for this report: ${_one(walk.avg)} ms a reading)',
+      );
+    }
+  }
+
+  /// Each place you were (the app's place and what showed), with what it cost: the busiest first.
+  void _placesSummary(StringBuffer b, List<PerfSample> list) {
+    final by = <String, List<PerfSample>>{};
+    for (final s in list) {
+      final c = s.context;
+      if (c == null || s.inFront == false) continue;
+      (by[placeOf(c)] ??= []).add(s);
+    }
+    if (by.isEmpty) return;
+    double cost(List<PerfSample> some) => some.fold(0.0, (a, s) => a + (s.usage?.cpuOfOneCore ?? 0));
+    final places = by.entries.toList()..sort((a, b) => cost(b.value).compareTo(cost(a.value)));
+    b.writeln('Where the time went (in front only; busiest first)');
+    for (final e in places.take(20)) {
+      final some = e.value;
+      final contexts = [for (final s in some) s.context!];
+      final used = contexts.where((c) => c.hadInput).length;
+      b.writeln(
+        '  ${e.key}: ${some.length * interval.inSeconds} s, app ${_pct(_avg(some.map((s) => s.usage?.cpuOfOneCore)))}'
+        ' of one core, ${_avg(some.map((s) => s.frames))?.round() ?? '-'} frames/s,'
+        ' frame ${_one(_avg(contexts.map((c) => c.frameMs)))} ms'
+        ' (app ${_one(_avg(contexts.map((c) => c.buildMs)))}, drawing ${_one(_avg(contexts.map((c) => c.rasterMs)))}),'
+        ' ${_avg(some.map((s) => s.usage?.memoryMb))?.round() ?? '-'} MB,'
+        ' blurs ${contexts.map((c) => c.blurs).reduce(max)}, widgets ${_avg(contexts.map((c) => c.elements.toDouble()))?.round()},'
+        ' in use ${(used * 100 / some.length).round()}% of the time',
+      );
+    }
+    b.writeln();
+  }
+
   /// The recorded readings as a plain-text report.
   String report(VoiceController voice) {
     final b = StringBuffer();
@@ -732,6 +895,7 @@ class PerformanceRecorder extends ChangeNotifier {
         '${behind == 0 ? '' : '; not the window in use in $behind of ${list.length} readings'}',
       );
     }
+    _contextSummary(b, list);
     // iPhone and iPad: how hot iOS said the device was (from "hot" on, the app does less: device_heat.dart).
     final heats = list.map((s) => s.usage?.heat).whereType<int>().toList();
     if (heats.isNotEmpty) {
@@ -786,7 +950,10 @@ class PerformanceRecorder extends ChangeNotifier {
         );
       }
     }
-    final names = {for (final s in list) for (final w in s.watched) w.name};
+    final names = {
+      for (final s in list)
+        for (final w in s.watched) w.name,
+    };
     for (final name in names) {
       final streams = [for (final s in list) ...s.watched.where((w) => w.name == name)];
       final fps = _stats(streams.map((w) => w.fps));
@@ -800,6 +967,8 @@ class PerformanceRecorder extends ChangeNotifier {
     }
     b.writeln();
 
+    _placesSummary(b, list);
+
     b.writeln('What happened');
     if (events.isEmpty) b.writeln('  Nothing changed.');
     for (final (at, what) in events) {
@@ -807,7 +976,13 @@ class PerformanceRecorder extends ChangeNotifier {
     }
     b.writeln();
 
-    b.writeln('Readings (app processor: one core = 100%; PC: whole processor = 100%; graphics card: busiest engine)');
+    b.writeln(
+      'Readings (app processor: one core = 100%; PC: whole processor = 100%; graphics card: busiest engine;'
+      ' frame: average ms per frame, app = the app\'s own work, drawing = the graphics side; slow = missed the'
+      ' screen\'s refresh; in: mouse moves, wheel scrolls, clicks, keys; pictures: decoded pictures held;'
+      ' blurs: see-through blurs on screen; req: requests to the server; "on" shows where you went)',
+    );
+    String? shownPlace;
     final engines = _engines(list);
     for (final s in list) {
       final u = s.usage;
@@ -821,6 +996,27 @@ class PerformanceRecorder extends ChangeNotifier {
       }
       if (s.frames != null) line.write(' | ${s.frames!.round()} frames/s');
       if (s.inFront == false) line.write(' | behind');
+      final c = s.context;
+      if (c != null) {
+        if (c.frameMs != null) {
+          line.write(
+            ' | frame ${c.frameMs!.toStringAsFixed(1)} ms (app ${c.buildMs!.toStringAsFixed(1)},'
+            ' drawing ${c.rasterMs!.toStringAsFixed(1)}), worst ${c.worstFrameMs!.round()}',
+          );
+          if (c.slowFrames > 0) line.write(', ${c.slowFrames} slow');
+        }
+        if (c.hadInput) {
+          line.write(
+            ' | in: ${[if (c.moves > 0) '${c.moves} moves', if (c.wheel > 0) '${c.wheel} wheel', if (c.clicks > 0) '${c.clicks} clicks', if (c.keys > 0) '${c.keys} keys'].join(' ')}',
+          );
+        }
+        if (c.pictureCacheMb != null) line.write(' | pictures ${c.pictureCacheMb!.round()} MB');
+        if (c.blurs > 0) line.write(' | blurs ${c.blurs}');
+        if (c.requests > 0) line.write(' | req ${c.requests} ${c.receivedKb} KB');
+        final place = placeOf(c);
+        if (place != shownPlace) line.write(' | on $place');
+        shownPlace = place;
+      }
       if (s.captured != null) {
         line.write(' | captured ${_size(s.captured!.width, s.captured!.height)} ${_fps(s.captured!.fps)}');
       }
@@ -832,8 +1028,14 @@ class PerformanceRecorder extends ChangeNotifier {
       }
       b.writeln(line);
     }
-    final encoders = {for (final s in list) for (final c in s.sent) ?c.encoder};
-    final decoders = {for (final s in list) for (final w in s.watched) ?w.decoder};
+    final encoders = {
+      for (final s in list)
+        for (final c in s.sent) ?c.encoder,
+    };
+    final decoders = {
+      for (final s in list)
+        for (final w in s.watched) ?w.decoder,
+    };
     if (encoders.isNotEmpty || decoders.isNotEmpty) {
       b.writeln();
       b.writeln('Encoders and decoders seen (as WebRTC names them)');

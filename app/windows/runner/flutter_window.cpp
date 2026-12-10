@@ -12,6 +12,7 @@
 #include "links_windows.h"
 #include "mic_chain_windows.h"
 #include "perf_graph.h"
+#include "tray.h"
 #include "utils.h"
 
 namespace {
@@ -245,6 +246,14 @@ bool FlutterWindow::OnCreate() {
           perf_graph::Update(values ? *values : std::vector<double>(), BoolArgument(args, "hasGpu"),
                              WideArgument(args, "status"), WideArgument(args, "detail"));
           result->Success();
+        } else if (method == "tray") {
+          tray::Set(GetHandle(), BoolArgument(args, "on"), WideArgument(args, "tooltip"), [this]() {
+            if (desktop_channel_) desktop_channel_->InvokeMethod("trayQuit", nullptr);
+          });
+          result->Success();
+        } else if (method == "hideToTray") {
+          tray::HideWindow(GetHandle());
+          result->Success();
         } else if (method == "machine") {
           flutter::EncodableList cards;
           for (const std::string& card : desktop::GraphicsCards()) cards.push_back(flutter::EncodableValue(card));
@@ -275,6 +284,7 @@ void FlutterWindow::ReapplyGlass() {
 
 void FlutterWindow::OnDestroy() {
   perf_graph::Close();
+  tray::Remove();
   desktop::SavePlacementNow();
   desktop::Stop();
   links::Stop();
@@ -296,9 +306,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     desktop::PlacementChanged(hwnd);
   }
 
-  // An invite or friend link from another copy of the app (see links_windows.h).
-  if (message == WM_COPYDATA && links::Received(hwnd, lparam)) {
-    return TRUE;
+  // The tray icon's clicks and menu (tray.h).
+  if (message == WM_SHOWWINDOW && wparam) tray::WindowShown();
+  if (tray::Handle(hwnd, message, wparam, lparam)) return 0;
+
+  // An invite or friend link, or "come forward", from another copy of the app (see links_windows.h).
+  if (message == WM_COPYDATA) {
+    LRESULT answer = FALSE;
+    if (links::Received(hwnd, lparam, &answer)) return answer;
   }
 
   // Give Flutter, including plugins, an opportunity to handle window messages.

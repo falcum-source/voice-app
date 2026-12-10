@@ -22,7 +22,8 @@ void openDm(BuildContext context, AppState state, DmChat dm) {
   state.openDmChat(dm);
   if (!_isWide(context)) {
     rememberChat((c) => openDm(c, state, dm), () => state.showFriends && state.dmWith(dm.channelId) != null);
-    Navigator.push(context, SwipeBackRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+    final chat = state.chat!; // taken now: the page's builder runs again later, when this may be another or none
+    Navigator.push(context, SwipeBackRoute<void>(builder: (_) => ChatScreen(state, chat)));
   }
 }
 
@@ -483,7 +484,8 @@ Future<void> newMessage(BuildContext context, AppState state) async {
       await state.startGroupChat(picked.toList(), name: groupName.isEmpty ? null : groupName);
     }
     if (context.mounted && !_isWide(context) && state.chat != null) {
-      await Navigator.push(context, SwipeBackRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+      final chat = state.chat!;
+      await Navigator.push(context, SwipeBackRoute<void>(builder: (_) => ChatScreen(state, chat)));
     }
   } catch (e) {
     if (context.mounted) showError(context, e);
