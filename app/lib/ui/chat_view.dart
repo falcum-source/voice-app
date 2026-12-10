@@ -3037,6 +3037,14 @@ String _when(DateTime t) {
   return '${t.day} ${_months[t.month - 1]}${t.year == now.year ? '' : ' ${t.year}'}, ${_clock(t)}';
 }
 
+/// "edited at 12:44" under an edited message (with the day when it wasn't today).
+String _edited(DateTime t) {
+  final now = DateTime.now();
+  if (_sameDay(t, now)) return 'edited at ${_clock(t)}';
+  if (_sameDay(t, now.subtract(const Duration(days: 1)))) return 'edited yesterday at ${_clock(t)}';
+  return 'edited ${_when(t)}';
+}
+
 /// A message picked in a search: lit up for a moment, and tells the chat where it is so it can scroll to it.
 class _Focused extends StatelessWidget {
   const _Focused({super.key, required this.focused, required this.onShown, required this.child});
@@ -4156,7 +4164,7 @@ class _Bubble extends StatelessWidget {
                   if (m.editedAt != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 2),
-                      child: Text('edited', style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
+                      child: Text(_edited(m.editedAt!), style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
                     ),
                 ],
               ),
@@ -4197,7 +4205,7 @@ class _Bubble extends StatelessWidget {
           if (m.editedAt != null)
             Padding(
               padding: const EdgeInsets.only(top: 2),
-              child: Text('edited', style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
+              child: Text(_edited(m.editedAt!), style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
             ),
         ],
       );
@@ -4275,7 +4283,7 @@ class _Bubble extends StatelessWidget {
                           if (m.editedAt != null)
                             Padding(
                               padding: const EdgeInsets.only(top: 2),
-                              child: Text('edited', style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
+                              child: Text(_edited(m.editedAt!), style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
                             ),
                         ],
                       ),
