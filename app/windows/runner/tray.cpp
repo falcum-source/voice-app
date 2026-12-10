@@ -12,12 +12,14 @@ constexpr UINT kTrayMessage = WM_APP + 0x54;  // the icon's clicks come to the w
 constexpr UINT kIconId = 1;
 constexpr UINT kOpenCommand = 1;
 constexpr UINT kQuitCommand = 2;
+constexpr UINT kUpdateCommand = 3;
 const UINT kTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 
 bool shown = false;   // the icon is in the tray
 bool hidden = false;  // the window was hidden into the tray (until it's shown again)
 std::wstring tip;
 std::function<void()> quit;
+std::function<void()> check_update;
 HICON icon = nullptr;
 HWND owner = nullptr;  // the window the icon was added for
 
@@ -50,6 +52,7 @@ void Menu(HWND window, int x, int y) {
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
   AppendMenuW(menu, MF_STRING, kOpenCommand, (L"Open " + tip).c_str());
+  if (check_update) AppendMenuW(menu, MF_STRING, kUpdateCommand, L"Check for updates");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING, kQuitCommand, (L"Quit " + tip).c_str());
   SetMenuDefaultItem(menu, kOpenCommand, FALSE);
@@ -62,6 +65,10 @@ void Menu(HWND window, int x, int y) {
   DestroyMenu(menu);
   if (chosen == kOpenCommand) {
     ShowWindowAgain(window);
+  } else if (chosen == kUpdateCommand && check_update) {
+    // The answer shows in the window, so it comes forward first.
+    ShowWindowAgain(window);
+    check_update();
   } else if (chosen == kQuitCommand && quit) {
     quit();
   }
@@ -69,9 +76,11 @@ void Menu(HWND window, int x, int y) {
 
 }  // namespace
 
-void Set(HWND window, bool on, const std::wstring& tooltip, std::function<void()> on_quit) {
+void Set(HWND window, bool on, const std::wstring& tooltip, std::function<void()> on_quit,
+         std::function<void()> on_check_update) {
   tip = tooltip.empty() ? L"Destinova" : tooltip;
   quit = std::move(on_quit);
+  check_update = std::move(on_check_update);
   if (on) {
     Add(window);
   } else {

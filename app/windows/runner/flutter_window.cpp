@@ -3,6 +3,7 @@
 #include <dwmapi.h>
 #include <flutter/standard_method_codec.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -249,9 +250,18 @@ bool FlutterWindow::OnCreate() {
                              WideArgument(args, "status"), WideArgument(args, "detail"));
           result->Success();
         } else if (method == "tray") {
-          tray::Set(GetHandle(), BoolArgument(args, "on"), WideArgument(args, "tooltip"), [this]() {
-            if (desktop_channel_) desktop_channel_->InvokeMethod("trayQuit", nullptr);
-          });
+          std::function<void()> check_update;
+          if (BoolArgument(args, "checkUpdates")) {
+            check_update = [this]() {
+              if (desktop_channel_) desktop_channel_->InvokeMethod("trayCheckUpdates", nullptr);
+            };
+          }
+          tray::Set(
+              GetHandle(), BoolArgument(args, "on"), WideArgument(args, "tooltip"),
+              [this]() {
+                if (desktop_channel_) desktop_channel_->InvokeMethod("trayQuit", nullptr);
+              },
+              std::move(check_update));
           result->Success();
         } else if (method == "hideToTray") {
           tray::HideWindow(GetHandle());
@@ -282,6 +292,12 @@ bool FlutterWindow::OnCreate() {
             }));
           }
           result->Success(flutter::EncodableValue(apps));
+        } else if (method == "installedFonts") {
+          flutter::EncodableList fonts;
+          for (const std::wstring& font : desktop::InstalledFonts()) {
+            fonts.push_back(flutter::EncodableValue(Utf8FromUtf16(font.c_str())));
+          }
+          result->Success(flutter::EncodableValue(fonts));
         } else if (method == "appIcon") {
           int width = 0, height = 0;
           std::vector<uint8_t> pixels;

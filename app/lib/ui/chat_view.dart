@@ -3,6 +3,8 @@
 // under your newest message, and who is typing.
 // Press and hold a message on a phone (or right-click it on a computer): the chat dims and blurs, the message lifts
 // out, the reactions spring up above it and its actions (Reply, Copy, Copy image, Edit, Delete) below.
+// Dragging the mouse over messages (or Select after holding one) highlights them, to reply to one, or forward or
+// delete them together.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -10,7 +12,8 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/rendering.dart' show RenderAbstractViewport;
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, RenderMetaData, SliverMultiBoxAdaptorParentData;
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart' show openFiles;
 import 'package:flutter/services.dart';
@@ -45,7 +48,8 @@ import 'poll_view.dart';
 import 'message_search.dart' show showMessageSearch, isFindKey;
 import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
-import 'home_screen.dart' show MembersButton, channelIcon;
+import 'home_screen.dart' show MembersButton, channelIcon, openChannel;
+import 'font_choices.dart' show nameStyleOf;
 import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'snowfall.dart';
@@ -164,6 +168,8 @@ class _ChannelTitle extends StatelessWidget {
   const _ChannelTitle(this.chat);
   final ChannelChat chat;
 
+  static const _titleStyle = TextStyle(fontWeight: FontWeight.w700, fontSize: 17);
+
   @override
   Widget build(BuildContext context) {
     if (chat.kind == 'dm') {
@@ -180,6 +186,7 @@ class _ChannelTitle extends StatelessWidget {
             context,
             Avatar(other.username, size: 32, status: state.statusOf(other), statusRing: surfaceColor),
             custom: custom,
+            person: other.username,
           );
         },
       );
@@ -187,7 +194,8 @@ class _ChannelTitle extends StatelessWidget {
     return _row(context, null);
   }
 
-  Widget _row(BuildContext context, Widget? picture, {CustomStatus? custom}) => Row(
+  /// [person]: in a DM, the other person's username (their name shows in the font they picked for it).
+  Widget _row(BuildContext context, Widget? picture, {CustomStatus? custom, String? person}) => Row(
     children: [
       if (picture != null)
         picture
@@ -211,7 +219,7 @@ class _ChannelTitle extends StatelessWidget {
               chat.channelName,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+              style: person == null ? _titleStyle : nameStyleOf(person, _titleStyle),
             ),
             if (custom != null) CustomStatusLine(custom),
           ],
@@ -501,6 +509,30 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   String? heldId;
   bool showJump = false;
 
+  /// Messages highlighted together (by id): by dragging the mouse over them, or with Select after holding one. While
+  /// any are, a bar to reply, forward or delete takes the message box's place, and a click on a message adds it or
+  /// takes it out.
+  final _lit = <String>{};
+  bool get _picking => _lit.isNotEmpty;
+
+  /// The message rows on screen, by message id: which one the mouse is over while dragging.
+  final _rows = <String, BuildContext>{};
+  final _listBox = GlobalKey();
+
+  /// The left mouse button went down on the messages (where, and on which message); past a few pixels it's a drag
+  /// that highlights every message it passes, on top of the ones highlighted before it.
+  ({int pointer, Offset down, String from})? _drag;
+  bool _dragging = false;
+  Set<String> _litBefore = const {};
+  Offset _dragAt = Offset.zero;
+  Timer? _dragScroll;
+
+  /// The message highlighted last by a click: Shift+click highlights from it to the one clicked.
+  String? _pickFrom;
+
+  /// The highlighted messages are being deleted or forwarded.
+  bool _pickBusy = false;
+
   /// The "New messages" line (found by its key to scroll to it), and whether the bar at the top about it is done
   /// with: jumped to, closed, or the line scrolled into view.
   final _newLine = GlobalKey();
@@ -530,7 +562,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   void Function()? _stopBrowserPictures;
 
   /// People to @mention for what's typed after the @ before the cursor, most likely first; [picked] is highlighted.
-  /// What's being typed could be: people (after @) or the server's emojis (after :).
+  /// What's being typed could be: people (after @), the server's channels (after #) or its emojis (after :).
   List<Object> suggestions = [];
   int picked = 0;
   int? _mentionAt;
@@ -722,6 +754,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     super.didUpdateWidget(old);
     if (old.chat != widget.chat) {
       _keepDraft(old.chat);
+      _lit.clear();
+      _dragEnd();
       replyTo = null;
       editing = null;
       attached.clear();
@@ -749,6 +783,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   // Typing while nothing else takes the keys (say after clicking a message) types into the message box, as if it
   // had been clicked first.
   bool _typedAnywhere(KeyEvent event) {
+    // With messages highlighted: Escape lets them go, Delete deletes them.
+    if (_picking && event is KeyDownEvent && mounted && _open.lastOrNull == this) {
+      final key = event.logicalKey;
+      if ((key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.delete) &&
+          (ModalRoute.of(context)?.isCurrent ?? true) &&
+          !_anotherTextBox) {
+        if (key == LogicalKeyboardKey.escape) {
+          _clearLit();
+        } else {
+          unawaited(_deletePicked());
+        }
+        return true;
+      }
+    }
     if (isFindKey(event) && _hasKeyboard && mounted && !_isTickets) {
       // The search shortcut (Ctrl+F unless changed): the search (the newest chat on screen takes it).
       if (_open.lastOrNull != this || !(ModalRoute.of(context)?.isCurrent ?? true)) return false;
@@ -802,6 +850,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     _draftTimer?.cancel();
     _stopBrowserPictures?.call();
     _slowTick?.cancel();
+    _dragScroll?.cancel();
     _open.remove(this);
     HardwareKeyboard.instance.removeHandler(_typedAnywhere);
     WidgetsBinding.instance.removeObserver(this);
@@ -843,6 +892,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   void _scrolled() {
+    // Scrolled (the wheel) while dragging over messages: the drag reaches other messages now.
+    if (_dragging) WidgetsBinding.instance.addPostFrameCallback((_) => _dragPick());
     // The list runs from the bottom: the top (older messages) is the far end.
     if (scroll.position.pixels > scroll.position.maxScrollExtent - 600) unawaited(chat.loadOlder());
     if (!_restoring) {
@@ -917,7 +968,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
-    // While @ or : suggestions show: up and down pick one, Enter or Tab puts it in, Escape hides them.
+    // While @, # or : suggestions show: up and down pick one, Enter or Tab puts it in, Escape hides them.
     if (suggestions.isNotEmpty) {
       if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
         final step = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
@@ -1359,14 +1410,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   // ---------- @mentions ----------
-  /// Who can be mentioned here: the server's members, or the group chat's (not in a one-to-one DM).
+  /// Who can be mentioned here: the server's members, or the DM's or group chat's people.
   List<User> get _people {
     final state = widget.state;
     final everyone = chat.isServer
         ? state.group?.members ?? const <User>[]
-        : chat.kind == 'group'
-        ? state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[]
-        : const <User>[];
+        : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[];
     return everyone.toList(); // yourself included: you can @mention yourself
   }
 
@@ -1387,7 +1436,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ? _typedMention.firstMatch(input.text.substring(0, selection.baseOffset))
         : null;
     if (match == null) {
-      _findEmoji(selection);
+      if (!_findChannel(selection)) _findEmoji(selection);
       return;
     }
     final typed = match[1]!.toLowerCase();
@@ -1449,6 +1498,35 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       for (final p in people) if (!rank.containsKey(p.username.toLowerCase())) p,
     ].take(6).toList();
     if (picked >= suggestions.length) picked = 0;
+  }
+
+  static final _typedChannel = RegExp(r'(?:^|\s)#([^\s#]*)$');
+
+  /// Looks for a # being typed just before the cursor in a server, and lists its text channels it could be: names
+  /// starting with what's typed first, then names with it anywhere, in the server's own order.
+  bool _findChannel(TextSelection selection) {
+    final group = _group;
+    final match = group != null && selection.isValid && selection.isCollapsed && editing == null
+        ? _typedChannel.firstMatch(input.text.substring(0, selection.baseOffset))
+        : null;
+    if (match == null) return false;
+    final typed = match[1]!.toLowerCase();
+    final at = selection.baseOffset - typed.length - 1;
+    if (at != _mentionAt) picked = 0;
+    _mentionAt = at;
+    if (at == _dismissedAt) {
+      suggestions = [];
+      return true;
+    }
+    final found = group!.channels.where((c) => c.name.toLowerCase().contains(typed)).toList();
+    // Stable: the server's order is kept within each group.
+    final starting = [for (final c in found) if (c.name.toLowerCase().startsWith(typed)) c];
+    suggestions = [
+      ...starting,
+      for (final c in found) if (!c.name.toLowerCase().startsWith(typed)) c,
+    ].take(8).toList();
+    if (picked >= suggestions.length) picked = 0;
+    return true;
   }
 
   static final _typedEmoji = RegExp(r'(?:^|\s):([A-Za-z0-9_+\-]{2,32})$');
@@ -1803,6 +1881,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     User person => _mention(person.handle),
     Role role => _mention(role.name),
     _PingAll all => _mention(all.name),
+    TextChannel channel => _putText('#${channel.name} '),
     CustomEmoji emoji => _putEmoji(emoji),
     _NamedEmoji emoji => _putStandard(emoji.emoji),
     _Command command => _putCommand(command),
@@ -1862,11 +1941,342 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     await chat.react(message, emoji);
   }
 
+  // ---------- Highlighting several messages ----------
+  /// Real messages that arrived can be highlighted: not a notice, one still being sent, or one already deleted.
+  static bool _pickable(ChatMessage m) => m.kind == null && !m.deleted && !m.pending && !m.failed;
+
+  /// The highlighted messages, oldest first.
+  List<ChatMessage> get _litMessages => [
+    for (final m in chat.messages)
+      if (_lit.contains(m.id) && _pickable(m)) m,
+  ];
+
+  /// Ones that are gone meanwhile (deleted by someone, or by you) aren't highlighted any more.
+  void _pruneLit() {
+    if (_lit.isEmpty) return;
+    final here = {
+      for (final m in chat.messages)
+        if (_pickable(m)) m.id,
+    };
+    _lit.removeWhere((id) => !here.contains(id));
+    // The last one went: Back leaves the chat again (see build).
+    if (_lit.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  void _clearLit() {
+    if (_lit.isEmpty || _pickBusy) return;
+    setState(_lit.clear);
+    _focusSoon();
+  }
+
+  /// The messages from one to another (either way round), as their ids.
+  Set<String> _between(String a, String b) {
+    final messages = chat.messages;
+    final from = messages.indexWhere((m) => m.id == a);
+    final to = messages.indexWhere((m) => m.id == b);
+    if (from < 0 || to < 0) return const {};
+    return {
+      for (var i = math.min(from, to); i <= math.max(from, to); i++)
+        if (_pickable(messages[i])) messages[i].id,
+    };
+  }
+
+  /// A click (or tap) on a message while some are highlighted: it joins them or leaves them. With Shift, every
+  /// message from the last one clicked up to it joins.
+  void _pick(ChatMessage message) {
+    if (!_pickable(message) || _pickBusy) return;
+    final from = _pickFrom;
+    setState(() {
+      if (HardwareKeyboard.instance.isShiftPressed && from != null && _lit.contains(from)) {
+        _lit.addAll(_between(from, message.id));
+      } else if (!_lit.remove(message.id)) {
+        _lit.add(message.id);
+      }
+      _pickFrom = message.id;
+    });
+    if (!_picking) _focusSoon();
+  }
+
+  /// The message row at this height of the window (the nearest one, at most [within] away), by its message's id.
+  String? _rowAt(double y, {double within = double.infinity}) {
+    String? found;
+    var nearest = within;
+    for (final MapEntry(key: id, value: row) in _rows.entries) {
+      final box = row.mounted ? row.findRenderObject() : null;
+      if (box is! RenderBox || !box.attached || !box.hasSize) continue;
+      final top = box.localToGlobal(Offset.zero).dy;
+      final bottom = top + box.size.height;
+      final away = y < top ? top - y : (y > bottom ? y - bottom : 0.0);
+      if (away <= nearest) {
+        found = id;
+        nearest = away;
+        if (away == 0) break;
+      }
+    }
+    return found;
+  }
+
+  /// The left mouse button went down on the messages: maybe the start of a drag over them.
+  void _dragDown(PointerDownEvent event) {
+    if (event.kind != PointerDeviceKind.mouse || event.buttons != kPrimaryMouseButton) return;
+    if (_drag != null || heldId != null || _pickBusy || recorder.recording) return;
+    final list = _listBox.currentContext?.findRenderObject();
+    // Not on the scroll bar along the right edge: that drag scrolls.
+    if (list is! RenderBox || event.localPosition.dx > list.size.width - 14) return;
+    // Nor on something dragged itself (a video's or voice message's seek bar).
+    final hit = HitTestResult();
+    WidgetsBinding.instance.hitTestInView(hit, event.position, event.viewId);
+    if (hit.path.any((e) => e.target is RenderMetaData && (e.target as RenderMetaData).metaData == DragsItself.mark)) {
+      return;
+    }
+    final from = _rowAt(event.position.dy, within: 24);
+    if (from == null) return;
+    _drag = (pointer: event.pointer, down: event.position, from: from);
+  }
+
+  void _dragMove(PointerMoveEvent event) {
+    final drag = _drag;
+    if (drag == null || event.pointer != drag.pointer) return;
+    if (!_dragging) {
+      // Only past where a click stops being a click (and a hold a hold), so neither also happens.
+      if ((event.position - drag.down).distance <= kTouchSlop) return;
+      _dragging = true;
+      _litBefore = {..._lit};
+      _dragScroll = Timer.periodic(const Duration(milliseconds: 16), (_) => _dragEdge());
+    }
+    _dragAt = event.position;
+    _dragPick();
+  }
+
+  void _dragEnd([PointerEvent? event]) {
+    final drag = _drag;
+    if (drag == null || (event != null && event.pointer != drag.pointer)) return;
+    _dragScroll?.cancel();
+    _dragScroll = null;
+    if (_dragging && _lit.contains(drag.from)) _pickFrom = drag.from;
+    _drag = null;
+    _dragging = false;
+  }
+
+  /// Highlights every message between where the drag started and where the mouse is now.
+  void _dragPick() {
+    final drag = _drag;
+    if (drag == null || !_dragging || !mounted) return;
+    final to = _rowAt(_dragAt.dy);
+    if (to == null) return;
+    final now = {..._litBefore, ..._between(drag.from, to)};
+    if (setEquals(now, _lit)) return;
+    final first = _lit.isEmpty;
+    setState(() {
+      _lit
+        ..clear()
+        ..addAll(now);
+    });
+    if (first) unawaited(HapticFeedback.selectionClick());
+  }
+
+  /// While dragging near the top or bottom of the messages (or past it), they scroll along, faster the further.
+  void _dragEdge() {
+    final list = _listBox.currentContext?.findRenderObject();
+    if (!_dragging || list is! RenderBox || !list.hasSize || !scroll.hasClients) return;
+    const edge = 44.0;
+    final top = list.localToGlobal(Offset.zero).dy;
+    final bottom = top + list.size.height;
+    // The list runs from the bottom: further up is a higher scroll position.
+    final by = _dragAt.dy < top + edge
+        ? top + edge - _dragAt.dy
+        : (_dragAt.dy > bottom - edge ? bottom - edge - _dragAt.dy : 0.0);
+    if (by == 0) return;
+    final position = scroll.position;
+    final to = (position.pixels + by.clamp(-120.0, 120.0) * .3).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if (to != position.pixels) scroll.jumpTo(to);
+  }
+
+  /// Reply, from the bar: to the one highlighted message.
+  void _replyPicked() {
+    final message = _litMessages.singleOrNull;
+    if (message == null || _pickBusy) return;
+    setState(() {
+      _lit.clear();
+      editing = null;
+      replyTo = message;
+    });
+    // The message box is back on the next frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) focus.requestFocus();
+    });
+  }
+
+  /// Forward, from the bar: every highlighted message, oldest first, to one other chat.
+  Future<void> _forwardPicked() async {
+    final messages = _litMessages;
+    if (messages.isEmpty || _pickBusy) return;
+    final to = await _forwardWhere();
+    if (to == null || !mounted) return;
+    setState(() => _pickBusy = true);
+    var sent = 0;
+    try {
+      for (final message in messages) {
+        // The server takes so many messages in ten seconds: past that, wait a little and go on.
+        for (var tries = 0; ; tries++) {
+          try {
+            await _forwardTo(to.$1, message);
+            break;
+          } on ApiException catch (e) {
+            if (e.status != 429 || tries >= 6) rethrow;
+            await Future<void>.delayed(const Duration(seconds: 2));
+          }
+        }
+        sent++;
+        _lit.remove(message.id);
+        if (mounted) setState(() {});
+      }
+      if (mounted) showMessage(context, 'Forwarded ${sent == 1 ? '' : '$sent messages '}to ${to.$2}');
+    } catch (e) {
+      // Some went and one didn't: the rest stay highlighted, to try again.
+      if (mounted) showError(context, sent == 0 ? e : 'Forwarded $sent of ${messages.length}. $e');
+    } finally {
+      if (mounted) setState(() => _pickBusy = false);
+      if (mounted && !_picking) _focusSoon();
+    }
+  }
+
+  /// Delete, from the bar (or the Delete key): every highlighted message, for you or for everyone, after asking.
+  Future<void> _deletePicked() async {
+    final messages = _litMessages;
+    if (messages.isEmpty || _pickBusy) return;
+    final count = messages.length;
+    // Yours (and, for whoever can manage messages in a server, anyone's) can go for everyone.
+    final forAll = messages.where(_canDeleteForAll).length;
+    final where = '${chat.isServer ? '#' : ''}${chat.channelName}';
+    final choice = await showAppDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(count == 1 ? 'Delete this message?' : 'Delete $count messages?'),
+        content: Text(
+          forAll == count
+              ? 'Delete ${count == 1 ? 'it' : 'them'} for everyone in $where, or only remove '
+                    '${count == 1 ? 'it' : 'them'} for you. This can’t be undone.'
+              : forAll == 0
+              ? '${count == 1 ? 'It goes' : 'They go'} away for you; the others in the channel still see '
+                    '${count == 1 ? 'it' : 'them'}.'
+              : 'Only yours ($forAll of $count) can be deleted for everyone in $where; the rest are only removed '
+                    'for you. This can’t be undone.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(context, 'me'), child: const Text('Delete for me')),
+          if (forAll > 0)
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: danger),
+              onPressed: () => Navigator.pop(context, 'everyone'),
+              child: Text(
+                forAll < count
+                    ? 'Delete yours for everyone'
+                    : messages.every((m) => m.mine)
+                    ? 'Delete for everyone'
+                    : 'Delete for everyone (owner)',
+              ),
+            ),
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return;
+    setState(() => _pickBusy = true);
+    try {
+      for (final message in messages) {
+        await chat.delete(message, forEveryone: choice == 'everyone' && _canDeleteForAll(message));
+        if (!mounted) return;
+        _lit.remove(message.id);
+        if (replyTo?.id == message.id) setState(() => replyTo = null);
+        if (editing?.id == message.id) _cancelCompose();
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _pickBusy = false);
+      if (mounted && !_picking) _focusSoon();
+    }
+  }
+
+  /// In the message box's place while messages are highlighted: how many, and what to do with them.
+  Widget _pickBar() {
+    final count = _litMessages.length;
+    final compact = _compact(context);
+    Widget action(IconData icon, String label, VoidCallback? onTap, {Color color = Colors.white, String? why}) {
+      final button = compact
+          ? IconButton(tooltip: why ?? label, icon: Icon(icon), color: color, onPressed: onTap)
+          : TextButton.icon(
+              icon: Icon(icon, size: 18),
+              label: Text(label),
+              style: TextButton.styleFrom(
+                foregroundColor: color,
+                textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+              ),
+              onPressed: onTap,
+            );
+      return why == null || compact ? button : Tooltip(message: why, child: button);
+    }
+
+    return Container(
+      color: panelColor,
+      width: double.infinity,
+      child: BottomBarSafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(6, 9, 10, 11),
+          child: Row(
+            children: [
+              IconButton(
+                tooltip: _hasKeyboard ? 'Stop selecting (Esc)' : 'Stop selecting',
+                icon: const Icon(Icons.close),
+                onPressed: _pickBusy ? null : _clearLit,
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  count == 1 ? '1 message' : '$count messages',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
+                ),
+              ),
+              if (_pickBusy)
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 10),
+                  child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                ),
+              action(
+                Icons.undo_rounded,
+                'Reply',
+                count == 1 && !_pickBusy ? _replyPicked : null,
+                why: count == 1 ? null : 'A reply answers one message',
+              ),
+              action(Icons.redo_rounded, 'Forward', _pickBusy ? null : () => unawaited(_forwardPicked())),
+              action(
+                Icons.delete_outline_rounded,
+                'Delete',
+                _pickBusy ? null : () => unawaited(_deletePicked()),
+                color: danger,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   // ---------- Holding a message ----------
   /// Lifts the message out with your reactions above it and its actions below; with [reactOnly] (the React button),
   /// only the reactions.
   Future<void> _hold(ChatMessage message, GlobalKey bubbleKey, {bool reactOnly = false}) async {
-    if (message.pending || message.failed || heldId != null) return;
+    if (message.pending || message.failed || heldId != null || _picking || _dragging) return;
     final box = bubbleKey.currentContext?.findRenderObject() as RenderBox?;
     if (box == null || !box.attached) return;
     // Measured from the page layer the held message is shown on, not the window: on a PC the title bar (and on the
@@ -1880,6 +2290,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (!reactOnly) ...[
         if (!message.deleted) _HoldAction.reply,
         if (!message.deleted) _HoldAction.forward,
+        if (_pickable(message)) _HoldAction.select,
         if (message.text.isNotEmpty)
           isLoneGifLink(message.text)
               ? _HoldAction.copyGif
@@ -1936,6 +2347,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           focus.requestFocus();
         case _HoldAction.forward:
           await _forward(message);
+        case _HoldAction.select:
+          setState(() {
+            _lit.add(message.id);
+            _pickFrom = message.id;
+          });
         case _HoldAction.copy:
         case _HoldAction.copyLink:
         case _HoldAction.copyGif:
@@ -2096,11 +2512,19 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// Sends a copy of the message (its words and picture) to another chat: a DM, a group chat or a channel of any of
   /// your servers. It shows there as forwarded.
   Future<void> _forward(ChatMessage message) async {
-    final to = await showAppDialog<(String, String)>(
-      context: context,
-      builder: (context) => _ForwardDialog(state: widget.state, from: chat.channelId, myId: chat.myId),
-    );
+    final to = await _forwardWhere();
     if (to == null || !mounted) return;
+    await _forwardTo(to.$1, message);
+    if (mounted) showMessage(context, 'Forwarded to ${to.$2}');
+  }
+
+  /// Asks where to forward to: the chat's channel id and its name (null: nowhere after all).
+  Future<(String, String)?> _forwardWhere() => showAppDialog<(String, String)>(
+    context: context,
+    builder: (context) => _ForwardDialog(state: widget.state, from: chat.channelId, myId: chat.myId),
+  );
+
+  Future<void> _forwardTo(String channelId, ChatMessage message) async {
     final api = chat.api;
     // Its pictures and videos (all of an album) are downloaded and sent up again there.
     Future<ChatPicture> resend(ChatPicture sent) async {
@@ -2112,7 +2536,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         sent.width,
         sent.height,
       );
-      return api.uploadPicture(to.$1, picture);
+      return api.uploadPicture(channelId, picture);
     }
 
     final sent = message.picture;
@@ -2137,16 +2561,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           ? OutgoingFile(bytes, file.name, type: file.type)
           : OutgoingFile(bytes, 'voice-message', voice: true, duration: voice!.duration, wave: voice.wave);
     }
-    final (sentFile, sentVoice) = again == null ? (null, null) : await api.uploadFile(to.$1, again);
+    final (sentFile, sentVoice) = again == null ? (null, null) : await api.uploadFile(channelId, again);
     await api.sendMessage(
-      to.$1,
+      channelId,
       message.text,
       pictureId: uploaded?.id ?? sentFile?.id ?? sentVoice?.id,
       morePictureIds: uploaded == null ? const [] : [for (final p in more) p.id],
       forwarded: true,
       fallback: again?.fallback,
     );
-    if (mounted) showMessage(context, 'Forwarded to ${to.$2}');
   }
 
   Future<void> _delete(ChatMessage message, bool canDeleteForAll) async {
@@ -2201,6 +2624,17 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    // Back (a phone's button or swipe) with messages highlighted lets them go first, before leaving the chat.
+    return PopScope(
+      canPop: !_picking,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) _clearLit();
+      },
+      child: _dropArea(),
+    );
+  }
+
+  Widget _dropArea() {
     return DropTarget(
       onDragEntered: (_) => setState(() => dropping = true),
       onDragExited: (_) => setState(() => dropping = false),
@@ -2310,8 +2744,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               ),
             ),
             if (chat.error != 'This channel was deleted.')
+              // Messages are highlighted: what to do with them, in the message box's place.
+              if (_litMessages.isNotEmpty)
+                _pickBar()
               // A message request: accept it before answering (or decline it).
-              if (chat.kind == 'dm' ? widget.state.openRequest : null case final request?
+              else if (chat.kind == 'dm' ? widget.state.openRequest : null case final request?
                   when request.channelId == chat.channelId)
                 MessageRequestBar(widget.state, request, onAnswered: () => setState(() {}))
               else
@@ -2330,6 +2767,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       chat.isServer && widget.state.group?.channels.any((c) => c.id == chat.channelId && c.kind == 'tickets') == true;
 
   Widget _messageList() {
+    _pruneLit();
     final messages = chat.messages;
     // Your newest real message: a notice in your name ("you pinned a message", a call) has no receipt of its own.
     final myNewest = messages.where((m) => m.mine && !m.deleted && m.kind == null).lastOrNull;
@@ -2386,6 +2824,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           startsRun: startsRun,
           endsRun: endsRun,
           hidden: heldId == m.id,
+          rows: _rows,
+          picking: _picking,
+          picked: _lit.contains(m.id),
+          onPick: () => _pick(m),
           receipt: identical(m, myNewest) || m.failed ? chat.receiptFor(m) : null,
           onHold: _hold,
           onReply: () {
@@ -2428,13 +2870,21 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       final key = rows[i].key;
       if (key != null) at[key] = i + 1;
     }
-    return ListView.builder(
-      controller: scroll,
-      reverse: true,
-      padding: const EdgeInsets.only(top: 8, bottom: 4),
-      itemCount: rows.length + 1,
-      itemBuilder: (context, index) => index == 0 ? _TypingRow(chat.typing, nameOf: _nameOf) : rows[index - 1],
-      findChildIndexCallback: (key) => at[key],
+    // Dragging the mouse over the messages highlights them (see _dragDown).
+    return Listener(
+      key: _listBox,
+      onPointerDown: _dragDown,
+      onPointerMove: _dragMove,
+      onPointerUp: _dragEnd,
+      onPointerCancel: _dragEnd,
+      child: ListView.builder(
+        controller: scroll,
+        reverse: true,
+        padding: const EdgeInsets.only(top: 8, bottom: 4),
+        itemCount: rows.length + 1,
+        itemBuilder: (context, index) => index == 0 ? _TypingRow(chat.typing, nameOf: _nameOf) : rows[index - 1],
+        findChildIndexCallback: (key) => at[key],
+      ),
     );
   }
 
@@ -2635,6 +3085,24 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                           style: const TextStyle(fontSize: 12, color: mutedText),
                         ),
                       ),
+                    ],
+                  ),
+                  TextChannel channel => Row(
+                    children: [
+                      SizedBox.square(
+                        dimension: 28,
+                        child: Center(child: Icon(channelIcon(channel), size: 20, color: mutedText)),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          channel.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      if (channel.id == chat.channelId)
+                        const Text('here', style: TextStyle(fontSize: 12, color: mutedText)),
                     ],
                   ),
                   _NamedEmoji emoji => Row(
@@ -3463,7 +3931,8 @@ class _Notice extends StatelessWidget {
     }
     // The tappable parts, in order: the person's name (their card) and, in a pin line, "pinned" (the pinned messages).
     final parts = <(int, int, VoidCallback, TextStyle)>[
-      if (at >= 0) (at, at + name.length, open!, style.copyWith(fontWeight: FontWeight.w800)),
+      // (the name in the font they picked for it)
+      if (at >= 0) (at, at + name.length, open!, nameStyleOf(message.username, style.copyWith(fontWeight: FontWeight.w800))!),
       if (pinsAt >= 0 && (at < 0 || pinsAt >= at + name.length || pinsAt + pinWord.length <= at))
         (pinsAt, pinsAt + pinWord.length, onPins!, style.copyWith(fontWeight: FontWeight.w800, decoration: TextDecoration.underline)),
     ]..sort((a, b) => a.$1.compareTo(b.$1));
@@ -3551,7 +4020,7 @@ class _AuditLine extends StatelessWidget {
                     children: [
                       TextSpan(
                         text: group?.nameOf(message.username) ?? shownName(message.username),
-                        style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white),
+                        style: nameStyleOf(message.username, const TextStyle(fontWeight: FontWeight.w700, color: Colors.white)),
                       ),
                       TextSpan(text: ' ${message.text}'),
                     ],
@@ -3617,7 +4086,7 @@ class _CallNotice extends StatelessWidget {
                   children: [
                     TextSpan(
                       text: message.mine ? 'You' : shownName(message.username),
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+                      style: nameStyleOf(message.username, const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
                     ),
                     TextSpan(text: ' ${message.text}'),
                   ],
@@ -3729,6 +4198,10 @@ class _MessageRow extends StatefulWidget {
     required this.startsRun,
     required this.endsRun,
     required this.hidden,
+    required this.rows,
+    required this.picking,
+    required this.picked,
+    required this.onPick,
     required this.receipt,
     required this.onHold,
     required this.onReply,
@@ -3744,6 +4217,15 @@ class _MessageRow extends StatefulWidget {
   final bool startsRun;
   final bool endsRun;
   final bool hidden;
+
+  /// The chat's rows on screen by message id: this one adds itself while it's there.
+  final Map<String, BuildContext> rows;
+
+  /// Messages are being highlighted: a click anywhere on this one highlights it (or not any more), and does
+  /// nothing else. [picked]: it's one of them.
+  final bool picking;
+  final bool picked;
+  final VoidCallback onPick;
   final String? receipt;
   final Future<void> Function(ChatMessage, GlobalKey, {bool reactOnly}) onHold;
   final VoidCallback onReply;
@@ -3777,15 +4259,32 @@ class _MessageRowState extends State<_MessageRow> {
   static _MessageRowState? _shown;
 
   @override
+  void initState() {
+    super.initState();
+    widget.rows[widget.message.id] = context;
+  }
+
+  @override
+  void didUpdateWidget(_MessageRow old) {
+    super.didUpdateWidget(old);
+    if (old.message.id != widget.message.id || !identical(old.rows, widget.rows)) {
+      if (identical(old.rows[old.message.id], context)) old.rows.remove(old.message.id);
+      widget.rows[widget.message.id] = context;
+    }
+  }
+
+  @override
   void dispose() {
     squeeze?.cancel();
     leaving?.cancel();
     if (_shown == this) _shown = null;
+    if (identical(widget.rows[widget.message.id], context)) widget.rows.remove(widget.message.id);
     super.dispose();
   }
 
   void _hover(bool on) {
     leaving?.cancel();
+    if (on && widget.picking) return;
     if (on) {
       if (_shown != this) {
         _shown?._unhover();
@@ -3917,7 +4416,7 @@ class _MessageRowState extends State<_MessageRow> {
     return OverlayPortal(
       controller: toolsShown,
       overlayChildBuilder: (overlay) {
-        if (!hovering || !canHold || widget.hidden) return const SizedBox.shrink();
+        if (!hovering || !canHold || widget.hidden || widget.picking) return const SizedBox.shrink();
         // The bar stays inside the chat's list: it never covers the call panel or anything else above or below
         // the chat. A message right at the top of the list shows its bar below its top edge instead of above it.
         final area = _listArea(overlay);
@@ -3951,11 +4450,24 @@ class _MessageRowState extends State<_MessageRow> {
           ],
         );
       },
-      child: _SwipeToReply(
-        enabled: canHold && !m.deleted && m.kind == null,
-        onReply: widget.onReply,
-        onEdit: widget.onEdit,
-        child: _row(context, m, mine, bubble, time),
+      // While messages are being highlighted, a click anywhere on the row is for that alone: nothing in it (a link,
+      // a picture, the swipe to reply) takes it. A highlighted one has a band of the accent colour behind it.
+      child: GestureDetector(
+        behavior: widget.picking ? HitTestBehavior.opaque : HitTestBehavior.deferToChild,
+        onTap: widget.picking ? widget.onPick : null,
+        child: AbsorbPointer(
+          absorbing: widget.picking,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 110),
+            color: accent.withValues(alpha: widget.picked ? .2 : 0),
+            child: _SwipeToReply(
+              enabled: canHold && !m.deleted && m.kind == null,
+              onReply: widget.onReply,
+              onEdit: widget.onEdit,
+              child: _row(context, m, mine, bubble, time),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -3975,8 +4487,18 @@ class _MessageRowState extends State<_MessageRow> {
   double _top(BuildContext overlay) {
     final row = context.findRenderObject();
     final into = overlay.findRenderObject();
-    if (row is! RenderBox || into is! RenderBox || !row.hasSize) return double.infinity;
+    if (row is! RenderBox || into is! RenderBox || !row.hasSize || !_placed(row)) return double.infinity;
     return into.globalToLocal(row.localToGlobal(Offset.zero)).dy;
+  }
+
+  /// Whether a row has its place in the chat's list. When a new message moves the rows along, a row can be built
+  /// again before the list has placed it, and asking where it is on screen then fails.
+  static bool _placed(RenderObject row) {
+    for (RenderObject? at = row; at != null; at = at.parent) {
+      final data = at.parentData;
+      if (data is SliverMultiBoxAdaptorParentData) return data.layoutOffset != null;
+    }
+    return true;
   }
 
   /// A mouse wheel notch over the hover bar scrolls the chat, as it would over the message itself.
@@ -4583,6 +5105,7 @@ class _ReplyQuote extends StatelessWidget {
         children: [
           MemberName(
             reply.username == null ? 'Reply' : (reply.mine ? 'You' : reply.username!),
+            fontOf: reply.username,
             group: group,
             userId: group?.members.where((u) => u.username == reply.username).firstOrNull?.id ?? '',
             fallback: ink.withValues(alpha: .85),
@@ -4628,9 +5151,9 @@ class _LinkText extends StatefulWidget {
 }
 
 class _LinkTextState extends State<_LinkText> {
-  // Links, and @mentions (usernames are letters, numbers, dots and underscores).
+  // Links, @mentions (usernames are letters, numbers, dots and underscores) and #channels.
   static final _links = RegExp(
-    r'https?://[^\s<>"]+[^\s<>".,;:!?)\]]|(?<![\w@])@[A-Za-z0-9_.]*[A-Za-z0-9_]',
+    r'https?://[^\s<>"]+[^\s<>".,;:!?)\]]|(?<![\w@])@[A-Za-z0-9_.]*[A-Za-z0-9_]|(?<![\w#&/])#[^\s#<>]+',
     caseSensitive: false,
   );
   final _taps = <TapGestureRecognizer>[];
@@ -4646,10 +5169,16 @@ class _LinkTextState extends State<_LinkText> {
   /// Spoilers tapped open, by line and spoiler.
   final _revealed = <String>{};
 
+  /// Drop-downs (">>> Title") opened, by their place among the message's blocks.
+  final _opened = <int>{};
+
   @override
   void didUpdateWidget(_LinkText old) {
     super.didUpdateWidget(old);
-    if (old.text != widget.text) _revealed.clear();
+    if (old.text != widget.text) {
+      _revealed.clear();
+      _opened.clear();
+    }
   }
 
   @override
@@ -4697,6 +5226,7 @@ class _LinkTextState extends State<_LinkText> {
                 ),
                 child: Text.rich(TextSpan(style: style, children: lines(l))),
               ),
+              MdFold(:final title, lines: final l) => _fold(i, title, l, lines(l), style),
               MdCode(:final code) => Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -4711,6 +5241,38 @@ class _LinkTextState extends State<_LinkText> {
                 ),
               ),
             },
+          ),
+      ],
+    );
+  }
+
+  /// A drop-down: a button like the update posts' "Bug fixes (4)", with its lines under it once pressed. [spans] are
+  /// made even while it's shut, so the spoilers after it keep their numbers when it opens.
+  Widget _fold(int block, String title, List<MdLine> inside, List<InlineSpan> spans, TextStyle style) {
+    final open = _opened.contains(block);
+    final points = inside.where((l) => l.bullet != null).length;
+    final name = parseInline(title).map((s) => s.text).join();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: OutlinedButton.icon(
+            onPressed: inside.isEmpty ? null : () => setState(() => open ? _opened.remove(block) : _opened.add(block)),
+            icon: Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18),
+            label: Text(points > 0 ? '$name ($points)' : name),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: accent,
+              side: BorderSide(color: accent.withValues(alpha: .45)),
+              visualDensity: VisualDensity.compact,
+            ),
+          ),
+        ),
+        if (open)
+          Padding(
+            padding: const EdgeInsets.only(left: 6, top: 2),
+            child: Text.rich(TextSpan(style: style, children: spans)),
           ),
       ],
     );
@@ -4763,6 +5325,32 @@ class _LinkTextState extends State<_LinkText> {
     for (final match in _links.allMatches(text)) {
       if (match.start > at) spans.addAll(_words(text.substring(at, match.start)));
       final url = match[0]!;
+      if (url.startsWith('#')) {
+        // A #channel of this server (the longest name it starts with, so "#general." links #general); else words.
+        final channel = _channelIn(url.substring(1));
+        if (channel == null) {
+          spans.addAll(_words(url));
+        } else {
+          final tap = TapGestureRecognizer()..onTap = () => _openChannel(channel);
+          _taps.add(tap);
+          spans.add(
+            TextSpan(
+              text: '#${channel.name}',
+              recognizer: tap,
+              mouseCursor: SystemMouseCursors.click,
+              style: TextStyle(
+                color: accent,
+                fontWeight: FontWeight.w700,
+                background: Paint()..color = accent.withValues(alpha: .14),
+              ),
+            ),
+          );
+          final rest = url.substring(channel.name.length + 1);
+          if (rest.isNotEmpty) spans.addAll(_words(rest));
+        }
+        at = match.end;
+        continue;
+      }
       if (url.startsWith('@')) {
         if (!widget.tags.contains(url.substring(1).toLowerCase())) {
           spans.addAll(_words(url));
@@ -4817,6 +5405,29 @@ class _LinkTextState extends State<_LinkText> {
   }
 
   List<InlineSpan> _words(String words) => withCustomEmojis(words, widget.group, 22);
+
+  /// The server's text channel [after] (what follows a #) names: the longest channel name it starts with, ending
+  /// where a word does.
+  TextChannel? _channelIn(String after) {
+    final chat = widget.chat;
+    final group = widget.group;
+    if (group == null || chat == null || !chat.isServer) return null;
+    final lower = after.toLowerCase();
+    TextChannel? best;
+    for (final c in group.channels) {
+      final name = c.name.toLowerCase();
+      if (name.isEmpty || !lower.startsWith(name)) continue;
+      if (lower.length > name.length && RegExp(r'[\w-]').hasMatch(lower[name.length])) continue;
+      if (best == null || name.length > best.name.length) best = c;
+    }
+    return best;
+  }
+
+  void _openChannel(TextChannel channel) {
+    final state = AppScope.of(context);
+    if (state.chat?.channelId == channel.id) return;
+    openChannel(context, state, channel);
+  }
 }
 
 /// Who an @mention in [chat] names: someone in this server or group chat, in the DM, a friend, or you (by the
@@ -4939,6 +5550,7 @@ List<String> emojisIn(String text) => [for (final m in _emojiPattern.allMatches(
 enum _HoldAction {
   reply('Reply', Icons.undo_rounded),
   forward('Forward', Icons.redo_rounded),
+  select('Select', Icons.check_circle_outline_rounded),
   copy('Copy', Icons.copy_rounded),
   copyLink('Copy link', Icons.link_rounded),
   copyGif('Copy GIF', Icons.gif_box_outlined),
@@ -6004,7 +6616,7 @@ class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderS
     return RawGestureDetector(
       gestures: {
         _LeftwardDrag: GestureRecognizerFactoryWithHandlers<_LeftwardDrag>(
-          // Fingers only: with a mouse, dragging across a message selects its words.
+          // Fingers only: with a mouse, dragging across messages highlights them.
           () => _LeftwardDrag(supportedDevices: const {PointerDeviceKind.touch, PointerDeviceKind.stylus}),
           (r) => r
             ..onUpdate = _update

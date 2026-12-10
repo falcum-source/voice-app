@@ -258,13 +258,17 @@ class _MemberTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: cardColor,
-      // The camera picture is cut to the tile's rounded corners.
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: speaking ? speakingGreen : Colors.transparent, width: 2),
+    return SpeakingFade(
+      speaking: speaking,
+      builder: (context, t, child) => Material(
+        color: cardColor,
+        // The camera picture is cut to the tile's rounded corners.
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: speakingGreen.withValues(alpha: t), width: 2),
+        ),
+        child: child,
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
@@ -1213,6 +1217,29 @@ class DmCallPanel extends StatelessWidget {
                                 color: danger,
                                 onTap: voice.leave,
                               ),
+                              // The stream you watch: fill the panel with it, or full screen (as in the sliding
+                              // bar once it fills the panel), at the far right.
+                              if (watching && docked != null) ...[
+                                Container(
+                                  width: 1,
+                                  height: 30,
+                                  margin: const EdgeInsets.symmetric(horizontal: 12),
+                                  color: Colors.white.withValues(alpha: .1),
+                                ),
+                                _RoundButton(
+                                  small: true,
+                                  icon: Icons.open_in_full_rounded,
+                                  label: 'Fill the call panel',
+                                  onTap: () => screenFillsCallPanel.value = true,
+                                ),
+                                const SizedBox(width: 12),
+                                _RoundButton(
+                                  small: true,
+                                  icon: Icons.fullscreen_rounded,
+                                  label: 'Full screen',
+                                  onTap: () => openScreen(context, voice, docked),
+                                ),
+                              ],
                             ],
                           ),
                         )
@@ -1300,10 +1327,20 @@ Widget _callPerson(
           ],
         ),
         const SizedBox(height: 6),
-        Text(
-          shownName(p.name),
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.speaking ? speakingGreen : null),
+        // The name turns green (and back) as smoothly as the ring.
+        TweenAnimationBuilder<Color?>(
+          tween: ColorTween(
+            end: p.speaking
+                ? speakingGreen
+                : DefaultTextStyle.of(context).style.color ?? Theme.of(context).colorScheme.onSurface,
+          ),
+          duration: Duration(milliseconds: p.speaking ? 220 : 450),
+          curve: Curves.easeOutCubic,
+          builder: (context, color, _) => Text(
+            shownName(p.name),
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color),
+          ),
         ),
       ],
     ),
@@ -1318,12 +1355,16 @@ class _CallCamera extends StatelessWidget {
   final double height;
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: height * 4 / 3,
-    height: height,
-    decoration: BoxDecoration(
-      borderRadius: BorderRadius.circular(12),
-      border: Border.all(color: member.speaking ? speakingGreen : Colors.transparent, width: 2),
+  Widget build(BuildContext context) => SpeakingFade(
+    speaking: member.speaking,
+    builder: (context, t, child) => Container(
+      width: height * 4 / 3,
+      height: height,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: speakingGreen.withValues(alpha: t), width: 2),
+      ),
+      child: child,
     ),
     child: ClipRRect(
       borderRadius: BorderRadius.circular(10),
@@ -1403,7 +1444,7 @@ class PersonVoiceControls extends StatelessWidget {
                   child: Slider(
                     value: volume,
                     max: maxPersonVolume,
-                    divisions: (maxPersonVolume * 20).round(),
+                    divisions: (maxPersonVolume * 100).round(),
                     // Moving the volume while muted unmutes them.
                     onChanged: (v) {
                       if (muted) voice.setMutedForMe(id, false);
