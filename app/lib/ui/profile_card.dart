@@ -463,6 +463,7 @@ class _ProfileCardState extends State<_ProfileCard> {
   void dispose() {
     state.removeListener(_changed);
     _message.dispose();
+    _messageFocus.dispose();
     super.dispose();
   }
 
@@ -621,7 +622,11 @@ class _ProfileCardState extends State<_ProfileCard> {
     final style = cardStyleOf(p?.look.cardStyle);
     final banner = ProfileBanner.colorOf(person.username, p?.look);
     _boxColor = style.box(banner);
-    return StyledCard(
+    // Holds the keyboard while nothing in the card does, so typed keys reach the message bar.
+    return Focus(
+      autofocus: true,
+      onKeyEvent: _typeIntoMessage,
+      child: StyledCard(
       style: style,
       banner: banner,
       child: Material(
@@ -862,6 +867,7 @@ class _ProfileCardState extends State<_ProfileCard> {
         ],
       ),
       ),
+      ),
     );
   }
 
@@ -876,25 +882,78 @@ class _ProfileCardState extends State<_ProfileCard> {
       defaultTargetPlatform != TargetPlatform.android &&
       defaultTargetPlatform != TargetPlatform.iOS;
 
-  Widget _messageBar(String name) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-    child: TextField(
-      controller: _message,
-      enabled: !_sending,
-      maxLines: 1,
-      textInputAction: TextInputAction.send,
-      decoration: InputDecoration(
-        hintText: 'Message @$name',
-        isDense: true,
-        filled: true,
-        fillColor: _boxColor,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
-      ),
-      onSubmitted: (_) => _sendMessage(name),
+  final _messageFocus = FocusNode();
+
+  /// Under the card, apart from what scrolls: typing anywhere on the card goes straight into it.
+  Widget _messageBar(String name) => Container(
+    padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
+    decoration: BoxDecoration(
+      border: Border(top: BorderSide(color: Colors.white.withValues(alpha: .06))),
+    ),
+    child: ListenableBuilder(
+      listenable: _message,
+      builder: (context, _) {
+        final hasText = _message.text.trim().isNotEmpty;
+        return TextField(
+          controller: _message,
+          focusNode: _messageFocus,
+          enabled: !_sending,
+          maxLines: 1,
+          textInputAction: TextInputAction.send,
+          style: const TextStyle(fontSize: 14),
+          decoration: InputDecoration(
+            hintText: 'Message @$name',
+            hintStyle: const TextStyle(fontSize: 14, color: mutedText),
+            isDense: true,
+            filled: true,
+            fillColor: Colors.black.withValues(alpha: .22),
+            contentPadding: const EdgeInsets.fromLTRB(14, 12, 4, 12),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: Colors.white.withValues(alpha: .08)),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: Colors.white.withValues(alpha: .08)),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: Colors.white.withValues(alpha: .22)),
+            ),
+            suffixIconConstraints: const BoxConstraints(minWidth: 40, minHeight: 36),
+            suffixIcon: _sending
+                ? const Padding(
+                    padding: EdgeInsets.all(10),
+                    child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                  )
+                : IconButton(
+                    tooltip: 'Send',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.send_rounded, size: 18, color: hasText ? accent : mutedText),
+                    onPressed: hasText ? () => _sendMessage(name) : null,
+                  ),
+          ),
+          onSubmitted: (_) => _sendMessage(name),
+        );
+      },
     ),
   );
 
-  /// Enter: sends what's typed to them as a DM, then closes the card.
+  /// A key typed on the card while the message bar isn't focused: put it in the bar and focus it.
+  KeyEventResult _typeIntoMessage(FocusNode _, KeyEvent event) {
+    if (!_canQuickMessage || _sending || _messageFocus.hasFocus) return KeyEventResult.ignored;
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
+    final ch = event.character;
+    final keys = HardwareKeyboard.instance;
+    if (ch == null || ch.isEmpty || ch.codeUnitAt(0) < 32 || ch.codeUnitAt(0) == 127) return KeyEventResult.ignored;
+    if (keys.isControlPressed || keys.isMetaPressed || keys.isAltPressed) return KeyEventResult.ignored;
+    final text = _message.text + ch;
+    _message.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+    _messageFocus.requestFocus();
+    return KeyEventResult.handled;
+  }
+
+  /// Enter: sends what's typed to them as a DM, then opens that DM.
   Future<void> _sendMessage(String name) async {
     final text = _message.text.trim();
     if (text.isEmpty || _sending) return;
@@ -902,8 +961,7 @@ class _ProfileCardState extends State<_ProfileCard> {
     try {
       await state.sendDm(widget.person.id, text);
       if (!mounted) return;
-      showMessage(context, 'Sent to $name');
-      Navigator.pop(context);
+      Navigator.pop(context, _OpenDm());
     } catch (e) {
       if (mounted) {
         setState(() => _sending = false);
