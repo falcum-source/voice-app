@@ -611,6 +611,18 @@ class VoiceController extends ChangeNotifier {
   ToggleKey? muteKey;
   ToggleKey? deafenKey;
 
+  /// The Windows app's shortcut for the chat box over a game (ui/game_overlay.dart): heard anywhere in Windows, it
+  /// calls [onChatKey].
+  ToggleKey? chatKey;
+  void Function()? onChatKey;
+
+  Future<void> setChatKey(ToggleKey? key) async {
+    chatKey = key;
+    notifyListeners();
+    await _listenForTalkKey();
+    await _saveToggleKey('gameChatKey', key);
+  }
+
   /// While Settings waits for a new shortcut (outside the Windows app): the keys pressed for it don't toggle anything.
   bool pickingKey = false;
 
@@ -623,9 +635,12 @@ class VoiceController extends ChangeNotifier {
     }
     notifyListeners();
     await _listenForTalkKey();
+    await _saveToggleKey(deafen ? 'deafenKey' : 'muteKey', key);
+  }
+
+  static Future<void> _saveToggleKey(String name, ToggleKey? key) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final name = deafen ? 'deafenKey' : 'muteKey';
       if (key == null) {
         await prefs.remove(name);
         await prefs.remove('${name}Mods');
@@ -646,8 +661,12 @@ class VoiceController extends ChangeNotifier {
     return ToggleKey(code, prefs.getInt('${name}Mods') ?? 0, prefs.getString('${name}Name') ?? 'Key $code');
   }
 
-  /// A shortcut was pressed: 0 mute, 1 deafen.
+  /// A shortcut was pressed: 0 mute, 1 deafen, 2 the in-game chat.
   Future<void> _toggleKeyPressed(int which) async {
+    if (which == 2) {
+      if (!pickingKey && chatKey != null) onChatKey?.call();
+      return;
+    }
     final key = which == 0 ? muteKey : deafenKey;
     if (key == null || pickingKey) return;
     // A shortcut without Ctrl or Alt is also a letter you type: while you type in the app, it types instead.
@@ -732,6 +751,7 @@ class VoiceController extends ChangeNotifier {
       talkKey = code == null || code == 0 ? null : TalkKey(code, prefs.getString('pttKeyName') ?? 'Key $code');
       muteKey = _loadToggleKey(prefs, 'muteKey');
       deafenKey = _loadToggleKey(prefs, 'deafenKey');
+      chatKey = _loadToggleKey(prefs, 'gameChatKey');
       await _listenForTalkKey();
       notifyListeners();
     } catch (e) {
@@ -775,8 +795,13 @@ class VoiceController extends ChangeNotifier {
     final key = pushToTalk ? talkKey : null;
     if (Desktop.available) {
       await Desktop.setPushToTalkKey(key?.code ?? 0, key == null ? null : _talkKeyChanged);
-      final toggles = muteKey != null || deafenKey != null;
-      await Desktop.setToggleKeys(muteKey?.packed ?? 0, deafenKey?.packed ?? 0, toggles ? _toggleKeyPressed : null);
+      final toggles = muteKey != null || deafenKey != null || chatKey != null;
+      await Desktop.setToggleKeys(
+        muteKey?.packed ?? 0,
+        deafenKey?.packed ?? 0,
+        toggles ? _toggleKeyPressed : null,
+        chat: chatKey?.packed ?? 0,
+      );
       return;
     }
     final listen = key != null || muteKey != null || deafenKey != null;

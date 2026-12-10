@@ -101,6 +101,8 @@ void launch(AppState state) {
   if (hasCustomTitleBar) CloseToTray.setCheckUpdates(app.checkForUpdates);
   // Windows: who's in your call, over the game you're playing.
   GameOverlay.instance.start(state.prefs, state.voice);
+  // Windows: its shortcut opens your messages over the game.
+  state.voice.onChatKey = () => unawaited(GameChat.instance.toggle());
   // Alone in voice for 5 minutes: "Still there?" a minute before, and why you left afterwards.
   state.voice
     ..onAloneWarning = app.askStillThere
@@ -331,7 +333,7 @@ class DestinovaApp extends StatelessWidget {
         // On the website, a bar along the top offers the apps until it's closed.
         // The "… is calling" popup sits above every page.
         builder: (context, child) => _sized(context, MiddleClickScroll(child: SeasonalOverlay(child: AppBackground(child: !kIsWeb
-            ? WindowFrame(child: _withCalls(child!))
+            ? GameChatHost(child: WindowFrame(child: _withCalls(child!)))
             : ListenableBuilder(
                 listenable: state,
                 builder: (context, _) => OverlayHost(child: Column(

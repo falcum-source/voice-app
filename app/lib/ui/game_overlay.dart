@@ -4,16 +4,24 @@
 // never over the app itself. Games in exclusive full screen draw over every window: it shows over borderless or
 // windowed ones. It's kept out of shared screens and recordings. Settings → Voice & audio → In-game overlay; kept on
 // this device only.
+//
+// Its shortcut ([GameChat]) opens your messages over the game in the same phone-style box as on a stream watched full
+// screen (phone_chat_box.dart): the app's own window becomes the box, above the game with the keyboard, and goes back
+// as it was (behind, minimized or in the tray) when it's closed, the shortcut is pressed again or the game is clicked.
 import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../avatars.dart';
 import '../desktop.dart';
 import '../voice.dart';
+import 'phone_chat_box.dart';
 import 'theme.dart';
+import 'window_active.dart';
 
 enum OverlayCorner {
   topLeft('Top left'),
@@ -160,5 +168,129 @@ class GameOverlay extends ChangeNotifier {
     } catch (e) {
       debugPrint('Overlay picture for $name: $e');
     }
+  }
+}
+
+/// The in-game chat: see the top of this file.
+class GameChat extends ChangeNotifier {
+  GameChat._();
+  static final instance = GameChat._();
+
+  /// The box's size at 100% scaling (the same as on a stream).
+  static const size = Size(420, 640);
+
+  bool open = false;
+
+  /// What's open in the box, kept for next time.
+  final place = ChatBoxPlace();
+
+  bool _busy = false;
+  bool _hadKeyboard = false;
+
+  /// The shortcut: opens the box over the window in front, or closes it. Nothing while the app itself is in front
+  /// (it's already there) or full screen.
+  Future<void> toggle() async {
+    if (!GameOverlay.available || _busy) return;
+    _busy = true;
+    try {
+      if (open) {
+        await _close();
+      } else if (!Desktop.isFullScreen.value && await Desktop.foregroundIsOurs() != true) {
+        // The box first, so the whole app isn't drawn small for a moment.
+        open = true;
+        _hadKeyboard = false;
+        notifyListeners();
+        windowActive.addListener(_activeChanged);
+        if (!await Desktop.gameChat(on: true, width: size.width.round(), height: size.height.round())) {
+          windowActive.removeListener(_activeChanged);
+          open = false;
+          notifyListeners();
+        }
+      }
+    } finally {
+      _busy = false;
+    }
+  }
+
+  Future<void> close() async {
+    if (!open || _busy) return;
+    _busy = true;
+    try {
+      await _close();
+    } finally {
+      _busy = false;
+    }
+  }
+
+  Future<void> _close() async {
+    windowActive.removeListener(_activeChanged);
+    await Desktop.gameChat(on: false);
+    open = false;
+    notifyListeners();
+  }
+
+  // Clicking back into the game closes it (not the app's own file pickers and dialogs).
+  void _activeChanged() {
+    if (windowActive.value) {
+      _hadKeyboard = true;
+      return;
+    }
+    if (!_hadKeyboard) return;
+    Timer(const Duration(milliseconds: 250), () async {
+      if (!open || windowActive.value) return;
+      if (await Desktop.foregroundIsOurs() == false) await close();
+    });
+  }
+}
+
+/// While the in-game chat is open, the window shows only its box ([child], the rest of the app, stays as it was,
+/// hidden, and comes back when it closes).
+class GameChatHost extends StatelessWidget {
+  const GameChatHost({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!GameOverlay.available) return child;
+    final chat = GameChat.instance;
+    return ListenableBuilder(
+      listenable: chat,
+      child: child,
+      builder: (context, child) => Stack(
+        children: [
+          // Always first in the stack, so the app underneath keeps its place (and what's open in it).
+          Positioned.fill(
+            child: ExcludeFocus(
+              excluding: chat.open,
+              child: Offstage(offstage: chat.open, child: child),
+            ),
+          ),
+          if (chat.open)
+            // A navigator of its own, for the box's menus and dialogs.
+            Positioned.fill(
+              child: Navigator(
+                onGenerateRoute: (_) => PageRouteBuilder<void>(
+                  pageBuilder: (context, _, _) => Material(
+                    type: MaterialType.transparency,
+                    child: LayoutBuilder(
+                      builder: (context, size) => PhoneChatBox(
+                        size: size.biggest,
+                        place: chat.place,
+                        small: false,
+                        fillsWindow: true,
+                        onMinimize: chat.close,
+                        onRestore: () {},
+                        onClose: chat.close,
+                        // The top bar moves the window.
+                        onDragStart: (_) => unawaited(windowManager.startDragging()),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 }
