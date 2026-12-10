@@ -2,5 +2,5 @@
   "_": "What each Windows WebRTC library should fix, shown to testers under Usual and Trial in Settings → Performance (add-webrtc-trial.ps1). Key: the library's release tag. Change it here when a library is rebuilt for something else.",
   "webrtc-win-h264": "Nothing new: the library everyone has now",
   "webrtc-win-h264-next": "H.265 streams: the picture shows for viewers (sharer and viewer both on this one). For H.264 stay on Usual: this one holds its quality back",
-  "webrtc-win-h264-keyframes": "Blocky H.264 streams in games: no more key frame every second (the sharer on Trial)"
+  "webrtc-win-h264-keyframes": "Blocky H.264 streams in games: far fewer key frames (the sharer on this one). The report says why each key frame came"
 }
