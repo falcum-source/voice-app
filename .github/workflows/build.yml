@@ -36,6 +36,10 @@ on:
         description: With "apps", build Android too (untick for Windows only; the Android download stays as it was)
         type: boolean
         default: true
+      windows:
+        description: With "apps", build Windows too (untick for Android only; Windows apps stay on the version they have)
+        type: boolean
+        default: true
       ios:
         description: Also build the iPhone app (uses macOS minutes, which count 10x), releases too (off by default while it doesn't work yet). Uploaded to App Store Connect once the Apple keys are set
         type: boolean
@@ -234,7 +238,7 @@ jobs:
     if: >-
       always() && github.event_name == 'workflow_dispatch' && inputs.apps && github.ref == 'refs/heads/main' &&
       (needs.deploy-site.result == 'success' || needs.deploy-site.result == 'cancelled' || (needs.deploy-site.result == 'skipped' && inputs.app_tag)) &&
-      needs.windows.result == 'success' &&
+      (needs.windows.result == 'success' || (needs.windows.result == 'skipped' && !inputs.windows)) &&
       (needs.android.result == 'success' || (needs.android.result == 'skipped' && !inputs.android))
     needs: [deploy-site, android, windows]
     runs-on: ubuntu-latest
@@ -262,6 +266,7 @@ jobs:
             .github/update-build.mjs
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
+        if: inputs.windows
         with: { name: destinova-windows-installer, path: apps }
       - uses: actions/download-artifact@v4
         if: inputs.android
@@ -271,22 +276,24 @@ jobs:
       # provider is throttled there), while GitHub's work. The site keeps its own copies too.
       - name: Put the apps on GitHub
         if: env.RELEASE == 'true'
-        env: { GH_TOKEN: '${{ github.token }}', BUILT_ANDROID: '${{ inputs.android }}' }
+        env: { GH_TOKEN: '${{ github.token }}', BUILT_ANDROID: '${{ inputs.android }}', BUILT_WINDOWS: '${{ inputs.windows }}' }
         run: |
           tag="v$APP_VERSION"
-          files=(apps/DestinovaSetup.exe)
+          files=()
+          if [ "$BUILT_WINDOWS" = "true" ]; then files+=(apps/DestinovaSetup.exe); fi
           if [ "$BUILT_ANDROID" = "true" ]; then files+=(apps/Destinova.apk); fi
           if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             # The release's notes: each platform's notes (server/update-notes/<platform>.md), under its name.
             notes="$RUNNER_TEMP/release-notes.md"; : > "$notes"
             for p in windows:Windows android:Android web:Website ios:iPhone; do
+              if [ "${p%%:*}" = windows ] && [ "$BUILT_WINDOWS" != "true" ]; then continue; fi
               f="src/server/update-notes/${p%%:*}.md"
               if [ -f "$f" ]; then printf '# %s\n\n%s\n\n' "${p#*:}" "$(sed '1{/^<!--/d}' "$f")" >> "$notes"; fi
             done
             gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Destinova $APP_VERSION" --notes-file "$notes"
             [ "$SAME_VERSION" = true ] || echo "MADE_RELEASE=$tag" >> "$GITHUB_ENV"
           fi
-          gh release upload "$tag" "${files[@]}" --clobber -R "$GITHUB_REPOSITORY"
+          if [ ${#files[@]} -gt 0 ]; then gh release upload "$tag" "${files[@]}" --clobber -R "$GITHUB_REPOSITORY"; fi
           echo "GITHUB_DOWNLOADS=https://github.com/$GITHUB_REPOSITORY/releases/download/$tag" >> "$GITHUB_ENV"
       # What the apps check to see whether they should update themselves. "version" is the Windows app's; Android has
       # its own, as a run can leave Android out: then the Android entry already on the site is kept as it was (an
@@ -296,7 +303,7 @@ jobs:
       # "name" is the version people see, "build" what newer apps compare. "version" (0.1.<build>) is for apps from
       # before release numbers (up to 0.1.211), which compare it with their own.
       - name: Announce the newest version and publish to the deploy branch
-        env: { BUILT_ANDROID: '${{ inputs.android }}', BUILD: '${{ github.run_number }}', LEGACY: '0.1.${{ github.run_number }}' }
+        env: { BUILT_ANDROID: '${{ inputs.android }}', BUILT_WINDOWS: '${{ inputs.windows }}', BUILD: '${{ github.run_number }}', LEGACY: '0.1.${{ github.run_number }}' }
         run: |
           repo="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           top="$PWD"
@@ -314,14 +321,19 @@ jobs:
               android=$( (jq -c '.android // empty' latest.json 2>/dev/null) || true)
               [ -n "$android" ] || android='{"url":"downloads/Destinova.apk"}'
             fi
-            jq -n --arg v "$LEGACY" --arg n "$APP_VERSION" --argjson b "$BUILD" --arg s "$(sha256sum DestinovaSetup.exe | cut -d' ' -f1)" --argjson android "$android" --arg u "${GITHUB_DOWNLOADS:-downloads}/DestinovaSetup.exe" \
-              '{version: $v, name: $n, build: $b, windows: {url: $u, sha256: $s}, android: $android}' > latest.json.new
+            if [ "$BUILT_WINDOWS" = "true" ]; then
+              jq -n --arg v "$LEGACY" --arg n "$APP_VERSION" --argjson b "$BUILD" --arg s "$(sha256sum DestinovaSetup.exe | cut -d' ' -f1)" --argjson android "$android" --arg u "${GITHUB_DOWNLOADS:-downloads}/DestinovaSetup.exe" \
+                '{version: $v, name: $n, build: $b, windows: {url: $u, sha256: $s}, android: $android}' > latest.json.new
+            else
+              # Windows left out: its entry (the top-level version, name and build are the Windows app's) stays.
+              jq --argjson android "$android" '.android = $android' latest.json > latest.json.new
+            fi
             mv latest.json.new latest.json
             cat latest.json
             cd ../..
             # Their update posts: Windows, and Android when it was built (see deploy-site). None for an older
             # release's app code (app_tag): its notes went out with it.
-            if [ -z "$APP_TAG" ]; then
+            if [ "$BUILT_WINDOWS" = "true" ] && [ -z "$APP_TAG" ]; then
               node "$top/src/.github/update-build.mjs" update-builds.json windows "$APP_VERSION" "$top/src/server/update-notes/windows.md"
             fi
             if [ "$BUILT_ANDROID" = "true" ] && [ -z "$APP_TAG" ]; then
@@ -426,7 +438,7 @@ jobs:
           if-no-files-found: warn
 
   windows:
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.apps)
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.apps && inputs.windows)
     runs-on: windows-latest
     defaults: { run: { working-directory: app } }
     steps:
