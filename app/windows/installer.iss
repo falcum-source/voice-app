@@ -62,6 +62,10 @@ Root: HKCU; Subkey: "Software\Classes\{#Scheme}"; ValueType: string; ValueName: 
 Root: HKCU; Subkey: "Software\Classes\{#Scheme}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\{#Scheme}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\destinova.exe"",0"
 Root: HKCU; Subkey: "Software\Classes\{#Scheme}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\destinova.exe"" ""%1"""
+; "Open when Windows starts" (Settings, lib/start_with_windows_io.dart) is set by the app, off until turned on: this
+; only removes it on uninstall (type none writes no value).
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "{#Name}"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"; ValueType: none; ValueName: "{#Name}"; Flags: uninsdeletevalue
 
 [Icons]
 Name: "{group}\{#Name}"; Filename: "{app}\destinova.exe"; IconFilename: "{app}\destinova.ico"
