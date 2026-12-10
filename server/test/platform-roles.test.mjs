@@ -9,16 +9,16 @@ import { liveKit } from '../livekit.mjs';
 let server, base;
 before(async () => {
   server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000,
-    adminEmails: ['boss@example.com', 'boss2@example.com'] }).listen(0);
+    adminEmails: ['boss@example.com', 'boss2@example.com', 'vowner@example.com'] }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
 after(() => { server.closeAllConnections(); server.close(); });
 
-async function api(method, path, { token, body, platform } = {}) {
+async function api(method, path, { token, body, platform, headers } = {}) {
   const response = await fetch(base + path, {
     method, headers: { 'content-type': 'application/json', 'user-agent': 'Dart/3.9 (dart:io)',
-      ...(platform && { 'x-platform': platform }), ...(token && { authorization: 'Bearer ' + token }) },
+      ...(platform && { 'x-platform': platform }), ...headers, ...(token && { authorization: 'Bearer ' + token }) },
     ...(body && { body: JSON.stringify(body) }),
   });
   return { status: response.status, body: await response.json().catch(() => null) };
@@ -91,4 +91,24 @@ test('turning platform roles on again adds none twice, and an iPhone user is in 
   assert.equal(roles.length, before.length);
   const iphone = roles.find(r => r.platform === 'ios');
   assert.ok(again.body.group.members.find(m => m.id === cat.id).roleIds.includes(iphone.id));
+});
+
+test('the owners and admins see which app versions someone is on, on their profile card; nobody else does', async () => {
+  const [owner, cara, dan] = [await person('vowner'), await person('vcara'), await person('vdan')];
+  const group = (await api('POST', '/api/groups', { token: cara.token, body: { name: 'Versions' } })).body.group;
+  for (const who of [owner, dan]) await api('POST', '/api/groups/join', { token: who.token, body: { code: group.inviteCode } });
+
+  await api('GET', '/api/me', { token: cara.token, platform: 'android', headers: { 'x-app-build': '600' } });
+  await api('GET', '/api/me', { token: cara.token, platform: 'windows', headers: { 'x-app-build': '640', 'x-app-version': '0.1.17-test.640' } });
+  // A newer build is noted at once (not only once an hour).
+  await api('GET', '/api/me', { token: cara.token, platform: 'windows', headers: { 'x-app-build': '641', 'x-app-version': '0.1.17-test.641' } });
+
+  const card = await api('GET', `/api/users/${cara.id}`, { token: owner.token });
+  const apps = Object.fromEntries(card.body.apps.map(a => [a.platform, [a.version, a.build]]));
+  assert.deepEqual(apps, { android: [null, 600], windows: ['0.1.17-test.641', 641] });
+  assert.ok(card.body.apps.every(a => typeof a.lastAt === 'number'));
+
+  // Not for anyone else, nor the person themselves.
+  assert.equal((await api('GET', `/api/users/${cara.id}`, { token: dan.token })).body.apps, undefined);
+  assert.equal((await api('GET', `/api/users/${cara.id}`, { token: cara.token })).body.apps, undefined);
 });
