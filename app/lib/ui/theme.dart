@@ -764,16 +764,20 @@ Future<T?> showAppDialog<T>({
 }) => showDialog<T>(
   context: context,
   barrierDismissible: barrierDismissible,
-  barrierColor: barrierColor ?? (Appearance.instance.glassy ? Colors.black.withValues(alpha: .4) : null),
+  barrierColor: barrierColor ?? (Appearance.instance.glassy ? Colors.black.withValues(alpha: .35) : null),
   builder: (context) => _blurBehind(context) ? BackdropFilter(filter: _blur, child: builder(context)) : builder(context),
 );
 
-// Strong enough that words and names behind melt into smooth colour (a light blur left them as readable smudges),
-// with the colours made a little richer so the dark wash doesn't turn it grey and muddy. Mirror at the edges, so the
-// window's edges don't darken.
+// Strong enough that words and names behind melt into smooth colour (one light blur left them as readable smudges),
+// with the colours made a little richer so the dark wash doesn't turn it grey and muddy. Two passes of a medium blur,
+// not one strong one: on Windows a single strong blur (sigma 32) is drawn from a much smaller copy of the screen and
+// came out as blocky squares; a sigma of 14 stays smooth there, and two of them blur as much as one of about 20.
 final _blur = ImageFilter.compose(
-  outer: saturate(1.5),
-  inner: ImageFilter.blur(sigmaX: 32, sigmaY: 32, tileMode: TileMode.mirror),
+  outer: saturate(1.4),
+  inner: ImageFilter.compose(
+    outer: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+    inner: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+  ),
 );
 
 /// A colour filter that makes colours [s] times as saturated (1: as they are).

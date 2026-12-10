@@ -53,12 +53,26 @@ class _VoiceViewState extends State<VoiceView> {
 
   // Redrawn on its own as people start and stop talking (see VoiceController.speakers).
   @override
-  Widget build(BuildContext context) =>
-      ListenableBuilder(listenable: state.voice.speakers, builder: (context, _) => _build(context));
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([state.voice.speakers, screenFillsCallPanel]),
+    builder: (context, _) => _build(context),
+  );
 
   Widget _build(BuildContext context) {
     final voice = state.voice;
     final members = voice.members;
+    // As in a DM's call panel: the stream you watch (someone's before your own) has its fill, full screen and stop
+    // buttons in the call's row; filling the room, the people, soundboard and buttons hide and the call's buttons come
+    // in a bar over the stream that slides away.
+    final watching = voice.screens.any((s) => s.isYou ? voice.watchingOwnScreen : voice.isWatching(s.id));
+    final docked =
+        voice.screens.where((s) => !s.isYou && voice.isWatching(s.id)).firstOrNull ??
+        (voice.watchingOwnScreen ? voice.screens.where((s) => s.isYou).firstOrNull : null);
+    final filled = watching && !voice.connecting && screenFillsCallPanel.value;
+    // Watching nothing any more: the next stream starts back in the room as usual.
+    if (!watching && screenFillsCallPanel.value) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => screenFillsCallPanel.value = false);
+    }
     return Column(
       children: [
         if (showHeader)
@@ -88,13 +102,25 @@ class _VoiceViewState extends State<VoiceView> {
         Expanded(
           child: voice.connecting
               ? const Center(child: CircularProgressIndicator())
+              : filled
+              ? CallDock(
+                  voice,
+                  title: voice.roomName ?? 'Call',
+                  stream: docked == null || docked.isYou ? null : docked,
+                  closeLabel: 'Back to the call',
+                  closeIcon: Icons.close_fullscreen_rounded,
+                  onClose: () => screenFillsCallPanel.value = false,
+                  onFullScreen: docked == null ? null : () => openScreen(context, voice, docked),
+                  child: SharedScreens(voice, inCallPanel: true, docked: docked),
+                )
               : showsScreens(voice)
               // You're sharing, or watching someone's screen: it fills the space, with everyone in a row underneath.
               ? Padding(
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
                   child: Column(
                     children: [
-                      Expanded(child: SharedScreens(voice)),
+                      // Its fill, full screen and close buttons are in the call's row, not on the stream.
+                      Expanded(child: SharedScreens(voice, inCallPanel: true, docked: docked, closeInRow: true)),
                       const SizedBox(height: 12),
                       SizedBox(
                         height: 92,
@@ -208,15 +234,47 @@ class _VoiceViewState extends State<VoiceView> {
                 ),
         ),
         // A server's room: its soundboard (see room_sounds.dart).
-        if (voice.connected && !voice.dmCall) SoundboardBar(state.roomSounds),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-          // Made a little smaller on a narrow phone rather than running off its edge.
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: CallControls(voice),
+        if (voice.connected && !voice.dmCall && !filled) SoundboardBar(state.roomSounds),
+        if (!filled)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+            // Made a little smaller on a narrow phone rather than running off its edge.
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CallControls(voice),
+                  // The stream you watch: fill the room with it, full screen or stop watching, at the far right.
+                  if (watching && docked != null) ...[
+                    Container(
+                      width: 1,
+                      height: 36,
+                      margin: const EdgeInsets.symmetric(horizontal: 16),
+                      color: Colors.white.withValues(alpha: .1),
+                    ),
+                    _RoundButton(
+                      icon: Icons.open_in_full_rounded,
+                      label: 'Fill the call',
+                      onTap: () => screenFillsCallPanel.value = true,
+                    ),
+                    const SizedBox(width: 16),
+                    _RoundButton(
+                      icon: Icons.fullscreen_rounded,
+                      label: 'Full screen',
+                      onTap: () => openScreen(context, voice, docked),
+                    ),
+                    const SizedBox(width: 16),
+                    _RoundButton(
+                      icon: Icons.close_rounded,
+                      label: docked.isYou ? 'Hide your stream' : 'Stop watching',
+                      onTap: () => docked.isYou ? voice.setWatchingOwnScreen(false) : voice.stopWatching(docked.id),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
-        ),
       ],
     );
   }
