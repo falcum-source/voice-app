@@ -3,7 +3,8 @@
 // and Settings, with the best match ("Top hit") filled in grey after the words (Tab takes it) and picked by Enter;
 // the arrow keys move through the rest. With a chat open, messages are searched too as you type: by words, in this
 // channel or the whole server, from someone, and since or before a day; picking one opens its channel and scrolls
-// to it. "@" and a name finds only people (picking one opens your DM with them).
+// to it. A sign in front looks among one kind only: "@" people (picking one opens your DM with them), "#" the
+// server's channels, "*" your servers.
 // End-to-end encrypted DMs and group chats: the server can't read those messages, so it can't search them. They're
 // searched here instead, among the ones this chat has loaded (and so opened) on this device, with a note saying so.
 import 'dart:async';
@@ -249,14 +250,23 @@ class _SearchState extends State<_Search> {
   ChannelChat? get chat => widget.chat;
   bool get _wide => MediaQuery.sizeOf(context).width >= 820;
 
-  /// "@" in front: people only, without the "@".
-  bool get _at => words.text.trimLeft().startsWith('@');
+  /// The signs that, typed in front, look among one kind only (and aren't searched for themselves).
+  static const _signs = {'@': _Scope.people, '#': _Scope.channels, '*': _Scope.servers};
+
+  /// The sign typed in front ("@", "#" or "*"), if any.
+  String? get _sign {
+    final text = words.text.trimLeft();
+    return text.isNotEmpty && _signs.containsKey(text[0]) ? text[0] : null;
+  }
+
+  /// A sign in front: one kind only, without the sign.
+  bool get _at => _sign != null;
   String get _query {
     final text = words.text.trim();
     return (_at ? text.substring(1) : text).trim().toLowerCase();
   }
 
-  _Scope get _scope => _at ? _Scope.people : scope;
+  _Scope get _scope => _signs[_sign] ?? scope;
 
   List<_Scope> get _scopes => [
     _Scope.all,
@@ -674,7 +684,7 @@ class _SearchState extends State<_Search> {
       if (rows.isEmpty) return KeyEventResult.handled;
       final name = rows[selected.clamp(0, rows.length - 1)].title;
       if (rows[selected.clamp(0, rows.length - 1)].scope == _Scope.messages) return KeyEventResult.handled;
-      final text = _at ? '@$name' : name;
+      final text = '${_sign ?? ''}$name';
       words.value = TextEditingValue(
         text: text,
         selection: TextSelection.collapsed(offset: text.length),
@@ -808,7 +818,7 @@ class _SearchState extends State<_Search> {
                 label: s.label,
                 on: _scope == s,
                 onTap: () {
-                  if (_at && s != _Scope.people) words.text = words.text.trimLeft().substring(1).trimLeft();
+                  if (_at && s != _signs[_sign]) words.text = words.text.trimLeft().substring(1).trimLeft();
                   setState(() {
                     scope = s;
                     selected = 0;
@@ -937,7 +947,7 @@ class _SearchState extends State<_Search> {
 
   String _headingOf(_Item item) {
     if (_query.isEmpty && _scope == _Scope.all) return 'Recent';
-    return item.scope == _Scope.people && _at ? 'People' : item.scope.label;
+    return item.scope.label;
   }
 
   /// The message filters (Messages picked): where, from whom, since and before.
