@@ -1227,6 +1227,17 @@ ThemeData buildTheme() {
 RoundedSuperellipseBorder soft(double radius, {BorderSide side = BorderSide.none}) =>
     RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(radius), side: side);
 
+/// Something inside a message that's dragged itself (a video's or voice message's seek bar): dragging the mouse on
+/// it doesn't start highlighting messages (see the chat's `_dragDown`).
+class DragsItself extends StatelessWidget {
+  const DragsItself({super.key, required this.child});
+  final Widget child;
+  static const mark = #dragsItself;
+
+  @override
+  Widget build(BuildContext context) => MetaData(metaData: mark, child: child);
+}
+
 /// Scrolling as on the iPhone everywhere it's done by finger: lists bounce at their ends, instead of Android's
 /// stretch.
 class AppScrollBehavior extends MaterialScrollBehavior {

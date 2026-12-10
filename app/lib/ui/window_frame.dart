@@ -67,8 +67,19 @@ class CloseToTray {
     await _apply();
   }
 
-  static Future<void> _apply() =>
-      Desktop.setTray(on: on, tooltip: appName, onQuit: () => unawaited(_quit?.call()));
+  /// Check for updates in the tray icon's menu (set once the app has opened; the menu has it from then on).
+  static void Function()? _checkUpdates;
+  static void setCheckUpdates(void Function() value) {
+    _checkUpdates = value;
+    unawaited(_apply());
+  }
+
+  static Future<void> _apply() => Desktop.setTray(
+    on: on,
+    tooltip: appName,
+    onQuit: () => unawaited(_quit?.call()),
+    onCheckUpdates: _checkUpdates,
+  );
 }
 
 class _CloseGuard with WindowListener {

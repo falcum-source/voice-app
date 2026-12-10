@@ -185,13 +185,15 @@ class ChatVoiceBubble extends StatelessWidget {
                 const SizedBox(width: 8),
                 Expanded(
                   child: LayoutBuilder(
-                    builder: (context, box) => GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTapDown: (d) => seekTo(d.localPosition.dx, box.maxWidth),
-                      onHorizontalDragUpdate: (d) => seekTo(d.localPosition.dx, box.maxWidth),
-                      child: SizedBox(
-                        height: 30,
-                        child: CustomPaint(painter: _WavePainter(wave, progress, accent)),
+                    builder: (context, box) => DragsItself(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTapDown: (d) => seekTo(d.localPosition.dx, box.maxWidth),
+                        onHorizontalDragUpdate: (d) => seekTo(d.localPosition.dx, box.maxWidth),
+                        child: SizedBox(
+                          height: 30,
+                          child: CustomPaint(painter: _WavePainter(wave, progress, accent)),
+                        ),
                       ),
                     ),
                   ),

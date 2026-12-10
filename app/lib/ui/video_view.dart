@@ -539,7 +539,7 @@ class _VolumeState extends State<_Volume> {
                       thumbColor: accent,
                       inactiveTrackColor: Colors.white.withValues(alpha: .2),
                     ),
-                    child: Slider(value: volume.clamp(0.0, 1.0), onChanged: _set),
+                    child: DragsItself(child: Slider(value: volume.clamp(0.0, 1.0), onChanged: _set)),
                   )
                 : null,
           ),
@@ -588,31 +588,33 @@ class _Scrubber extends StatelessWidget {
         onUsed();
       }
 
-      return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapDown: (d) => seek(d.localPosition.dx),
-        onHorizontalDragUpdate: (d) => seek(d.localPosition.dx),
-        child: SizedBox(
-          height: 38,
-          child: Stack(
-            alignment: Alignment.centerLeft,
-            children: [
-              _track(1, Colors.white.withValues(alpha: .14)),
-              _track(buffered, Colors.white.withValues(alpha: .28)),
-              _track(played, accent),
-              Positioned(
-                left: (constraints.maxWidth * played - 6).clamp(0.0, math.max(0.0, constraints.maxWidth - 12)),
-                child: Container(
-                  width: 12,
-                  height: 12,
-                  decoration: BoxDecoration(
-                    color: accent,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Colors.black26),
+      return DragsItself(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (d) => seek(d.localPosition.dx),
+          onHorizontalDragUpdate: (d) => seek(d.localPosition.dx),
+          child: SizedBox(
+            height: 38,
+            child: Stack(
+              alignment: Alignment.centerLeft,
+              children: [
+                _track(1, Colors.white.withValues(alpha: .14)),
+                _track(buffered, Colors.white.withValues(alpha: .28)),
+                _track(played, accent),
+                Positioned(
+                  left: (constraints.maxWidth * played - 6).clamp(0.0, math.max(0.0, constraints.maxWidth - 12)),
+                  child: Container(
+                    width: 12,
+                    height: 12,
+                    decoration: BoxDecoration(
+                      color: accent,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.black26),
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       );

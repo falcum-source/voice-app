@@ -1255,7 +1255,8 @@ class FullScreenControls {
 /// [FullScreenControls]: shown when the page
 /// opens, they slide away after a moment and come back while the mouse is near that edge (or on a touch), and stay
 /// while the mouse is on them. Both have the same parts: Close, (in a call panel) full screen, who's streaming, the
-/// stream's sound and the call's buttons; the dock at the bottom is the bar on the right laid on its side.
+/// stream's sound and the call's buttons; the dock at the bottom is the bar on the right laid on its side, with Close
+/// and full screen at its right end.
 class CallDock extends StatefulWidget {
   const CallDock(
     this.voice, {
@@ -1478,7 +1479,8 @@ class _CallDockState extends State<CallDock> {
     );
   }
 
-  // The dock at the bottom: the bar on the right laid on its side, with the same parts in the same order.
+  // The dock at the bottom: the bar on the right laid on its side, with the same parts; Close and full screen come
+  // last, at the far right.
   Widget _bottomDock(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 20),
     child: Container(
@@ -1498,12 +1500,6 @@ class _CallDockState extends State<CallDock> {
             return Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _barButton(widget.closeIcon, widget.closeLabel, widget.onClose ?? () => Navigator.maybePop(context)),
-                if (widget.onFullScreen != null) ...[
-                  const SizedBox(width: 10),
-                  _barButton(Icons.fullscreen_rounded, 'Full screen', widget.onFullScreen!),
-                ],
-                const SizedBox(width: 12),
                 _who(vertical: false),
                 if (stream != null) ...[
                   _divider(upright: true),
@@ -1513,6 +1509,13 @@ class _CallDockState extends State<CallDock> {
                 ],
                 _divider(upright: true),
                 CallControls(voice),
+                // Close (back to the call panel) and full screen at the far right.
+                _divider(upright: true),
+                _barButton(widget.closeIcon, widget.closeLabel, widget.onClose ?? () => Navigator.maybePop(context)),
+                if (widget.onFullScreen != null) ...[
+                  const SizedBox(width: 16),
+                  _barButton(Icons.fullscreen_rounded, 'Full screen', widget.onFullScreen!),
+                ],
               ],
             );
           },
