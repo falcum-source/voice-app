@@ -81,9 +81,11 @@ export function liveKit(config) {
       await call('UpdateParticipant', { room, identity, permission: { canSubscribe: true, canPublish, canPublishData: true } },
         { room, roomAdmin: true }).catch(() => {});
     },
-    // Who is in each of these rooms: a map from room to identities (our user ids). One request finds which rooms have
-    // anyone in them (most are empty), and only those are asked for names. Answers are reused for two seconds, since
+    // Who is in each of these rooms: a map from room to identities (our user ids). One request finds which rooms are
+    // running (most aren't), and only those are asked who's in them. Answers are reused for two seconds, since
     // everyone with the group open asks every few seconds.
+    // Every running room is asked, whatever its num_participants says: a self-hosted LiveKit can list a room with
+    // people in it as 0, and then everyone not in it saw it empty (only LiveKit Cloud's count could be trusted).
     // [wait] (ms): answer by then even if LiveKit hasn't yet, with what was known before (empty rooms if nothing);
     // its answer still comes into the cache for the next ask. Lists that only show who's in voice (the DM list, the
     // server list) use it: a new message's notification waits for those lists, and a slow LiveKit held it back.
@@ -96,7 +98,7 @@ export function liveKit(config) {
         const asking = (async () => {
           try {
             const listed = await call('ListRooms', { names: needed }, { roomList: true });
-            const busy = new Set((listed?.rooms ?? []).filter(r => (r.num_participants ?? r.numParticipants ?? 0) > 0).map(r => r.name));
+            const busy = new Set((listed?.rooms ?? []).map(r => r.name));
             await Promise.all(needed.map(async room => {
               const people = busy.has(room) ? await this.people(room) : [];
               occupantCache.set(room, { at: Date.now(), ids: people.map(p => p.identity), people: new Map(people.map(p => [p.identity, p])) });
