@@ -45,6 +45,7 @@ import 'font_choices.dart';
 import 'glass_window.dart';
 import 'message_search.dart' show SearchResults;
 import 'theme.dart';
+import 'tutorial.dart';
 import 'voice_input_settings.dart';
 import 'window_frame.dart' show CloseToTray;
 import 'screen_share.dart' show FullScreenControls, FullScreenControlsSide;
@@ -1215,6 +1216,12 @@ class SafetySettings extends StatelessWidget {
             leading: const Icon(Icons.gavel_outlined),
             title: const Text('Terms of use'),
             onTap: () => launchUrl(state.api.page('/terms'), mode: LaunchMode.externalApplication),
+          ),
+          ListTile(
+            leading: const Icon(Icons.school_outlined),
+            title: const Text('Welcome tour and guidelines'),
+            subtitle: const Text('How Destinova works, and the community guidelines.'),
+            onTap: () => showTutorial(context),
           ),
         ]),
       ],

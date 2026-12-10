@@ -41,6 +41,7 @@ import 'screen_share.dart' show LiveBadge;
 import 'snowfall.dart';
 import 'resize_edge.dart';
 import 'theme.dart';
+import 'tutorial.dart';
 import 'swipe_back.dart';
 import 'voice_view.dart';
 
@@ -61,6 +62,10 @@ class _HomeScreenState extends State<HomeScreen> {
     _swipe.start();
     unawaited(SearchShortcut.load());
     unawaited(SearchResults.load());
+    // A new account: the welcome tour and community guidelines, once Destinova has opened.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && AppScope.of(context).tutorialPending) unawaited(showTutorial(context));
+    });
     // The website opened with an invite or friend link (…/invite/CODE, …/add/CODE): ask about it once signed in,
     // and put the address back to the plain site so a reload doesn't ask again.
     if (kIsWeb) {
