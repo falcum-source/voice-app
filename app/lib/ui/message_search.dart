@@ -38,7 +38,6 @@ Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat
   barrierLabel: 'Close search',
   barrierColor: MediaQuery.sizeOf(context).width < 820 ? Colors.black45 : Colors.black12,
   transitionDuration: const Duration(milliseconds: 320),
-  reverseTransitionDuration: const Duration(milliseconds: 200),
   pageBuilder: (_, _, _) => _Search(state: state, chat: chat, outer: context),
   // It glides down from just above where it sits while fading in and growing a little, like Spotlight. Only
   // transforms and opacity, so it stays smooth; the keyboard waits for it on phones (see [_SearchState]).
