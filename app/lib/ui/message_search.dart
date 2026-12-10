@@ -4,6 +4,7 @@
 // End-to-end encrypted DMs and group chats: the server can't read those messages, so it can't search them. They're
 // searched here instead, among the ones this chat has loaded (and so opened) on this device, with a note saying so.
 import 'dart:async';
+import 'dart:math' show max;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -15,16 +16,38 @@ import 'chat_view.dart' show ChatScreen;
 import 'theme.dart';
 import 'swipe_back.dart';
 
-/// Opens the search for [chat] (in a server, it can search the whole server too).
-Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat chat) => showAppDialog<void>(
-  context: context,
-  builder: (_) => _SearchDialog(state: state, chat: chat, outer: context),
-);
+/// Opens the search for [chat] (in a server, it can search the whole server too). On a wide screen it drops down
+/// from the top right, under the magnifier (or [corner], its top-right corner, when opened with Ctrl+F); on a
+/// phone it's a dialog of its own.
+Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat chat, {Offset? corner}) {
+  final screen = MediaQuery.sizeOf(context);
+  if (screen.width < 820) {
+    return showAppDialog<void>(
+      context: context,
+      builder: (_) => _SearchDialog(state: state, chat: chat, outer: context),
+    );
+  }
+  if (corner == null) {
+    // Under the button it was opened from.
+    final box = context.findRenderObject() as RenderBox?;
+    corner = box != null && box.hasSize
+        ? box.localToGlobal(box.size.bottomRight(Offset.zero))
+        : Offset(screen.width - 8, 56);
+  }
+  return showDialog<void>(
+    context: context,
+    barrierColor: Colors.transparent,
+    builder: (_) => _SearchDialog(state: state, chat: chat, outer: context, corner: corner),
+  );
+}
 
 class _SearchDialog extends StatefulWidget {
-  const _SearchDialog({required this.state, required this.chat, required this.outer});
+  const _SearchDialog({required this.state, required this.chat, required this.outer, this.corner});
   final AppState state;
   final ChannelChat chat;
+
+  /// Where the search hangs from (its top-right corner) on a wide screen; null on a phone (a dialog in the middle).
+  final Offset? corner;
 
   /// Where the search was opened from: its navigator opens the result's channel.
   final BuildContext outer;
@@ -197,10 +220,19 @@ class _SearchDialogState extends State<_SearchDialog> {
   @override
   Widget build(BuildContext context) {
     final list = hits;
+    final corner = widget.corner;
+    final screen = MediaQuery.sizeOf(context);
     return AlertDialog(
-      title: const Row(children: [Icon(Icons.search), SizedBox(width: 8), Text('Search messages')]),
+      alignment: corner == null ? null : Alignment.topRight,
+      insetPadding: corner == null
+          ? null
+          : EdgeInsets.fromLTRB(16, corner.dy + 4, max(8.0, screen.width - corner.dx), 16),
+      contentPadding: corner == null ? null : const EdgeInsets.all(16),
+      title: corner != null
+          ? null
+          : const Row(children: [Icon(Icons.search), SizedBox(width: 8), Text('Search messages')]),
       content: SizedBox(
-        width: 520,
+        width: corner == null ? 520 : 440,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -292,7 +324,10 @@ class _SearchDialogState extends State<_SearchDialog> {
           ],
         ),
       ),
-      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
+      // Dropped down from the top right, it closes like a menu: a click outside or Esc.
+      actions: corner != null
+          ? null
+          : [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
     );
   }
 
