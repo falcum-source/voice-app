@@ -31,7 +31,7 @@ import 'levels_view.dart';
 import 'loading.dart';
 import 'message_search.dart' show showMessageSearch, isFindKey, SearchShortcut, TwoThumbSwipeDown;
 import 'privacy_dialog.dart';
-import 'profile_card.dart' show canMoveIn, changeNickname, moveToRoom;
+import 'profile_card.dart' show canMoveIn, changeNickname, memberActions, moveToRoom;
 import 'role_name.dart';
 import 'server_banner.dart';
 import 'server_settings.dart';
@@ -2516,6 +2516,15 @@ class _RoomTile extends StatelessWidget {
     final canDrag = !_touchFirst;
     final canMoveOthers = canDrag && group.can(ServerPermission.move);
     final mineHere = current && voice.connected;
+    // What right-click (or hold) on someone in this room opens, if anything, where it was pressed: see the rows below.
+    void Function(Offset)? voicePersonMenu(String id, String name) {
+      if (id == me) return null;
+      if (current && voice.connected) {
+        return (at) => showVoicePersonMenu(context, state, at, id: id, name: name);
+      }
+      if (!memberActions(group, me, id).any((a) => a.action == 'move' || a.action == 'disconnect')) return null;
+      return (at) => showMemberMenu(context, state, group, User(id, name), at);
+    }
     Widget person(({String id, String name, bool speaking, bool muted, bool deafened, bool sharing}) p, Widget row) {
       final tappable = MouseRegion(
         cursor: SystemMouseCursors.click,
@@ -2640,15 +2649,16 @@ class _RoomTile extends StatelessWidget {
         )),
         for (final p in people)
           person(p, GestureDetector(
-            // Someone in the room you're in: right-click (or hold) to mute them for you or set their volume.
-            // Opaque so it works across the whole row, like the left click.
+            // Someone in the room you're in: right-click (or hold) to mute them for you or set their volume (and, as
+            // your roles allow, move or disconnect them). Someone in another room: their member menu, when your roles
+            // let you move or disconnect them. Opaque so it works across the whole row, like the left click.
             behavior: HitTestBehavior.opaque,
-            onSecondaryTapDown: !current || !voice.connected || p.id == state.user?.id
+            onSecondaryTapDown: voicePersonMenu(p.id, p.name) == null
                 ? null
-                : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
-            onLongPressStart: !current || !voice.connected || p.id == state.user?.id
+                : (d) => voicePersonMenu(p.id, p.name)!(d.globalPosition),
+            onLongPressStart: voicePersonMenu(p.id, p.name) == null
                 ? null
-                : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
+                : (d) => voicePersonMenu(p.id, p.name)!(d.globalPosition),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(36, 2, 8, 2),
               child: Row(

@@ -15,6 +15,7 @@ import 'dialogs.dart';
 import 'performance_view.dart';
 import 'soundboard_bar.dart';
 import 'home_screen.dart' show MembersButton;
+import 'profile_card.dart' show MemberAction, actOnMember, memberActions;
 import 'role_name.dart';
 import 'screen_share.dart';
 import 'theme.dart';
@@ -1289,8 +1290,8 @@ class PersonVoiceControls extends StatelessWidget {
   );
 }
 
-/// Right-click (or press and hold) on someone in your call: mute them for you, how loud they are for you, and their
-/// profile.
+/// Right-click (or press and hold) on someone in your call: mute them for you, how loud they are for you, their
+/// profile, and (in a server, as your roles allow) moving them or disconnecting them from voice.
 Future<void> showVoicePersonMenu(
   BuildContext context,
   AppState state,
@@ -1301,6 +1302,12 @@ Future<void> showVoicePersonMenu(
   final voice = state.voice;
   final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
   final muted = voice.isMutedForMe(id);
+  final server = state.group?.id == voice.groupId ? state.group : null;
+  final actions = server == null
+      ? const <MemberAction>[]
+      : memberActions(server, state.user?.id ?? '', id)
+          .where((a) => a.action == 'move' || a.action == 'disconnect')
+          .toList();
   final picked = await showMenu<String>(
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
@@ -1321,9 +1328,22 @@ Future<void> showVoicePersonMenu(
       ),
       const PopupMenuItem(value: 'reset', child: Text('Reset volume')),
       const PopupMenuItem(value: 'profile', child: Text('View profile')),
+      if (actions.isNotEmpty) ...[
+        const PopupMenuDivider(),
+        for (final a in actions)
+          PopupMenuItem(
+            value: 'act:${a.action}',
+            child: Row(
+              children: [Icon(a.icon, size: 18), const SizedBox(width: 10), Text(a.label)],
+            ),
+          ),
+      ],
     ],
   );
   if (!context.mounted) return;
+  if (picked != null && picked.startsWith('act:') && server != null) {
+    await actOnMember(context, state, server, User(id, name), picked.substring(4));
+  }
   if (picked == 'mute') voice.setMutedForMe(id, !voice.isMutedForMe(id));
   if (picked == 'reset') voice.setVolume(id, 1);
   if (picked == 'profile') {
