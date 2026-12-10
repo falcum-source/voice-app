@@ -306,7 +306,7 @@ class _SearchDialogState extends State<_SearchDialog> {
     final wide = MediaQuery.sizeOf(context).width >= 820;
     navigator.pop();
     var target = state.chat;
-    if (hit.channelId != chat.channelId) {
+    if (hit.channelId != chat?.channelId) {
       final channel = state.group?.channels.where((c) => c.id == hit.channelId).firstOrNull;
       if (channel == null) return;
       // On a phone the channel is its own page: back to the server first, then into the result's channel.

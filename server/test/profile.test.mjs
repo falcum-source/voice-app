@@ -65,6 +65,9 @@ test('a profile card style shows on the card', async () => {
   // Saving the bio and colour leaves it be.
   await api('PUT', '/api/me/profile', { token: ana.token, body: { bio: 'Hi' } });
   assert.equal((await api('GET', `/api/users/${ana.id}`, { token: ben.token })).body.user.cardStyle, 'neon');
+  // Your own gradient is kept by name, like any other style.
+  await api('PUT', '/api/me/card-style', { token: ana.token, body: { style: 'custom-ff5f6d-ffc371' } });
+  assert.equal((await api('GET', `/api/users/${ana.id}`, { token: ben.token })).body.user.cardStyle, 'custom-ff5f6d-ffc371');
   await api('PUT', '/api/me/card-style', { token: ana.token, body: { style: null } });
   assert.equal((await api('GET', `/api/users/${ana.id}`, { token: ben.token })).body.user.cardStyle, undefined);
 });

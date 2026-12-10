@@ -1852,7 +1852,7 @@ class _RolePageState extends State<_RolePage> {
                     alignment: WrapAlignment.center,
                     children: [
                       for (final (label, a, b) in rolePresets)
-                        _GradientSwatch(
+                        GradientSwatch(
                           label: label,
                           color: a,
                           color2: b,
@@ -1864,7 +1864,7 @@ class _RolePageState extends State<_RolePage> {
                           }),
                         ),
                       // Your own gradient: shows the two colours to pick below.
-                      _GradientSwatch(
+                      GradientSwatch(
                         label: 'Custom gradient',
                         color: customGradient ? color : 0x2B2D31,
                         color2: customGradient ? color2! : 0x2B2D31,
@@ -1881,7 +1881,7 @@ class _RolePageState extends State<_RolePage> {
                     child: Row(
                       children: [
                         Expanded(
-                          child: _GradientEnd(label: 'From', color: color, onPicked: (c) => setState(() => color = c)),
+                          child: GradientEnd(label: 'From', color: color, onPicked: (c) => setState(() => color = c)),
                         ),
                         IconButton(
                           tooltip: 'Swap',
@@ -1893,7 +1893,7 @@ class _RolePageState extends State<_RolePage> {
                           icon: const Icon(Icons.swap_horiz),
                         ),
                         Expanded(
-                          child: _GradientEnd(label: 'To', color: color2!, onPicked: (c) => setState(() => color2 = c)),
+                          child: GradientEnd(label: 'To', color: color2!, onPicked: (c) => setState(() => color2 = c)),
                         ),
                       ],
                     ),
@@ -2038,8 +2038,9 @@ class _RolePageState extends State<_RolePage> {
 }
 
 /// A gradient to pick, as a round swatch like the plain colours; its name shows on hover.
-class _GradientSwatch extends StatelessWidget {
-  const _GradientSwatch({
+class GradientSwatch extends StatelessWidget {
+  const GradientSwatch({
+    super.key,
     required this.label,
     required this.color,
     required this.color2,
@@ -2084,8 +2085,8 @@ class _GradientSwatch extends StatelessWidget {
 }
 
 /// One end of your own gradient: its colour, tapped to pick another.
-class _GradientEnd extends StatelessWidget {
-  const _GradientEnd({required this.label, required this.color, required this.onPicked});
+class GradientEnd extends StatelessWidget {
+  const GradientEnd({super.key, required this.label, required this.color, required this.onPicked});
   final String label;
   final int color;
   final ValueChanged<int> onPicked;

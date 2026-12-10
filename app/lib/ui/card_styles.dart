@@ -61,6 +61,12 @@ class CardStyle {
   /// Drawn over the card.
   final CardDecor decor;
 
+  /// Your own gradient (see [customCardStyle]).
+  bool get custom => id == 'custom' || id.startsWith('custom-');
+
+  /// Which sample in the picker this is: 'custom' for any of your own gradients.
+  String get kind => custom ? 'custom' : id;
+
   /// Whether anything on the card moves.
   bool get moving => (turning && frame != null) || decor != CardDecor.none;
 
@@ -94,6 +100,8 @@ const cardStyles = [
   CardStyle('sunset', 'Sunset', 'Basic', colors: [Color(0xFF7A2E4A), Color(0xFF2B1236)]),
   CardStyle('ocean', 'Ocean', 'Basic', colors: [Color(0xFF0E4D64), Color(0xFF0A1A2F)]),
   CardStyle('forest', 'Forest', 'Basic', colors: [Color(0xFF1E4D2B), Color(0xFF0B1A10)]),
+  // Your own gradient; this one is only its sample before you pick colours.
+  CardStyle('custom', 'Custom gradient', 'Basic', colors: [Color(0xFF5A2F78), Color(0xFF1A0E26)]),
   CardStyle('sakura', 'Sakura', 'Framed', colors: [Color(0xFF6E3550), Color(0xFF26141F)], frame: [Color(0xFFFFB7D5), Color(0xFFFFE3EF)]),
   CardStyle(
     'gold',
@@ -247,7 +255,34 @@ final List<(String, List<CardStyle>)> cardStyleGroups = [
 ];
 
 /// The style called [id]; Plain for none or one this app doesn't know.
-CardStyle cardStyleOf(String? id) => cardStyles.firstWhere((s) => s.id == id, orElse: () => cardStyles.first);
+CardStyle cardStyleOf(String? id) {
+  final picked = customCardColors(id);
+  if (picked != null) return customCardStyle(picked.$1, picked.$2);
+  return cardStyles.firstWhere((s) => s.id == id, orElse: () => cardStyles.first);
+}
+
+/// The gradient a custom card starts with: the first of the role gradients (Sunset).
+const defaultCardGradient = (0xFF5F6D, 0xFFC371);
+
+/// Your own gradient behind the card, top colour to bottom (RGB, as roles' colours are), shaded darker so the words
+/// on it stay readable, frosted like the other styles. Saved by name as `custom-rrggbb-rrggbb`, so the server keeps it
+/// like any other style, and an app from before this shows it as Plain.
+CardStyle customCardStyle(int top, int bottom) {
+  String hex(int c) => (c & 0xFFFFFF).toRadixString(16).padLeft(6, '0');
+  Color rgb(int c) => Color(0xFF000000 | c);
+  return CardStyle(
+    'custom-${hex(top)}-${hex(bottom)}',
+    'Custom gradient',
+    'Basic',
+    colors: [Color.lerp(rgb(top), Colors.black, .4)!, Color.lerp(rgb(bottom), Colors.black, .72)!],
+  );
+}
+
+/// The two colours of a custom style's name (top, bottom); null for any other style.
+(int, int)? customCardColors(String? id) {
+  final m = RegExp(r'^custom-([0-9a-f]{6})-([0-9a-f]{6})$').firstMatch(id ?? '');
+  return m == null ? null : (int.parse(m[1]!, radix: 16), int.parse(m[2]!, radix: 16));
+}
 
 /// A profile card in its style: [child] on the style's background, in its frame. [radius]: the card's corners.
 class StyledCard extends StatefulWidget {
