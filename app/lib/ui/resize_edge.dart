@@ -50,7 +50,7 @@ class _ResizeEdgeState extends State<ResizeEdge> {
 
   @override
   Widget build(BuildContext context) {
-    const grab = 8.0;
+    const grab = 10.0;
     final line = AnimatedOpacity(
       duration: const Duration(milliseconds: 120),
       opacity: _hover || _dragging ? 1 : 0,
@@ -63,7 +63,7 @@ class _ResizeEdgeState extends State<ResizeEdge> {
       ),
     );
     final handle = MouseRegion(
-      cursor: _horizontal ? SystemMouseCursors.resizeColumn : SystemMouseCursors.resizeRow,
+      cursor: _horizontal ? SystemMouseCursors.resizeLeftRight : SystemMouseCursors.resizeUpDown,
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: RawGestureDetector(
