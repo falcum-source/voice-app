@@ -45,15 +45,13 @@ Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat
   transitionBuilder: (context, animation, _, child) {
     final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutQuart, reverseCurve: Curves.easeInCubic);
     final fade = CurvedAnimation(parent: animation, curve: const Interval(0, .6, curve: Curves.easeOut));
-    // On a phone it sits on the keyboard, so it rises from just below instead.
-    final phone = MediaQuery.sizeOf(context).width < 820;
     return FadeTransition(
       opacity: fade,
       child: SlideTransition(
-        position: Tween(begin: Offset(0, phone ? .04 : -.04), end: Offset.zero).animate(curved),
+        position: Tween(begin: const Offset(0, -.04), end: Offset.zero).animate(curved),
         child: ScaleTransition(
           scale: Tween(begin: .97, end: 1.0).animate(curved),
-          alignment: phone ? Alignment.bottomCenter : Alignment.topCenter,
+          alignment: Alignment.topCenter,
           child: child,
         ),
       ),
@@ -418,6 +416,7 @@ class _SearchState extends State<_Search> {
 
   @override
   void dispose() {
+    if (_keyboardSeen > 150) _keyboardHeight = _keyboardSeen;
     _leave.dispose();
     _shown?.removeStatusListener(_slidIn);
     _field.dispose();
@@ -886,7 +885,8 @@ class _SearchState extends State<_Search> {
     final bare = _bare;
     final rows = bare ? <_Item>[] : _rows();
     if (selected >= rows.length) selected = 0;
-    final fill = _fillIn(rows);
+    // The grey fill-in after the words ("ado – Message") only on a computer: on a phone it gets in the way of typing.
+    final fill = MediaQuery.sizeOf(context).width >= 820 ? _fillIn(rows) : null;
     final dark = Theme.of(context).brightness == Brightness.dark;
     final faint = dark ? Colors.white38 : Colors.black38;
     final screen = MediaQuery.sizeOf(context);
@@ -1133,17 +1133,23 @@ class _SearchState extends State<_Search> {
         ),
       );
     }
-    // A phone: sitting right on the keyboard (or the bottom of the screen before it's up), where the thumb is, so
-    // the chat's text bar doesn't show between them; and no taller than it needs to be.
+    // A phone: the bar stays in one place, typed in or not: as high as the tallest list needs, so the results grow
+    // down from it to the keyboard (or the bottom of the screen before it's up), never past it.
+    // The keyboard comes up only after the opening animation: until then, where it was last time, so the bar doesn't
+    // jump when it arrives.
+    // It passes through smaller heights while sliding up, so only the tallest seen this time counts; kept for next
+    // time when the search closes (see [dispose]).
+    _keyboardSeen = math.max(_keyboardSeen, keyboard);
     const gap = 6.0;
-    final bottom = math.max(keyboard, safe.bottom) + gap;
-    final room = math.max(160.0, screen.height - safe.top - gap - bottom);
+    final bottom = math.max(math.max(_keyboardSeen, _keyboardHeight), safe.bottom) + gap;
+    final height = math.min(math.max(160.0, screen.height - safe.top - gap - bottom), 420.0);
+    final top = math.max(safe.top + gap, screen.height - bottom - height);
     return Align(
-      alignment: Alignment.bottomCenter,
+      alignment: Alignment.topCenter,
       child: Padding(
-        padding: EdgeInsets.only(top: safe.top + gap, left: 8, right: 8, bottom: bottom),
+        padding: EdgeInsets.only(top: top, left: 8, right: 8),
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: 680, maxHeight: math.min(room, 420)),
+          constraints: BoxConstraints(maxWidth: 680, maxHeight: height),
           child: box,
         ),
       ),
@@ -1151,6 +1157,10 @@ class _SearchState extends State<_Search> {
   }
 
   static final _blur = ImageFilter.blur(sigmaX: 40, sigmaY: 40);
+
+  /// The phone keyboard's height when last seen (a typical iPhone's until then).
+  static double _keyboardHeight = 336;
+  double _keyboardSeen = 0;
 
   String _headingOf(_Item item) {
     if (_query.isEmpty && _scope == _Scope.all) return 'Recent';
