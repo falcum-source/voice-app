@@ -650,10 +650,8 @@ class VoiceController extends ChangeNotifier {
   Future<void> _toggleKeyPressed(int which) async {
     final key = which == 0 ? muteKey : deafenKey;
     if (key == null || pickingKey) return;
-    // A shortcut without Ctrl or Alt is also a letter you type: while you type in the app, it types instead.
-    if (key.mods & (ToggleKey.ctrl | ToggleKey.alt) == 0 && _typingHere()) {
-      if (!Desktop.available || await Desktop.focused() == true) return;
-    }
+    // While you type in the app, no shortcut works (with or without Ctrl, Shift or Alt): the keys are for typing.
+    if (_typingHere() && (!Desktop.available || await Desktop.focused() == true)) return;
     if (which == 0) {
       await toggleMic();
     } else {
