@@ -183,6 +183,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     markRead: db.prepare(`INSERT INTO channel_reads (channel_id, user_id, seq, at) VALUES (?, ?, ?, ?)
       ON CONFLICT(channel_id, user_id) DO UPDATE SET seq = MAX(seq, excluded.seq), at = excluded.at WHERE excluded.seq > seq`),
     readSeq: db.prepare('SELECT seq FROM channel_reads WHERE channel_id = ? AND user_id = ?'),
+    // Someone joining a server starts with everything already in it read (in a tickets channel, its tickets), so
+    // only what's posted after they joined lights up.
+    markGroupRead: db.prepare(`INSERT INTO channel_reads (channel_id, user_id, seq, at)
+      SELECT id, @me, n, @at FROM (SELECT c.id, MAX(COALESCE((SELECT MAX(seq) FROM messages m WHERE m.channel_id = c.id), 0),
+        COALESCE((SELECT MAX(number) FROM tickets t WHERE t.channel_id = c.id), 0)) AS n FROM channels c WHERE c.group_id = @group)
+      WHERE n > 0
+      ON CONFLICT(channel_id, user_id) DO UPDATE SET seq = MAX(seq, excluded.seq), at = excluded.at WHERE excluded.seq > seq`),
     // Unread: messages by others after the newest one you've seen (not deleted, not from someone you blocked).
     // Ones you deleted for yourself don't count either: the chat never loads them, so reading it can't mark them read.
     // Your own messages aren't unread, except an update's notes: they're posted in the server owner's name, and the
@@ -792,6 +799,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return { unread, mentions, tags: tags.n, ...(updates && { updates }), ...(tags.latest && { latest: tags.latest }) };
   }
   const hasUnread = (groupId, userId) => unreadOf(groupId, userId).unread;
+  const markGroupRead = (groupId, userId) => q.markGroupRead.run({ group: groupId, me: userId, at: now() });
   /// A channel made by importing a server: [name] tidied like any channel name; viewRoles / sendRoles are role ids or null.
   function importChannel(groupId, { name, kind = 'text', viewRoles = null, sendRoles = null, categoryId = null }) {
     let tidy;
@@ -1999,5 +2007,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const group = q.group.get(groupId);
     return Boolean(channel && group && channel.group_id === group.id && access(channel, group, userId).view);
   }
-  return { routes, canView, seesPlace, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis, setTicketStatus };
+  return { routes, canView, seesPlace, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis, setTicketStatus };
 }
