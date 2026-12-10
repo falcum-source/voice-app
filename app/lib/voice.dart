@@ -2097,7 +2097,7 @@ class VoiceController extends ChangeNotifier {
   bool _limitAgain = false;
   Timer? _limitTimer;
   rtc.RTCRtpSender? _limitedSender;
-  ({int? kbps, int? fps, double scale})? _senderBase;
+  ({int? kbps, int? fps, double scale, List<double> smaller})? _senderBase;
   ({double short, double long})? _sourceSize;
   DateTime _limitChanged = DateTime(0);
 
@@ -2122,7 +2122,7 @@ class VoiceController extends ChangeNotifier {
 
   /// Lowers (or raises back) your live screen's sharpness, frame rate and bitrate to the call's [screenLimit], without
   /// sharing it again: the top copy's encoder is told to scale down, so viewers keep watching. Smaller copies (720p,
-  /// 360p; phones send none) keep their size and go at the same frame rate as the top one. Changes nothing when nothing
+  /// 360p; phones send none) keep those heights, from the real picture, and go at the same frame rate as the top one. Changes nothing when nothing
   /// needs lowering.
   Future<void> _limitOwnScreen() async {
     final local = _room?.localParticipant;
@@ -2142,7 +2142,12 @@ class VoiceController extends ChangeNotifier {
     if (!identical(sender, _limitedSender)) {
       _forgetScreenLimit();
       _limitedSender = sender;
-      _senderBase = (kbps: top.maxBitrate, fps: top.maxFramerate, scale: top.scaleResolutionDownBy ?? 1);
+      _senderBase = (
+        kbps: top.maxBitrate,
+        fps: top.maxFramerate,
+        scale: top.scaleResolutionDownBy ?? 1,
+        smaller: [for (var i = 0; i < encodings.length - 1; i++) encodings[i].scaleResolutionDownBy ?? 1],
+      );
       // Checked every few seconds while live: the screen's real size is learned from what's sent (below).
       _limitTimer = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(_applyScreenLimit()));
     }
@@ -2201,7 +2206,15 @@ class VoiceController extends ChangeNotifier {
       isPhone ? base.kbps ?? shared.kbps * 1000 : shared.kbps * 1000,
       (screenKbps != null && limit == ScreenLimit.none ? max(limit.kbps, screenKbps!) : limit.kbps) * 1000,
     );
-    final smaller = <double>[for (var i = 0; i < encodings.length - 1; i++) encodings[i].scaleResolutionDownBy ?? 1];
+    // The smaller copies keep their own height (720p, 360p) from the real picture: they were sized from the chosen
+    // quality, so a 1080p screen shared at 1440p sent its "720p" copy at 960x540 and its 360p one at 480x270, and a
+    // viewer watching in a window got a blurry picture. Never bigger than the top copy.
+    final smaller = <double>[
+      for (var i = 0; i < encodings.length - 1; i++)
+        i < base.smaller.length
+            ? max(scale, max(1.0, source.short / (shared.height * base.scale / base.smaller[i])))
+            : (encodings[i].scaleResolutionDownBy ?? 1),
+    ];
     var changed = (top.scaleResolutionDownBy ?? 1) != scale || top.maxFramerate != fps || top.maxBitrate != kbps;
     for (var i = 0; i < smaller.length; i++) {
       if ((encodings[i].scaleResolutionDownBy ?? 1) != smaller[i] || encodings[i].maxFramerate != fps) changed = true;
@@ -2999,8 +3012,10 @@ class VoiceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Mutes or unmutes. While deafened it undeafens and unmutes (like Discord).
   Future<void> toggleMic() async {
     if (deafened) {
+      micOn = true;
       return toggleDeafen();
     }
     micOn = !micOn;
@@ -3009,10 +3024,11 @@ class VoiceController extends ChangeNotifier {
     await _applyMic();
   }
 
-  /// Deafened: you hear no one, and you're muted too (like Discord).
+  /// Deafened: you hear no one, and you're muted too. Undeafening leaves your microphone as it was before: muted if
+  /// you had muted it, on otherwise. This is how Discord does it, so one shortcut for both apps keeps them in step
+  /// (undeafening used to always unmute here, and from then on each press muted one app and unmuted the other).
   Future<void> toggleDeafen() async {
     deafened = !deafened;
-    if (!deafened && !micOn) micOn = true;
     Sounds.instance.deafened(deafened);
     notifyListeners();
     _applyListening();

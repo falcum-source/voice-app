@@ -9,6 +9,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart' show DesktopCapturerSource, 
 import 'package:livekit_client/livekit_client.dart'
     show MediaDevice, VideoTrack, VideoTrackRenderer, VideoViewFit, VideoViewMirrorMode;
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart' show shownName;
@@ -1143,8 +1144,10 @@ class _FullScreen extends StatelessWidget {
       autofocus: true,
       child: Scaffold(
         backgroundColor: Colors.black,
-        body: _CallDock(
+        body: CallDock(
           voice,
+          title: title,
+          stream: stream,
           child: Stack(
             children: [
               Positioned.fill(
@@ -1164,22 +1167,28 @@ class _FullScreen extends StatelessWidget {
               ),
               if (stream != null)
                 Positioned(left: 12, top: 68, child: SafeArea(child: StreamStatsBox(voice, track))),
-              Positioned(
-                left: 12,
-                top: 12,
-                child: SafeArea(
-                  child: Row(
-                    children: [
-                      IconButton(
-                        tooltip: 'Close',
-                        style: IconButton.styleFrom(backgroundColor: Colors.black54),
-                        icon: const Icon(Icons.close_rounded, color: Colors.white),
-                        onPressed: () => Navigator.pop(context),
-                      ),
-                      const SizedBox(width: 10),
-                      Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-                      if (stream != null) ...[const SizedBox(width: 10), StreamVolumeButton(voice, stream!.id)],
-                    ],
+              // With the controls on the right, Close and the stream's sound are in that bar instead.
+              ValueListenableBuilder(
+                valueListenable: FullScreenControls.side,
+                builder: (context, side, child) =>
+                    side == FullScreenControlsSide.bottom ? child! : const SizedBox.shrink(),
+                child: Positioned(
+                  left: 12,
+                  top: 12,
+                  child: SafeArea(
+                    child: Row(
+                      children: [
+                        IconButton(
+                          tooltip: 'Close',
+                          style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                          icon: const Icon(Icons.close_rounded, color: Colors.white),
+                          onPressed: () => Navigator.pop(context),
+                        ),
+                        const SizedBox(width: 10),
+                        Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        if (stream != null) ...[const SizedBox(width: 10), StreamVolumeButton(voice, stream!.id)],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1191,22 +1200,59 @@ class _FullScreen extends StatelessWidget {
   )));
 }
 
-/// The call's buttons (mute, deafen, camera, share, leave) in a dock at the bottom centre of a stream watched full
-/// screen. It shows when the page opens, slides down out of the way after a moment, and comes back while the mouse
-/// is near the bottom (or on a touch). It stays while the mouse is on it.
-class _CallDock extends StatefulWidget {
-  const _CallDock(this.voice, {required this.child});
+/// Where the call's buttons sit on a stream watched full screen (Settings → Watching streams): a bar on the right
+/// (with the stream's sound and closing it), or a dock at the bottom centre. Kept on this device only.
+enum FullScreenControlsSide { right, bottom }
+
+class FullScreenControls {
+  FullScreenControls._();
+  static const _key = 'fullScreenControls';
+  static SharedPreferences? _prefs;
+  static final side = ValueNotifier(FullScreenControlsSide.right);
+
+  /// Reads the saved choice; once, at start.
+  static void init(SharedPreferences prefs) {
+    _prefs = prefs;
+    side.value = prefs.getString(_key) == 'bottom' ? FullScreenControlsSide.bottom : FullScreenControlsSide.right;
+  }
+
+  static void set(FullScreenControlsSide value) {
+    side.value = value;
+    unawaited(_prefs?.setString(_key, value.name));
+  }
+}
+
+/// The call's buttons on a stream watched full screen (and on one filling a DM's call panel), on the side picked in
+/// [FullScreenControls]: shown when the page
+/// opens, they slide away after a moment and come back while the mouse is near that edge (or on a touch), and stay
+/// while the mouse is on them. On the right they're a bar that also has who's streaming, the stream's sound and Close.
+class CallDock extends StatefulWidget {
+  const CallDock(
+    this.voice, {
+    super.key,
+    required this.title,
+    required this.stream,
+    required this.child,
+    this.onClose,
+    this.closeLabel = 'Close full screen',
+  });
   final VoiceController voice;
+  final String title;
+  /// The bar's close button (none: it closes the page it's on).
+  final VoidCallback? onClose;
+  final String closeLabel;
+  /// Someone else's shared screen (its sound in the bar); null for a camera or your own stream.
+  final SharedScreen? stream;
   final Widget child;
 
   @override
-  State<_CallDock> createState() => _CallDockState();
+  State<CallDock> createState() => _CallDockState();
 }
 
-class _CallDockState extends State<_CallDock> {
+class _CallDockState extends State<CallDock> {
   static const _hideAfter = Duration(milliseconds: 2500);
-  /// How near the bottom (in logical pixels) the mouse brings the dock back.
-  static const _bottomZone = 140.0;
+  /// How near the edge (in logical pixels) the mouse brings the controls back.
+  static const _edgeZone = 140.0;
 
   bool _shown = true;
   bool _onDock = false;
@@ -1237,69 +1283,184 @@ class _CallDockState extends State<_CallDock> {
     _hideLater();
   }
 
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, size) => MouseRegion(
-      onHover: (e) {
-        if (e.localPosition.dy > size.maxHeight - _bottomZone) _show();
-      },
-      child: Listener(
-        // Touch: any touch brings it back for a moment.
-        onPointerDown: (e) {
-          if (e.kind == PointerDeviceKind.touch) _show();
+  // Slides out by [away] (to the right or down) and fades, and can't be clicked while away.
+  Widget _sliding(Offset away, Widget child) => IgnorePointer(
+    ignoring: !_shown,
+    child: AnimatedSlide(
+      offset: _shown ? Offset.zero : away,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      child: AnimatedOpacity(
+        opacity: _shown ? 1 : 0,
+        duration: const Duration(milliseconds: 220),
+        child: MouseRegion(
+          onEnter: (_) {
+            _onDock = true;
+            _show();
+          },
+          onExit: (_) {
+            _onDock = false;
+            _hideLater();
+          },
+          child: child,
+        ),
+      ),
+    ),
+  );
+
+  static final _panel = BoxDecoration(
+    color: const Color(0xD1111215),
+    border: Border.all(color: Colors.white.withValues(alpha: .08)),
+    borderRadius: BorderRadius.circular(28),
+  );
+
+  Widget _divider() => Container(
+    width: 48,
+    height: 1,
+    margin: const EdgeInsets.symmetric(vertical: 10),
+    color: Colors.white.withValues(alpha: .1),
+  );
+
+  // The bar on the right: Close, who's streaming, the stream's sound, then the call's buttons.
+  Widget _rightBar(BuildContext context) {
+    final voice = widget.voice;
+    final stream = widget.stream;
+    return Container(
+      width: 84,
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      decoration: _panel,
+      child: ListenableBuilder(
+        listenable: voice,
+        builder: (context, _) {
+          final muted = stream != null && voice.streamMuted(stream.id);
+          final volume = stream == null ? 1.0 : voice.streamVolumeOf(stream.id);
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                tooltip: widget.closeLabel,
+                style: IconButton.styleFrom(backgroundColor: const Color(0xFF22252B), fixedSize: const Size(52, 52)),
+                icon: const Icon(Icons.close_rounded, color: Colors.white),
+                onPressed: widget.onClose ?? () => Navigator.maybePop(context),
+              ),
+              const SizedBox(height: 10),
+              Tooltip(
+                message: widget.title,
+                child: Column(
+                  children: [
+                    if (stream != null) Avatar(stream.name, size: 40),
+                    const SizedBox(height: 4),
+                    SizedBox(
+                      width: 76,
+                      child: Text(
+                        stream == null ? widget.title : shownName(stream.name),
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    if (stream != null) ...[const SizedBox(height: 4), const LiveBadge(small: true)],
+                  ],
+                ),
+              ),
+              if (stream != null) ...[
+                _divider(),
+                Text(muted ? 'Muted' : '${(volume * 100).round()}%', style: const TextStyle(fontSize: 11, color: mutedText)),
+                SizedBox(
+                  height: 110,
+                  child: RotatedBox(
+                    quarterTurns: 3,
+                    child: Slider(
+                      value: muted ? 0 : volume,
+                      max: maxPersonVolume,
+                      divisions: (maxPersonVolume * 20).round(),
+                      onChanged: (v) {
+                        if (muted && v > 0) voice.setStreamMuted(stream.id, false);
+                        voice.setStreamVolume(stream.id, v);
+                      },
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: muted ? 'Unmute stream' : 'Mute stream',
+                  icon: Icon(
+                    muted || volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                    color: muted ? danger : Colors.white,
+                  ),
+                  onPressed: () => voice.setStreamMuted(stream.id, !muted),
+                ),
+              ],
+              _divider(),
+              CallControls(voice, vertical: true),
+            ],
+          );
         },
-        child: Stack(
-          children: [
-            Positioned.fill(child: widget.child),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: SafeArea(
-                child: Center(
-                  child: IgnorePointer(
-                    ignoring: !_shown,
-                    child: AnimatedSlide(
-                      offset: _shown ? Offset.zero : const Offset(0, 1.6),
-                      duration: const Duration(milliseconds: 220),
-                      curve: Curves.easeOutCubic,
-                      child: AnimatedOpacity(
-                        opacity: _shown ? 1 : 0,
-                        duration: const Duration(milliseconds: 220),
-                        child: MouseRegion(
-                          onEnter: (_) {
-                            _onDock = true;
-                            _show();
-                          },
-                          onExit: (_) {
-                            _onDock = false;
-                            _hideLater();
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 20),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.6),
-                                borderRadius: BorderRadius.circular(40),
-                              ),
-                              child: FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: ListenableBuilder(
-                                  listenable: widget.voice,
-                                  builder: (context, _) => CallControls(widget.voice),
-                                ),
-                              ),
-                            ),
-                          ),
+      ),
+    );
+  }
+
+  Widget _bottomDock() => Padding(
+    padding: const EdgeInsets.only(bottom: 20),
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: _panel.copyWith(borderRadius: BorderRadius.circular(40)),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: ListenableBuilder(
+          listenable: widget.voice,
+          builder: (context, _) => CallControls(widget.voice),
+        ),
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: FullScreenControls.side,
+    builder: (context, side, _) => LayoutBuilder(
+      builder: (context, size) => MouseRegion(
+        onHover: (e) {
+          final near = side == FullScreenControlsSide.right
+              ? e.localPosition.dx > size.maxWidth - _edgeZone
+              : e.localPosition.dy > size.maxHeight - _edgeZone;
+          if (near) _show();
+        },
+        child: Listener(
+          // Touch: any touch brings them back for a moment.
+          onPointerDown: (e) {
+            if (e.kind == PointerDeviceKind.touch) _show();
+          },
+          child: Stack(
+            children: [
+              Positioned.fill(child: widget.child),
+              if (side == FullScreenControlsSide.right)
+                Positioned(
+                  right: 20,
+                  top: 0,
+                  bottom: 0,
+                  child: SafeArea(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      child: Center(
+                        // Smaller in a short window rather than running off it.
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: _sliding(const Offset(1.4, 0), _rightBar(context)),
                         ),
                       ),
                     ),
                   ),
+                )
+              else
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: SafeArea(child: Center(child: _sliding(const Offset(0, 1.6), _bottomDock()))),
                 ),
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     ),

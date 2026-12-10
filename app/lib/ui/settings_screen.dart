@@ -47,6 +47,7 @@ import 'message_search.dart' show SearchResults;
 import 'theme.dart';
 import 'voice_input_settings.dart';
 import 'window_frame.dart' show CloseToTray;
+import 'screen_share.dart' show FullScreenControls, FullScreenControlsSide;
 
 Color get _pageColor => railColor;
 Color get _cardColor => Appearance.instance.glassy ? panelColor : const Color(0xFF1B1C21);
@@ -386,6 +387,40 @@ class VoiceSettings extends StatelessWidget {
               ),
             ]),
           ),
+        // Where the call's buttons sit on a stream watched full screen (screen_share.dart).
+        ValueListenableBuilder(
+          valueListenable: FullScreenControls.side,
+          builder: (context, side, _) => SettingsSection('Watching streams', [
+            ListTile(
+              leading: const Icon(Icons.fullscreen_rounded),
+              title: const Text('Call buttons in full screen'),
+              subtitle: Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      side == FullScreenControlsSide.right
+                          ? 'A bar on the right with the stream\'s sound. It slides away and comes back when the mouse '
+                                'is near the right edge.'
+                          : 'A row at the bottom. It slides away and comes back when the mouse is near the bottom.',
+                    ),
+                    const SizedBox(height: 10),
+                    SegmentedButton<FullScreenControlsSide>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(value: FullScreenControlsSide.right, label: Text('Right')),
+                        ButtonSegment(value: FullScreenControlsSide.bottom, label: Text('Bottom')),
+                      ],
+                      selected: {side},
+                      onSelectionChanged: (picked) => FullScreenControls.set(picked.first),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ]),
+        ),
         SettingsSection('Microphone', [
           // The Windows app: one 0–200% slider, Windows' own level up to 100% and the app's boost above (the other
           // platforms have the boost alone, below).

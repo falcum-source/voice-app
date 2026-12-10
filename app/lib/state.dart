@@ -54,6 +54,13 @@ class AppState extends ChangeNotifier {
     voice.addListener(() {
       roomSounds.follow(voice.connected && !voice.dmCall ? voice.roomId : null);
       roomSounds.deafened = voice.deafened;
+      // Each call starts with its panel at the standard size: a height dragged in one call isn't kept for the next.
+      final call = voice.dmCall && (voice.connected || voice.connecting) ? voice.roomId : null;
+      if (call != _dmCallIn) {
+        _dmCallIn = call;
+        dmCallHeight = null;
+        resizingDmCall = false;
+      }
     });
     // iPhone: the call on the lock screen and in the Dynamic Island (call_activity.dart).
     CallActivity.follow(voice, () {
@@ -175,7 +182,7 @@ class AppState extends ChangeNotifier {
     state.downloadBarClosed = prefs.getBool('downloadBarClosed') ?? false;
     state.showMembers = prefs.getBool('showMembers') ?? true;
     state.channelsWidth = prefs.getDouble('channelsWidth');
-    state.dmCallHeight = prefs.getDouble('dmCallHeight');
+    unawaited(prefs.remove('dmCallHeight')); // was kept between calls before; now each call starts at the standard size
     state.voice.inputId = prefs.getString('micDevice');
     state.voice.cameraId = prefs.getString('cameraDevice');
     // How loud each person plays for you, by user id.
@@ -575,9 +582,13 @@ class AppState extends ChangeNotifier {
   double? channelsWidth;
 
   /// The height of the call panel at the top of a DM or group chat, dragged at its bottom edge; null to fit what's in
-  /// it. [resizingDmCall] is true while it's being dragged (it then follows the mouse without animating).
+  /// it (the standard size). Only for the call that's going: not saved, and back to null when you join or leave a
+  /// call. [resizingDmCall] is true while it's being dragged (it then follows the mouse without animating).
   double? dmCallHeight;
   bool resizingDmCall = false;
+
+  /// The DM call you're in (its conversation's id), to tell when a new one starts.
+  String? _dmCallIn;
 
   void setChannelsWidth(double? width) {
     channelsWidth = width;
@@ -592,9 +603,8 @@ class AppState extends ChangeNotifier {
 
   /// Keeps the dragged sizes for next time (after a drag, or a double-click back to the default).
   Future<void> saveLayoutSizes() async {
-    final w = channelsWidth, h = dmCallHeight;
+    final w = channelsWidth;
     await (w == null ? _prefs.remove('channelsWidth') : _prefs.setDouble('channelsWidth', w));
-    await (h == null ? _prefs.remove('dmCallHeight') : _prefs.setDouble('dmCallHeight', h));
   }
 
   /// On a tablet (too narrow for the chat with the member list beside it), the member list slides over the chat
