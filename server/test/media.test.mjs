@@ -47,8 +47,19 @@ test('videos are kept as files, play in parts, through links, and get smaller', 
   });
   assert.equal(uploaded.status, 200);
   const { video } = await uploaded.json();
-  await api('POST', `/api/channels/${general}/messages`, { token: ana.token, body: { text: '', pictureId: video.id } });
+  const sent = (await api('POST', `/api/channels/${general}/messages`, { token: ana.token, body: { text: '', pictureId: video.id } })).body;
   assert.ok(readdirSync(dir).some(name => name.startsWith(video.id)));
+
+  // Its first frame, shown before it plays: a JPEG at most 640 wide, only for someone who can see it.
+  assert.equal(video.poster, true);
+  assert.equal(sent.message.video.poster, true);
+  const poster = await fetch(`${base}/api/pictures/${video.id}/poster`, { headers: { authorization: 'Bearer ' + ana.token } });
+  assert.equal(poster.status, 200);
+  assert.equal(poster.headers.get('content-type'), 'image/jpeg');
+  const jpeg = Buffer.from(await poster.arrayBuffer());
+  assert.deepEqual([...jpeg.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+  assert.ok(jpeg.length < 200_000);
+  assert.equal((await fetch(`${base}/api/pictures/${video.id}/poster`, { headers: { authorization: 'Bearer ' + ben.token } })).status, 404);
 
   // A link only for someone who can see it.
   assert.equal((await api('GET', `/api/pictures/${video.id}/stream`, { token: ben.token })).status, 404);

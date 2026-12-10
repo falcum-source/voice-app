@@ -10,6 +10,9 @@
 // can't be opened by the server, so they stay as they were sent. Without ffmpeg on the machine they're all kept as
 // sent.
 //
+// Each unencrypted video's first frame is kept as its poster (a small JPEG), so the chat shows what it is before
+// it's played.
+//
 // Players can't always send the sign-in header (a browser's <video>, Windows' player), so the app asks for a link
 // (signed, for one person, for a few hours) and plays that.
 import { spawn } from 'node:child_process';
@@ -49,6 +52,10 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     oldVideos: db.prepare("SELECT id FROM pictures WHERE video = 1 AND file IS NULL AND length(image) > 0 LIMIT 20"),
     oldVideo: db.prepare('SELECT image, enc FROM pictures WHERE id = ? AND file IS NULL'),
     moveOut: db.prepare("UPDATE pictures SET file = ?, size = ?, image = X'' WHERE id = ? AND file IS NULL"),
+    setPoster: db.prepare('UPDATE pictures SET poster = ? WHERE id = ?'),
+    // Videos sent before they had a first frame (those ffmpeg couldn't read get an empty one, so they aren't tried again).
+    noPoster: db.prepare(`SELECT id FROM pictures WHERE video = 1 AND file IS NOT NULL AND enc IS NULL AND poster IS NULL
+      ORDER BY created_at DESC LIMIT 20`),
   };
   const newName = id => `${id}-${randomBytes(4).toString('hex')}`;
   const pathOf = name => join(dir, name);
@@ -304,6 +311,36 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     return shots;
   }
 
+  // ---------- First frames ----------
+  /**
+   * Keeps video `id`'s first frame (a JPEG, 640 on the long side) as its poster, shown in the chat before it plays.
+   * Whether it was made; one that can't be read gets an empty poster (none shown, and not tried again).
+   */
+  async function makePoster(id) {
+    const row = q.row.get(id);
+    if (!row?.file || row.enc || !row.video || !(await hasFfmpeg())) return false;
+    const { out } = await output(['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', pathOf(row.file),
+      '-frames:v', '1', '-vf', "scale='if(gte(iw,ih),min(640,iw),-2)':'if(gte(iw,ih),-2,min(640,ih))'",
+      '-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '5', 'pipe:1'], 30e3);
+    q.setPoster.run(out?.length ? out : Buffer.alloc(0), id);
+    return Boolean(out?.length);
+  }
+  // Videos sent before posters: given one a few at a time, the newest first.
+  async function postersForOld() {
+    if (!(await hasFfmpeg())) return;
+    for (;;) {
+      const ids = q.noPoster.all().map(r => r.id);
+      if (!ids.length) return;
+      for (const id of ids) {
+        await makePoster(id).catch(error => {
+          log.error(`Video ${id} got no poster:`, error.message);
+          q.setPoster.run(Buffer.alloc(0), id);
+        });
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+    }
+  }
+
   // ---------- Housekeeping ----------
   // Files no picture names any more (their message or channel was deleted, or they were never sent): removed once
   // they're an hour old (so one just uploaded isn't), and unfinished uploads after a day.
@@ -336,7 +373,10 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
         const name = newName(id);
         writeFileSync(pathOf(name), old.image);
         if (q.moveOut.run(name, old.image.byteLength, id).changes === 0) remove(name);
-        else if (!old.enc) compressLater(id);
+        else if (!old.enc) {
+          compressLater(id);
+          await makePoster(id).catch(() => {});
+        }
         await new Promise(resolve => setTimeout(resolve, 200));
       }
     }
@@ -347,8 +387,9 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     setInterval(sweep, 3600e3).unref();
     setTimeout(() => moveOldVideos().catch(error => log.error('Moving old videos failed:', error.message)), 2 * 60e3).unref();
     setTimeout(age, 10 * 60e3).unref();
+    setTimeout(() => postersForOld().catch(error => log.error('Video posters failed:', error.message)), 3 * 60e3).unref();
     setInterval(age, 6 * 3600e3).unref();
   }
 
-  return { receive, link, opened, send, frames, compressLater, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
+  return { receive, link, opened, send, frames, makePoster, postersForOld, compressLater, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
 }

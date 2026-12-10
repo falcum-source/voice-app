@@ -207,7 +207,9 @@ export function openDatabase(dataDir) {
   // `size` its length in bytes.
   // `step`: how far a video file has been made smaller (see media.mjs: 1 sharp when sent, then smaller as it gets
   // older); null for one from before (made smaller once, at the old setting) or one not made smaller.
-  for (const [column, type] of [['kind', 'TEXT'], ['name', 'TEXT'], ['wave', 'TEXT'], ['duration', 'INTEGER'], ['file', 'TEXT'], ['size', 'INTEGER'], ['step', 'INTEGER']]) {
+  // `poster`: a video's first frame (a small JPEG), shown before it plays; null for an encrypted one (the server can't
+  // open it) or one ffmpeg couldn't read.
+  for (const [column, type] of [['kind', 'TEXT'], ['name', 'TEXT'], ['wave', 'TEXT'], ['duration', 'INTEGER'], ['file', 'TEXT'], ['size', 'INTEGER'], ['step', 'INTEGER'], ['poster', 'BLOB']]) {
     if (!db.prepare('PRAGMA table_info(pictures)').all().some(c => c.name === column)) {
       db.exec(`ALTER TABLE pictures ADD COLUMN ${column} ${type}`);
     }
