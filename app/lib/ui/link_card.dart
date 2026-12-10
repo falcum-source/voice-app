@@ -23,11 +23,25 @@ import 'settled.dart';
 class LinkCards {
   LinkCards._();
   static final instance = LinkCards._();
-  static const _keepCards = 300;
+  static const _keepCards = 2000; // small (a title and a few words each)
   static const _keepPictures = 60;
+  static const _keepSizes = 5000;
 
   final _cards = <String, Future<LinkPreview?>>{};
   final _pictures = <String, Future<Uint8List?>>{};
+
+  /// Each picture's size (from its header), kept long after its bytes are let go: when it's fetched again (scrolled
+  /// back to after many other GIFs), its place while loading is already its own size. A place of another size
+  /// (16:9) that then changed when the picture came made the chat jump while scrolling.
+  final _sizes = <String, (int, int)>{};
+
+  (int, int)? sizeOf(String path) => _sizes[path];
+
+  void rememberSize(String path, (int, int) size) {
+    if (_sizes.containsKey(path)) return;
+    _sizes[path] = size;
+    if (_sizes.length > _keepSizes) _sizes.remove(_sizes.keys.first);
+  }
 
   Future<LinkPreview?> card(Api api, String url) => _remember(_cards, url, _keepCards, () => api.linkPreview(url));
   Future<Uint8List?> picture(Api api, String path) => _remember(_pictures, path, _keepPictures, () => api.linkImage(path));
@@ -293,9 +307,12 @@ class _Picture extends StatelessWidget {
         final bytes = snapshot.data;
         if (bytes == null) {
           if (quiet || snapshot.connectionState == ConnectionState.done) return const SizedBox.shrink();
+          // Loading again (it was seen before): the place it will take, so nothing moves when it comes.
+          final known = cover ? null : LinkCards.instance.sizeOf(path);
+          const empty = ColoredBox(color: Color(0x14FFFFFF));
           return ClipRRect(
             borderRadius: BorderRadius.circular(radius),
-            child: const AspectRatio(aspectRatio: 16 / 9, child: ColoredBox(color: Color(0x14FFFFFF))),
+            child: known == null ? const AspectRatio(aspectRatio: 16 / 9, child: empty) : _naturalSize(empty, known, width),
           );
         }
         Widget image = Image.memory(
@@ -311,12 +328,8 @@ class _Picture extends StatelessWidget {
         // up to 300, which pushed the whole chat along: a jump each time the card scrolled into view.
         final natural = cover ? null : pictureSizeOf(bytes);
         if (natural != null) {
-          final (w, h) = natural;
-          final across = math.min(w, width); // decoded at most [width] across, and never made bigger
-          image = ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: across.toDouble(), maxHeight: h * across / w),
-            child: AspectRatio(aspectRatio: w / h, child: image),
-          );
+          LinkCards.instance.rememberSize(path, natural);
+          image = _naturalSize(image, natural, width);
         }
         if (radius > 0) image = ClipRRect(borderRadius: BorderRadius.circular(radius), child: image);
         final tap = onTapPicture == null ? onTap : () => onTapPicture!(bytes);
@@ -328,6 +341,16 @@ class _Picture extends StatelessWidget {
       },
     );
   }
+}
+
+/// [child] at a picture's own shape, decoded at most [width] across and never made bigger.
+Widget _naturalSize(Widget child, (int, int) size, int width) {
+  final (w, h) = size;
+  final across = math.min(w, width);
+  return ConstrainedBox(
+    constraints: BoxConstraints(maxWidth: across.toDouble(), maxHeight: h * across / w),
+    child: AspectRatio(aspectRatio: w / h, child: child),
+  );
 }
 
 /// The round play button on a video's thumbnail.
