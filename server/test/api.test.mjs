@@ -283,6 +283,26 @@ test('a DM message reaches the other person at once, not at their next check', a
   assert.equal(shown.unread, 1);
 });
 
+test('a friend request reaches the other person at once, so their app needs no timer for it', async () => {
+  const a = await signup('reqa');
+  const b = await signup('reqb');
+  const first = (await api('GET', '/api/calls', { token: b.token })).body;
+  assert.ok(first.friends);
+  const started = Date.now();
+  const waiting = api('GET', `/api/calls?mark=${first.mark}`, { token: b.token });
+  setTimeout(() => api('POST', '/api/friends', { token: a.token, body: { username: b.user.username } }), 200);
+  const woke = (await waiting).body;
+  assert.ok(Date.now() - started < 5000, 'woken by the request');
+  assert.notEqual(woke.friends, first.friends);
+  // Accepting changes it for the one who asked, and removing for both.
+  const asker = (await api('GET', '/api/calls', { token: a.token })).body;
+  await api('POST', `/api/friends/${a.user.id}/accept`, { token: b.token });
+  const accepted = (await api('GET', '/api/calls', { token: a.token })).body;
+  assert.notEqual(accepted.friends, asker.friends);
+  await api('DELETE', `/api/friends/${b.user.id}`, { token: a.token });
+  assert.notEqual((await api('GET', '/api/calls', { token: b.token })).body.friends, woke.friends);
+});
+
 test('a friend changing their status reaches you at once, even without a DM', async () => {
   const a = await signup('statusa');
   const b = await signup('statusb');

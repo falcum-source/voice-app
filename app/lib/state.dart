@@ -1053,11 +1053,15 @@ class AppState extends ChangeNotifier {
       if (!signedIn) return null;
       final pingsBefore = api.lastPings;
       final callsBefore = api.lastCalls;
+      final friendsBefore = api.lastFriends;
       final (calls, next) = await api.incomingCalls('');
       final changed = _callsMark.isNotEmpty && next != _callsMark;
       // Someone pinged you in a server: the mentions are fetched now (with their sound), not at the next check.
       if (pingsBefore != null && api.lastPings != pingsBefore) unawaited(refreshGroups().catchError((Object _) {}));
       _followMove(api.lastMove);
+      if (friendsBefore != null && api.lastFriends != friendsBefore) {
+        unawaited(loadFriends(poll: true).catchError((Object _) {}));
+      }
       // While you're in a call, a call to that same conversation isn't shown as ringing.
       final ringing = calls.where((c) => !(voice.dmCall && voice.roomId == c.chatId)).toList();
       // Mostly nothing new (checked every 25 seconds): then nothing is redrawn.
@@ -1069,7 +1073,9 @@ class AppState extends ChangeNotifier {
       if (changed) {
         // Someone's status may have changed too: the friends list catches up with the DMs at once.
         unawaited(loadDms().catchError((Object _) {}));
-        unawaited(loadFriends().catchError((Object _) {}));
+        // A friend's status too: while the friends list shows (or with a server too old to say when your friends
+        // change), it catches up at once.
+        if (api.lastFriends == null || _friendsOnScreen > 0) unawaited(loadFriends().catchError((Object _) {}));
       }
       return next;
     });
@@ -1378,11 +1384,21 @@ class AppState extends ChangeNotifier {
     await loadFriends();
   }
 
-  /// Loads friends and requests, and checks again every 15 seconds so new requests show up.
+  int _friendsOnScreen = 0;
+
+  /// The friends list came on screen (or went): while it shows, it's checked every 15 seconds (for who's online).
+  void friendsShown(bool on) {
+    _friendsOnScreen = max(0, _friendsOnScreen + (on ? 1 : -1));
+    if (on && _friendsOnScreen == 1 && signedIn) unawaited(loadFriends(poll: true).catchError((Object _) {}));
+  }
+
+  /// Loads friends and requests. The server says when they change (new requests, accepted, removed: see _watchCalls),
+  /// so they're only checked every 15 seconds while the friends list is on screen, or with a server too old to say.
   Future<void> loadFriends({bool poll = false}) async {
     if (!signedIn) return; // as in loadDms
     _friendsPoll ??= Timer.periodic(const Duration(seconds: 15), (_) {
-      if (signedIn) unawaited(loadFriends(poll: true).catchError((Object _) {}));
+      if (!signedIn || (_friendsOnScreen == 0 && api.lastFriends != null)) return;
+      unawaited(loadFriends(poll: true).catchError((Object _) {}));
     });
     final session = api.token;
     final (loaded, raw) = await api.friends();
