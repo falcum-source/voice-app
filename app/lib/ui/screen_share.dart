@@ -504,8 +504,8 @@ class SharedScreens extends StatelessWidget {
   final VoiceController voice;
   /// In a DM's call panel: each screen also gets a button to fill the panel with it ([screenFillsCallPanel]).
   final bool inCallPanel;
-  /// The screen whose sound, full screen and "back to the call panel" buttons are in the sliding bar ([CallDock]),
-  /// so its tile doesn't show them a second time.
+  /// The screen whose sound, full screen and fill / "back to the call panel" buttons aren't on its tile: in a DM's
+  /// call panel they're in the sliding bar ([CallDock]) or the call's row of buttons, not on the stream as well.
   final SharedScreen? docked;
 
   @override

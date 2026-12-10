@@ -1111,7 +1111,8 @@ class DmCallPanel extends StatelessWidget {
                         Expanded(
                           child: Padding(
                             padding: const EdgeInsets.only(bottom: 12),
-                            child: SharedScreens(voice, inCallPanel: true),
+                            // Its fill, full screen and sound buttons aren't on the stream: the call's row has them.
+                            child: SharedScreens(voice, inCallPanel: true, docked: docked),
                           ),
                         )
                       else if (watching)
@@ -1119,7 +1120,7 @@ class DmCallPanel extends StatelessWidget {
                           padding: const EdgeInsets.only(bottom: 12),
                           child: SizedBox(
                             height: (screenHeight * .45).clamp(180.0, 520.0),
-                            child: SharedScreens(voice, inCallPanel: true),
+                            child: SharedScreens(voice, inCallPanel: true, docked: docked),
                           ),
                         )
                       // Watching none: only the notes (yours, and Watch for each other), as tall as they are, so
