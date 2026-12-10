@@ -3,10 +3,8 @@
 
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/core/engine.dart' show Engine;
-import 'package:livekit_client/src/core/signal_client.dart' show SignalClient;
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
-import 'package:livekit_client/src/support/websocket.dart' show LiveKitWebSocket;
 
 /// A room as `Room(roomOptions: options)` makes it, except that a shared screen's sound is published as stereo.
 ///
@@ -16,18 +14,17 @@ import 'package:livekit_client/src/support/websocket.dart' show LiveKitWebSocket
 /// WebRTC sends two channels in its music mode at up to the preset's 128 kbps. The microphone is unchanged.
 Room roomWithStereoScreenSound(RoomOptions options) => Room(
   roomOptions: options,
-  engine: Engine(
-    connectOptions: const ConnectOptions(),
-    roomOptions: options,
-    signalClient: _StereoScreenSoundSignal(),
-  ),
+  engine: _StereoScreenSoundEngine(options),
 );
 
-class _StereoScreenSoundSignal extends SignalClient {
-  _StereoScreenSoundSignal() : super(LiveKitWebSocket.connect);
+// The track request goes out through Engine.addTrack (SignalClient.sendAddTrack is an extension, so it can't be
+// overridden).
+class _StereoScreenSoundEngine extends Engine {
+  _StereoScreenSoundEngine(RoomOptions options)
+    : super(connectOptions: const ConnectOptions(), roomOptions: options);
 
   @override
-  void sendAddTrack(lk_rtc.AddTrackRequest req) {
+  Future<lk_models.TrackInfo> addTrack(lk_rtc.AddTrackRequest req) {
     if (req.source == lk_models.TrackSource.SCREEN_SHARE_AUDIO) {
       // Older voice servers read the flag, newer ones the feature.
       // ignore: deprecated_member_use
@@ -36,6 +33,6 @@ class _StereoScreenSoundSignal extends SignalClient {
         req.audioFeatures.add(lk_models.AudioTrackFeature.TF_STEREO);
       }
     }
-    super.sendAddTrack(req);
+    return super.addTrack(req);
   }
 }
