@@ -56,3 +56,31 @@ test('admins and testers can show a badge on their profile card', async () => {
   assert.equal(await card(other, tess), undefined);
   assert.equal((await call('GET', '/api/admin/admins', boss.token)).body.testers.length, 0);
 });
+
+test('everyone from before Destinova went public is a tester, until an admin takes it off', async () => {
+  const early = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000,
+    adminEmails: ['boss@example.com'], testersBefore: Date.now() + 3600e3 }).listen(0);
+  await new Promise(resolve => early.once('listening', resolve));
+  const at = base;
+  base = `http://127.0.0.1:${early.address().port}`;
+  try {
+    const signUp = async (email, username) =>
+      (await call('POST', '/api/signup', null, { email, username, password: 'hunter2hunter2', acceptedTerms: true })).body;
+    const boss = await signUp('boss@example.com', 'boss');
+    const ola = await signUp('ola@example.com', 'ola');
+    assert.deepEqual((await call('GET', '/api/me', ola.token)).body.badges.available, ['tester']);
+    assert.ok((await call('GET', '/api/admin/admins', boss.token)).body.testers.some(t => t.id === ola.user.id));
+    // The review account isn't one.
+    assert.ok(!(await call('GET', '/api/admin/admins', boss.token)).body.testers.some(t => /review/.test(t.username)));
+
+    await call('DELETE', `/api/admin/testers/${ola.user.id}`, boss.token);
+    assert.deepEqual((await call('GET', '/api/me', ola.token)).body.badges.available, []);
+    assert.ok(!(await call('GET', '/api/admin/admins', boss.token)).body.testers.some(t => t.id === ola.user.id));
+    await call('POST', '/api/admin/testers', boss.token, { name: 'ola' });
+    assert.deepEqual((await call('GET', '/api/me', ola.token)).body.badges.available, ['tester']);
+  } finally {
+    base = at;
+    early.closeAllConnections();
+    early.close();
+  }
+});
