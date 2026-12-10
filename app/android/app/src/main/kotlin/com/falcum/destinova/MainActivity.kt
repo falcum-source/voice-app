@@ -1,17 +1,24 @@
 package com.falcum.destinova
 
+import android.Manifest
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.IOException
 import java.io.PrintWriter
 import java.io.StringWriter
 
@@ -111,8 +118,27 @@ class MainActivity : FlutterActivity() {
                 result.error("update", e.message, null)
             }
         }
-        // Opening a file sent in a chat with an app that can (see lib/file_saver_io.dart): false when none can.
+        // Opening a file sent in a chat with an app that can (see lib/file_saver_io.dart): false when none can. And
+        // saving a picture or video from a chat into the phone's photos.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/files").setMethodCallHandler { call, result ->
+            if (call.method == "saveMedia") {
+                // Copying a video can take a moment: not on the main thread.
+                Thread {
+                    val answer = try {
+                        MediaSaver.save(
+                            this,
+                            File(call.argument<String>("path")!!),
+                            call.argument<String>("name")!!,
+                            call.argument<String>("type")!!,
+                        )
+                    } catch (e: Exception) {
+                        runOnUiThread { result.error("save", e.message, null) }
+                        return@Thread
+                    }
+                    runOnUiThread { result.success(answer) }
+                }.start()
+                return@setMethodCallHandler
+            }
             if (call.method != "open") return@setMethodCallHandler result.notImplemented()
             try {
                 val file = File(call.argument<String>("path")!!)
@@ -126,6 +152,54 @@ class MainActivity : FlutterActivity() {
                 result.success(false)
             }
         }
+    }
+}
+
+/// Puts a picture or video from a chat into the phone's photos: Pictures/Destinova or Movies/Destinova. Answers
+/// "saved", or "permission" on Android 9 and older without the storage permission (which the app then asks for).
+object MediaSaver {
+    fun save(context: Context, file: File, name: String, type: String): String {
+        val video = type.startsWith("video/")
+        val folder = if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val collection = if (video) {
+                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            } else {
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, type)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "$folder/Destinova")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(collection, values) ?: throw IOException("The photos couldn't be added to")
+            try {
+                resolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            } catch (e: Exception) {
+                resolver.delete(uri, null, null)
+                throw e
+            }
+            return "saved"
+        }
+        if (context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            return "permission"
+        }
+        @Suppress("DEPRECATION")
+        val dir = File(Environment.getExternalStoragePublicDirectory(folder), "Destinova")
+        dir.mkdirs()
+        val dot = name.lastIndexOf('.')
+        val (stem, ending) = if (dot > 0) name.substring(0, dot) to name.substring(dot) else name to ""
+        var target = File(dir, name)
+        var n = 2
+        while (target.exists()) target = File(dir, "$stem (${n++})$ending")
+        file.copyTo(target)
+        MediaScannerConnection.scanFile(context, arrayOf(target.path), arrayOf(type), null)
+        return "saved"
     }
 }
 

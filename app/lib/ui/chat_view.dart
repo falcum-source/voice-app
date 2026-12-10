@@ -51,6 +51,7 @@ import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'snowfall.dart';
 import 'theme.dart';
 import 'tickets_view.dart';
+import 'media_download.dart';
 import 'video_view.dart';
 import 'window_active.dart';
 
@@ -1789,6 +1790,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (!message.deleted) _HoldAction.forward,
         if (message.text.isNotEmpty) isLoneGifLink(message.text) ? _HoldAction.copyGif : _HoldAction.copy,
         if (_copyablePicture(message)) _HoldAction.copyPicture,
+        if (_savableMedia(message).isNotEmpty) _HoldAction.saveMedia,
         if (!message.deleted && (isLoneGifLink(message.text) || _gifPicture(message) != null)) _HoldAction.favouriteGif,
         if (!message.deleted && isGifLink(message.text)) _HoldAction.gifEmoji,
         if (_canPin(message)) message.pinned ? _HoldAction.unpin : _HoldAction.pin,
@@ -1847,6 +1849,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           if (bytes == null) throw ApiException(0, 'That picture couldn’t be loaded.');
           await copyPicture(bytes);
           if (mounted) showMessage(context, 'Copied');
+        case _HoldAction.saveMedia:
+          await downloadMedia(context, chat.api, _savableMedia(message));
         case _HoldAction.favouriteGif:
           final picture = _gifPicture(message);
           if (picture == null) {
@@ -1883,6 +1887,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     return null;
   }
+
+  /// The message's pictures and videos (all of an album) that have arrived, to save; empty if none.
+  List<ChatPicture> _savableMedia(ChatMessage message) => message.deleted
+      ? const []
+      : [for (final part in [message, ...message.more]) ?part.picture];
 
   /// One picture (not a video, nor an album: each of those is copied from its full view) that's arrived.
   bool _copyablePicture(ChatMessage message) =>
@@ -4597,6 +4606,7 @@ enum _HoldAction {
   copy('Copy', Icons.copy_rounded),
   copyGif('Copy GIF', Icons.gif_box_outlined),
   copyPicture('Copy image', Icons.image_outlined),
+  saveMedia('Download', Icons.download_rounded),
   favouriteGif('Favourite GIF', Icons.star_border_rounded),
   gifEmoji('Add as emoji', Icons.add_reaction_outlined),
   pin('Pin', Icons.push_pin_outlined),
@@ -4605,8 +4615,9 @@ enum _HoldAction {
   delete('Delete', Icons.delete_outline),
   report('Report', Icons.flag_outlined);
 
-  const _HoldAction(this.label, this.icon);
-  final String label;
+  const _HoldAction(this._label, this.icon);
+  final String _label;
+  String get label => this == saveMedia ? saveMediaLabel : _label;
   final IconData icon;
 }
 
@@ -5237,7 +5248,7 @@ class _Album extends StatelessWidget {
 }
 
 /// The picture over everything, as big as fits; pinch or scroll to zoom. Tap outside it, or ✕, to close; the copy
-/// button puts it on the clipboard. A GIF sent in a chat ([api] and [pictureId] given) also has a star, to favourite
+/// button puts it on the clipboard, the download button saves it (on a phone, into its photos). A GIF sent in a chat ([api] and [pictureId] given) also has a star, to favourite
 /// it (phones have no hover star).
 void showPictureFull(BuildContext context, Uint8List bytes, {Api? api, String? pictureId}) {
   final favourite = api != null && pictureId != null && pictureType(bytes) == 'image/gif';
@@ -5280,6 +5291,11 @@ void showPictureFull(BuildContext context, Uint8List bytes, {Api? api, String? p
                     onPressed: () => favouriteGifPicture(context, api, bytes, pictureId: pictureId),
                     icon: const Icon(Icons.star_border_rounded),
                   ),
+                IconButton.filledTonal(
+                  tooltip: saveMediaLabel,
+                  onPressed: () => downloadPicture(context, bytes),
+                  icon: const Icon(Icons.download_rounded),
+                ),
                 IconButton.filledTonal(
                   tooltip: 'Copy image',
                   onPressed: () async {

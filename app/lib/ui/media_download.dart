@@ -1,0 +1,72 @@
+// Saving pictures and videos sent in a chat: from holding the message (all of an album at once), and from a picture
+// or video shown big. Where they go is up to the device (file_saver: a phone's photos, a computer's folder of your
+// choosing, the browser's downloads).
+import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../api.dart';
+import '../file_saver.dart';
+import '../pictures.dart';
+import 'theme.dart';
+
+/// What the button says: on a phone they go into its photos, elsewhere they're downloaded.
+String get saveMediaLabel =>
+    !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS)
+    ? 'Save'
+    : 'Download';
+
+/// Saves [parts] (pictures and videos that have arrived), saying how it went.
+Future<void> downloadMedia(BuildContext context, Api api, List<ChatPicture> parts) async {
+  if (parts.isEmpty) return;
+  final videos = parts.where((p) => p.video).length;
+  // A video (or several pictures) takes a moment to download: say it's on its way.
+  if (videos > 0 || parts.length > 2) {
+    showMessage(context, videos > 0 ? 'Downloading…' : 'Downloading ${parts.length}…');
+  }
+  final stamp = _stamp(DateTime.now());
+  try {
+    final message = await saveMedia(parts.length, (i) async {
+      final part = parts[i];
+      final bytes = part.video ? await api.picture(part) : await Pictures.instance.load(api, part);
+      if (bytes == null) throw ApiException(404, 'That ${part.video ? 'video' : 'picture'} is gone.');
+      final type = (part.video ? videoTypeOf(bytes) ?? 'video/mp4' : pictureType(bytes)) ?? 'image/png';
+      final name = parts.length == 1 ? 'Destinova $stamp' : 'Destinova $stamp-${i + 1}';
+      return (name: '$name.${_endings[type] ?? type.split('/').last}', type: type, bytes: bytes);
+    });
+    if (message != null && context.mounted) showMessage(context, message);
+  } catch (e) {
+    if (context.mounted) {
+      showError(context, e is ApiException || e is String ? e : 'That couldn’t be saved.');
+    }
+  }
+}
+
+/// Saves a picture already shown (its [bytes]), saying how it went.
+Future<void> downloadPicture(BuildContext context, Uint8List bytes) async {
+  final type = pictureType(bytes) ?? 'image/png';
+  try {
+    final message = await saveMedia(
+      1,
+      (_) async => (name: 'Destinova ${_stamp(DateTime.now())}.${_endings[type]}', type: type, bytes: bytes),
+    );
+    if (message != null && context.mounted) showMessage(context, message);
+  } catch (e) {
+    if (context.mounted) showError(context, e is String ? e : 'That picture couldn’t be saved.');
+  }
+}
+
+const _endings = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'video/mp4': 'mp4',
+  'video/quicktime': 'mov',
+  'video/webm': 'webm',
+};
+
+/// "2026-12-10 14.03.22": a file name's date and time (no colons, which Windows doesn't take in names).
+String _stamp(DateTime t) {
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}.${two(t.minute)}.${two(t.second)}';
+}

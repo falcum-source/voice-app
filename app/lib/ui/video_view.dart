@@ -13,6 +13,7 @@ import 'package:video_player/video_player.dart';
 
 import '../api.dart';
 import '../video_source.dart';
+import 'media_download.dart';
 import 'theme.dart';
 
 /// A video's width and height from its own header (MP4 and MOV), turned the way it's shown; null when it can't tell.
@@ -123,6 +124,12 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
     }
   }
 
+  /// Saves this video (from its full view; in the chat, holding it does).
+  Future<void> _save(BuildContext context) async {
+    final sent = widget.message.picture;
+    if (sent != null) await downloadMedia(context, widget.api, [sent]);
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
@@ -145,7 +152,7 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
           child: ClipRRect(
             borderRadius: BorderRadius.circular(14),
             child: player != null
-                ? _Playing(player, onFullScreen: () => _fullScreen(context, player))
+                ? _Playing(player, onFullScreen: () => _fullScreen(context, player, save: _save))
                 : _Cover(
                     sending: m.outgoing != null && m.picture == null,
                     loading: loading,
@@ -600,8 +607,13 @@ class _ControlButton extends StatelessWidget {
   );
 }
 
-/// The same video, as big as fits, over everything. ✕ or tapping outside closes it (it keeps its place).
-void _fullScreen(BuildContext context, VideoPlayerController player) {
+/// The same video, as big as fits, over everything. ✕ or tapping outside closes it (it keeps its place); the download
+/// button saves it.
+void _fullScreen(
+  BuildContext context,
+  VideoPlayerController player, {
+  required Future<void> Function(BuildContext) save,
+}) {
   showAppDialog<void>(
     context: context,
     barrierColor: Colors.black.withValues(alpha: .92),
@@ -621,10 +633,21 @@ void _fullScreen(BuildContext context, VideoPlayerController player) {
           top: 12,
           right: 12,
           child: SafeArea(
-            child: IconButton.filledTonal(
-              tooltip: 'Close',
-              onPressed: () => Navigator.pop(context),
-              icon: const Icon(Icons.close),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 8,
+              children: [
+                IconButton.filledTonal(
+                  tooltip: saveMediaLabel,
+                  onPressed: () => save(context),
+                  icon: const Icon(Icons.download_rounded),
+                ),
+                IconButton.filledTonal(
+                  tooltip: 'Close',
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close),
+                ),
+              ],
             ),
           ),
         ),
