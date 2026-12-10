@@ -17,7 +17,7 @@ import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunis
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
 import { createCops } from './cops.mjs';
-import { fetchTemplate, planImport, templateCode } from './discord-import.mjs';
+import { fetchRoleIcon, fetchTemplate, planImport, templateCode } from './discord-import.mjs';
 import { legalRoutes } from './legal.mjs';
 import { appLinkRoutes } from './app-links.mjs';
 import { createModeration } from './moderation.mjs';
@@ -99,7 +99,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
 // before then counts as one of the app's testers.
 export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -1503,6 +1503,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     try { template = await discordTemplate(code); } catch (e) { fail(400, e.message); }
     const plan = planImport(template, { channels: chat.MAX_CHANNELS, rooms: MAX_ROOMS, roles: MAX_ROLES, categories: MAX_CATEGORIES });
     const id = randomUUID();
+    // Role icons: an emoji comes as it is; a picture is fetched from Discord and checked like any role icon.
+    const icons = await Promise.all(plan.roles.map(async role => {
+      if (!role.iconHash) return role.emoji && isEmoji(role.emoji) ? { emoji: role.emoji } : null;
+      const bytes = await discordRoleIcon(role.id, role.iconHash);
+      const type = bytes && imageType(bytes);
+      if (!type) return null;
+      try { await moderation.checkPicture(bytes, type, req.user, { where: 'a role icon from a Discord import' }); } catch { return null; }
+      return { bytes, type };
+    }));
     transaction(() => {
       q.insertGroup.run(id, plan.name, req.user.id, inviteCode(), now());
       q.insertMember.run(id, req.user.id, now());
@@ -1510,6 +1519,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         const roleId = randomUUID();
         rq.insertRole.run(roleId, id, role.name, roleColor(role.color ?? 0x99aab5), i + 1, 0, now(), role.permissions.join(','), null, 0, 0, role.color ? 0 : 1,
           role.mentionable === false ? 0 : 1);
+        if (icons[i]?.emoji) rq.setIcon.run(icons[i].emoji, roleId);
+        else if (icons[i]) rq.putRoleIcon.run(roleId, icons[i].bytes, icons[i].type, now());
         return roleId;
       });
       if (plan.everyoneMentions) rq.saveEveryoneMentions.run(id, 1);
@@ -1535,7 +1546,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     });
     return {
       group: await groupDetail(q.group.get(id), req.user.id),
-      imported: { roles: plan.roles.length, channels: plan.channels.length, rooms: plan.rooms.length,
+      imported: { roles: plan.roles.length, roleIcons: icons.filter(Boolean).length,
+        roleIconsMissed: plan.roles.filter((role, i) => (role.iconHash || role.emoji) && !icons[i]).length, channels: plan.channels.length, rooms: plan.rooms.length,
         categories: plan.categories.length, skipped: plan.skipped },
     };
   }));

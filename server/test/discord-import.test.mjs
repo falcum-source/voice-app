@@ -13,8 +13,8 @@ const template = {
     name: 'Gamer Hub',
     roles: [
       { id: 0, name: '@everyone', permissions: String(VIEW | SEND), color: 0 },
-      { id: 1, name: 'Member', permissions: String(VIEW | SEND), color: 0x3498db },
-      { id: 2, name: 'Mod', permissions: String(KICK | MANAGE_MESSAGES | MOVE), color: 0xe67e22 },
+      { id: 1, name: 'Member', permissions: String(VIEW | SEND), color: 0x3498db, unicode_emoji: '🎮' },
+      { id: 2, name: 'Mod', permissions: String(KICK | MANAGE_MESSAGES | MOVE), color: 0xe67e22, icon: 'a'.repeat(32) },
       { id: 3, name: 'Admin', permissions: String(ADMIN), color: 0xe74c3c },
     ],
     channels: [
@@ -34,7 +34,10 @@ const template = {
 let server, base;
 before(async () => {
   const discordTemplate = async code => { if (code !== 'abc123') throw new Error('Discord doesn’t know that template link.'); return template; };
-  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, discordTemplate }).listen(0);
+  // A 1×1 PNG for the Mod role's picture icon.
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const discordRoleIcon = async (roleId, hash) => (roleId === '2' && hash === 'a'.repeat(32) ? png : null);
+  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, discordTemplate, discordRoleIcon }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -72,7 +75,12 @@ test('a Discord template becomes a server: roles, channel types, limited channel
   const mod = group.roles.find(r => r.name === 'Mod').id;
   assert.deepEqual(group.channels.find(c => c.name === 'staff').viewRoles, [mod]);
   assert.deepEqual(group.rooms.map(r => r.name), ['Gaming']);
-  assert.deepEqual(made.body.imported, { roles: 3, channels: 5, rooms: 1, categories: 2,
+  // Role icons come along: Member's emoji, Mod's picture.
+  assert.equal(group.roles.find(r => r.name === 'Member').icon, '🎮');
+  const modIcon = await fetch(base + `/api/roles/${group.roles.find(r => r.name === 'Mod').id}/icon`, { headers: { authorization: 'Bearer ' + ana.token } });
+  assert.equal(modIcon.status, 200);
+  assert.equal(modIcon.headers.get('content-type'), 'image/png');
+  assert.deepEqual(made.body.imported, { roles: 3, roleIcons: 2, roleIconsMissed: 0, channels: 5, rooms: 1, categories: 2,
     skipped: { channels: 0, rooms: 0, roles: 0, categories: 0 } });
   // Discord's categories come along, with their channels and rooms in them; #welcome has none.
   assert.deepEqual(group.categories.map(c => c.name), ['Info', 'Chat']);
