@@ -1221,33 +1221,63 @@ class VoiceController extends ChangeNotifier {
 
   /// Tells the others in the room (a message in the call, which LiveKit marks with who sent it, so no one can speak for
   /// someone else) and the server (for people not in the room, see [onAnnounce]) whether your microphone is off or
-  /// you're deafened: push to talk only silences the microphone between presses, which isn't muted.
+  /// you're deafened: push to talk only silences the microphone between presses, which isn't muted. The room also
+  /// hears whose screens you watch, so someone live sees how many are watching (see [yourViewers]).
   void _announce(LocalParticipant local, {bool again = false}) {
     final micOff = !micOn || serverMuted;
-    final key = '$micOff $deafened';
+    final watching = _watching.toList()..sort();
+    final mine = '$micOff $deafened';
+    final key = '$mine ${watching.join(',')}';
     if (!again && _announced[local] == key) return;
+    final micChanged = _announced[local]?.startsWith('$mine ') != true;
     _announced[local] = key;
     unawaited(
       local
-          .publishData(utf8.encode(jsonEncode({'micOff': micOff, 'deafened': deafened})), reliable: true, topic: _stateTopic)
+          .publishData(
+            utf8.encode(jsonEncode({'micOff': micOff, 'deafened': deafened, 'watching': watching})),
+            reliable: true,
+            topic: _stateTopic,
+          )
           .catchError((Object e) => debugPrint('Voice state: $e')),
     );
     final id = roomId;
-    if (id != null && !again) onAnnounce?.call(id, micOff: micOff, deafened: deafened);
+    if (id != null && !again && micChanged) onAnnounce?.call(id, micOff: micOff, deafened: deafened);
+  }
+
+  /// Tells the room whose screens you watch now (see [_announce]).
+  void _announceWatching() {
+    final local = _room?.localParticipant;
+    if (local != null) _announce(local);
   }
 
   static const _stateTopic = 'voice-state';
   final _announced = Expando<String>();
 
   /// What the others in the room said about themselves (see [_announce]), by id. Older apps say nothing.
-  final _peerStates = <String, ({bool micOff, bool deafened})>{};
+  final _peerStates = <String, ({bool micOff, bool deafened, Set<String> watching})>{};
+
+  /// The others in the call watching your shared screen, by name. Only apps that say what they watch are counted
+  /// (older ones say nothing).
+  List<String> get yourViewers {
+    final room = _room;
+    final id = room?.localParticipant?.identity;
+    if (room == null || id == null) return [];
+    return [
+      for (final p in room.remoteParticipants.values)
+        if (_peerStates[p.identity]?.watching.contains(id) ?? false) p.name.isEmpty ? 'Someone' : p.name,
+    ];
+  }
 
   void _heard(DataReceivedEvent e) {
     final id = e.participant?.identity;
     if (e.topic != _stateTopic || id == null) return;
     try {
       final json = jsonDecode(utf8.decode(e.data)) as Map<String, dynamic>;
-      _peerStates[id] = (micOff: json['micOff'] == true, deafened: json['deafened'] == true);
+      _peerStates[id] = (
+        micOff: json['micOff'] == true,
+        deafened: json['deafened'] == true,
+        watching: {...?(json['watching'] as List?)?.whereType<String>()},
+      );
       notifyListeners();
     } catch (_) {}
   }
@@ -1266,12 +1296,14 @@ class VoiceController extends ChangeNotifier {
   /// Watching someone's screen also plays its sound (see [_applyListening]).
   void watch(String id) {
     if (!_watching.add(id)) return;
+    _announceWatching();
     _applyListening();
     notifyListeners();
   }
 
   void stopWatching(String id) {
     if (!_watching.remove(id)) return;
+    _announceWatching();
     _applyListening();
     notifyListeners();
   }
@@ -1279,7 +1311,9 @@ class VoiceController extends ChangeNotifier {
   /// Forgets watching people who stopped sharing, so sharing again asks again.
   void _forgetStoppedScreens() {
     final sharing = {for (final s in screens) s.id};
+    final before = _watching.length;
     _watching.removeWhere((id) => !sharing.contains(id));
+    if (_watching.length != before) _announceWatching();
   }
 
   /// Whether you're talking: the same check that puts the green ring on you in the call.
