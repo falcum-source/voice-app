@@ -151,6 +151,9 @@ bool FlutterWindow::OnCreate() {
         const std::string& method = call.method_name();
         if (method == "badge") {
           result->Success(flutter::EncodableValue(desktop::SetBadge(GetHandle(), static_cast<int>(IntArgument(args, "count")))));
+        } else if (method == "fullScreen") {
+          SetFullScreen(BoolArgument(args, "on"));
+          result->Success();
         } else if (method == "flash") {
           desktop::Flash(GetHandle());
           result->Success();
@@ -295,6 +298,32 @@ void FlutterWindow::ReapplyGlass() {
   if (glass_.set && GetHandle()) SetGlass(GetHandle(), glass_.accent, glass_.tint, glass_.backdrop, glass_.extend);
 }
 
+void FlutterWindow::SetFullScreen(bool on) {
+  HWND window = GetHandle();
+  if (!window || on == full_screen_) return;
+  if (on) {
+    style_before_full_screen_ = GetWindowLongPtr(window, GWL_STYLE);
+    placement_before_full_screen_.length = sizeof(WINDOWPLACEMENT);
+    if (!GetWindowPlacement(window, &placement_before_full_screen_)) return;
+    MONITORINFO monitor = {sizeof(MONITORINFO)};
+    if (!GetMonitorInfo(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+    full_screen_ = true;
+    // Without a caption and sizing frame, so Windows takes it as a full screen window and keeps the taskbar under it.
+    SetWindowLongPtr(window, GWL_STYLE, style_before_full_screen_ & ~(WS_CAPTION | WS_THICKFRAME));
+    const RECT& r = monitor.rcMonitor;
+    SetWindowPos(window, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                 SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+  } else {
+    full_screen_ = false;
+    SetWindowLongPtr(window, GWL_STYLE, style_before_full_screen_);
+    SetWindowPlacement(window, &placement_before_full_screen_);
+    SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    desktop::PlacementChanged(window);
+  }
+  ReapplyGlass();
+}
+
 void FlutterWindow::OnDestroy() {
   perf_graph::Close();
   tray::Remove();
@@ -314,8 +343,12 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
-  // Remembered for the next launch (before the plugins, which may keep some of these messages to themselves).
-  if (message == WM_WINDOWPOSCHANGED || message == WM_SIZE || message == WM_EXITSIZEMOVE) {
+  // Full screen: the whole window is the app's (window_manager would otherwise keep its hidden title bar's borders).
+  if (full_screen_ && message == WM_NCCALCSIZE && wparam) return 0;
+
+  // Remembered for the next launch (before the plugins, which may keep some of these messages to themselves); not
+  // the full screen size.
+  if (!full_screen_ && (message == WM_WINDOWPOSCHANGED || message == WM_SIZE || message == WM_EXITSIZEMOVE)) {
     desktop::PlacementChanged(hwnd);
   }
 
