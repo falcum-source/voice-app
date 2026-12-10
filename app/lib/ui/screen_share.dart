@@ -657,21 +657,26 @@ class _ScreenTile extends StatelessWidget {
   final SharedScreen screen;
 
   @override
-  Widget build(BuildContext context) => SnowShield(child: ClipRRect(
+  // The tile takes the video's own shape (centred in its space), so there are no black bars beside or above it:
+  // the renderer sizes itself to the video once it knows its shape (autoCenter off), and the Stack follows it.
+  Widget build(BuildContext context) => SnowShield(child: Center(child: ClipRRect(
     borderRadius: BorderRadius.circular(12),
     child: ColoredBox(
       color: Colors.black,
       child: Stack(
         children: [
-          Positioned.fill(
-            child: GestureDetector(
-              onDoubleTap: () => openScreen(context, voice, screen),
-              onSecondaryTapUp: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
-              onLongPressStart: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
-              child: ScreensOnView.hidden(context)
-                  ? const SizedBox.expand()
-                  : VideoTrackRenderer(screen.track, fit: VideoViewFit.contain),
-            ),
+          GestureDetector(
+            onDoubleTap: () => openScreen(context, voice, screen),
+            onSecondaryTapUp: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
+            onLongPressStart: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
+            child: ScreensOnView.hidden(context)
+                ? const SizedBox.expand()
+                : VideoTrackRenderer(
+                    screen.track,
+                    fit: VideoViewFit.contain,
+                    autoCenter: false,
+                    placeholderBuilder: (_) => const SizedBox.expand(),
+                  ),
           ),
           if (!screen.isYou) Positioned(left: 6, top: 6, child: StreamVolumeButton(voice, screen.id)),
           Positioned(
@@ -716,7 +721,7 @@ class _ScreenTile extends StatelessWidget {
         ],
       ),
     ),
-  ));
+  )));
 }
 
 /// The sound button on someone's stream: a click mutes it (or turns it back on), and while the pointer is on it a
