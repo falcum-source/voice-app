@@ -4998,8 +4998,8 @@ class _HoldLayer extends StatelessWidget {
                 animation: animation,
                 builder: (context, _) => BackdropFilter(
                   filter: ImageFilter.blur(
-                    sigmaX: 30 * animation.value,
-                    sigmaY: 30 * animation.value,
+                    sigmaX: 18 * animation.value,
+                    sigmaY: 18 * animation.value,
                     tileMode: TileMode.mirror,
                   ),
                   child: ColoredBox(color: Colors.black.withValues(alpha: .3 * animation.value)),
