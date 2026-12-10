@@ -423,6 +423,7 @@ class GroupRail extends StatelessWidget {
           // Unread DMs and group chats, like Discord: their picture under Home; a tap opens the conversation, and
           // once it's open (so read) it leaves this list.
           _UnreadDms(state),
+          if (state.anyUnread) _MarkAllRead(state),
           const Padding(padding: EdgeInsets.fromLTRB(20, 0, 20, 8), child: Divider(height: 1)),
           if (state.starting && state.groups.isEmpty) const LoadingServers(),
           for (final e in rail)
@@ -464,6 +465,38 @@ class GroupRail extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Marks everything read (all servers, DMs and group chats) and says so.
+Future<void> _markAllRead(BuildContext context, AppState state) async {
+  try {
+    await state.markAllRead();
+    if (context.mounted) showMessage(context, 'Marked everything as read');
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}
+
+/// In the left bar, while anything is unread: clears every server's, DM's and group chat's unread at once.
+class _MarkAllRead extends StatelessWidget {
+  const _MarkAllRead(this.state);
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Center(
+      child: Tooltip(
+        message: 'Mark all as read (servers and DMs)',
+        child: IconButton(
+          iconSize: 20,
+          style: IconButton.styleFrom(fixedSize: const Size(36, 36), backgroundColor: cardColor),
+          onPressed: () => _markAllRead(context, state),
+          icon: Icon(Icons.done_all_rounded, color: accent),
+        ),
+      ),
+    ),
+  );
 }
 
 /// One server's icon in the left bar: the marker for the open one or unread messages, muted, mentions and voice.
@@ -1276,6 +1309,17 @@ class GroupList extends StatelessWidget {
             unawaited(showInbox(context, state));
           },
         ),
+        if (state.anyUnread)
+          ListTile(
+            leading: CircleAvatar(
+              radius: 20,
+              backgroundColor: cardColor,
+              child: Icon(Icons.done_all_rounded, color: accent),
+            ),
+            title: const Text('Mark all as read'),
+            subtitle: const Text('Every server, DM and group chat', style: TextStyle(color: mutedText, fontSize: 12)),
+            onTap: () => _markAllRead(context, state),
+          ),
         const Padding(
           padding: EdgeInsets.fromLTRB(20, 12, 20, 8),
           child: Text(

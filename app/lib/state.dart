@@ -503,6 +503,16 @@ class AppState extends ChangeNotifier {
     return open.channels.fold(0, (n, c) => n + (c.id == chat?.channelId ? 0 : c.mentions));
   }
 
+  /// Whether anything is unread anywhere: a server, a DM or a group chat (what "Mark all as read" clears).
+  bool get anyUnread => dmUnread > 0 || groups.any((g) => g.unread || mentionsIn(g) > 0);
+
+  /// Marks every server channel, DM and group chat read at once, then loads the lists again without their dots.
+  Future<void> markAllRead() async {
+    await api.readAll();
+    await Future.wait([refreshGroups(), loadDms()]);
+    if (group != null) await reloadGroup(quiet: true);
+  }
+
   int get dmUnread => dms.fold(0, (n, d) => n + (d.channelId == chat?.channelId ? 0 : d.unread));
   Timer? _dmPoll;
 

@@ -792,6 +792,21 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return { unread, mentions, tags: tags.n, ...(updates && { updates }), ...(tags.latest && { latest: tags.latest }) };
   }
   const hasUnread = (groupId, userId) => unreadOf(groupId, userId).unread;
+  // Marks every channel you can see in a server, DM or group chat read up to its newest message (a tickets channel: its
+  // newest ticket). Returns how many channels it moved on.
+  function readAllIn(groupId, userId) {
+    const at = now();
+    let changed = 0;
+    for (const c of visibleChannels(groupId, userId)) {
+      const newest = c.kind === 'tickets' ? tq.newest.get(c.id).n : q.latestSeq.get(c.id).seq ?? 0;
+      if (newest > (q.readSeq.get(c.id, userId)?.seq ?? 0)) {
+        q.markRead.run(c.id, userId, newest, at);
+        bump(c.id);
+        changed++;
+      }
+    }
+    return changed;
+  }
   /// A channel made by importing a server: [name] tidied like any channel name; viewRoles / sendRoles are role ids or null.
   function importChannel(groupId, { name, kind = 'text', viewRoles = null, sendRoles = null, categoryId = null }) {
     let tidy;
@@ -1999,5 +2014,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const group = q.group.get(groupId);
     return Boolean(channel && group && channel.group_id === group.id && access(channel, group, userId).view);
   }
-  return { routes, canView, seesPlace, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis, setTicketStatus };
+  return { routes, canView, seesPlace, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, unreadOf, readAllIn, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis, setTicketStatus };
 }

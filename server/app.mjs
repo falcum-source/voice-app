@@ -1366,6 +1366,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     };
   }));
 
+  // Mark everything read: every channel you can see in all your servers, DMs and group chats.
+  app.post('/api/read-all', auth, route(req => {
+    let channels = 0;
+    for (const g of q.groupsOf.all(req.user.id)) channels += chat.readAllIn(g.id, req.user.id);
+    let chats = 0;
+    for (const g of q.chatsOf.all(req.user.id)) chats += chat.readAllIn(g.id, req.user.id) > 0 ? 1 : 0;
+    if (chats) dmsChanged(null, req.user.id); // gone from your other devices' DM lists too
+    return { channels, chats };
+  }));
+
   app.post('/api/groups', auth, route(async req => {
     const name = text(req.body.name, { max: 40, name: 'Group name' });
     if (q.ownedCount.get(req.user.id).n >= MAX_GROUPS_OWNED) fail(400, `You can own up to ${MAX_GROUPS_OWNED} servers.`);
