@@ -1500,9 +1500,13 @@ class AppState extends ChangeNotifier {
   void openFriends() {
     _lastDmId = null;
     _opening = null;
+    // Back from a server: its dot in the server list shows again, so it's put right at once (see _leftGroup), not
+    // left as the last check said until the next one.
+    final left = showFriends ? null : group;
     showFriends = true;
     unawaited(_prefs.setString('lastView', 'home'));
     closeChannel(notify: false);
+    if (left != null) _leftGroup(left);
     unawaited(loadDms().catchError((Object _) {}));
     notifyListeners();
     unawaited(loadFriends().catchError((Object _) {}));
