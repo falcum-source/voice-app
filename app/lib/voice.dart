@@ -11,7 +11,7 @@ import 'package:flutter/widgets.dart'
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart'
     as rtc
-    show Helper, RTCRtpEncoding, RTCRtpSender, StatsReport, getRtpSenderCapabilities, navigator;
+    show Helper, RTCRtpEncoding, RTCRtpSender, StatsReport, getRtpReceiverCapabilities, getRtpSenderCapabilities, navigator;
 import 'package:livekit_client/livekit_client.dart';
 // The iPhone's screen sharing (the system's "Start Broadcast"); not exported by the package.
 // ignore: implementation_imports
@@ -1813,14 +1813,24 @@ class VoiceController extends ChangeNotifier {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return false;
     return _h265Found ??= await () async {
       try {
-        final caps = await rtc.getRtpSenderCapabilities('video');
-        return (caps.codecs ?? const []).any((c) => c.mimeType.toLowerCase() == 'video/h265');
+        final send = await rtc.getRtpSenderCapabilities('video');
+        final sends = (send.codecs ?? const []).any((c) => c.mimeType.toLowerCase() == 'video/h265');
+        // LiveKit puts the chosen codec first from the codecs this app can *play* (receiver capabilities): one that
+        // can't play H.265 (no Windows H.265 decoder, no FFmpeg) never offers it, and the share went out in VP8 on
+        // the processor.
+        final recv = await rtc.getRtpReceiverCapabilities('video');
+        final plays = (recv.codecs ?? const []).any((c) => c.mimeType.toLowerCase() == 'video/h265');
+        _h265Why = sends && plays ? null : (sends ? 'this app can’t play H.265' : 'no H.265 encoder');
+        return sends && plays;
       } catch (e) {
         debugPrint('Video codecs: $e');
+        _h265Why = 'reading codecs failed: $e';
         return false;
       }
     }();
   }
+
+  static String? _h265Why;
 
   static bool? _h265Found;
 
@@ -1848,19 +1858,31 @@ class VoiceController extends ChangeNotifier {
     return takes;
   }
 
-  /// Set when the graphics card's H.265 encoder sent nothing (see [_checkH265Screen]): shares go out in H.264 until
+  /// Set when the graphics card's H.265 encoder sent nothing (see [_checkScreenCodec]): shares go out in H.264 until
   /// the app is opened again. Your H.265 choice is kept.
   static bool _h265Failed = false;
 
-  Timer? _h265Check;
+  /// Which codec your live screen was asked to go out in, why, and what the check found (see [_checkScreenCodec]);
+  /// shown in the performance report. Null when not sharing.
+  String? screenCodecNote;
 
-  /// Your screen going out in H.265: checked every couple of seconds until it's seen sending. While someone watches
-  /// (the copy is turned on), the encoder has to produce frames within a few seconds; if it doesn't, the same screen
-  /// is shared again in H.264, at the same quality.
-  void _checkH265Screen(LocalVideoTrack track, ({String? sourceId, String? cameraId, String? label}) source) {
-    _h265Check?.cancel();
+  Timer? _codecCheck;
+
+  /// Your screen going out in H.265 or H.264: checked every couple of seconds for its first 20 seconds of being
+  /// watched. When it goes out in VP8 instead (LiveKit falls back to it quietly when the codec isn't agreed, and VP8
+  /// is encoded on the processor: a 1440p 60 fps screen loads it heavily), or H.265 sends nothing within a few
+  /// seconds, an H.265 share is shared again in H.264, at the same quality. An H.264 share that went out in VP8 is
+  /// noted for the performance report.
+  void _checkScreenCodec(
+    LocalVideoTrack track,
+    ({String? sourceId, String? cameraId, String? label}) source, {
+    required bool inH265,
+  }) {
+    _codecCheck?.cancel();
+    final asked = screenCodecNote;
     DateTime? onSince;
-    _h265Check = Timer.periodic(const Duration(seconds: 2), (timer) async {
+    String? lastError;
+    _codecCheck = Timer.periodic(const Duration(seconds: 2), (timer) async {
       final sender = track.sender;
       final stillLive = _room?.localParticipant?.videoTrackPublications.any((p) => identical(p.track, track)) ?? false;
       if (sender == null || !stillLive) return timer.cancel();
@@ -1873,35 +1895,60 @@ class VoiceController extends ChangeNotifier {
         onSince ??= DateTime.now();
         num frames = 0;
         var inVp8 = false;
-        for (final r in await sender.getStats()) {
+        String? encoderName;
+        // The whole connection's stats, as the performance report reads them (only this screen's copies are
+        // counted): a sender's own stats can fail on Windows, and every check then failed quietly, so a share that
+        // went out in VP8 stayed in VP8.
+        // ignore: invalid_use_of_internal_member
+        final pc = _room?.engine.publisher?.pc;
+        final reports = pc != null ? await pc.getStats() : await sender.getStats();
+        final trackId = track.mediaStreamTrack.id;
+        final sources = {
+          for (final r in reports)
+            if (r.type == 'media-source') r.id: r.values['trackIdentifier'],
+        };
+        for (final r in reports) {
           if (r.type != 'outbound-rtp') continue;
-          // When the call doesn't take H.265, WebRTC sends the screen in VP8 instead, on the processor (a 1440p
-          // 60 fps screen in VP8 loads it heavily): that counts as not working, at once.
-          final encoder = (r.values['encoderImplementation'] as String? ?? '').toLowerCase();
-          if (encoder.contains('libvpx')) inVp8 = true;
-          // Windows' WebRTC gives stats numbers as text: read as a number only, this threw on every check, so a share
-          // that went out in VP8 never switched to H.264.
+          final kind = r.values['kind'] ?? r.values['mediaType'];
+          if (kind != null && kind != 'video') continue;
+          final from = sources[r.values['mediaSourceId']];
+          if (from != null && from != trackId) continue;
+          final encoder = r.values['encoderImplementation'] as String? ?? '';
+          if (encoder.isNotEmpty) encoderName = encoder;
+          if (encoder.toLowerCase().contains('libvpx')) inVp8 = true;
+          // Windows' WebRTC gives stats numbers as text.
           final n = r.values['framesEncoded'];
           frames += (n is num ? n : num.tryParse('$n')) ?? 0;
         }
-        if (frames > 0 && !inVp8) return timer.cancel(); // it works
-        if (!inVp8 && DateTime.now().difference(onSince!) < const Duration(seconds: 6)) return;
+        lastError = null;
+        final watched = DateTime.now().difference(onSince!);
+        if (!inVp8) {
+          if (frames > 0) screenCodecNote = '$asked; encoder ${encoderName ?? '?'}';
+          // Frames going out, not in VP8: looked at a while longer (an encoder can fall back after its first frames).
+          if (frames > 0 && watched >= const Duration(seconds: 20)) timer.cancel();
+          if (frames > 0 || !inH265 || watched < const Duration(seconds: 6)) return;
+        }
         timer.cancel();
-        debugPrint(
-          inVp8
-              ? 'Screen: H.265 was turned down and the screen went out in VP8; sharing in H.264 instead'
-              : 'Screen: the graphics card’s H.265 encoder sent nothing; sharing in H.264 instead',
-        );
+        if (!inH265) {
+          screenCodecNote = '$asked; went out in VP8 instead (encoder ${encoderName ?? '?'})';
+          debugPrint('Screen: $screenCodecNote');
+          return;
+        }
+        screenCodecNote = inVp8
+            ? '$asked; went out in VP8 instead, so shared again in H.264'
+            : '$asked; the graphics card’s H.265 encoder sent nothing, so shared again in H.264';
+        debugPrint('Screen: $screenCodecNote');
         _h265Failed = true;
-        if (source.sourceId == null && source.cameraId == null) return;
-        await setScreenShare(
-          true,
-          sourceId: source.sourceId,
-          cameraId: source.cameraId,
-          label: source.label,
-        );
+        if (source.sourceId == null && source.cameraId == null) {
+          screenCodecNote = '$asked; went out in VP8 or sent nothing; the next share is in H.264';
+          return;
+        }
+        await setScreenShare(true, sourceId: source.sourceId, cameraId: source.cameraId, label: source.label);
       } catch (e) {
         debugPrint('Screen check: $e');
+        final error = '$e';
+        if (error != lastError) screenCodecNote = '$asked; check failed: $error';
+        lastError = error;
       }
     });
   }
@@ -2444,6 +2491,12 @@ class VoiceController extends ChangeNotifier {
       }
       final inH265 = shareInH265 && !_h265Failed && _serverTakesH265(local) && await canShareH265();
       final codec = inH265 ? 'h265' : await _screenCodec();
+      final h265Why = _h265Failed
+          ? 'H.265 failed earlier'
+          : (_serverTakesH265(local) ? (_h265Why ?? '?') : 'the voice server doesn’t take it');
+      screenCodecNote = codec == 'vp8'
+          ? 'asked VP8 (this app has no H.264 to send)'
+          : (!shareInH265 || inH265 ? 'asked ${codec.toUpperCase()}' : 'asked H264 instead of H.265 ($h265Why)');
       screenOnGraphicsCard = null;
       final sharedFps = isAndroid ? 30 : q.fps;
       if (!isPhone) {
@@ -2501,7 +2554,9 @@ class VoiceController extends ChangeNotifier {
           }
         }
         sharingFrom = label;
-        if (inH265) _checkH265Screen(track, (sourceId: sourceId, cameraId: cameraId, label: label));
+        if (!isPhone && codec != 'vp8') {
+          _checkScreenCodec(track, (sourceId: sourceId, cameraId: cameraId, label: label), inH265: inH265);
+        }
         // Nothing else of yours goes out beside it (see _dropLostScreens).
         await _dropLostScreens(local);
         // At most what the call's limit allows (see ScreenLimit).
@@ -3049,8 +3104,9 @@ class VoiceController extends ChangeNotifier {
     _stopAloneTimer();
     _headphonesPoll?.cancel();
     _headphonesPoll = null;
-    _h265Check?.cancel();
-    _h265Check = null;
+    _codecCheck?.cancel();
+    _codecCheck = null;
+    screenCodecNote = null;
     PhoneAudio.instance.left();
     _headsetTimer?.cancel();
     _headsetTimer = null;

@@ -574,6 +574,7 @@ class PerformanceRecorder extends ChangeNotifier {
   }
 
   int? _lastHeat;
+  String? _lastCodecNote;
   String? _lastPlace;
   double? _lastMemory;
   bool? _wasInCall;
@@ -637,6 +638,9 @@ class PerformanceRecorder extends ChangeNotifier {
       _event(s.time, 'Sharing (${_shareSettings(voice)})');
     }
     _wasSharing = sharing;
+    final codecNote = voice.screenCodecNote;
+    if (codecNote != null && codecNote != _lastCodecNote) _event(s.time, 'Screen codec: $codecNote');
+    _lastCodecNote = codecNote;
     for (final c in s.sent) {
       final name = _copyName(c.rid);
       final encoder = c.encoder;
@@ -937,6 +941,8 @@ class PerformanceRecorder extends ChangeNotifier {
       'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on (${look.snowQuality})' : 'off'}',
     );
     b.writeln('Sharing settings: ${_shareSettings(voice)}');
+    final codecNote = voice.screenCodecNote;
+    if (codecNote != null) b.writeln('Screen codec: $codecNote');
     final serverCodecs = voice.serverVideoCodecs;
     if (serverCodecs != null) b.writeln('Voice server takes: $serverCodecs');
     final webrtc = WebRtcLibrary.reportLine;
