@@ -513,6 +513,8 @@ class AppearanceSettings extends StatelessWidget {
             title: const Text('Sounds'),
             subtitle: const Text('The chimes for voice, messages and pings. Seasonal ones work with any look.'),
             trailing: DropdownButton<String>(
+              borderRadius: BorderRadius.circular(10),
+              dropdownColor: dialogColor.withValues(alpha: 1),
               value: look.seasonSounds,
               underline: const SizedBox.shrink(),
               items: [
@@ -1958,6 +1960,8 @@ class _SnowSettings extends StatelessWidget {
           title: const Text('Quality'),
           subtitle: Text(quality.$3),
           trailing: DropdownButton<String>(
+            borderRadius: BorderRadius.circular(10),
+            dropdownColor: dialogColor.withValues(alpha: 1),
             value: look.snowQuality,
             underline: const SizedBox.shrink(),
             items: [
