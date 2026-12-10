@@ -314,7 +314,24 @@ export function openDatabase(dataDir) {
     created_at INTEGER NOT NULL,
     UNIQUE (user_id, hash)
   )`);
+  // The picture you chose for one of your server folders in the server list (the folders themselves are in your
+  // settings, under `serverFolders`). Only you see it.
+  db.exec(`CREATE TABLE IF NOT EXISTS folder_pictures (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    folder_id TEXT NOT NULL,
+    image BLOB NOT NULL,
+    type TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, folder_id)
+  )`);
   db.exec(`CREATE TABLE IF NOT EXISTS group_icons (
+    group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
+    image BLOB NOT NULL,
+    type TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`);
+  // A server's banner: a wide (16:9) picture across the top of its channel list and on its invites.
+  db.exec(`CREATE TABLE IF NOT EXISTS group_banners (
     group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
     image BLOB NOT NULL,
     type TEXT NOT NULL,
@@ -375,7 +392,10 @@ export function openDatabase(dataDir) {
     // admin can then let them keep), 'other' for anything else.
     refused_for: 'TEXT' };
   // site_admin (1): made one of Destinova's admins by an owner (ADMIN_EMAILS), from the app (Settings → Admins).
-  const userColumns = { suspended_until: 'INTEGER', suspended_reason: 'TEXT', site_admin: 'INTEGER NOT NULL DEFAULT 0' };
+  // app_tester (1): marked as one of the app's testers by an admin (Settings → Admins). badges: the badges they chose
+  // to show on their profile card ('admin', 'tester', comma-separated; see GET /api/me), shown only while they hold them.
+  const userColumns = { suspended_until: 'INTEGER', suspended_reason: 'TEXT', site_admin: 'INTEGER NOT NULL DEFAULT 0',
+    app_tester: 'INTEGER NOT NULL DEFAULT 0', badges: 'TEXT' };
   for (const [table, columns] of [['reports', reportColumns], ['users', userColumns]]) {
     const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name));
     for (const [name, type] of Object.entries(columns)) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);

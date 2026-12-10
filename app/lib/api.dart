@@ -1059,6 +1059,7 @@ class Group {
     this.emojis = const [],
     this.sounds = const [],
     this.icon,
+    this.banner,
     this.levels = false,
     this.categories = const [],
     this.canMentionEveryone = false,
@@ -1085,6 +1086,9 @@ class Group {
 
   /// Its icon's version, if it has one.
   final String? icon;
+
+  /// Its banner's version, if it has one (see [Api.groupBanner]).
+  final String? banner;
 
   /// What you can do here; the owner can do everything.
   final Set<String> permissions;
@@ -1175,6 +1179,7 @@ class Group {
     emojis: [for (final e in json['emojis'] as List? ?? []) CustomEmoji.fromJson(e as Map<String, dynamic>)],
     sounds: [for (final s in json['sounds'] as List? ?? []) SoundboardSound.fromJson(s as Map<String, dynamic>)],
     icon: json['icon'] as String?,
+    banner: json['banner'] as String?,
     levels: json['levels'] == true,
     categories: [for (final c in json['categories'] as List? ?? []) ChannelCategory.fromJson(c as Map<String, dynamic>)],
     canMentionEveryone: json['canMentionEveryone'] == true,
@@ -2080,7 +2085,27 @@ class Api {
     );
   }
 
+  /// The badges you can show on your profile card ('admin', 'tester') and the ones you show.
+  Future<({List<String> available, List<String> shown})> myBadges() async =>
+      _badgesFrom((await _send('GET', '/api/me'))['badges']);
+  Future<({List<String> available, List<String> shown})> setBadges(List<String> shown) async =>
+      _badgesFrom((await _send('PUT', '/api/me/badges', {'badges': shown}))['badges']);
+  ({List<String> available, List<String> shown}) _badgesFrom(Object? json) {
+    final map = json as Map<String, dynamic>? ?? const {};
+    List<String> list(String key) => [for (final b in (map[key] as List?) ?? const []) b as String];
+    return (available: list('available'), shown: list('shown'));
+  }
+
   Future<void> saveSettings(Map<String, dynamic> settings) => _send('PUT', '/api/me/settings', {'settings': settings});
+
+  /// The picture you chose for one of your server folders (see server_folders.dart): its new version.
+  Future<String> setFolderPicture(String folderId, Uint8List bytes, String type) async {
+    final body = await _bytes('PUT', '/api/me/folders/$folderId/picture', body: bytes, type: type);
+    return (jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)['picture'] as String;
+  }
+
+  Future<void> removeFolderPicture(String folderId) => _bytes('DELETE', '/api/me/folders/$folderId/picture');
+  Future<Uint8List?> folderPicture(String folderId) => _bytes('GET', '/api/me/folders/$folderId/picture');
 
   /// This iPhone's push token, so the server sends notifications through Apple (see push.dart). Whether the server
   /// sends them (it doesn't until it's set up with Apple's key).
@@ -2407,6 +2432,12 @@ class Api {
       _groupFromBytes(_bytes('PUT', '/api/groups/$groupId/icon', body: bytes, type: type));
   Future<Group> removeGroupIcon(String groupId) => _groupFrom(_send('DELETE', '/api/groups/$groupId/icon'));
   Future<Uint8List?> groupIcon(String groupId) => _bytes('GET', '/api/groups/$groupId/icon');
+  Future<Group> setGroupBanner(String groupId, Uint8List bytes, String type) => _groupFromBytes(
+    _bytes('PUT', '/api/groups/$groupId/banner', body: bytes, type: type, timeout: const Duration(seconds: 90)),
+  );
+  Future<Group> removeGroupBanner(String groupId) => _groupFrom(_send('DELETE', '/api/groups/$groupId/banner'));
+  Future<Uint8List?> groupBanner(String groupId, String version) =>
+      _bytes('GET', '/api/groups/$groupId/banner?v=$version');
   Future<Group> deleteRole(String roleId) => _groupFrom(_send('DELETE', '/api/roles/$roleId'));
   /// Sets [userId]'s nickname in a server (your own, or someone's below you with Manage nicknames); empty clears it.
   Future<Group> setNickname(String groupId, String userId, String nickname) =>
@@ -2724,6 +2755,8 @@ class Api {
   Future<Map<String, dynamic>> siteAdmins() => _send('GET', '/api/admin/admins');
   Future<Map<String, dynamic>> addSiteAdmin(String name) => _send('POST', '/api/admin/admins', {'name': name});
   Future<Map<String, dynamic>> removeSiteAdmin(String userId) => _send('DELETE', '/api/admin/admins/$userId');
+  Future<Map<String, dynamic>> addTester(String name) => _send('POST', '/api/admin/testers', {'name': name});
+  Future<Map<String, dynamic>> removeTester(String userId) => _send('DELETE', '/api/admin/testers/$userId');
 
   // ---------- Text channels ----------
   Future<void> addChannel(String groupId, String name, {String kind = 'text', String? categoryId}) => _send(
@@ -3308,9 +3341,13 @@ class Profile {
     required this.mutualFriends,
     required this.friend,
     required this.blocked,
+    this.badges = const [],
   });
   final User user;
   final ProfileLook look;
+
+  /// The badges they chose to show: 'admin' (one of Destinova's admins) and 'tester' (one of the app's testers).
+  final List<String> badges;
   final DateTime joinedAt;
 
   /// When they joined the server the card was opened in (null outside a server).
@@ -3337,6 +3374,7 @@ class Profile {
       mutualFriends: [for (final u in json['mutualFriends'] as List) User.fromJson(u as Map<String, dynamic>)],
       friend: json['friend'] as String?,
       blocked: json['blocked'] == true,
+      badges: [for (final b in (user['badges'] as List?) ?? const []) b as String],
     );
   }
 }
@@ -3501,18 +3539,26 @@ class InviteInfo {
     required this.name,
     required this.members,
     required this.joined,
+    this.icon,
+    this.banner,
   });
   final String code;
   final String groupId;
   final String name;
   final int members;
   final bool joined;
+
+  /// The server's icon and banner versions, if it has them (servers from before banners send neither).
+  final String? icon;
+  final String? banner;
   factory InviteInfo.fromJson(Map<String, dynamic> j) => InviteInfo(
     code: j['code'] as String,
     groupId: j['groupId'] as String,
     name: j['name'] as String,
     members: (j['members'] as num).toInt(),
     joined: j['joined'] == true,
+    icon: j['icon'] as String?,
+    banner: j['banner'] as String?,
   );
 }
 

@@ -8,15 +8,18 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../avatars.dart' show isGif, squarePicture;
+import '../banners.dart';
 import '../main.dart';
 import '../state.dart';
 import 'custom_emoji.dart';
 import 'dialogs.dart';
 import 'emoji_picker.dart' show pickEmoji;
 import 'levels_view.dart';
+import 'picture_framer.dart';
 import 'my_emojis.dart' show pickEmojiPicture;
 import 'profile_card.dart' show actOnMember, memberActions;
 import 'role_name.dart';
+import 'server_banner.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
 
@@ -126,7 +129,7 @@ class _ManagePage extends StatelessWidget {
 
 /// Picks a picture for the server (its icon, or an emoji): a GIF as it is (it stays animated), anything else made a
 /// [size] square PNG. Null if none was picked, or it can't be used (said why).
-Future<(Uint8List, String, String)?> _pickServerPicture(BuildContext context, {required int size}) async {
+Future<(Uint8List, String, String)?> pickServerPicture(BuildContext context, {required int size}) async {
   XFile? file;
   try {
     file = await ImagePicker().pickImage(source: ImageSource.gallery);
@@ -146,7 +149,7 @@ Future<(Uint8List, String, String)?> _pickServerPicture(BuildContext context, {r
   }
 }
 
-/// The server's name and icon.
+/// The server's name, icon and banner.
 class _OverviewSettings extends StatelessWidget {
   const _OverviewSettings();
 
@@ -179,12 +182,13 @@ class _OverviewSettings extends StatelessWidget {
                 ),
           onTap: () => _uploadIcon(context, state, group),
         ),
+        _BannerSetting(state, group),
       ]),
     ],
   );
 
   Future<void> _uploadIcon(BuildContext context, AppState state, Group group) async {
-    final picked = await _pickServerPicture(context, size: 256);
+    final picked = await pickServerPicture(context, size: 256);
     if (picked == null) return;
     try {
       state.setGroup(await state.api.setGroupIcon(group.id, picked.$1, picked.$2));
@@ -211,6 +215,106 @@ class _OverviewSettings extends StatelessWidget {
     } catch (e) {
       if (context.mounted) showError(context, e);
     }
+  }
+}
+
+/// The server's banner: a wide picture across the top of its channel list and on its invites, framed 16:9 like a
+/// profile banner (GIFs keep moving).
+class _BannerSetting extends StatefulWidget {
+  const _BannerSetting(this.state, this.group);
+  final AppState state;
+  final Group group;
+
+  @override
+  State<_BannerSetting> createState() => _BannerSettingState();
+}
+
+class _BannerSettingState extends State<_BannerSetting> {
+  bool busy = false;
+
+  Future<void> _choose() async {
+    final XFile? file;
+    try {
+      file = await ImagePicker().pickImage(source: ImageSource.gallery);
+    } catch (_) {
+      if (mounted) showError(context, 'Couldn’t open your pictures. Check that the app is allowed to see them.');
+      return;
+    }
+    if (file == null || !mounted) return;
+    final chosen = await file.readAsBytes();
+    if (!mounted) return;
+    final Rect? area;
+    try {
+      area = await framePicture(context, chosen, aspect: bannerAspect);
+    } catch (_) {
+      if (mounted) showError(context, 'That file isn’t a picture the app can read. Try a JPEG, PNG or GIF.');
+      return;
+    }
+    if (area == null || !mounted) return;
+    setState(() => busy = true);
+    try {
+      final (bytes, type) = await prepareBanner(chosen, area: area);
+      final group = await widget.state.api.setGroupBanner(widget.group.id, bytes, type);
+      if (group.banner case final version?) Banners.instance.putServer(group.id, version, bytes);
+      widget.state.setGroup(group);
+      if (mounted) showMessage(context, 'Server banner updated.');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _remove() async {
+    setState(() => busy = true);
+    try {
+      widget.state.setGroup(await widget.state.api.removeGroupBanner(widget.group.id));
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final version = widget.group.banner;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ListTile(
+          leading: const Icon(Icons.panorama_outlined),
+          title: const Text('Server banner'),
+          subtitle: const Text(
+            'A wide picture at the top of the channel list and on invites (GIFs move)',
+            style: TextStyle(color: mutedText),
+          ),
+          trailing: busy
+              ? const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.4))
+              : version == null
+              ? const Icon(Icons.upload_outlined, color: mutedText)
+              : IconButton(tooltip: 'Remove banner', icon: const Icon(Icons.delete_outline), onPressed: _remove),
+          onTap: busy ? null : _choose,
+        ),
+        if (version != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 360),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: InkWell(
+                    onTap: busy ? null : _choose,
+                    child: ServerBanner(groupId: widget.group.id, version: version),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
   }
 }
 
@@ -971,6 +1075,8 @@ class _LevelSettingsBodyState extends State<_LevelSettingsBody> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     DropdownButtonFormField<String>(
+                      borderRadius: BorderRadius.circular(10),
+                      dropdownColor: dialogColor.withValues(alpha: 1),
                       key: ValueKey('level-channel-$channelId'),
                       initialValue: channelId,
                       decoration: const InputDecoration(labelText: 'Channel'),
@@ -1240,6 +1346,8 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       child: DropdownButtonFormField<int>(
+        borderRadius: BorderRadius.circular(10),
+        dropdownColor: dialogColor.withValues(alpha: 1),
         key: ValueKey('$key-$value'),
         initialValue: value,
         decoration: InputDecoration(labelText: label),
@@ -1275,6 +1383,8 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
           child: DropdownButtonFormField<String>(
+            borderRadius: BorderRadius.circular(10),
+            dropdownColor: dialogColor.withValues(alpha: 1),
             key: ValueKey('growth-${p.growth}'),
             initialValue: p.growth,
             decoration: const InputDecoration(labelText: 'Each mute after that'),
@@ -1296,6 +1406,8 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: DropdownButtonFormField<String>(
+              borderRadius: BorderRadius.circular(10),
+              dropdownColor: dialogColor.withValues(alpha: 1),
               key: ValueKey('removal-${p.removal}'),
               initialValue: p.removal,
               decoration: const InputDecoration(labelText: 'Remove by'),
@@ -1393,6 +1505,8 @@ class _RewardDialogState extends State<_RewardDialog> {
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
+              borderRadius: BorderRadius.circular(10),
+              dropdownColor: dialogColor.withValues(alpha: 1),
               initialValue: roleId,
               decoration: const InputDecoration(labelText: 'Role'),
               items: [
@@ -2739,6 +2853,8 @@ class _NoticeSettingState extends State<_NoticeSetting> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   DropdownButtonFormField<String>(
+                    borderRadius: BorderRadius.circular(10),
+                    dropdownColor: dialogColor.withValues(alpha: 1),
                     key: ValueKey(widget.channelId),
                     initialValue: widget.channelId,
                     decoration: const InputDecoration(labelText: 'Channel'),

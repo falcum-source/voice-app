@@ -125,6 +125,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
   const adminQ = {
     made: db.prepare("SELECT id, username, email FROM users WHERE site_admin = 1 AND id != 'deleted' ORDER BY username"),
     set: db.prepare('UPDATE users SET site_admin = ? WHERE id = ?'),
+    testers: db.prepare("SELECT id, username FROM users WHERE app_tester = 1 AND id != 'deleted' ORDER BY username"),
+    setTester: db.prepare('UPDATE users SET app_tester = ? WHERE id = ?'),
   };
   const allAdminEmails = () => [...new Set([...adminEmails, ...adminQ.made.all().map(u => u.email.toLowerCase())])];
   const appeal = contactEmail ? ` If you think this is a mistake, email ${contactEmail}.` : '';
@@ -263,7 +265,23 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     const adminList = req => ({ canManage: isOwner(req.user),
       owners: adminEmails.map(email => db.prepare('SELECT username FROM users WHERE email = ?').get(email)?.username).filter(Boolean),
       admins: adminQ.made.all().filter(u => !isOwner(u)).map(u => ({ id: u.id, username: u.username })),
+      // The app's testers: any admin adds or removes them. They can show a Tester badge on their profile card.
+      testers: adminQ.testers.all().map(u => ({ id: u.id, username: u.username })),
     });
+    // Someone by name: name#1234, or just the name while only one person has it.
+    const byName = input => {
+      const name = String(input ?? '').trim().replace(/^@/, '');
+      if (!name) fail(400, 'Type their name.');
+      let user = db.prepare("SELECT id, username, email FROM users WHERE username = ? AND id != 'deleted'").get(name);
+      if (!user && /^[A-Za-z0-9_.]{2,24}$/.test(name)) {
+        const named = db.prepare("SELECT id, username, email FROM users WHERE username LIKE ? ESCAPE '\\' LIMIT 2")
+          .all(name.replace(/[\\%_]/g, '\\$&') + '#____');
+        if (named.length > 1) fail(400, `More than one person is called ${name}. Add their # number (like ${name}#1234).`);
+        user = named[0];
+      }
+      if (!user) fail(404, `Nobody is called ${name}.`);
+      return user;
+    };
     const owner = (req, _res, next) => {
       try {
         if (!isOwner(req.user)) fail(403, 'Only the owners can make or remove admins.');
@@ -274,22 +292,21 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     };
     app.get('/api/admin/admins', auth, admin, route(req => adminList(req)));
     app.post('/api/admin/admins', auth, owner, route(req => {
-      const name = String(req.body?.name ?? '').trim().replace(/^@/, '');
-      if (!name) fail(400, 'Type their name.');
-      let user = db.prepare("SELECT id, username, email FROM users WHERE username = ? AND id != 'deleted'").get(name);
-      if (!user && /^[A-Za-z0-9_.]{2,24}$/.test(name)) {
-        const named = db.prepare("SELECT id, username, email FROM users WHERE username LIKE ? ESCAPE '\\' LIMIT 2")
-          .all(name.replace(/[\\%_]/g, '\\$&') + '#____');
-        if (named.length > 1) fail(400, `More than one person is called ${name}. Add their # number (like ${name}#1234).`);
-        user = named[0];
-      }
-      if (!user) fail(404, `Nobody is called ${name}.`);
+      const user = byName(req.body?.name);
       if (isOwner(user)) fail(400, `${user.username} is already an owner.`);
       adminQ.set.run(1, user.id);
       return adminList(req);
     }));
     app.delete('/api/admin/admins/:userId', auth, owner, route(req => {
       adminQ.set.run(0, req.params.userId);
+      return adminList(req);
+    }));
+    app.post('/api/admin/testers', auth, admin, route(req => {
+      adminQ.setTester.run(1, byName(req.body?.name).id);
+      return adminList(req);
+    }));
+    app.delete('/api/admin/testers/:userId', auth, admin, route(req => {
+      adminQ.setTester.run(0, req.params.userId);
       return adminList(req);
     }));
 

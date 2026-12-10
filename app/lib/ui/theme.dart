@@ -685,27 +685,286 @@ ThemeData buildTheme() {
     surfaceContainerHigh: dialogColor,
     surfaceContainerHighest: const Color(0xFF262930),
   );
+  // The controls below are styled to match the app (dark greys, thin light borders, the accent, rounded corners)
+  // rather than Android's own look (big ripples, fat switches, outlined pill segments with ticks, square menus).
+  final rounded = RoundedRectangleBorder(borderRadius: BorderRadius.circular(10));
+  final framed = RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: const BorderSide(color: lineColor));
+  WidgetStateProperty<T> by<T>(T Function(Set<WidgetState> s) f) => WidgetStateProperty.resolveWith(f);
+  final hover = Colors.white.withValues(alpha: .05), press = Colors.white.withValues(alpha: .09);
+  // Light grey on hover and press, no ripple (the ripple is the most Android thing there is).
+  final overlay = by<Color?>(
+    (s) => s.contains(WidgetState.pressed)
+        ? press
+        : s.contains(WidgetState.hovered) || s.contains(WidgetState.focused)
+        ? hover
+        : null,
+  );
+  final accentOverlay = by<Color?>(
+    (s) => s.contains(WidgetState.pressed)
+        ? accent.withValues(alpha: .16)
+        : s.contains(WidgetState.hovered) || s.contains(WidgetState.focused)
+        ? accent.withValues(alpha: .09)
+        : null,
+  );
+  final menuStyle = MenuStyle(
+    backgroundColor: WidgetStatePropertyAll(dialogColor),
+    surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+    shape: WidgetStatePropertyAll(framed),
+    elevation: const WidgetStatePropertyAll(8),
+    shadowColor: const WidgetStatePropertyAll(Colors.black),
+    padding: const WidgetStatePropertyAll(EdgeInsets.all(6)),
+  );
   return ThemeData(
     colorScheme: scheme,
     // In frosted glass, pages open at once: the usual zoom paints a solid backdrop over the glow while it runs,
-    // and a fade over the glass was slow and choppy.
-    pageTransitionsTheme: Appearance.instance.glassy
-        ? PageTransitionsTheme(builders: {for (final p in TargetPlatform.values) p: const _NoTransitions()})
-        : null,
+    // and a fade over the glass was slow and choppy. Otherwise a short fade and slide (Android's zoom elsewhere);
+    // the iPhone keeps its own slide, which the back swipe follows.
+    pageTransitionsTheme: PageTransitionsTheme(
+      builders: {
+        for (final p in TargetPlatform.values)
+          p: Appearance.instance.glassy
+              ? const _NoTransitions()
+              : p == TargetPlatform.iOS || p == TargetPlatform.macOS
+              ? const PageTransitionsTheme().builders[p] ?? const _SoftTransitions()
+              : const _SoftTransitions(),
+      },
+    ),
     scaffoldBackgroundColor: surfaceColor,
     canvasColor: panelColor,
     dividerColor: Colors.white10,
-    appBarTheme: AppBarTheme(backgroundColor: panelColor, elevation: 0, centerTitle: false),
+    splashFactory: NoSplash.splashFactory,
+    splashColor: Colors.transparent,
+    highlightColor: press,
+    hoverColor: hover,
+    focusColor: hover,
+    textSelectionTheme: TextSelectionThemeData(
+      cursorColor: accent,
+      selectionColor: accent.withValues(alpha: .3),
+      selectionHandleColor: accent,
+    ),
+    appBarTheme: AppBarTheme(
+      backgroundColor: panelColor,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      surfaceTintColor: Colors.transparent,
+      centerTitle: false,
+      titleTextStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Colors.white),
+    ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: railColor,
+      hintStyle: TextStyle(color: mutedText.withValues(alpha: .7)),
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         minimumSize: const Size(0, 48),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        shape: rounded,
+        textStyle: const TextStyle(fontWeight: FontWeight.w700),
+        splashFactory: NoSplash.splashFactory,
       ),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: ButtonStyle(
+        shape: WidgetStatePropertyAll(rounded),
+        overlayColor: accentOverlay,
+        textStyle: const WidgetStatePropertyAll(TextStyle(fontWeight: FontWeight.w600)),
+        splashFactory: NoSplash.splashFactory,
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: ButtonStyle(
+        shape: WidgetStatePropertyAll(rounded),
+        foregroundColor: by((s) => s.contains(WidgetState.disabled) ? Colors.white38 : Colors.white),
+        backgroundColor: WidgetStatePropertyAll(Colors.white.withValues(alpha: .04)),
+        side: by((s) => BorderSide(color: Colors.white.withValues(alpha: s.contains(WidgetState.hovered) ? .22 : .12))),
+        overlayColor: overlay,
+        textStyle: const WidgetStatePropertyAll(TextStyle(fontWeight: FontWeight.w600)),
+        splashFactory: NoSplash.splashFactory,
+      ),
+    ),
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ButtonStyle(
+        shape: WidgetStatePropertyAll(rounded),
+        elevation: const WidgetStatePropertyAll(0),
+        backgroundColor: WidgetStatePropertyAll(Colors.white.withValues(alpha: .08)),
+        foregroundColor: const WidgetStatePropertyAll(Colors.white),
+        overlayColor: overlay,
+        splashFactory: NoSplash.splashFactory,
+      ),
+    ),
+    iconButtonTheme: IconButtonThemeData(
+      style: ButtonStyle(
+        shape: WidgetStatePropertyAll(rounded),
+        overlayColor: overlay,
+        splashFactory: NoSplash.splashFactory,
+      ),
+    ),
+    floatingActionButtonTheme: FloatingActionButtonThemeData(
+      backgroundColor: accent,
+      foregroundColor: accentInk,
+      elevation: 2,
+      focusElevation: 2,
+      hoverElevation: 4,
+      highlightElevation: 2,
+      splashColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      smallSizeConstraints: const BoxConstraints.tightFor(width: 40, height: 40),
+      extendedTextStyle: const TextStyle(fontWeight: FontWeight.w700),
+    ),
+    // A slim switch: the same small knob on and off (Android's grows when it's on), no outline around the track.
+    switchTheme: SwitchThemeData(
+      thumbColor: by(
+        (s) => s.contains(WidgetState.disabled)
+            ? Colors.white24
+            : s.contains(WidgetState.selected)
+            ? accentInk
+            : const Color(0xFFD5D8DE),
+      ),
+      trackColor: by(
+        (s) => s.contains(WidgetState.selected)
+            ? accent.withValues(alpha: s.contains(WidgetState.disabled) ? .35 : 1)
+            : Colors.white.withValues(alpha: s.contains(WidgetState.hovered) ? .2 : .14),
+      ),
+      trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+      trackOutlineWidth: const WidgetStatePropertyAll(0),
+      // An empty icon keeps the knob one size (with no icon, Android's is small when off and big when on).
+      thumbIcon: const WidgetStatePropertyAll(Icon(null)),
+      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+      splashRadius: 0,
+    ),
+    checkboxTheme: CheckboxThemeData(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+      side: WidgetStateBorderSide.resolveWith(
+        (s) => s.contains(WidgetState.selected)
+            ? BorderSide.none
+            : BorderSide(color: Colors.white.withValues(alpha: s.contains(WidgetState.hovered) ? .5 : .32), width: 1.6),
+      ),
+      fillColor: by(
+        (s) => s.contains(WidgetState.selected)
+            ? accent.withValues(alpha: s.contains(WidgetState.disabled) ? .35 : 1)
+            : Colors.transparent,
+      ),
+      checkColor: WidgetStatePropertyAll(accentInk),
+      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+      splashRadius: 0,
+    ),
+    radioTheme: RadioThemeData(
+      fillColor: by((s) => s.contains(WidgetState.selected) ? accent : Colors.white.withValues(alpha: .32)),
+      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+      splashRadius: 0,
+    ),
+    // A thin track with a round knob (Android's is a tall bar for a knob, with gaps and dots in the track).
+    sliderTheme: SliderThemeData(
+      trackHeight: 4,
+      activeTrackColor: accent,
+      inactiveTrackColor: Colors.white.withValues(alpha: .12),
+      secondaryActiveTrackColor: accent.withValues(alpha: .35),
+      disabledActiveTrackColor: Colors.white24,
+      disabledInactiveTrackColor: Colors.white10,
+      thumbColor: Colors.white,
+      disabledThumbColor: const Color(0xFF6B6F78),
+      overlayColor: accent.withValues(alpha: .14),
+      trackShape: const RoundedRectSliderTrackShape(),
+      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7, elevation: 2, pressedElevation: 3),
+      overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+      tickMarkShape: SliderTickMarkShape.noTickMark,
+      valueIndicatorShape: const RectangularSliderValueIndicatorShape(),
+      valueIndicatorColor: dialogColor,
+      valueIndicatorTextStyle: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+      showValueIndicator: ShowValueIndicator.onlyForDiscrete,
+    ),
+    progressIndicatorTheme: ProgressIndicatorThemeData(
+      color: accent,
+      linearTrackColor: Colors.white.withValues(alpha: .1),
+      circularTrackColor: Colors.transparent,
+      linearMinHeight: 4,
+      borderRadius: BorderRadius.circular(2),
+      strokeCap: StrokeCap.round,
+    ),
+    // Filled tabs side by side in one rounded box (Android's are an outlined pill with a tick on the chosen one).
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: ButtonStyle(
+        shape: WidgetStatePropertyAll(rounded),
+        side: const WidgetStatePropertyAll(BorderSide(color: lineColor)),
+        backgroundColor: by((s) => s.contains(WidgetState.selected) ? cardColor : Colors.white.withValues(alpha: .04)),
+        foregroundColor: by(
+          (s) => s.contains(WidgetState.disabled)
+              ? Colors.white38
+              : s.contains(WidgetState.selected)
+              ? accent
+              : mutedText,
+        ),
+        iconColor: by((s) => s.contains(WidgetState.selected) ? accent : mutedText),
+        overlayColor: overlay,
+        textStyle: const WidgetStatePropertyAll(TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+        splashFactory: NoSplash.splashFactory,
+      ),
+    ),
+    chipTheme: ChipThemeData(
+      showCheckmark: false,
+      backgroundColor: Colors.white.withValues(alpha: .05),
+      selectedColor: cardColor,
+      disabledColor: Colors.white.withValues(alpha: .03),
+      side: const BorderSide(color: lineColor),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      labelStyle: WidgetStateTextStyle.resolveWith(
+        (s) => TextStyle(
+          color: s.contains(WidgetState.selected) ? accent : Colors.white,
+          fontWeight: s.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
+          fontSize: 13,
+        ),
+      ),
+      iconTheme: const IconThemeData(size: 16, color: mutedText),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    ),
+    listTileTheme: ListTileThemeData(
+      shape: rounded,
+      iconColor: mutedText,
+      selectedColor: accent,
+      selectedTileColor: cardColor,
+      subtitleTextStyle: const TextStyle(color: mutedText, fontSize: 13),
+    ),
+    expansionTileTheme: ExpansionTileThemeData(
+      shape: const Border(),
+      collapsedShape: const Border(),
+      iconColor: accent,
+      collapsedIconColor: mutedText,
+    ),
+    tooltipTheme: TooltipThemeData(
+      decoration: ShapeDecoration(
+        color: dialogColor.withValues(alpha: 1),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8), side: const BorderSide(color: lineColor)),
+        shadows: const [BoxShadow(color: Colors.black45, blurRadius: 10, offset: Offset(0, 3))],
+      ),
+      textStyle: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w500),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      waitDuration: const Duration(milliseconds: 350),
+      exitDuration: Duration.zero,
+    ),
+    scrollbarTheme: ScrollbarThemeData(
+      thickness: const WidgetStatePropertyAll(6),
+      radius: const Radius.circular(3),
+      thumbColor: by((s) => Colors.white.withValues(alpha: s.contains(WidgetState.dragged) || s.contains(WidgetState.hovered) ? .3 : .16)),
+      crossAxisMargin: 2,
+    ),
+    dividerTheme: const DividerThemeData(color: Color(0x14FFFFFF), thickness: 1, space: 1),
+    cardTheme: CardThemeData(
+      color: surfaceColor,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: const BorderSide(color: lineColor)),
+    ),
+    tabBarTheme: TabBarThemeData(
+      labelColor: Colors.white,
+      unselectedLabelColor: mutedText,
+      indicatorColor: accent,
+      indicatorSize: TabBarIndicatorSize.label,
+      dividerColor: Colors.transparent,
+      labelStyle: const TextStyle(fontWeight: FontWeight.w700),
+      overlayColor: overlay,
+      splashFactory: NoSplash.splashFactory,
     ),
     dialogTheme: DialogThemeData(
       backgroundColor: dialogColor,
@@ -717,10 +976,95 @@ ThemeData buildTheme() {
     popupMenuTheme: PopupMenuThemeData(
       color: dialogColor,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: const BorderSide(color: lineColor)),
+      shape: framed,
+      elevation: 8,
+      shadowColor: Colors.black,
+      menuPadding: const EdgeInsets.all(6),
     ),
-    bottomSheetTheme: BottomSheetThemeData(backgroundColor: dialogColor, surfaceTintColor: Colors.transparent),
-    snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
+    menuTheme: MenuThemeData(style: menuStyle),
+    dropdownMenuTheme: DropdownMenuThemeData(menuStyle: menuStyle),
+    menuButtonTheme: MenuButtonThemeData(
+      style: ButtonStyle(
+        shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(7))),
+        overlayColor: overlay,
+        splashFactory: NoSplash.splashFactory,
+      ),
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: dialogColor,
+      surfaceTintColor: Colors.transparent,
+      dragHandleColor: Colors.white24,
+      dragHandleSize: const Size(36, 4),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        side: BorderSide(color: lineColor),
+      ),
+      clipBehavior: Clip.antiAlias,
+    ),
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: dialogColor.withValues(alpha: 1),
+      contentTextStyle: const TextStyle(color: Colors.white, fontSize: 14),
+      actionTextColor: accent,
+      elevation: 8,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: const BorderSide(color: lineColor)),
+    ),
+    datePickerTheme: DatePickerThemeData(
+      backgroundColor: dialogColor,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: lineColor)),
+      headerBackgroundColor: panelColor,
+      headerForegroundColor: Colors.white,
+      dividerColor: lineColor,
+      dayShape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
+      dayOverlayColor: overlay,
+      yearShape: WidgetStatePropertyAll(rounded),
+      todayBorder: BorderSide(color: accent.withValues(alpha: .6)),
+      cancelButtonStyle: ButtonStyle(foregroundColor: const WidgetStatePropertyAll(mutedText), shape: WidgetStatePropertyAll(rounded)),
+      confirmButtonStyle: ButtonStyle(shape: WidgetStatePropertyAll(rounded)),
+    ),
+    badgeTheme: BadgeThemeData(backgroundColor: danger, textColor: Colors.white),
+  );
+}
+
+/// A dropdown button in a rounded filled box, with its menu rounded too (instead of Android's underlined one).
+class DropdownBox<T> extends StatelessWidget {
+  const DropdownBox({
+    super.key,
+    required this.value,
+    required this.items,
+    required this.onChanged,
+    this.isExpanded = false,
+  });
+  final T value;
+  final List<DropdownMenuItem<T>> items;
+  final ValueChanged<T?>? onChanged;
+  final bool isExpanded;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: railColor,
+      borderRadius: BorderRadius.circular(10),
+      border: Border.all(color: lineColor),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.only(left: 12, right: 6),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<T>(
+          value: value,
+          items: items,
+          onChanged: onChanged,
+          isExpanded: isExpanded,
+          isDense: true,
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          borderRadius: BorderRadius.circular(10),
+          dropdownColor: dialogColor.withValues(alpha: 1),
+          icon: const Icon(Icons.expand_more_rounded, color: mutedText, size: 20),
+          focusColor: Colors.transparent,
+        ),
+      ),
+    ),
   );
 }
 
@@ -1056,6 +1400,32 @@ class StatusDot extends StatelessWidget {
                 ),
               )
             : null,
+      ),
+    );
+  }
+}
+
+/// Pages fade in while sliding a little from the right, and fade out the same way (instead of Android's zoom).
+class _SoftTransitions extends PageTransitionsBuilder {
+  const _SoftTransitions();
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 220);
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final curve = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+    return FadeTransition(
+      opacity: curve,
+      child: SlideTransition(
+        position: Tween(begin: const Offset(.04, 0), end: Offset.zero).animate(curve),
+        child: child,
       ),
     );
   }

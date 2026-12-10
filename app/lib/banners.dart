@@ -1,4 +1,5 @@
-// Banner pictures across the top of profile cards: fetched by user and version (so a new one is never mixed up with
+// Banner pictures across the top of profile cards (and servers' channel lists and invites): fetched by user (or
+// server) and version (so a new one is never mixed up with
 // the old), kept for the most recently seen people, and made wide (3:1) on this device before they're uploaded (GIFs
 // go as they are, to stay animated).
 import 'dart:async';
@@ -40,21 +41,31 @@ class Banners {
   }
 
   /// The banner if it's already here (so it shows without a flicker).
-  Uint8List? ready(String userId, String version) {
+  Uint8List? ready(String userId, String version) => _ready(_key(userId, version));
+
+  /// A server's banner if it's already here.
+  Uint8List? readyServer(String groupId, String version) => _ready(_key('server:$groupId', version));
+
+  Uint8List? _ready(String key) {
     _current;
-    final key = _key(userId, version);
     final bytes = _pictures.remove(key);
     if (bytes != null) _pictures[key] = bytes;
     return bytes;
   }
 
   /// Someone's banner picture, [version] from their ProfileLook. Null when they have none or it couldn't be loaded.
-  Future<Uint8List?> of(String userId, String version) {
-    final have = ready(userId, version);
+  Future<Uint8List?> of(String userId, String version) =>
+      _of(_key(userId, version), (api) => api.banner(userId, version));
+
+  /// A server's banner picture, [version] from its Group or InviteInfo.
+  Future<Uint8List?> ofServer(String groupId, String version) =>
+      _of(_key('server:$groupId', version), (api) => api.groupBanner(groupId, version));
+
+  Future<Uint8List?> _of(String key, Future<Uint8List?> Function(Api api) fetch) {
+    final have = _ready(key);
     if (have != null) return SynchronousFuture(have);
     final api = _current;
     if (api == null) return SynchronousFuture(null);
-    final key = _key(userId, version);
     return _loading[key] ??= () async {
       try {
         // A banner never changes under the same version, so one kept on this device from before is used as it is.
@@ -63,7 +74,7 @@ class Banners {
           if (identical(api, _api)) _put(key, kept.$1);
           return kept.$1;
         }
-        final bytes = await api.banner(userId, version);
+        final bytes = await fetch(api);
         if (bytes != null && identical(api, _api)) _put(key, bytes);
         if (bytes != null) unawaited(cachePicture(api.baseUrl, 'banner:$key', bytes));
         return bytes;
@@ -76,10 +87,16 @@ class Banners {
   }
 
   /// Keeps a banner you just uploaded, so your card shows it without downloading it again.
-  void put(String userId, String version, Uint8List bytes) {
+  void put(String userId, String version, Uint8List bytes) => _keepUploaded(_key(userId, version), bytes);
+
+  /// Keeps a server banner you just uploaded.
+  void putServer(String groupId, String version, Uint8List bytes) =>
+      _keepUploaded(_key('server:$groupId', version), bytes);
+
+  void _keepUploaded(String key, Uint8List bytes) {
     final api = _current;
-    _put(_key(userId, version), bytes);
-    if (api != null) unawaited(cachePicture(api.baseUrl, 'banner:${_key(userId, version)}', bytes));
+    _put(key, bytes);
+    if (api != null) unawaited(cachePicture(api.baseUrl, 'banner:$key', bytes));
   }
 
   void _put(String key, Uint8List bytes) {

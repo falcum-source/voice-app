@@ -32,6 +32,7 @@ import 'notification_settings.dart';
 import 'performance_view.dart';
 import 'phone_audio_sheet.dart';
 import 'profile_banner.dart';
+import 'profile_card.dart' show adminBadgeColor, testerBadgeColor;
 import 'role_name.dart' show rolePresets;
 import 'server_settings.dart' show GradientEnd, GradientSwatch;
 import 'stats_view.dart';
@@ -513,6 +514,8 @@ class AppearanceSettings extends StatelessWidget {
             title: const Text('Sounds'),
             subtitle: const Text('The chimes for voice, messages and pings. Seasonal ones work with any look.'),
             trailing: DropdownButton<String>(
+              borderRadius: BorderRadius.circular(10),
+              dropdownColor: dialogColor.withValues(alpha: 1),
               value: look.seasonSounds,
               underline: const SizedBox.shrink(),
               items: [
@@ -1336,6 +1339,9 @@ class _ProfileState extends State<_Profile> {
   int? _savedColor;
   int _colorTaps = 0;
 
+  /// The badges you can show on your card (Destinova admin, app tester) and the ones you show; null while loading.
+  ({List<String> available, List<String> shown})? badges;
+
   /// The bio and colour saves, one after another, so they reach the server in the order they were made.
   Future<void> _saves = Future.value();
 
@@ -1369,6 +1375,10 @@ class _ProfileState extends State<_Profile> {
       setState(() => look = loaded);
       _savedColor = loaded.bannerColor;
       bio.text = loaded.bio;
+      // The badges section only shows once this answers (a server from before badges has none to give).
+      state.api.myBadges().then((mine) {
+        if (mounted) setState(() => badges = mine);
+      }, onError: (Object _) {});
     } catch (e) {
       if (mounted) setState(() => loadError = e.toString());
     }
@@ -1520,6 +1530,24 @@ class _ProfileState extends State<_Profile> {
     } catch (e) {
       if (mounted) {
         setState(() => look = styled(look ?? before, before.cardStyle));
+        showError(context, e);
+      }
+    }
+  }
+
+  /// Turns a badge on your card on or off straight away; puts it back if that fails.
+  Future<void> _setBadge(String badge, bool on) async {
+    final before = badges;
+    if (before == null) return;
+    final shown = [for (final b in before.available) if (b == badge ? on : before.shown.contains(b)) b];
+    final api = AppScope.of(context).api;
+    setState(() => badges = (available: before.available, shown: shown));
+    try {
+      final saved = await _inTurn(() => api.setBadges(shown));
+      if (mounted) setState(() => badges = saved);
+    } catch (e) {
+      if (mounted) {
+        setState(() => badges = before);
         showError(context, e);
       }
     }
@@ -1701,6 +1729,32 @@ class _ProfileState extends State<_Profile> {
                   child: Text(saving ? 'Saving…' : 'Save bio'),
                 ),
               ),
+              // Only for Destinova's admins and the app's testers: a badge next to their name on their card.
+              if (badges case final b? when b.available.isNotEmpty) ...[
+                const SizedBox(height: 24),
+                const Text('BADGES', style: _label),
+                const SizedBox(height: 4),
+                const Text(
+                  'Show a badge next to your name on your profile card.',
+                  style: TextStyle(color: mutedText, fontSize: 13),
+                ),
+                if (b.available.contains('admin'))
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(Icons.verified_user_rounded, color: adminBadgeColor),
+                    title: const Text('Destinova Admin'),
+                    value: b.shown.contains('admin'),
+                    onChanged: (on) => _setBadge('admin', on),
+                  ),
+                if (b.available.contains('tester'))
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(Icons.science_rounded, color: testerBadgeColor),
+                    title: const Text('Tester'),
+                    value: b.shown.contains('tester'),
+                    onChanged: (on) => _setBadge('tester', on),
+                  ),
+              ],
             ],
           ],
         ),
@@ -2068,6 +2122,8 @@ class _SnowSettings extends StatelessWidget {
           title: const Text('Quality'),
           subtitle: Text(quality.$3),
           trailing: DropdownButton<String>(
+            borderRadius: BorderRadius.circular(10),
+            dropdownColor: dialogColor.withValues(alpha: 1),
             value: look.snowQuality,
             underline: const SizedBox.shrink(),
             items: [

@@ -262,9 +262,8 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
                 children: [
                   const Text('Bitrate', style: TextStyle(fontWeight: FontWeight.w600)),
                   const SizedBox(width: 12),
-                  DropdownButton<int?>(
+                  DropdownBox<int?>(
                     value: widget.voice.screenKbps,
-                    isDense: true,
                     items: [
                       DropdownMenuItem<int?>(value: null, child: Text('Automatic (${_mbps(_quality.kbps)})')),
                       for (final k in VoiceController.screenBitrates)

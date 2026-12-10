@@ -93,7 +93,7 @@ Future<void> editCustomStatus(BuildContext context, AppState state) async {
                 const SizedBox(height: 4),
                 const Text('CLEAR AFTER', style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12)),
                 const SizedBox(height: 4),
-                DropdownButton<int>(
+                DropdownBox<int>(
                   value: clear,
                   isExpanded: true,
                   items: [
