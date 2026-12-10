@@ -22,6 +22,7 @@ class Desktop {
   static void Function()? _onPerfGraphClosed;
   static void Function()? _onTrayQuit;
   static void Function()? _onTrayCheckUpdates;
+  static void Function(String target)? _onBannerClicked;
 
   // What the Windows side sends: push to talk going down or up, the performance graph window closed.
   static void _listen() => _channel.setMethodCallHandler((call) async {
@@ -30,6 +31,7 @@ class Desktop {
     if (call.method == 'perfGraphClosed') _onPerfGraphClosed?.call();
     if (call.method == 'trayQuit') _onTrayQuit?.call();
     if (call.method == 'trayCheckUpdates') _onTrayCheckUpdates?.call();
+    if (call.method == 'bannerClicked' && call.arguments is String) _onBannerClicked?.call(call.arguments as String);
   });
 
   static Future<T?> _call<T>(String method, [Map<String, Object?>? args]) async {
@@ -92,6 +94,40 @@ class Desktop {
     _listen();
     await _call('toggleKeys', {'mute': mute, 'deafen': deafen, 'chat': chat});
   }
+
+  /// A notification in the app's own style at the top of the screen (windows/runner/banner.cpp), in place of the one
+  /// showing: [title] who it's from, [subtitle] where ("" for a DM), [text] the message, the sender's picture
+  /// ([rgba], [width] x [height]; none: a circle of [color] with the title's first letter). Clicking it gives
+  /// [target] to [onClick]; [hideBanner] with its [about] takes it away.
+  static Future<void> showBanner({
+    required String title,
+    required String subtitle,
+    required String text,
+    required String target,
+    required String about,
+    required int color,
+    Uint8List? rgba,
+    int width = 0,
+    int height = 0,
+    required void Function(String target) onClick,
+  }) async {
+    if (!available) return;
+    _onBannerClicked = onClick;
+    _listen();
+    await _call('bannerShow', {
+      'title': title,
+      'subtitle': subtitle,
+      'text': text,
+      'target': target,
+      'about': about,
+      'color': color,
+      'pixels': ?rgba,
+      'width': width,
+      'height': height,
+    });
+  }
+
+  static Future<void> hideBanner(String about) => _call('bannerHide', {'about': about});
 
   /// Whether the window in front is one of this app's (its own dialogs and file pickers count); null where unknown.
   static Future<bool?> foregroundIsOurs() => _call<bool>('foregroundOurs');

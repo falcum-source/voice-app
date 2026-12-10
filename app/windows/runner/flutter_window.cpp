@@ -8,8 +8,10 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "crash_windows.h"
+#include "banner.h"
 #include "desktop.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "links_windows.h"
@@ -301,6 +303,37 @@ bool FlutterWindow::OnCreate() {
           }
           overlay::Update(settings, WideArgument(args, "title"), members);
           result->Success();
+        } else if (method == "bannerShow") {
+          // A notification in the app's own style (banner.cpp, lib/ui/banner.dart).
+          banner::Content content;
+          content.title = WideArgument(args, "title");
+          content.subtitle = WideArgument(args, "subtitle");
+          content.text = WideArgument(args, "text");
+          const auto text_of = [&args](const char* name) {
+            const auto found = args.find(flutter::EncodableValue(name));
+            const auto* text = found == args.end() ? nullptr : std::get_if<std::string>(&found->second);
+            return text ? *text : std::string();
+          };
+          content.target = text_of("target");
+          content.about = text_of("about");
+          const auto pixels = args.find(flutter::EncodableValue("pixels"));
+          if (pixels != args.end()) {
+            if (const auto* bytes = std::get_if<std::vector<uint8_t>>(&pixels->second)) content.picture = *bytes;
+          }
+          content.picture_width = static_cast<int>(IntArgument(args, "width"));
+          content.picture_height = static_cast<int>(IntArgument(args, "height"));
+          content.color = static_cast<uint32_t>(IntArgument(args, "color"));
+          banner::Show(content, [this](const std::string& target) {
+            if (desktop_channel_) {
+              desktop_channel_->InvokeMethod("bannerClicked", std::make_unique<flutter::EncodableValue>(target));
+            }
+          });
+          result->Success();
+        } else if (method == "bannerHide") {
+          const auto about = args.find(flutter::EncodableValue("about"));
+          const auto* text = about == args.end() ? nullptr : std::get_if<std::string>(&about->second);
+          if (text) banner::Hide(*text);
+          result->Success();
         } else if (method == "overlayPicture") {
           const auto key = args.find(flutter::EncodableValue("key"));
           const auto* key_text = key == args.end() ? nullptr : std::get_if<std::string>(&key->second);
@@ -550,6 +583,7 @@ bool FlutterWindow::SetGameChat(bool on, int width, int height) {
 void FlutterWindow::OnDestroy() {
   perf_graph::Close();
   overlay::Close();
+  banner::Close();
   tray::Remove();
   desktop::SavePlacementNow();
   desktop::Stop();

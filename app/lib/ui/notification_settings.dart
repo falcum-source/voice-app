@@ -64,6 +64,22 @@ class _NotificationSettingsState extends State<NotificationSettings> {
                 }
               },
             ),
+            if (Desktop.available && alerts.notificationsOn)
+              AppSwitchTile(
+                value: alerts.ownBanners,
+                secondary: const Icon(Icons.vertical_align_top_rounded),
+                title: Text('$appName style'),
+                subtitle: const Text(
+                  'A card that slides down at the top of the screen, also over games in borderless or windowed mode. '
+                  'Click it to open the chat, drag it up to dismiss it. Off: Windows’ own notifications, kept in '
+                  'its notification centre.',
+                ),
+                isThreeLine: true,
+                onChanged: (on) async {
+                  await alerts.setOwnBanners(on);
+                  _refresh();
+                },
+              ),
             if (Desktop.available)
               ListTile(
                 leading: const Icon(Icons.circle_notifications_outlined),
