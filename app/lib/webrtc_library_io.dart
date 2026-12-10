@@ -1,55 +1,53 @@
 // The Windows app's choice of WebRTC library (see webrtc_library.dart and windows/runner/webrtc_library.h): the trial
-// library in webrtc-trial\ next to the app, the choice in webrtc-library.txt there, and what this start did in the
-// DESTINOVA_WEBRTC environment variable the app sets for itself before Flutter starts.
+// libraries in webrtc-trial\, webrtc-trial-2\, ... next to the app, the choice in webrtc-library.txt there, and what this
+// start did in the DESTINOVA_WEBRTC environment variable the app sets for itself before Flutter starts.
 import 'dart:io';
+
+import 'webrtc_library.dart' show TrialLibrary;
 
 String get _folder => File(Platform.resolvedExecutable).parent.path;
 
 File get _choiceFile => File('$_folder${Platform.pathSeparator}webrtc-library.txt');
 
-String? _name;
-bool _looked = false;
-
-String? trialName() {
-  if (!Platform.isWindows) return null;
-  if (_looked) return _name;
-  _looked = true;
-  final dir = '$_folder${Platform.pathSeparator}webrtc-trial${Platform.pathSeparator}';
+String? _read(String path) {
   try {
-    if (!File('${dir}libwebrtc.dll').existsSync()) return null;
-    final name = File('${dir}name.txt');
-    _name = name.existsSync() ? name.readAsStringSync().trim() : 'trial library';
-    if (_name!.isEmpty) _name = 'trial library';
-  } catch (_) {
-    _name = null;
-  }
-  return _name;
-}
-
-/// What a library should fix, from the test build (webrtc-trial\test.txt, usual-test.txt; see add-webrtc-trial.ps1).
-String? testNote({required bool trial}) {
-  if (trialName() == null) return null;
-  try {
-    final dir = '$_folder${Platform.pathSeparator}webrtc-trial${Platform.pathSeparator}';
-    final note = File('$dir${trial ? 'test.txt' : 'usual-test.txt'}').readAsStringSync().trim();
-    return note.isEmpty ? null : note;
+    final text = File(path).readAsStringSync().trim();
+    return text.isEmpty ? null : text;
   } catch (_) {
     return null;
   }
 }
 
-String inUse() => Platform.isWindows ? (Platform.environment['DESTINOVA_WEBRTC'] ?? 'usual') : 'usual';
+List<TrialLibrary>? _trials;
 
-String chosen() {
-  try {
-    return _choiceFile.readAsStringSync().trim();
-  } catch (_) {
-    return 'usual';
+List<TrialLibrary> trials() {
+  if (_trials != null) return _trials!;
+  final found = <TrialLibrary>[];
+  if (Platform.isWindows) {
+    final sep = Platform.pathSeparator;
+    for (var i = 1; i <= 9; i++) {
+      final id = i == 1 ? 'trial' : 'trial-$i';
+      final dir = '$_folder${sep}webrtc-$id$sep';
+      try {
+        if (!File('${dir}libwebrtc.dll').existsSync()) continue;
+      } catch (_) {
+        continue;
+      }
+      found.add(TrialLibrary(id, _read('${dir}name.txt') ?? 'trial library', _read('${dir}test.txt')));
+    }
   }
+  return _trials = found;
 }
 
+/// What the usual library should fix (webrtc-usual-test.txt; see add-webrtc-trial.ps1).
+String? usualTestNote() => Platform.isWindows ? _read('$_folder${Platform.pathSeparator}webrtc-usual-test.txt') : null;
+
+String inUse() => Platform.isWindows ? (Platform.environment['DESTINOVA_WEBRTC'] ?? 'usual') : 'usual';
+
+String chosen() => _read(_choiceFile.path) ?? 'usual';
+
 Future<void> choose(String choice) async {
-  if (trialName() == null) return;
+  if (trials().isEmpty) return;
   await _choiceFile.writeAsString(choice, flush: true);
 }
 

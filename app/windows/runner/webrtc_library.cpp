@@ -38,25 +38,31 @@ void PickWebRtcLibrary() {
   Say(L"usual");
   const std::wstring folder = AppFolder();
   if (folder.empty()) return;
-  const std::wstring trial = folder + L"\\webrtc-trial\\libwebrtc.dll";
-  if (::GetFileAttributesW(trial.c_str()) == INVALID_FILE_ATTRIBUTES) return;
-
   const std::wstring file = folder + L"\\webrtc-library.txt";
   const std::string choice = ReadChoice(file);
-  if (choice == "trial-starting") {
-    // The last start with the trial library didn't get as far as the app: back to the usual one.
+  const std::string starting = "-starting";
+  if (choice.size() > starting.size() &&
+      choice.compare(choice.size() - starting.size(), starting.size(), starting) == 0) {
+    // The last start with a trial library didn't get as far as the app: back to the usual one.
     WriteChoice(file, "usual");
     Say(L"usual-fallback");
     return;
   }
-  if (choice != "trial") return;
+  // "trial" is webrtc-trial\, "trial-2" webrtc-trial-2\, and so on.
+  if (choice != "trial" && choice.rfind("trial-", 0) != 0) return;
+  for (const char c : choice) {
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return;
+  }
+  const std::wstring id(choice.begin(), choice.end());
+  const std::wstring trial = folder + L"\\webrtc-" + id + L"\\libwebrtc.dll";
+  if (::GetFileAttributesW(trial.c_str()) == INVALID_FILE_ATTRIBUTES) return;
 
-  WriteChoice(file, "trial-starting");
+  WriteChoice(file, (choice + starting).c_str());
   // Its own folder first for anything it needs, then the app's folder as usual.
   if (!::LoadLibraryExW(trial.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH)) {
     WriteChoice(file, "usual");
     Say(L"usual-fallback");
     return;
   }
-  Say(L"trial");
+  Say(id.c_str());
 }

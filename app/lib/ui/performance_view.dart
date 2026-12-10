@@ -72,39 +72,42 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
 
   static String _withTest(String text, String? test) => test == null ? text : '$text\nTo test: $test';
 
-  /// Test Windows apps with a trial WebRTC library: which one to use, to compare the two (see webrtc_library.dart).
+  /// Test Windows apps with trial WebRTC libraries: which one to use, to compare them (see webrtc_library.dart).
   Widget _webrtcLibrary() {
-    final trialNow = WebRtcLibrary.trialInUse;
-    final trialNext = WebRtcLibrary.trialChosen;
-    Widget option(bool trial, String title, String subtitle) => ListTile(
-      leading: Icon(trial == trialNext ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded),
-      title: Text(title + (trial == trialNow ? ' · in use now' : '')),
+    final now = WebRtcLibrary.inUse;
+    final next = WebRtcLibrary.chosen;
+    final trials = WebRtcLibrary.trials;
+    Widget option(String id, String title, String subtitle) => ListTile(
+      leading: Icon(id == next ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded),
+      title: Text(title + (id == now ? ' · in use now' : '')),
       subtitle: Text(subtitle),
-      onTap: trial == trialNext
+      onTap: id == next
           ? null
           : () async {
-              await WebRtcLibrary.choose(trial: trial);
+              await WebRtcLibrary.choose(id);
               if (mounted) setState(() {});
             },
     );
     return SettingsSection('WebRTC library (test app)', [
-      const Padding(
-        padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
         child: Text(
-          'This test app has two versions of the library that sends and plays screens and voice. Try each one, '
-          'record a report with both, and tell us which looks better. A change is used when the app starts again.',
-          style: TextStyle(color: mutedText),
+          'This test app has ${trials.length + 1} versions of the library that sends and plays screens and voice. Each '
+          'says what it should fix: try that with it, record a report, and tell us how it went. A change is used when '
+          'the app starts again.',
+          style: const TextStyle(color: mutedText),
         ),
       ),
-      option(false, 'Usual', _withTest('The one the app uses now', WebRtcLibrary.testNote(trial: false))),
-      option(true, 'Trial', _withTest(WebRtcLibrary.trialName!, WebRtcLibrary.testNote(trial: true))),
+      option(WebRtcLibrary.usual, 'Usual', _withTest('The one the app uses now', WebRtcLibrary.usualTest)),
+      for (var i = 0; i < trials.length; i++)
+        option(trials[i].id, trials.length == 1 ? 'Trial' : 'Trial ${i + 1}', _withTest(trials[i].name, trials[i].test)),
       if (WebRtcLibrary.fellBack)
         const ListTile(
           dense: true,
           leading: Icon(Icons.warning_amber_rounded, color: danger),
           title: Text('The app didn’t start properly with the trial library last time, so it went back to the usual one.'),
         ),
-      if (trialNext != trialNow)
+      if (next != now)
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
           child: Align(
@@ -182,7 +185,7 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
             ),
           ),
       ]),
-      if (WebRtcLibrary.trialName != null) _webrtcLibrary(),
+      if (WebRtcLibrary.trials.isNotEmpty) _webrtcLibrary(),
       SettingsSection('Live graph', [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
