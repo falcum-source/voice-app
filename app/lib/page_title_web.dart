@@ -18,3 +18,20 @@ bool pageInFront() {
   final focused = document.callMethod<JSBoolean?>('hasFocus'.toJS)?.toDart ?? true;
   return visible && focused;
 }
+
+
+/// The whole browser page full screen (as a video player's full screen button does), or back.
+void setPageFullScreen(bool on) {
+  final document = globalContext['document'] as JSObject?;
+  if (document == null) return;
+  try {
+    final already = document['fullscreenElement'] != null;
+    if (on && !already) {
+      final page = document['documentElement'] as JSObject?;
+      // Refused (e.g. no click just before): it stays in the window.
+      page?.callMethod<JSPromise?>('requestFullscreen'.toJS)?.toDart.ignore();
+    } else if (!on && already) {
+      document.callMethod<JSPromise?>('exitFullscreen'.toJS)?.toDart.ignore();
+    }
+  } catch (_) {}
+}
