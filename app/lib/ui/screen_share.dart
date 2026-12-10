@@ -1410,9 +1410,9 @@ class CallDock extends StatefulWidget {
 }
 
 class _CallDockState extends State<CallDock> {
-  static const _hideAfter = Duration(seconds: 1);
+  static const _hideAfter = Duration(milliseconds: 500);
   /// How near the edge (in logical pixels) the mouse brings the controls back.
-  static const _edgeZone = 140.0;
+  static const _edgeZone = 90.0;
 
   bool _shown = true;
   bool _onDock = false;
@@ -1466,11 +1466,11 @@ class _CallDockState extends State<CallDock> {
     ignoring: !_shown,
     child: AnimatedSlide(
       offset: _shown ? Offset.zero : away,
-      duration: const Duration(milliseconds: 160),
+      duration: const Duration(milliseconds: 120),
       curve: Curves.easeOutCubic,
       child: AnimatedOpacity(
         opacity: _shown ? 1 : 0,
-        duration: const Duration(milliseconds: 160),
+        duration: const Duration(milliseconds: 120),
         child: MouseRegion(
           onEnter: (_) {
             _onDock = true;
