@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'e2ee.dart';
+import 'perf_context.dart';
 
 class ApiException implements Exception {
   ApiException(this.status, this.message, {this.appeal});
@@ -662,6 +663,8 @@ class Ticket {
     this.channelId,
     this.pictureCount = 0,
     this.pictures = const [],
+    this.kindName,
+    this.kindIcon,
   });
 
   factory Ticket.fromJson(Map<String, dynamic> json) => Ticket(
@@ -684,13 +687,18 @@ class Ticket {
     channelId: json['channelId'] as String?,
     pictureCount: (json['pictureCount'] as num?)?.toInt() ?? 0,
     pictures: _ticketPictures(json['pictures']),
+    kindName: json['kindName'] as String?,
+    kindIcon: json['kindIcon'] as String?,
   );
 
   final String id;
   final int number;
 
-  /// 'bug', 'feature', 'question' or 'other'.
+  /// Its type: one of the channel's ticket types ('bug', 'feature', 'question' and 'other' unless the channel has its
+  /// own), with that type's name and icon (null from servers before custom types).
   final String kind;
+  final String? kindName;
+  final String? kindIcon;
   final String title;
 
   /// 'open', 'in_progress', 'done' or 'closed'.
@@ -727,17 +735,106 @@ List<ChatPicture> _ticketPictures(Object? json) => [
       if (p is Map<String, dynamic>) ChatPicture.fromJson(p),
 ];
 
+/// One type of ticket in a tickets channel: its name, icon (one of [TicketSettings.icons]) and what to write.
+class TicketType {
+  const TicketType(this.id, this.name, {this.icon = 'note', this.hint = ''});
+  factory TicketType.fromJson(Map<String, dynamic> json) => TicketType(
+    json['id'] as String? ?? '',
+    json['name'] as String? ?? '',
+    icon: json['icon'] as String? ?? 'note',
+    hint: json['hint'] as String? ?? '',
+  );
+
+  /// Empty for a new type (the server gives it one).
+  final String id;
+  final String name;
+  final String icon;
+  final String hint;
+  Map<String, dynamic> toJson() => {if (id.isNotEmpty) 'id': id, 'name': name, 'icon': icon, 'hint': hint};
+}
+
+/// How a tickets channel works, as its server set it up.
+class TicketSettings {
+  const TicketSettings({
+    this.types = defaultTypes,
+    this.private = false,
+    this.votes = true,
+    this.appInfo = true,
+    this.intro = '',
+    this.helperRoles,
+  });
+  factory TicketSettings.fromJson(Map<String, dynamic>? json) => json == null
+      ? const TicketSettings()
+      : TicketSettings(
+          types: [
+            for (final t in json['types'] as List? ?? const [])
+              if (t is Map<String, dynamic>) TicketType.fromJson(t),
+          ].ifEmpty(defaultTypes),
+          private: json['private'] == true,
+          votes: json['votes'] != false,
+          appInfo: json['appInfo'] != false,
+          intro: json['intro'] as String? ?? '',
+          helperRoles: (json['helperRoles'] as List?)?.cast<String>(),
+        );
+
+  /// The icons a type can have.
+  static const icons = ['bug', 'idea', 'question', 'note', 'help', 'report', 'shop', 'person', 'shield', 'star', 'chat', 'tool'];
+  static const defaultTypes = [
+    TicketType(
+      'bug',
+      'Bug',
+      icon: 'bug',
+      hint: 'What happened, and what did you expect? How can someone make it happen again?',
+    ),
+    TicketType('feature', 'Feature request', icon: 'idea', hint: 'What would you like, and what would you use it for?'),
+    TicketType('question', 'Question', icon: 'question', hint: 'What do you want to know?'),
+    TicketType('other', 'Other', icon: 'note', hint: 'Tell us more.'),
+  ];
+
+  final List<TicketType> types;
+
+  /// Each person sees only their own tickets (those who look after them see all).
+  final bool private;
+  final bool votes;
+
+  /// Whether the app's version and platform go with each ticket.
+  final bool appInfo;
+
+  /// Words shown above the tickets and in the new-ticket form.
+  final String intro;
+
+  /// The roles that look after the tickets (only for those who can change the settings).
+  final List<String>? helperRoles;
+}
+
+extension on List<TicketType> {
+  List<TicketType> ifEmpty(List<TicketType> other) => isEmpty ? other : this;
+}
+
 class TicketList {
-  TicketList(this.tickets, {required this.canOpen, required this.canManage, this.seenUpTo});
+  TicketList(
+    this.tickets, {
+    required this.canOpen,
+    required this.canManage,
+    this.seenUpTo,
+    this.settings = const TicketSettings(),
+    this.canSetUp = false,
+  });
   factory TicketList.fromJson(Map<String, dynamic> json) => TicketList(
     [for (final t in json['tickets'] as List) Ticket.fromJson(t as Map<String, dynamic>)],
     canOpen: json['canOpen'] == true,
     canManage: json['canManage'] == true,
     seenUpTo: (json['seenUpTo'] as num?)?.toInt(),
+    settings: TicketSettings.fromJson(json['settings'] as Map<String, dynamic>?),
+    canSetUp: json['canSetUp'] == true,
   );
   final List<Ticket> tickets;
   final bool canOpen;
   final bool canManage;
+
+  /// How the channel works, and whether you can change that (you can manage channels).
+  final TicketSettings settings;
+  final bool canSetUp;
 
   /// The ticket number you had seen up to before this look at the list (null from older servers): the ones after it,
   /// by others, are new to you.
@@ -776,14 +873,23 @@ class TicketReply {
 }
 
 class TicketDetail {
-  TicketDetail(this.ticket, this.replies, {required this.canReply, required this.canManage, required this.mine});
+  TicketDetail(
+    this.ticket,
+    this.replies, {
+    required this.canReply,
+    required this.canManage,
+    required this.mine,
+    this.settings = const TicketSettings(),
+  });
   factory TicketDetail.fromJson(Map<String, dynamic> json) => TicketDetail(
     Ticket.fromJson(json['ticket'] as Map<String, dynamic>),
     [for (final r in json['replies'] as List) TicketReply.fromJson(r as Map<String, dynamic>)],
     canReply: json['canReply'] == true,
     canManage: json['canManage'] == true,
     mine: json['mine'] == true,
+    settings: TicketSettings.fromJson(json['settings'] as Map<String, dynamic>?),
   );
+  final TicketSettings settings;
   final Ticket ticket;
   final List<TicketReply> replies;
   final bool canReply;
@@ -1735,9 +1841,11 @@ class Api {
     // A client of its own unless one is given, closed when the request ends, also when it timed out: a request that
     // timed out (after sleep, or a network blip) otherwise kept its connection open for as long as the app was.
     final own = client == null ? http.Client() : null;
+    final took = Stopwatch()..start();
     try {
       final sending = (client ?? own!).send(request);
       response = await (() async => http.Response.fromStream(await sending))().timeout(timeout);
+      PerfContextCollector.instance.request(path, took.elapsedMilliseconds, response.bodyBytes.length);
     } catch (_) {
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
     } finally {
@@ -1816,6 +1924,19 @@ class Api {
 
   /// A request for bytes (or with bytes): as usual, or in pieces on a network that cuts connections.
   Future<http.Response> _fetch(
+    String method,
+    Uri uri,
+    Map<String, String> headers,
+    Uint8List? body,
+    Duration timeout,
+  ) async {
+    final took = Stopwatch()..start();
+    final response = await _fetchAnyway(method, uri, headers, body, timeout);
+    PerfContextCollector.instance.request(uri.path, took.elapsedMilliseconds, response.bodyBytes.length);
+    return response;
+  }
+
+  Future<http.Response> _fetchAnyway(
     String method,
     Uri uri,
     Map<String, String> headers,
@@ -2635,6 +2756,26 @@ class Api {
           if (pictureIds.isNotEmpty) 'pictureIds': pictureIds,
         }))['ticket']
         as Map<String, dynamic>,
+  );
+  /// How a tickets channel works (whoever can manage channels). Only what's given changes.
+  Future<TicketSettings> setTicketSettings(
+    String channelId, {
+    List<TicketType>? types,
+    bool? private,
+    bool? votes,
+    bool? appInfo,
+    String? intro,
+    List<String>? helperRoles,
+  }) async => TicketSettings.fromJson(
+    (await _send('PUT', '/api/channels/$channelId/ticket-settings', {
+          if (types != null) 'types': [for (final t in types) t.toJson()],
+          'private': ?private,
+          'votes': ?votes,
+          'appInfo': ?appInfo,
+          'intro': ?intro,
+          'helperRoles': ?helperRoles,
+        }))['settings']
+        as Map<String, dynamic>?,
   );
   Future<TicketDetail> ticket(String ticketId) async =>
       TicketDetail.fromJson(await _send('GET', '/api/tickets/$ticketId'));

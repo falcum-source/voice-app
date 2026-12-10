@@ -702,6 +702,12 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === 'slow_mode')) {
     db.exec('ALTER TABLE channels ADD COLUMN slow_mode INTEGER NOT NULL DEFAULT 0');
   }
+  // A tickets channel's own settings, as JSON (see ticketSettings in chat.mjs): its ticket types, whether each person
+  // sees only their own tickets, votes, the words shown above the list, and the roles that look after its tickets.
+  // NULL: the defaults (bug reports, feature requests, questions and other; everyone sees every ticket; votes on).
+  if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === 'ticket_settings')) {
+    db.exec('ALTER TABLE channels ADD COLUMN ticket_settings TEXT');
+  }
   // A server's word filter: the words and phrases its messages may not have, one on each line (see word-filter.mjs).
   if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'blocked_words')) {
     db.exec("ALTER TABLE server_settings ADD COLUMN blocked_words TEXT NOT NULL DEFAULT ''");
