@@ -8,6 +8,7 @@ import '../api.dart';
 import '../main.dart' show AppScope;
 import 'theme.dart';
 import 'window_active.dart';
+import 'settled.dart';
 
 /// Pictures fetched lately (the newest 300): each is fetched once however often it shows. A failed one is tried
 /// again next time.
@@ -16,10 +17,12 @@ Future<Uint8List?> _cached(String key, Future<Uint8List?> Function() fetch) {
   final had = _pictures.remove(key);
   final picture =
       had ??
-      fetch().catchError((Object _) {
-        _pictures.remove(key);
-        return null;
-      });
+      keepSettled(
+        fetch().catchError((Object _) {
+          _pictures.remove(key);
+          return null;
+        }),
+      );
   _pictures[key] = picture; // most recently used last
   while (_pictures.length > 300) {
     _pictures.remove(_pictures.keys.first);
@@ -51,8 +54,8 @@ class CustomEmojiImage extends StatelessWidget {
     final api = AppScope.of(context).api;
     final picture = SizedBox.square(
       dimension: size,
-      child: FutureBuilder(
-        future: _cached('emoji:${emoji.id}', () => api.emojiImage(emoji.id)),
+      child: settledBuilder(
+        _cached('emoji:${emoji.id}', () => api.emojiImage(emoji.id)),
         // One that was deleted shows its name.
         builder: (context, got) => got.data != null
             ? WhileActive(
@@ -233,8 +236,8 @@ class ServerAvatar extends StatelessWidget {
     final version = icon;
     if (version == null) return initials;
     final api = AppScope.of(context).api;
-    return FutureBuilder(
-      future: _cached('server:$id:$version', () => api.groupIcon(id)),
+    return settledBuilder(
+      _cached('server:$id:$version', () => api.groupIcon(id)),
       builder: (context, got) => got.data == null ? initials : show(got.data!),
     );
   }
