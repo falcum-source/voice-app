@@ -15,12 +15,13 @@ import '../banners.dart' show bannerAspect;
 import '../incoming_links.dart';
 import '../main.dart';
 import '../perf_context.dart';
+import '../server_folders.dart';
 import '../state.dart';
 import '../voice.dart' show VoiceController;
 import '../web_address.dart';
 import 'app_links.dart';
 import 'chat_view.dart';
-import 'custom_emoji.dart' show ServerAvatar;
+import 'custom_emoji.dart' show FolderPicture, ServerAvatar;
 import 'custom_status.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
@@ -392,6 +393,8 @@ class GroupRail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final rail = state.rail;
+    final hold = _holdToDrag;
     return Container(
       width: 72,
       color: railColor,
@@ -421,99 +424,37 @@ class GroupRail extends StatelessWidget {
           _UnreadDms(state),
           const Padding(padding: EdgeInsets.fromLTRB(20, 0, 20, 8), child: Divider(height: 1)),
           if (state.starting && state.groups.isEmpty) const LoadingServers(),
-          for (final g in state.groups)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Tooltip(
-                message: g.name,
-                preferBelow: false,
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: () => state.openGroup(g.id).catchError((Object e) {
-                    if (context.mounted) showError(context, e);
-                  }),
-                  child: Row(
-                    children: [
-                      // Like Discord: a tall marker for the open group, a dot for one with unread messages.
-                      AnimatedContainer(
-                        duration: const Duration(milliseconds: 150),
-                        width: 4,
-                        height: state.group?.id == g.id && !state.showFriends
-                            ? 36
-                            : g.unread
-                            ? 8
-                            : 0,
-                        decoration: const BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          SnowLedge(
-                            radius: 24,
-                            // Initials are drawn 4.5 in (their ring), a picture 2.
-                            inset: g.icon == null ? 4.5 : 2,
-                            child: ServerAvatar(g.id, g.name, icon: g.icon, size: 48),
-                          ),
-                          if (state.alerts.isMuted(g.id))
-                            Positioned(
-                              left: -4,
-                              bottom: -4,
-                              child: Tooltip(
-                                message: 'Muted',
-                                child: CircleAvatar(
-                                  radius: 9,
-                                  backgroundColor: cardColor,
-                                  child: const Icon(Icons.notifications_off, size: 11, color: mutedText),
-                                ),
-                              ),
-                            ),
-                          if (state.mentionsIn(g) > 0)
-                            Positioned(right: -4, bottom: -4, child: _MentionCount(state.mentionsIn(g))),
-                          if (state.voice.groupId == g.id && state.mentionsIn(g) == 0)
-                            Positioned(
-                              right: -2,
-                              bottom: -2,
-                              child: CircleAvatar(
-                                radius: 9,
-                                backgroundColor: speakingGreen,
-                                child: Icon(Icons.volume_up, size: 12, color: accentInk),
-                              ),
-                            ),
-                          // Others in one of its voice rooms (and you aren't): the same icon, greyed out.
-                          if (state.voice.groupId != g.id && g.voice > 0 && state.mentionsIn(g) == 0)
-                            Positioned(
-                              right: -2,
-                              bottom: -2,
-                              child: Tooltip(
-                                message: g.voice == 1 ? '1 person in voice' : '${g.voice} people in voice',
-                                child: CircleAvatar(
-                                  radius: 9,
-                                  backgroundColor: cardColor,
-                                  child: const Icon(Icons.volume_up, size: 12, color: mutedText),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ),
+          for (final e in rail)
+            if (e.folder case final f?)
+              _RailFolder(state, f, e.servers, hold: hold)
+            else
+              _ServerDropTarget(
+                state: state,
+                anchor: e.server.id,
+                canHold: true,
+                child: _ServerDrag(
+                  dragKey: e.server.id,
+                  hold: hold,
+                  feedback: ServerAvatar(e.server.id, e.server.name, icon: e.server.icon, size: 48),
+                  child: _RailServer(state, e.server),
                 ),
               ),
-            ),
-          Center(
-            child: Tooltip(
-              message: 'Create or join a server',
-              child: SnowLedge(
-                radius: 24,
-                child: IconButton.filledTonal(
-                  iconSize: 26,
-                  style: IconButton.styleFrom(fixedSize: const Size(48, 48)),
-                  onPressed: () => showAddGroup(context, state),
-                  icon: Icon(Icons.add, color: accent),
+          _ServerDropTarget(
+            state: state,
+            // Dropped here: after everything else.
+            anchor: rail.isEmpty ? '' : _entryKey(rail.last),
+            after: true,
+            child: Center(
+              child: Tooltip(
+                message: 'Create or join a server',
+                child: SnowLedge(
+                  radius: 24,
+                  child: IconButton.filledTonal(
+                    iconSize: 26,
+                    style: IconButton.styleFrom(fixedSize: const Size(48, 48)),
+                    onPressed: () => showAddGroup(context, state),
+                    icon: Icon(Icons.add, color: accent),
+                  ),
                 ),
               ),
             ),
@@ -521,6 +462,548 @@ class GroupRail extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+/// One server's icon in the left bar: the marker for the open one or unread messages, muted, mentions and voice.
+class _RailServer extends StatelessWidget {
+  const _RailServer(this.state, this.g);
+  final AppState state;
+  final GroupSummary g;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Tooltip(
+        message: g.name,
+        preferBelow: false,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: () => state.openGroup(g.id).catchError((Object e) {
+            if (context.mounted) showError(context, e);
+          }),
+          child: Row(
+            children: [
+              // Like Discord: a tall marker for the open group, a dot for one with unread messages.
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                width: 4,
+                height: state.group?.id == g.id && !state.showFriends
+                    ? 36
+                    : g.unread
+                    ? 8
+                    : 0,
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  SnowLedge(
+                    radius: 24,
+                    // Initials are drawn 4.5 in (their ring), a picture 2.
+                    inset: g.icon == null ? 4.5 : 2,
+                    child: ServerAvatar(g.id, g.name, icon: g.icon, size: 48),
+                  ),
+                  if (state.alerts.isMuted(g.id))
+                    Positioned(
+                      left: -4,
+                      bottom: -4,
+                      child: Tooltip(
+                        message: 'Muted',
+                        child: CircleAvatar(
+                          radius: 9,
+                          backgroundColor: cardColor,
+                          child: const Icon(Icons.notifications_off, size: 11, color: mutedText),
+                        ),
+                      ),
+                    ),
+                  if (state.mentionsIn(g) > 0)
+                    Positioned(right: -4, bottom: -4, child: _MentionCount(state.mentionsIn(g))),
+                  if (state.voice.groupId == g.id && state.mentionsIn(g) == 0)
+                    Positioned(
+                      right: -2,
+                      bottom: -2,
+                      child: CircleAvatar(
+                        radius: 9,
+                        backgroundColor: speakingGreen,
+                        child: Icon(Icons.volume_up, size: 12, color: accentInk),
+                      ),
+                    ),
+                  // Others in one of its voice rooms (and you aren't): the same icon, greyed out.
+                  if (state.voice.groupId != g.id && g.voice > 0 && state.mentionsIn(g) == 0)
+                    Positioned(
+                      right: -2,
+                      bottom: -2,
+                      child: Tooltip(
+                        message: g.voice == 1 ? '1 person in voice' : '${g.voice} people in voice',
+                        child: CircleAvatar(
+                          radius: 9,
+                          backgroundColor: cardColor,
+                          child: const Icon(Icons.volume_up, size: 12, color: mutedText),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ---------- Server folders (see server_folders.dart) ----------
+
+/// On phones and tablets a server is picked up by holding it (a plain drag scrolls the list); with a mouse at once.
+bool get _holdToDrag =>
+    !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
+
+/// What a place in the server list is called when something is dropped beside it.
+String _entryKey(RailEntry e) => e.folder == null ? e.server.id : ServerLayout.folderKey(e.folder!.id);
+
+Color _folderColor(ServerFolder f) => f.color == null ? accent : Color(0xFF000000 | f.color!);
+
+String _folderTitle(ServerFolder f, List<GroupSummary> servers) =>
+    f.name.isNotEmpty ? f.name : servers.map((g) => g.name).join(', ');
+
+/// A server (its id) or a folder (`folder:<id>`) that can be dragged to another place in the server list.
+class _ServerDrag extends StatelessWidget {
+  const _ServerDrag({required this.dragKey, required this.feedback, required this.child, this.hold = false});
+  final String dragKey;
+  final Widget feedback;
+  final Widget child;
+  final bool hold;
+
+  @override
+  Widget build(BuildContext context) {
+    // Held under the pointer by its middle; the drop targets go by where the pointer is.
+    final shown = Transform.translate(
+      offset: const Offset(-24, -24),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Opacity(opacity: .85, child: feedback),
+      ),
+    );
+    final left = Opacity(opacity: .3, child: child);
+    return hold
+        ? LongPressDraggable<String>(
+            data: dragKey,
+            feedback: shown,
+            childWhenDragging: left,
+            dragAnchorStrategy: pointerDragAnchorStrategy,
+            hapticFeedbackOnStart: true,
+            child: child,
+          )
+        : Draggable<String>(
+            data: dragKey,
+            feedback: shown,
+            childWhenDragging: left,
+            dragAnchorStrategy: pointerDragAnchorStrategy,
+            child: child,
+          );
+  }
+}
+
+/// A place in the server list something can be dropped on: its top or bottom part puts it before or after [anchor];
+/// with [canHold], its middle puts a server in a folder with it (or, for a folder, in that folder). With [after] set,
+/// anywhere on it drops beside [anchor] that way.
+class _ServerDropTarget extends StatefulWidget {
+  const _ServerDropTarget({
+    required this.state,
+    required this.anchor,
+    required this.child,
+    this.canHold = false,
+    this.after,
+    this.round = true,
+  });
+  final AppState state;
+  final String anchor;
+  final Widget child;
+  final bool canHold;
+  final bool? after;
+
+  /// The highlight for dropping onto it: round (the server bar) or a rounded row (the phone list).
+  final bool round;
+
+  @override
+  State<_ServerDropTarget> createState() => _ServerDropTargetState();
+}
+
+class _ServerDropTargetState extends State<_ServerDropTarget> {
+  RailDrop? _hover;
+
+  RailDrop? _dropFor(String dragged, Offset global) {
+    if (widget.anchor.isEmpty || dragged == widget.anchor) return null;
+    if (widget.after != null) return DropBeside(widget.anchor, after: widget.after!);
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return null;
+    final f = box.globalToLocal(global).dy / box.size.height;
+    if (widget.canHold && !dragged.startsWith('folder:') && f > .25 && f < .75) return DropOnto(widget.anchor);
+    return DropBeside(widget.anchor, after: f >= .5);
+  }
+
+  void _show(RailDrop? drop) {
+    final same = switch ((drop, _hover)) {
+      (null, null) => true,
+      (DropOnto(), DropOnto()) => true,
+      (DropBeside(after: final a), DropBeside(after: final b)) => a == b,
+      _ => false,
+    };
+    if (!same) setState(() => _hover = drop);
+  }
+
+  @override
+  Widget build(BuildContext context) => DragTarget<String>(
+    onWillAcceptWithDetails: (d) => d.data != widget.anchor,
+    onMove: (d) => _show(_dropFor(d.data, d.offset)),
+    onLeave: (_) => _show(null),
+    onAcceptWithDetails: (d) {
+      final drop = _dropFor(d.data, d.offset);
+      _show(null);
+      if (drop != null) widget.state.moveInRail(d.data, drop);
+    },
+    builder: (context, _, _) {
+      final hover = _hover;
+      return Stack(
+        clipBehavior: Clip.none,
+        children: [
+          widget.child,
+          if (hover is DropOnto)
+            Positioned(
+              left: widget.round ? 10 : 4,
+              top: -2,
+              width: widget.round ? 52 : null,
+              right: widget.round ? null : 4,
+              bottom: widget.round ? 6 : -2,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: .18),
+                    border: Border.all(color: accent, width: 2),
+                    borderRadius: BorderRadius.circular(widget.round ? 18 : 12),
+                  ),
+                ),
+              ),
+            ),
+          if (hover is DropBeside)
+            Positioned(
+              left: widget.round ? 12 : 16,
+              right: widget.round ? 12 : 16,
+              top: hover.after ? null : -5,
+              bottom: hover.after ? (widget.round ? 2 : -2) : null,
+              height: 3,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(color: accent, borderRadius: BorderRadius.circular(2)),
+                ),
+              ),
+            ),
+        ],
+      );
+    },
+  );
+}
+
+/// A folder's own picture: the one you chose, or its servers' icons (up to four) on its colour.
+class _FolderTile extends StatelessWidget {
+  const _FolderTile(this.folder, this.servers, {this.size = 48, this.open = false});
+  final ServerFolder folder;
+  final List<GroupSummary> servers;
+  final double size;
+
+  /// Open: a folder sign instead of the servers' icons.
+  final bool open;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = _folderColor(folder);
+    final small = (size * .76 - 2) / 2;
+    final plain = Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(color: color.withValues(alpha: .3), borderRadius: BorderRadius.circular(size / 3)),
+      padding: EdgeInsets.all(size * .12),
+      child: open
+          ? Icon(Icons.folder_rounded, color: color, size: size * .55)
+          : Wrap(
+              spacing: 2,
+              runSpacing: 2,
+              children: [
+                for (final g in servers.take(4))
+                  SizedBox.square(
+                    dimension: small,
+                    child: ServerAvatar(g.id, g.name, icon: g.icon, size: small),
+                  ),
+              ],
+            ),
+    );
+    final picture = folder.picture;
+    if (picture == null || open) return plain;
+    return SizedBox.square(
+      dimension: size,
+      child: FolderPicture(folder.id, picture, size: size, fallback: plain),
+    );
+  }
+}
+
+/// A folder in the left bar: closed, one tile (a tap opens it); open, its sign and then its servers on its colour.
+/// Right-click (or hold, on touch) for its name, colour and picture.
+class _RailFolder extends StatelessWidget {
+  const _RailFolder(this.state, this.folder, this.servers, {this.hold = false});
+  final AppState state;
+  final ServerFolder folder;
+  final List<GroupSummary> servers;
+  final bool hold;
+
+  void _toggle() {
+    folder.open = !folder.open;
+    state.serverFoldersChanged();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final key = ServerLayout.folderKey(folder.id);
+    final openHere = !state.showFriends && servers.any((g) => g.id == state.group?.id);
+    final unread = servers.any((g) => g.unread);
+    final mentions = servers.fold<int>(0, (n, g) => n + state.mentionsIn(g));
+    final inVoice = servers.any((g) => g.id == state.voice.groupId);
+    final title = _folderTitle(folder, servers);
+    Widget head = Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Tooltip(
+        message: title,
+        preferBelow: false,
+        child: GestureDetector(
+          onSecondaryTap: () => showFolderSettings(context, state, folder),
+          onLongPress: hold ? () => showFolderSettings(context, state, folder) : null,
+          child: InkWell(
+            customBorder: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            onTap: _toggle,
+            child: Row(
+              children: [
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 150),
+                  width: 4,
+                  height: folder.open
+                      ? 0
+                      : openHere
+                      ? 36
+                      : unread
+                      ? 8
+                      : 0,
+                  decoration: const BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    _FolderTile(folder, servers, open: folder.open),
+                    if (!folder.open && mentions > 0) Positioned(right: -4, bottom: -4, child: _MentionCount(mentions)),
+                    if (!folder.open && inVoice && mentions == 0)
+                      Positioned(
+                        right: -2,
+                        bottom: -2,
+                        child: CircleAvatar(
+                          radius: 9,
+                          backgroundColor: speakingGreen,
+                          child: Icon(Icons.volume_up, size: 12, color: accentInk),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    // Folders are moved with a mouse; on touch, holding one opens its settings.
+    if (!hold) {
+      head = _ServerDrag(dragKey: key, feedback: _FolderTile(folder, servers), child: head);
+    }
+    head = _ServerDropTarget(state: state, anchor: key, canHold: true, child: head);
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: !folder.open
+          ? head
+          : Stack(
+              children: [
+                Positioned(
+                  left: 8,
+                  width: 56,
+                  top: 0,
+                  bottom: 8,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: _folderColor(folder).withValues(alpha: .16),
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                  ),
+                ),
+                Column(
+                  children: [
+                    head,
+                    for (final g in servers)
+                      _ServerDropTarget(
+                        state: state,
+                        anchor: g.id,
+                        child: _ServerDrag(
+                          dragKey: g.id,
+                          hold: hold,
+                          feedback: ServerAvatar(g.id, g.name, icon: g.icon, size: 48),
+                          child: _RailServer(state, g),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+    );
+  }
+}
+
+/// A folder's name, colour and picture, and taking the folder away (its servers stay).
+Future<void> showFolderSettings(BuildContext context, AppState state, ServerFolder folder) async {
+  final name = TextEditingController(text: folder.name);
+  var busy = false;
+  final colors = [null, ...roleColors];
+  final removed = await showAppDialog<bool>(
+    context: context,
+    builder: (context) => DisposeWith(
+      [name],
+      child: StatefulBuilder(
+        builder: (context, setState) {
+          Future<void> upload() async {
+            final picked = await pickServerPicture(context, size: 256);
+            if (picked == null) return;
+            setState(() => busy = true);
+            try {
+              folder.picture = await state.api.setFolderPicture(folder.id, picked.$1, picked.$2);
+              state.serverFoldersChanged();
+            } catch (e) {
+              if (context.mounted) showError(context, e);
+            }
+            if (context.mounted) setState(() => busy = false);
+          }
+
+          Future<void> removePicture() async {
+            setState(() => busy = true);
+            try {
+              await state.api.removeFolderPicture(folder.id);
+              folder.picture = null;
+              state.serverFoldersChanged();
+            } catch (e) {
+              if (context.mounted) showError(context, e);
+            }
+            if (context.mounted) setState(() => busy = false);
+          }
+
+          final servers = [
+            for (final id in folder.servers) ?state.groups.where((g) => g.id == id).firstOrNull,
+          ];
+          return AlertDialog(
+            title: const Text('Folder'),
+            content: SizedBox(
+              width: 360,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: name,
+                    maxLength: 40,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: InputDecoration(labelText: 'Name', hintText: servers.map((g) => g.name).join(', ')),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text('Colour', style: TextStyle(color: mutedText, fontSize: 12.5)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final c in colors)
+                        Tooltip(
+                          message: c == null ? 'Your accent colour' : '#${c.toRadixString(16).padLeft(6, '0')}',
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: () {
+                              setState(() => folder.color = c);
+                              state.serverFoldersChanged();
+                            },
+                            child: Container(
+                              width: 32,
+                              height: 32,
+                              decoration: BoxDecoration(
+                                color: c == null ? accent : roleColor(c),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: folder.color == c ? Colors.white : Colors.transparent,
+                                  width: 3,
+                                ),
+                              ),
+                              child: folder.color == c ? const Icon(Icons.check, size: 18, color: Colors.white) : null,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  const Text('Picture', style: TextStyle(color: mutedText, fontSize: 12.5)),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      _FolderTile(folder, servers),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: busy ? null : upload,
+                              icon: const Icon(Icons.upload_outlined, size: 18),
+                              label: Text(folder.picture == null ? 'Upload' : 'Change'),
+                            ),
+                            if (folder.picture != null)
+                              TextButton(onPressed: busy ? null : removePicture, child: const Text('Remove')),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Remove folder', style: TextStyle(color: danger)),
+              ),
+              FilledButton(onPressed: () => Navigator.pop(context, false), child: const Text('Done')),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+  final words = name.text.trim();
+  if (removed == true) {
+    state.removeServerFolder(folder.id);
+  } else if (words != folder.name) {
+    folder.name = words;
+    state.serverFoldersChanged();
   }
 }
 
@@ -697,8 +1180,51 @@ class GroupList extends StatelessWidget {
   final AppState state;
   final VoidCallback? onPicked;
 
+  /// A server in the list ([indent]: in an open folder). Held, it can be dragged onto another to make a folder, or
+  /// between others to move it.
+  Widget _serverTile(BuildContext context, GroupSummary g, {bool indent = false}) => _ServerDropTarget(
+    state: state,
+    anchor: g.id,
+    canHold: !indent,
+    round: false,
+    child: _ServerDrag(
+      dragKey: g.id,
+      hold: true,
+      feedback: ServerAvatar(g.id, g.name, icon: g.icon, size: 40),
+      child: Material(
+        type: MaterialType.transparency,
+        child: ListTile(
+          contentPadding: EdgeInsets.only(left: indent ? 32 : 16, right: 16),
+          leading: state.mentionsIn(g) > 0
+              ? Badge(
+                  label: Text(state.mentionsIn(g) > 99 ? '99+' : '${state.mentionsIn(g)}'),
+                  backgroundColor: danger,
+                  textColor: Colors.white,
+                  child: ServerAvatar(g.id, g.name, icon: g.icon, size: 40),
+                )
+              : Badge(
+                  isLabelVisible: g.unread && state.group?.id != g.id,
+                  backgroundColor: Colors.white,
+                  smallSize: 10,
+                  child: ServerAvatar(g.id, g.name, icon: g.icon, size: 40),
+                ),
+          title: Text(g.name, style: TextStyle(fontWeight: g.unread ? FontWeight.w700 : null)),
+          selected: state.group?.id == g.id,
+          trailing: state.voice.groupId == g.id ? const Icon(Icons.volume_up, color: speakingGreen) : null,
+          onTap: () {
+            onPicked?.call();
+            state.openGroup(g.id).catchError((Object e) {
+              if (context.mounted) showError(context, e);
+            });
+          },
+        ),
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
+    final rail = state.rail;
     return ListView(
       children: [
         const SizedBox(height: 8),
@@ -756,42 +1282,56 @@ class GroupList extends StatelessWidget {
             style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
           ),
         ),
-        for (final g in state.groups)
-          ListTile(
-            leading: state.mentionsIn(g) > 0
-                ? Badge(
-                    label: Text(state.mentionsIn(g) > 99 ? '99+' : '${state.mentionsIn(g)}'),
-                    backgroundColor: danger,
-                    textColor: Colors.white,
-                    child: ServerAvatar(g.id, g.name, icon: g.icon, size: 40),
-                  )
-                : Badge(
-                    isLabelVisible: g.unread && state.group?.id != g.id,
-                    backgroundColor: Colors.white,
-                    smallSize: 10,
-                    child: ServerAvatar(g.id, g.name, icon: g.icon, size: 40),
-                  ),
-            title: Text(g.name, style: TextStyle(fontWeight: g.unread ? FontWeight.w700 : null)),
-            selected: state.group?.id == g.id,
-            trailing: state.voice.groupId == g.id ? const Icon(Icons.volume_up, color: speakingGreen) : null,
+        for (final e in rail)
+          if (e.folder case final f?) ...[
+            _ServerDropTarget(
+              state: state,
+              anchor: ServerLayout.folderKey(f.id),
+              canHold: true,
+              round: false,
+              child: ListTile(
+                leading: _FolderTile(f, e.servers, size: 40, open: f.open),
+                title: Text(
+                  _folderTitle(f, e.servers),
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontWeight: !f.open && e.servers.any((g) => g.unread) ? FontWeight.w700 : null),
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (e.servers.fold<int>(0, (n, g) => n + state.mentionsIn(g)) case final n when n > 0 && !f.open)
+                      Badge(label: Text(n > 99 ? '99+' : '$n'), backgroundColor: danger, textColor: Colors.white),
+                    Icon(f.open ? Icons.expand_less : Icons.expand_more, color: mutedText),
+                  ],
+                ),
+                onTap: () {
+                  f.open = !f.open;
+                  state.serverFoldersChanged();
+                },
+                onLongPress: () => showFolderSettings(context, state, f),
+              ),
+            ),
+            if (f.open)
+              for (final g in e.servers) _serverTile(context, g, indent: true),
+          ] else
+            _serverTile(context, e.server),
+        _ServerDropTarget(
+          state: state,
+          anchor: rail.isEmpty ? '' : _entryKey(rail.last),
+          after: true,
+          round: false,
+          child: ListTile(
+            leading: CircleAvatar(
+              radius: 20,
+              backgroundColor: cardColor,
+              child: Icon(Icons.add, color: accent),
+            ),
+            title: const Text('Create or join a server'),
             onTap: () {
               onPicked?.call();
-              state.openGroup(g.id).catchError((Object e) {
-                if (context.mounted) showError(context, e);
-              });
+              showAddGroup(context, state);
             },
           ),
-        ListTile(
-          leading: CircleAvatar(
-            radius: 20,
-            backgroundColor: cardColor,
-            child: Icon(Icons.add, color: accent),
-          ),
-          title: const Text('Create or join a server'),
-          onTap: () {
-            onPicked?.call();
-            showAddGroup(context, state);
-          },
         ),
       ],
     );
