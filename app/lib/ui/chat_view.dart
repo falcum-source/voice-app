@@ -3328,8 +3328,8 @@ class _UpdatePostState extends State<_UpdatePost> {
   }
 }
 
-/// A server's notice that someone joined (green arrow in), left (grey arrow out), was muted (red) or pinned a message
-/// (pushpin), or a line of the audit log.
+/// A server's notice that someone joined (green arrow in), left (grey arrow out), was muted (red) or pinned or
+/// unpinned a message (pushpin), or a line of the audit log.
 class _Notice extends StatelessWidget {
   const _Notice(this.message, {required this.api, this.group, this.onPerson, this.onPins, super.key});
   final ChatMessage message;
@@ -3385,7 +3385,8 @@ class _Notice extends StatelessWidget {
   Widget _text(TextStyle style) {
     final text = message.text;
     final open = onPerson == null || message.userId.isEmpty ? null : () => onPerson!(message);
-    final pinsAt = message.kind == 'pin' && onPins != null ? text.indexOf('pinned') : -1;
+    final pinWord = text.contains('unpinned') ? 'unpinned' : 'pinned';
+    final pinsAt = message.kind == 'pin' && onPins != null ? text.indexOf(pinWord) : -1;
     if (open == null && pinsAt < 0) return Text(text, textAlign: TextAlign.center, style: style);
     final names = {group?.nameOf(message.username), shownName(message.username), message.username}
         .whereType<String>()
@@ -3409,8 +3410,8 @@ class _Notice extends StatelessWidget {
     // The tappable parts, in order: the person's name (their card) and, in a pin line, "pinned" (the pinned messages).
     final parts = <(int, int, VoidCallback, TextStyle)>[
       if (at >= 0) (at, at + name.length, open!, style.copyWith(fontWeight: FontWeight.w800)),
-      if (pinsAt >= 0 && (at < 0 || pinsAt >= at + name.length || pinsAt + 6 <= at))
-        (pinsAt, pinsAt + 6, onPins!, style.copyWith(fontWeight: FontWeight.w800, decoration: TextDecoration.underline)),
+      if (pinsAt >= 0 && (at < 0 || pinsAt >= at + name.length || pinsAt + pinWord.length <= at))
+        (pinsAt, pinsAt + pinWord.length, onPins!, style.copyWith(fontWeight: FontWeight.w800, decoration: TextDecoration.underline)),
     ]..sort((a, b) => a.$1.compareTo(b.$1));
     final spans = <InlineSpan>[];
     var from = 0;
