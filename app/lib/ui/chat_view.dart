@@ -4995,15 +4995,20 @@ class _HoldLayer extends StatelessWidget {
       type: MaterialType.transparency,
       child: Stack(
         children: [
-          // The chat behind, dimmed and blurred. A tap here puts the message back.
+          // The chat behind, dimmed and blurred. A tap here puts the message back. Blurred strongly enough that
+          // words and pictures melt into a smooth wash: a light blur left them as grey smudges, which looked dirty.
           Positioned.fill(
             child: GestureDetector(
               onTap: () => Navigator.pop(context),
               child: AnimatedBuilder(
                 animation: animation,
                 builder: (context, _) => BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 10 * animation.value, sigmaY: 10 * animation.value),
-                  child: ColoredBox(color: Colors.black.withValues(alpha: .45 * animation.value)),
+                  filter: ImageFilter.blur(
+                    sigmaX: 30 * animation.value,
+                    sigmaY: 30 * animation.value,
+                    tileMode: TileMode.mirror,
+                  ),
+                  child: ColoredBox(color: Colors.black.withValues(alpha: .3 * animation.value)),
                 ),
               ),
             ),
