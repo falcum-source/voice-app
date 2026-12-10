@@ -1364,14 +1364,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   // ---------- @mentions ----------
-  /// Who can be mentioned here: the server's members, or the group chat's (not in a one-to-one DM).
+  /// Who can be mentioned here: the server's members, or the DM's or group chat's people.
   List<User> get _people {
     final state = widget.state;
     final everyone = chat.isServer
         ? state.group?.members ?? const <User>[]
-        : chat.kind == 'group'
-        ? state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[]
-        : const <User>[];
+        : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[];
     return everyone.toList(); // yourself included: you can @mention yourself
   }
 
