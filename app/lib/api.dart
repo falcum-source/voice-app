@@ -123,6 +123,8 @@ class User {
 /// when you clear it).
 class CustomStatus {
   const CustomStatus({this.emoji, this.text = '', this.until});
+
+  /// An ordinary emoji, or a custom one (yours or a server's) as <:name:id>.
   final String? emoji;
   final String text;
   final DateTime? until;
@@ -136,7 +138,9 @@ class CustomStatus {
   /// From the server's `customStatus` (absent, or from an older server: null).
   static CustomStatus? fromJson(Object? json) {
     if (json is! Map) return null;
-    final emoji = json['emoji'];
+    // A custom emoji comes as `customEmoji`, apart, so apps from before show just the text.
+    final custom = json['customEmoji'];
+    final emoji = custom is String && CustomEmoji.fromToken(custom) != null ? custom : json['emoji'];
     final text = json['text'];
     final until = json['until'];
     final status = CustomStatus(
@@ -148,7 +152,7 @@ class CustomStatus {
   }
 
   Map<String, dynamic> toJson() => {
-    'emoji': ?emoji,
+    if (emoji != null) (CustomEmoji.fromToken(emoji!) != null ? 'customEmoji' : 'emoji'): emoji,
     if (text.isNotEmpty) 'text': text,
     if (until != null) 'until': until!.millisecondsSinceEpoch,
   };
@@ -2083,9 +2087,11 @@ class Api {
   }
 
   /// Whether only friends can message you (and call you in a DM).
-  Future<bool> dmsFriendsOnly() async => (await _send('GET', '/api/me/privacy'))['dmsFriendsOnly'] == true;
-  Future<bool> setDmsFriendsOnly(bool on) async =>
-      (await _send('PUT', '/api/me/privacy', {'dmsFriendsOnly': on}))['dmsFriendsOnly'] == true;
+  /// Who can message you: 'open', 'requests' (people who aren't friends go to your message requests) or 'friends'.
+  Future<String> dmMode() async => _dmMode(await _send('GET', '/api/me/privacy'));
+  Future<String> setDmMode(String mode) async => _dmMode(await _send('PUT', '/api/me/privacy', {'dms': mode}));
+  String _dmMode(Map<String, dynamic> json) =>
+      json['dms'] as String? ?? (json['dmsFriendsOnly'] == true ? 'friends' : 'open');
 
   Future<void> deleteAccount(String password) => _send('DELETE', '/api/me', {'password': password});
 
@@ -3040,12 +3046,21 @@ class Api {
   Future<Profile> profile(String userId) async => Profile.fromJson(await _send('GET', '/api/users/$userId'));
 
   // ---------- DMs and group chats ----------
-  /// Your DMs and group chats, and the answer as text before it's opened (as for [groups]).
-  Future<(List<DmChat>, String)> dms() async {
+  /// Your DMs and group chats, your message requests (DMs from people who aren't friends, waiting for you to accept
+  /// them), and the answer as text before it's opened (as for [groups]).
+  Future<(List<DmChat>, List<DmChat>, String)> dms() async {
     final json = await _send('GET', '/api/dms');
     final raw = jsonEncode(json);
-    return ([for (final d in json['dms'] as List) await _dm(d as Map<String, dynamic>)], raw);
+    return (
+      [for (final d in json['dms'] as List) await _dm(d as Map<String, dynamic>)],
+      [for (final d in json['requests'] as List? ?? []) await _dm(d as Map<String, dynamic>)],
+      raw,
+    );
   }
+
+  /// Accepts a message request (it becomes an ordinary DM) or declines it (it's hidden, and they can't write there).
+  Future<void> answerDmRequest(String id, {required bool accept}) =>
+      _send('POST', '/api/dms/$id/request', {'accept': accept});
 
   /// A DM list entry: its channel noted as encrypted-capable, and its last message opened.
   Future<DmChat> _dm(Map<String, dynamic> json) async {

@@ -377,7 +377,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                   SizedBox(width: 16, child: Center(child: leading)),
                   const SizedBox(width: 10),
                   Expanded(child: label),
-                  if (trailing != null) trailing,
+                  ?trailing,
                 ],
               ),
             ),
@@ -400,12 +400,14 @@ class _ProfileCardState extends State<_ProfileCard> {
             child: row(
               onTap: () => editCustomStatus(context, state),
               leading: Icon(custom == null ? Icons.add_reaction_outlined : Icons.edit_outlined, size: 15, color: mutedText),
-              label: Text(
-                custom?.label ?? 'Set a custom status',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 13, color: custom == null ? mutedText : null),
-              ),
+              label: custom != null && !custom.expired
+                  ? CustomStatusLine(custom, style: const TextStyle(fontSize: 13))
+                  : const Text(
+                      'Set a custom status',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13, color: mutedText),
+                    ),
               trailing: custom == null
                   ? null
                   : IconButton(
@@ -590,7 +592,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                   // Their custom status, if they have one.
                   if (_customStatus case final custom?) ...[
                     const SizedBox(height: 6),
-                    Text(custom.label, style: const TextStyle(fontSize: 14)),
+                    CustomStatusLine(custom, maxLines: 3, style: const TextStyle(fontSize: 14)),
                   ],
                   const SizedBox(height: 16),
                   if (error != null)

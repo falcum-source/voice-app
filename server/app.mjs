@@ -240,6 +240,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     isFriend: db.prepare('SELECT 1 FROM friends WHERE user_id = ? AND friend_id = ?'),
     dmsFriendsOnly: db.prepare('SELECT dms_friends_only AS on_ FROM users WHERE id = ?'),
     setDmsFriendsOnly: db.prepare('UPDATE users SET dms_friends_only = ? WHERE id = ?'),
+    requestState: db.prepare('SELECT state FROM dm_requests WHERE group_id = ? AND user_id = ?'),
+    setRequestState: db.prepare(`INSERT INTO dm_requests (group_id, user_id, state) VALUES (?, ?, ?)
+      ON CONFLICT (group_id, user_id) DO UPDATE SET state = excluded.state`),
+    // Switching to message requests keeps the DMs you already have as they are (accepted).
+    acceptAllDms: db.prepare(`INSERT OR IGNORE INTO dm_requests (group_id, user_id, state)
+      SELECT g.id, m.user_id, 'accepted' FROM groups g JOIN members m ON m.group_id = g.id WHERE m.user_id = ? AND g.kind = 'dm'`),
     request: db.prepare('SELECT 1 FROM friend_requests WHERE from_id = ? AND to_id = ?'),
     insertRequest: db.prepare('INSERT OR IGNORE INTO friend_requests (from_id, to_id, created_at) VALUES (?, ?, ?)'),
     dropRequests: db.prepare('DELETE FROM friend_requests WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)'),
@@ -317,6 +323,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Custom statuses by user id (only people who set one), read once at the start and kept up to date as they change,
   // so member and friend lists don't need another query. One past its time reads as none (and is cleared below).
   const customStatuses = new Map();
+  // One custom emoji (yours or a server's), written <:name:id>: what a status's emoji may be besides an ordinary one.
+  const CUSTOM_EMOJI_TOKEN = /^<:[A-Za-z0-9_]{2,32}:[A-Za-z0-9-]{8,64}>$/;
   for (const u of db.prepare(`SELECT id, custom_status, custom_status_emoji, custom_status_until FROM users
     WHERE custom_status IS NOT NULL OR custom_status_emoji IS NOT NULL`).all()) {
     customStatuses.set(u.id, { text: u.custom_status, emoji: u.custom_status_emoji, until: u.custom_status_until });
@@ -324,7 +332,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const customStatusOf = userId => {
     const set = customStatuses.get(userId);
     if (!set || (set.until != null && set.until <= now())) return null;
-    return { ...(set.text && { text: set.text }), ...(set.emoji && { emoji: set.emoji }), ...(set.until != null && { until: set.until }) };
+    // A custom emoji (<:name:id>) goes as `customEmoji`, so apps from before show just the text, not the code.
+    const custom = set.emoji && CUSTOM_EMOJI_TOKEN.test(set.emoji);
+    return { ...(set.text && { text: set.text }), ...(set.emoji && (custom ? { customEmoji: set.emoji } : { emoji: set.emoji })),
+      ...(set.until != null && { until: set.until }) };
   };
   // `customStatus` is only there when someone has one; apps from before custom statuses ignore it.
   const withCustomStatus = userId => {
@@ -1070,11 +1081,26 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { settings };
   }));
 
-  // Privacy: whether only friends can message you (in DMs, and call you there).
-  app.get('/api/me/privacy', auth, route(req => ({ dmsFriendsOnly: Boolean(q.dmsFriendsOnly.get(req.user.id)?.on_) })));
+  // Privacy: who can message you (in DMs, and call you there). `dms`: 'open' (anyone you share a server with),
+  // 'requests' (people who aren't friends land in your message requests until you accept) or 'friends' (only friends).
+  // Apps from before requests send and read `dmsFriendsOnly`.
+  const DM_MODES = ['open', 'friends', 'requests'];
+  const privacyOf = userId => {
+    const dms = DM_MODES[q.dmsFriendsOnly.get(userId)?.on_ ?? 0] ?? 'open';
+    return { dms, dmsFriendsOnly: dms === 'friends' };
+  };
+  app.get('/api/me/privacy', auth, route(req => privacyOf(req.user.id)));
   app.put('/api/me/privacy', auth, limiter(60, 600e3, req => req.user.id), route(req => {
-    if (typeof req.body?.dmsFriendsOnly === 'boolean') q.setDmsFriendsOnly.run(req.body.dmsFriendsOnly ? 1 : 0, req.user.id);
-    return { dmsFriendsOnly: Boolean(q.dmsFriendsOnly.get(req.user.id)?.on_) };
+    const wanted = DM_MODES.includes(req.body?.dms) ? req.body.dms
+      : typeof req.body?.dmsFriendsOnly === 'boolean' ? (req.body.dmsFriendsOnly ? 'friends' : 'open') : null;
+    if (wanted && wanted !== privacyOf(req.user.id).dms) {
+      transaction(() => {
+        if (wanted === 'requests') q.acceptAllDms.run(req.user.id);
+        q.setDmsFriendsOnly.run(DM_MODES.indexOf(wanted), req.user.id);
+      });
+      dmsChanged(null, req.user.id);
+    }
+    return privacyOf(req.user.id);
   }));
 
   // Deleting an account removes the person, their sign-ins, memberships, blocks and the servers they own. Their
@@ -1143,14 +1169,18 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (shown !== before) presenceChanged(req.user.id);
     return { away: req.body.away, status: shown };
   }));
-  // Your custom status: up to 60 characters of text and/or one emoji, clearing itself after `clearAfter` minutes if
-  // given (up to 30 days). Neither text nor emoji clears it.
+  // Your custom status: up to 60 characters of text and/or one emoji (an ordinary one, or a custom one as <:name:id>:
+  // yours or a server's), clearing itself after `clearAfter` minutes if given (up to 30 days). Neither text nor emoji
+  // clears it.
   app.put('/api/me/custom-status', auth, limiter(60, 600e3, req => req.user.id), route(req => {
     const clean = value => String(value ?? '').replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim();
     const text = clean(req.body.text);
     const emoji = clean(req.body.emoji);
     if ([...text].length > 60) fail(400, 'A custom status can be up to 60 characters.');
-    if ([...emoji].length > 16 || /\s/u.test(emoji)) fail(400, 'Choose one emoji.');
+    if (CUSTOM_EMOJI_TOKEN.test(emoji)) {
+      const id = emoji.slice(emoji.lastIndexOf(':') + 1, -1);
+      if (!eq.one.get(id) && !ueq.one.get(id)) fail(400, 'That emoji no longer exists.');
+    } else if ([...emoji].length > 16 || /\s/u.test(emoji)) fail(400, 'Choose one emoji.');
     const minutes = req.body.clearAfter;
     if (minutes != null && !(Number.isFinite(minutes) && minutes > 0 && minutes <= 30 * 24 * 60)) fail(400, 'Bad time to clear it.');
     const until = text || emoji ? (minutes != null ? now() + Math.round(minutes * 60e3) : null) : null;
@@ -1724,6 +1754,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
       friend, blocked: q.blocks.all(me).some(u => u.id === other.id),
       ...(other.id !== me && friendsOnlyFor(me, other.id) && { friendsOnly: true }),
+      ...(other.id !== me && !q.isFriend.get(me, other.id) && q.dmsFriendsOnly.get(other.id)?.on_ === 2 && { messageRequests: true }),
     };
   }));
 
@@ -1752,7 +1783,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         const locked = kq.lockedKey.get(group.id, enc, m.id)?.key;
         return locked ? { c: group.id, v: enc, m: words, k: locked } : null;
       };
-      push.tell(q.members.all(group.id).filter(m => m.id !== sender.id && !blockedEither(m.id, sender.id)).map(m => ({
+      push.tell(q.members.all(group.id).filter(m => m.id !== sender.id && !blockedEither(m.id, sender.id) && !requestFor(group, m.id)).map(m => ({
         userId: m.id, kind: group.kind === 'dm' ? 'dm' : 'groupChat', title, body, target: `dm:${group.id}`, groupId: group.id,
         ...(group.kind !== 'dm' && { subtitle: chatTitle(group, m.id) }),
         sealed: sealed(m),
@@ -1785,17 +1816,33 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   };
   const blockedEither = (a, b) => Boolean(q.blockedEither.get(a, b, b, a));
   // [other] lets only friends message them, and [me] isn't one.
-  const friendsOnlyFor = (me, other) => Boolean(q.dmsFriendsOnly.get(other)?.on_) && !q.isFriend.get(me, other);
+  const friendsOnlyFor = (me, other) => q.dmsFriendsOnly.get(other)?.on_ === 1 && !q.isFriend.get(me, other);
+  // A DM is a message request for [viewerId] when they take requests, the other person isn't their friend, and they
+  // haven't accepted it (or written in it): 'pending' or 'declined'; null when it's an ordinary DM for them.
+  function requestFor(group, viewerId) {
+    if (group.kind !== 'dm' || q.dmsFriendsOnly.get(viewerId)?.on_ !== 2) return null;
+    const other = q.members.all(group.id).find(m => m.id !== viewerId);
+    if (!other || q.isFriend.get(viewerId, other.id)) return null;
+    const state = q.requestState.get(group.id, viewerId)?.state;
+    return state === 'accepted' ? null : state === 'declined' ? 'declined' : 'pending';
+  }
   const chatName = value => (value == null || String(value).trim() === '' ? '' : text(value, { max: 40, name: 'Group chat name' }));
 
   // Your DMs and group chats, newest conversation first.
   app.get('/api/dms', auth, route(async req => {
-    const chats = q.chatsOf.all(req.user.id);
+    // Message requests come apart (`requests`, only those with a message in them), so they don't count as unread
+    // or make a sound; declined ones aren't shown at all.
+    const all = q.chatsOf.all(req.user.id).map(g => ({ g, request: requestFor(g, req.user.id) }));
+    const chats = all.filter(c => !c.request).map(c => c.g);
     const inCalls = await liveKit.occupants(chats.map(g => callRoom(g.id)));
+    const newest = (a, b) => (b.last?.at ?? b.createdAt) - (a.last?.at ?? a.createdAt);
     return {
       dms: chats.map(g => withCall(dmSummary(g, req.user.id, readsEncrypted(req)), inCalls.get(callRoom(g.id))))
         .filter(d => d.kind !== 'dm' || d.members.length === 2)
-        .sort((a, b) => (b.last?.at ?? b.createdAt) - (a.last?.at ?? a.createdAt)),
+        .sort(newest),
+      requests: all.filter(c => c.request === 'pending').map(c => ({ ...dmSummary(c.g, req.user.id, readsEncrypted(req)), request: true }))
+        .filter(d => d.members.length === 2 && d.last)
+        .sort(newest),
     };
   }));
 
@@ -1835,6 +1882,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }));
 
   app.get('/api/dms/:chatId', auth, route(req => ({ dm: dmSummary(memberChat(req), req.user.id, readsEncrypted(req)) })));
+
+  // Answer a message request: { accept: true } moves it to your DMs; false declines it (it's hidden, and they can't
+  // message or call you there unless you become friends or let everyone message you).
+  app.post('/api/dms/:chatId/request', auth, route(req => {
+    const group = memberChat(req);
+    if (!requestFor(group, req.user.id)) fail(400, 'That isn’t a message request.');
+    q.setRequestState.run(group.id, req.user.id, req.body?.accept === true ? 'accepted' : 'declined');
+    dmsChanged(group.id, req.user.id);
+    return { dm: dmSummary(group, req.user.id, readsEncrypted(req)) };
+  }));
 
   app.patch('/api/dms/:chatId', auth, route(req => {
     const group = groupChat(req);
@@ -2947,6 +3004,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }
     if (group.kind === 'dm' && q.members.all(group.id).some(m => m.id !== req.user.id && friendsOnlyFor(req.user.id, m.id))) {
       fail(403, 'This person only takes calls and messages from friends.');
+    }
+    // A message request: no calls either way until it's accepted.
+    if (group.kind === 'dm' && q.members.all(group.id).some(m => requestFor(group, m.id))) {
+      fail(403, requestFor(group, req.user.id) ? 'Accept the message request to call.' : 'They haven’t accepted your message request yet.');
     }
     return group;
   }
