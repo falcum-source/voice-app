@@ -149,7 +149,7 @@ test("an app's update post only reaches apps that have that build, with its unre
   assert.deepEqual(await seen({ 'x-platform': 'ios', 'x-app-build': '499' }), []);
   assert.equal(await unread({ 'x-platform': 'ios', 'x-app-build': '499' }), 0);
   assert.deepEqual(await seen({ 'x-platform': 'ios' }), []);
-  assert.deepEqual(await seen({ 'x-platform': 'ios', 'x-app-build': '500' }), ['Destinova 0.1.6 for iPhone']);
+  assert.deepEqual(await seen({ 'x-platform': 'ios', 'x-app-build': '500' }), ['Destinova 0.1.6 for iOS']);
   assert.equal(await unread({ 'x-platform': 'ios', 'x-app-build': '501' }), 1);
   // The website's post has no build: every browser sees it.
   assert.deepEqual(await seen({ 'x-platform': 'web', 'x-app-build': '1' }), ['Destinova 0.1.6 on the web']);
