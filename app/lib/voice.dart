@@ -1154,12 +1154,41 @@ class VoiceController extends ChangeNotifier {
   bool get connected => _room != null;
 
   /// How long a message takes to the voice server and back, in milliseconds; null until it's been measured.
+  ///
+  /// Taken from the call's own connection (WebRTC times it natively, see [_measureLoss]). LiveKit's signal ping is only
+  /// the fallback: it's timed in the app, so whenever the app was busy for a moment (a picture being sent, a long
+  /// session on a slow tablet) the wait showed as ping, and one bad sample stayed up until the next (1.5 s spikes).
   int? get ping {
+    final media = _mediaPing;
+    if (media != null) return media;
     // LiveKit measures it (a ping to its server every few seconds) but only offers it internally; the package's
     // version is pinned, so a change there shows up when it's upgraded.
     // ignore: invalid_use_of_internal_member
     final rtt = _room?.engine.signalClient.rtt ?? 0;
     return rtt > 0 ? rtt : null;
+  }
+
+  int? _mediaPing; // ms, the call connection's round trip, from WebRTC's stats every [_lossEvery]; null if not known
+
+  /// The round trip of the call's connection in use, in ms: the best of its connections (yours out, the others' in).
+  static int? _connectionRoundTrip(List<rtc.StatsReport> reports) {
+    final selected = {
+      for (final r in reports)
+        if (r.type == 'transport' && r.values['selectedCandidatePairId'] is String) r.values['selectedCandidatePairId'],
+    };
+    num? best;
+    for (final r in reports) {
+      if (r.type != 'candidate-pair') continue;
+      final v = r.values;
+      final inUse = selected.isNotEmpty
+          ? selected.contains(r.id)
+          : v['state'] == 'succeeded' && (v['nominated'] == true || v['selected'] == true);
+      if (!inUse) continue;
+      final seconds = v['currentRoundTripTime'];
+      if (seconds is! num || seconds <= 0) continue;
+      if (best == null || seconds < best) best = seconds;
+    }
+    return best == null ? null : max(1, (best * 1000).round());
   }
 
   /// How good your connection is, 0 (lost) to 3 (great), measured on this device: the worse of the ping and how much
@@ -1221,6 +1250,7 @@ class VoiceController extends ChangeNotifier {
       }
     }
     _checkMicGoesOut(room, reports);
+    _mediaPing = _connectionRoundTrip(reports);
     final before = _lossTotals;
     _lossTotals = (sent: sent, sentLost: sentLost, received: received);
     if (before == null) return;
@@ -3036,6 +3066,7 @@ class VoiceController extends ChangeNotifier {
     _lossTotals = null;
     _sendLoss = null;
     _receiveLoss = null;
+    _mediaPing = null;
     _talking = {};
     _micStopped = false;
     serverMuted = false;
