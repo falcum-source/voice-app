@@ -2227,6 +2227,15 @@ Future<void> roomMenu(BuildContext context, AppState state, Group group, VoiceRo
 
 Future<void> showInvite(BuildContext context, AppState state, Group group) async {
   var code = group.inviteCode;
+  final me = state.user?.id ?? '';
+  final inServer = {for (final m in group.members) m.id};
+  // Your recent DMs and group chats (newest first), less 1:1 DMs with someone already in the server.
+  final recent = [
+    for (final dm in state.dms)
+      if (dm.isGroup || !inServer.contains(dm.other(me)?.id)) dm,
+  ].take(20).toList();
+  final sent = <String>{};
+  final sending = <String>{};
   await showAppDialog<void>(
     context: context,
     builder: (context) => StatefulBuilder(
@@ -2244,6 +2253,49 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
               ),
               const SizedBox(height: 16),
               CopyLinkBox(link: inviteLinkOf(state.api, code)),
+              if (recent.isNotEmpty) ...[
+                const SizedBox(height: 20),
+                const Text(
+                  'SEND IN A DM',
+                  style: TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: .5),
+                ),
+                const SizedBox(height: 4),
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 300),
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final dm in recent)
+                          ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: DmAvatar(dm, myId: me, size: 34),
+                            title: Text(dm.title, overflow: TextOverflow.ellipsis),
+                            trailing: sent.contains(dm.id)
+                                ? const TextButton(onPressed: null, child: Text('Sent'))
+                                : OutlinedButton(
+                                    onPressed: sending.contains(dm.id)
+                                        ? null
+                                        : () async {
+                                            setLocal(() => sending.add(dm.id));
+                                            try {
+                                              await state.api.sendMessage(dm.channelId, inviteLinkOf(state.api, code));
+                                              if (context.mounted) setLocal(() => sent.add(dm.id));
+                                            } catch (e) {
+                                              if (context.mounted) showError(context, e);
+                                            } finally {
+                                              if (context.mounted) setLocal(() => sending.remove(dm.id));
+                                            }
+                                          },
+                                    child: const Text('Send'),
+                                  ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -2253,7 +2305,12 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
               onPressed: () async {
                 try {
                   final fresh = await state.api.newInviteCode(group.id);
-                  if (context.mounted) setLocal(() => code = fresh);
+                  if (context.mounted) {
+                    setLocal(() {
+                      code = fresh;
+                      sent.clear();
+                    });
+                  }
                   await state.reloadGroup();
                 } catch (e) {
                   if (context.mounted) showError(context, e);
