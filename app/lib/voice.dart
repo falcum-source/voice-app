@@ -865,7 +865,15 @@ class VoiceController extends ChangeNotifier {
   Future<void> _micChange = Future.value();
   bool _micStopped = false; // muted by closing the microphone (which then has to be reopened)
 
-  Future<void> _applyMic() => _micChange = _micChange.then((_) async {
+  // A change asked for while one is already waiting to run joins it (it reads the state when it starts), so a burst of
+  // presses doesn't queue a microphone restart per press.
+  Future<void>? _micWaiting;
+  Future<void> _applyMic() => _micWaiting ??= _micChange = _micChange.then((_) {
+    _micWaiting = null;
+    return _applyMicNow();
+  });
+
+  Future<void> _applyMicNow() async {
     final room = _room;
     final local = room?.localParticipant;
     if (room == null || local == null) return;
@@ -916,7 +924,7 @@ class VoiceController extends ChangeNotifier {
     } catch (e) {
       debugPrint('Microphone: $e');
     }
-  });
+  }
 
   // How long a newly opened microphone sends silence. Joining plays your join chime out loud, and the microphone's
   // noise suppression (and echo cancelling) needs a moment to learn your room; until then the chime and a burst of
@@ -3549,26 +3557,65 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// Mutes or unmutes. While deafened it undeafens and unmutes (like Discord).
-  Future<void> toggleMic() async {
+  Future<void> toggleMic() {
+    final before = (micOn: micOn, deafened: deafened);
     if (deafened) {
       micOn = true;
-      return toggleDeafen();
+      deafened = false;
+    } else {
+      micOn = !micOn;
     }
-    micOn = !micOn;
-    Sounds.instance.muted(!micOn);
-    notifyListeners();
-    await _applyMic();
+    return _toggled(before);
   }
 
   /// Deafened: you hear no one, and you're muted too. Undeafening leaves your microphone as it was before: muted if
   /// you had muted it, on otherwise. This is how Discord does it, so one shortcut for both apps keeps them in step
   /// (undeafening used to always unmute here, and from then on each press muted one app and unmuted the other).
-  Future<void> toggleDeafen() async {
+  Future<void> toggleDeafen() {
+    final before = (micOn: micOn, deafened: deafened);
     deafened = !deafened;
-    Sounds.instance.deafened(deafened);
+    return _toggled(before);
+  }
+
+  // Spamming the mute or deafen shortcut crashed the app: each press restarted the microphone, switched everyone's
+  // sound off or on, played a chime and told the room and the server, and those piled up in the audio engine. Now the
+  // buttons change at once, but that work runs at most once every [_toggleGap], for where the presses ended up: the
+  // first press straight away, the rest of a burst once (and nothing, not even a chime, if it ends where it began).
+  static const _toggleGap = Duration(milliseconds: 250);
+  Timer? _toggleTimer;
+  DateTime? _toggleApplied;
+  ({bool micOn, bool deafened})? _toggleFrom;
+  Completer<void>? _toggleDone;
+
+  Future<void> _toggled(({bool micOn, bool deafened}) before) {
+    _toggleFrom ??= before;
     notifyListeners();
-    _applyListening();
-    await _applyMic();
+    final done = _toggleDone ??= Completer<void>();
+    if (_toggleTimer == null) {
+      final since = _toggleApplied == null ? null : DateTime.now().difference(_toggleApplied!);
+      _toggleTimer = Timer(since == null || since >= _toggleGap ? Duration.zero : _toggleGap - since, _applyToggles);
+    }
+    return done.future;
+  }
+
+  Future<void> _applyToggles() async {
+    _toggleTimer = null;
+    _toggleApplied = DateTime.now();
+    final from = _toggleFrom;
+    final done = _toggleDone;
+    _toggleFrom = null;
+    _toggleDone = null;
+    try {
+      if (from != null && from.deafened != deafened) {
+        Sounds.instance.deafened(deafened);
+        _applyListening();
+      } else if (from != null && from.micOn != micOn) {
+        Sounds.instance.muted(!micOn);
+      }
+      await _applyMic();
+    } finally {
+      done?.complete();
+    }
   }
 
   /// Loudness since the last check, from WebRTC's running total of audio energy: sqrt(energy / seconds).
