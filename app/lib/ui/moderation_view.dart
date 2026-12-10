@@ -133,8 +133,12 @@ class _ReportCard extends StatelessWidget {
     final profilePicture = report['profilePicture'] == true;
     // A profile picture the check refused: block it, or let them keep it after all (the check got it wrong).
     final refusedProfilePicture = report['refusedProfilePicture'] == true;
-    var removePicture = profilePicture || refusedProfilePicture;
-    var keepPicture = false;
+    // Their profile picture now (the check let it through but flagged it, or someone reported it): block it, or let them
+    // keep it. One the check only flagged starts on keeping it; a refused one or one a person reported, on removing it.
+    final pictureChoice = profilePicture || refusedProfilePicture;
+    final flaggedOnly = profilePicture && !refusedProfilePicture && report['source'] == 'auto';
+    var removePicture = pictureChoice && !flaggedOnly;
+    var keepPicture = flaggedOnly;
     var days = 0;
     final childSafety = report['childSafety'] != null;
     var police = false;
@@ -168,8 +172,9 @@ class _ReportCard extends StatelessWidget {
                     onChanged: (v) => setState(() => remove = v ?? false),
                     title: const Text('Remove the message for everyone'),
                   ),
-                if (refusedProfilePicture) ...[
-                  const Text('The refused profile picture', style: TextStyle(color: mutedText)),
+                if (pictureChoice) ...[
+                  Text(refusedProfilePicture ? 'The refused profile picture' : 'Their profile picture',
+                      style: const TextStyle(color: mutedText)),
                   const SizedBox(height: 6),
                   Wrap(
                     spacing: 8,
@@ -195,20 +200,14 @@ class _ReportCard extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     keepPicture
-                        ? 'It becomes their profile picture, and they can put it up again.'
+                        ? refusedProfilePicture
+                              ? 'It becomes their profile picture, and they can put it up again.'
+                              : 'It stays up, and the picture check won’t flag it for them again.'
                         : 'Nobody can put this picture up again.',
                     style: const TextStyle(color: mutedText, fontSize: 12),
                   ),
                   const SizedBox(height: 12),
                 ],
-                if (profilePicture)
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: removePicture,
-                    onChanged: (v) => setState(() => removePicture = v ?? false),
-                    title: const Text('Remove their profile picture and block it'),
-                    subtitle: const Text('Nobody can put this picture up again.'),
-                  ),
                 if (childSafety)
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
@@ -266,6 +265,30 @@ class _ReportCard extends StatelessWidget {
         police: police,
         allow: allow,
       );
+      onDone();
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
+  /// A picture blocked when this report was handled is fine after all: unblocked, and let through for them (a profile
+  /// picture taken off is put back while they have none).
+  Future<void> _unblock(BuildContext context) async {
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Unblock the picture?'),
+        content: const Text('Anyone can put it up again, and the picture check won’t flag it for them. '
+            'If it was their profile picture and they have none now, it goes back up.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Unblock')),
+        ],
+      ),
+    );
+    if (go != true || !context.mounted) return;
+    try {
+      await AppScope.of(context).api.resolveReport(report['id'] as String, keepPicture: true, note: report['note'] as String? ?? '');
       onDone();
     } catch (e) {
       if (context.mounted) showError(context, e);
@@ -370,6 +393,12 @@ class _ReportCard extends StatelessWidget {
                     style: const TextStyle(color: mutedText),
                   ),
                   if (!inLog && target['id'] != null) _LogButton(target),
+                  if (report['pictureBlocked'] == true)
+                    TextButton.icon(
+                      onPressed: () => _unblock(context),
+                      icon: const Icon(Icons.undo_rounded, size: 18),
+                      label: const Text('Unblock the picture'),
+                    ),
                 ],
               )
             else

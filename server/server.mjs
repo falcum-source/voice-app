@@ -79,7 +79,7 @@ const app = createApp({
   reviewAccount: [REVIEW_ACCOUNT, MICROSOFT_REVIEW_ACCOUNT],
   // The GIF picker searches GIPHY with this key (see gifs.mjs); without it the picker says GIFs aren't set up.
   gifs: createGifs({ apiKey: env.GIPHY_API_KEY?.trim() || null }),
-  // /search looks up Critical Ops players with this token (see cops.mjs); without it /search isn't set up.
+  // /search looks up Critical Ops players with this token (see cops.mjs); without it the old token-free API is tried.
   cops: createCops({ apiKey: env.COPS_API_KEY?.trim() || null }),
   // Lets Claude read the tickets (GET /api/admin/tickets with this key); off without it.
   ticketsKey: env.TICKETS_KEY?.trim() || null,

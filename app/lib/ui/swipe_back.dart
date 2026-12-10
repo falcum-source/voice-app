@@ -53,7 +53,7 @@ class SwipeBackRoute<T> extends MaterialPageRoute<T> {
               builder: (context, _) {
                 final shown = cover.value;
                 if (shown <= .001) return const SizedBox.shrink();
-                final background = Opacity(opacity: shown, child: const AppBackground(child: SizedBox.expand()));
+                final background = Opacity(opacity: shown, child: const AppBackground(grain: false, child: SizedBox.expand()));
                 // Fully in: the background covers it all, no blur needed (and none to pay for).
                 if (animation.value >= .999) return background;
                 final sigma = 18 * Curves.easeOut.transform(animation.value.clamp(0, 1).toDouble());

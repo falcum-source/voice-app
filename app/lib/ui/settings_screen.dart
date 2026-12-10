@@ -466,7 +466,7 @@ class VoiceSettings extends StatelessWidget {
           if (!Desktop.available) micBoostTile(state, processing),
           // The Windows app: a switch. Elsewhere it follows whether you use headphones (VoiceController.checkHeadphones).
           if (Desktop.available)
-            SwitchListTile(
+            AppSwitchTile(
               value: state.voice.windowsEcho,
               onChanged: state.setWindowsEcho,
               secondary: const Icon(Icons.surround_sound_outlined),
@@ -1779,7 +1779,7 @@ class _ProfileState extends State<_Profile> {
                   style: TextStyle(color: mutedText, fontSize: 13),
                 ),
                 if (b.available.contains('admin'))
-                  SwitchListTile(
+                  AppSwitchTile(
                     contentPadding: EdgeInsets.zero,
                     secondary: const Icon(Icons.verified_user_rounded, color: adminBadgeColor),
                     title: const Text('Destinova Admin'),
@@ -1787,7 +1787,7 @@ class _ProfileState extends State<_Profile> {
                     onChanged: (on) => _setBadge('admin', on),
                   ),
                 if (b.available.contains('tester'))
-                  SwitchListTile(
+                  AppSwitchTile(
                     contentPadding: EdgeInsets.zero,
                     secondary: const Icon(Icons.science_rounded, color: testerBadgeColor),
                     title: const Text('Tester'),

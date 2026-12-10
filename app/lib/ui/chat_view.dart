@@ -45,7 +45,7 @@ import 'poll_view.dart';
 import 'message_search.dart' show showMessageSearch, isFindKey;
 import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
-import 'home_screen.dart' show MembersButton;
+import 'home_screen.dart' show MembersButton, channelIcon;
 import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'snowfall.dart';
@@ -1350,7 +1350,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         : chat.kind == 'group'
         ? state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[]
         : const <User>[];
-    return everyone.where((p) => p.id != chat.myId).toList();
+    return everyone.toList(); // yourself included: you can @mention yourself
   }
 
   static final _typedMention = RegExp(r'(?:^|\s)@([A-Za-z0-9_.]*)$');
@@ -1388,6 +1388,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     for (final m in chat.messages.reversed) {
       rank.putIfAbsent(m.username.toLowerCase(), () => rank.length);
     }
+    // You're listed too, but don't jump to the top just because you talked here last.
+    final me = _people.where((p) => p.id == chat.myId).firstOrNull;
+    if (me != null) rank.remove(me.username.toLowerCase());
     int order(User a, User b) {
       final starts =
           (_starts(b, typed) ? 1 : 0) - (_starts(a, typed) ? 1 : 0);
@@ -5624,8 +5627,23 @@ class _ForwardDialogState extends State<_ForwardDialog> {
             if (channels.isNotEmpty) _ForwardHeading(server.name),
             for (final c in channels)
               ListTile(
-                leading: const CircleAvatar(radius: 17, child: Icon(Icons.tag, size: 18)),
-                title: Text('#${c.name}', overflow: TextOverflow.ellipsis),
+                // The server's picture and name on each channel, so it's clear where it is once its heading has
+                // scrolled away (servers often have channels with the same names).
+                leading: ServerAvatar(server.id, server.name, icon: server.icon, size: 34),
+                // The channel's own icon (# for a normal one, its kind's for tickets, updates and so on), as in the
+                // channel list, so two channels with the same name can be told apart.
+                title: Row(
+                  children: [
+                    Icon(channelIcon(c), size: 16, color: mutedText),
+                    const SizedBox(width: 4),
+                    Expanded(child: Text(c.name, overflow: TextOverflow.ellipsis)),
+                  ],
+                ),
+                subtitle: Text(
+                  server.name,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: mutedText),
+                ),
                 onTap: () => Navigator.pop(context, (c.id, '#${c.name} in ${server.name}')),
               ),
           ];
