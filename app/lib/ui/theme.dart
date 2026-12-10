@@ -714,8 +714,14 @@ ThemeData buildTheme() {
     shadowColor: const WidgetStatePropertyAll(Colors.black),
     padding: const WidgetStatePropertyAll(EdgeInsets.all(6)),
   );
-  return ThemeData(
+  // Compact everywhere: phones a little less than PCs, so things stay easy to tap.
+  final phone = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+  final density = phone ? const VisualDensity(horizontal: -1, vertical: -2) : VisualDensity.compact;
+  final theme = ThemeData(
     colorScheme: scheme,
+    fontFamily: 'Inter',
+    visualDensity: density,
+    materialTapTargetSize: phone ? MaterialTapTargetSize.padded : MaterialTapTargetSize.shrinkWrap,
     // In frosted glass, pages open at once: the usual zoom paints a solid backdrop over the glow while it runs,
     // and a fade over the glass was slow and choppy. Otherwise a short fade and slide (Android's zoom elsewhere);
     // the iPhone keeps its own slide, which the back swipe follows.
@@ -748,19 +754,23 @@ ThemeData buildTheme() {
       scrolledUnderElevation: 0,
       surfaceTintColor: Colors.transparent,
       centerTitle: false,
-      titleTextStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Colors.white),
+      toolbarHeight: phone ? 52 : 48,
+      titleTextStyle: const TextStyle(fontFamily: 'Inter', fontSize: 16, fontWeight: FontWeight.w700, color: Colors.white),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
       fillColor: railColor,
-      hintStyle: TextStyle(color: mutedText.withValues(alpha: .7)),
+      hintStyle: TextStyle(fontFamily: 'Inter', letterSpacing: -.05, color: mutedText.withValues(alpha: .7)),
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
-        minimumSize: const Size(0, 48),
+        minimumSize: Size(0, phone ? 42 : 36),
+        padding: const EdgeInsets.symmetric(horizontal: 16),
         shape: rounded,
-        textStyle: const TextStyle(fontWeight: FontWeight.w700),
+        textStyle: const TextStyle(fontFamily: 'Inter', fontSize: 13.5, fontWeight: FontWeight.w600),
         splashFactory: NoSplash.splashFactory,
       ),
     ),
@@ -768,7 +778,7 @@ ThemeData buildTheme() {
       style: ButtonStyle(
         shape: WidgetStatePropertyAll(rounded),
         overlayColor: accentOverlay,
-        textStyle: const WidgetStatePropertyAll(TextStyle(fontWeight: FontWeight.w600)),
+        textStyle: const WidgetStatePropertyAll(TextStyle(fontFamily: 'Inter', letterSpacing: -.05, fontWeight: FontWeight.w600)),
         splashFactory: NoSplash.splashFactory,
       ),
     ),
@@ -779,7 +789,7 @@ ThemeData buildTheme() {
         backgroundColor: WidgetStatePropertyAll(Colors.white.withValues(alpha: .04)),
         side: by((s) => BorderSide(color: Colors.white.withValues(alpha: s.contains(WidgetState.hovered) ? .22 : .12))),
         overlayColor: overlay,
-        textStyle: const WidgetStatePropertyAll(TextStyle(fontWeight: FontWeight.w600)),
+        textStyle: const WidgetStatePropertyAll(TextStyle(fontFamily: 'Inter', letterSpacing: -.05, fontWeight: FontWeight.w600)),
         splashFactory: NoSplash.splashFactory,
       ),
     ),
@@ -810,7 +820,7 @@ ThemeData buildTheme() {
       splashColor: Colors.transparent,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       smallSizeConstraints: const BoxConstraints.tightFor(width: 40, height: 40),
-      extendedTextStyle: const TextStyle(fontWeight: FontWeight.w700),
+      extendedTextStyle: const TextStyle(fontFamily: 'Inter', letterSpacing: -.05, fontWeight: FontWeight.w700),
     ),
     // A slim switch: the same small knob on and off (Android's grows when it's on), no outline around the track.
     switchTheme: SwitchThemeData(
@@ -871,7 +881,7 @@ ThemeData buildTheme() {
       tickMarkShape: SliderTickMarkShape.noTickMark,
       valueIndicatorShape: const RectangularSliderValueIndicatorShape(),
       valueIndicatorColor: dialogColor,
-      valueIndicatorTextStyle: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+      valueIndicatorTextStyle: const TextStyle(fontFamily: 'Inter', letterSpacing: -.05, color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
       showValueIndicator: ShowValueIndicator.onlyForDiscrete,
     ),
     progressIndicatorTheme: ProgressIndicatorThemeData(
@@ -897,7 +907,7 @@ ThemeData buildTheme() {
         ),
         iconColor: by((s) => s.contains(WidgetState.selected) ? accent : mutedText),
         overlayColor: overlay,
-        textStyle: const WidgetStatePropertyAll(TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+        textStyle: const WidgetStatePropertyAll(TextStyle(fontFamily: 'Inter', letterSpacing: -.05, fontWeight: FontWeight.w600, fontSize: 13)),
         splashFactory: NoSplash.splashFactory,
       ),
     ),
@@ -908,13 +918,8 @@ ThemeData buildTheme() {
       disabledColor: Colors.white.withValues(alpha: .03),
       side: const BorderSide(color: lineColor),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-      labelStyle: WidgetStateTextStyle.resolveWith(
-        (s) => TextStyle(
-          color: s.contains(WidgetState.selected) ? accent : Colors.white,
-          fontWeight: s.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
-          fontSize: 13,
-        ),
-      ),
+      labelStyle: const TextStyle(fontFamily: 'Inter', letterSpacing: -.05, color: Colors.white, fontWeight: FontWeight.w500, fontSize: 13),
+      secondaryLabelStyle: TextStyle(fontFamily: 'Inter', letterSpacing: -.05, color: accent, fontWeight: FontWeight.w700, fontSize: 13),
       iconTheme: const IconThemeData(size: 16, color: mutedText),
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
     ),
@@ -923,7 +928,12 @@ ThemeData buildTheme() {
       iconColor: mutedText,
       selectedColor: accent,
       selectedTileColor: cardColor,
-      subtitleTextStyle: const TextStyle(color: mutedText, fontSize: 13),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+      horizontalTitleGap: 12,
+      minLeadingWidth: 22,
+      minVerticalPadding: 6,
+      titleTextStyle: const TextStyle(fontFamily: 'Inter', fontSize: 14, fontWeight: FontWeight.w500, color: Colors.white),
+      subtitleTextStyle: const TextStyle(fontFamily: 'Inter', color: mutedText, fontSize: 12.5, height: 1.35),
     ),
     expansionTileTheme: ExpansionTileThemeData(
       shape: const Border(),
@@ -937,7 +947,7 @@ ThemeData buildTheme() {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8), side: const BorderSide(color: lineColor)),
         shadows: const [BoxShadow(color: Colors.black45, blurRadius: 10, offset: Offset(0, 3))],
       ),
-      textStyle: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w500),
+      textStyle: const TextStyle(fontFamily: 'Inter', letterSpacing: -.05, color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w500),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       waitDuration: const Duration(milliseconds: 350),
       exitDuration: Duration.zero,
@@ -962,7 +972,7 @@ ThemeData buildTheme() {
       indicatorColor: accent,
       indicatorSize: TabBarIndicatorSize.label,
       dividerColor: Colors.transparent,
-      labelStyle: const TextStyle(fontWeight: FontWeight.w700),
+      labelStyle: const TextStyle(fontFamily: 'Inter', letterSpacing: -.05, fontWeight: FontWeight.w700),
       overlayColor: overlay,
       splashFactory: NoSplash.splashFactory,
     ),
@@ -970,7 +980,8 @@ ThemeData buildTheme() {
       backgroundColor: dialogColor,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: lineColor)),
-      titleTextStyle: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: Colors.white),
+      titleTextStyle: const TextStyle(fontFamily: 'Inter', fontSize: 18, fontWeight: FontWeight.w700, color: Colors.white, letterSpacing: -.3),
+      actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
       barrierColor: Colors.black.withValues(alpha: .6),
     ),
     popupMenuTheme: PopupMenuThemeData(
@@ -980,6 +991,7 @@ ThemeData buildTheme() {
       elevation: 8,
       shadowColor: Colors.black,
       menuPadding: const EdgeInsets.all(6),
+      labelTextStyle: const WidgetStatePropertyAll(TextStyle(fontFamily: 'Inter', fontSize: 13.5, color: Colors.white)),
     ),
     menuTheme: MenuThemeData(style: menuStyle),
     dropdownMenuTheme: DropdownMenuThemeData(menuStyle: menuStyle),
@@ -1004,7 +1016,7 @@ ThemeData buildTheme() {
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
       backgroundColor: dialogColor.withValues(alpha: 1),
-      contentTextStyle: const TextStyle(color: Colors.white, fontSize: 14),
+      contentTextStyle: const TextStyle(fontFamily: 'Inter', letterSpacing: -.05, color: Colors.white, fontSize: 14),
       actionTextColor: accent,
       elevation: 8,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: const BorderSide(color: lineColor)),
@@ -1024,6 +1036,81 @@ ThemeData buildTheme() {
       confirmButtonStyle: ButtonStyle(shape: WidgetStatePropertyAll(rounded)),
     ),
     badgeTheme: BadgeThemeData(backgroundColor: danger, textColor: Colors.white),
+  );
+  // Tighter letters than Android's (it spaces small text out), and list titles a size down.
+  TextStyle? tight(TextStyle? t) =>
+      t?.copyWith(letterSpacing: (t.fontSize ?? 14) >= 20 ? -.4 : ((t.fontSize ?? 14) >= 15 ? -.2 : -.05));
+  final text = theme.textTheme;
+  return theme.copyWith(
+    textTheme: text.copyWith(
+      displayLarge: tight(text.displayLarge),
+      displayMedium: tight(text.displayMedium),
+      displaySmall: tight(text.displaySmall),
+      headlineLarge: tight(text.headlineLarge),
+      headlineMedium: tight(text.headlineMedium),
+      headlineSmall: tight(text.headlineSmall),
+      titleLarge: tight(text.titleLarge?.copyWith(fontSize: 19, fontWeight: FontWeight.w700)),
+      titleMedium: tight(text.titleMedium?.copyWith(fontSize: 15, fontWeight: FontWeight.w600)),
+      titleSmall: tight(text.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
+      bodyLarge: tight(text.bodyLarge?.copyWith(fontSize: 15)),
+      bodyMedium: tight(text.bodyMedium),
+      bodySmall: tight(text.bodySmall),
+      labelLarge: tight(text.labelLarge?.copyWith(fontWeight: FontWeight.w600)),
+      labelMedium: tight(text.labelMedium),
+      labelSmall: tight(text.labelSmall),
+    ),
+  );
+}
+
+/// A settings row with a switch: a list row with a small, slim switch on the right (Android's switch is big and
+/// bulky). The whole row toggles it.
+class AppSwitchTile extends StatelessWidget {
+  const AppSwitchTile({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    this.title,
+    this.subtitle,
+    this.secondary,
+    this.isThreeLine = false,
+    this.contentPadding,
+  });
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+  final Widget? title;
+  final Widget? subtitle;
+  final Widget? secondary;
+  final bool isThreeLine;
+  final EdgeInsetsGeometry? contentPadding;
+
+  @override
+  Widget build(BuildContext context) => MergeSemantics(
+    child: ListTile(
+      leading: secondary,
+      title: title,
+      subtitle: subtitle,
+      isThreeLine: isThreeLine,
+      contentPadding: contentPadding,
+      enabled: onChanged != null,
+      onTap: onChanged == null ? null : () => onChanged!(!value),
+      trailing: SmallSwitch(value: value, onChanged: onChanged),
+    ),
+  );
+}
+
+/// The app's switch, a size smaller than Android's.
+class SmallSwitch extends StatelessWidget {
+  const SmallSwitch({super.key, required this.value, required this.onChanged});
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 40,
+    height: 24,
+    child: FittedBox(
+      child: Switch(value: value, onChanged: onChanged, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap),
+    ),
   );
 }
 
@@ -1060,7 +1147,8 @@ class DropdownBox<T> extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 8),
           borderRadius: BorderRadius.circular(10),
           dropdownColor: dialogColor.withValues(alpha: 1),
-          icon: const Icon(Icons.expand_more_rounded, color: mutedText, size: 20),
+          icon: const Icon(Icons.expand_more_rounded, color: mutedText, size: 18),
+          style: const TextStyle(fontFamily: 'Inter', fontSize: 13.5, fontWeight: FontWeight.w500, color: Colors.white),
           focusColor: Colors.transparent,
         ),
       ),

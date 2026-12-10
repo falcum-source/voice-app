@@ -218,7 +218,7 @@ class _TicketSettingsDialogState extends State<_TicketSettingsDialog> {
                   alignLabelWithHint: true,
                 ),
               ),
-              SwitchListTile(
+              AppSwitchTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Private tickets'),
                 subtitle: const Text(
@@ -228,14 +228,14 @@ class _TicketSettingsDialogState extends State<_TicketSettingsDialog> {
                 value: private,
                 onChanged: (v) => setState(() => private = v),
               ),
-              SwitchListTile(
+              AppSwitchTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Votes'),
                 subtitle: const Text('People vote for tickets; the most voted show first.', style: TextStyle(fontSize: 12)),
                 value: votes,
                 onChanged: (v) => setState(() => votes = v),
               ),
-              SwitchListTile(
+              AppSwitchTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Send app version and platform'),
                 subtitle: const Text('Useful for bug reports.', style: TextStyle(fontSize: 12)),
