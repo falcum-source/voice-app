@@ -8,6 +8,7 @@
 #include <wmcodecdsp.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -41,6 +42,14 @@ std::string HrStr(HRESULT hr) {
 }
 
 constexpr int kMaxEventsPerEncode = 256;
+// The shortest time between two bitrate changes given to the encoder (unless the bitrate has to drop a lot).
+constexpr int64_t kMinBitrateChangeGapUs = 5000000;
+
+int64_t NowUs() {
+  return std::chrono::duration_cast<std::chrono::microseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
 constexpr size_t kMaxPendingFrameTimings = 64;
 // NVIDIA's PCI vendor id, as Media Foundation reports it for a hardware encoder.
 constexpr wchar_t kNvidiaVendor[] = L"VEN_10DE";
@@ -298,6 +307,15 @@ int WmfH264Encoder::InitEncode(const VideoCodec* codec_settings,
   target_bitrate_bps_ = codec_settings->startBitrate * 1000;
   encoder_bitrate_bps_ = target_bitrate_bps_;
   window_start_us_ = -1;
+  last_bitrate_change_us_ = -1;
+  key_frame_asked_ = false;
+  first_frame_us_ = -1;
+  keys_asked_ = keys_after_bitrate_ = keys_other_ = bitrate_changes_ = 0;
+  key_note_done_ = false;
+  {
+    std::lock_guard<std::mutex> lock(name_mutex_);
+    name_note_.clear();
+  }
   frame_rate_ = codec_settings->maxFramerate;
   if (frame_rate_ == 0) frame_rate_ = 30;
 
@@ -508,6 +526,8 @@ void WmfH264Encoder::Deliver(const uint8_t* data, size_t size,
   image.capture_time_ms_ = timing.timestamp_us / 1000;
   image.ntp_time_ms_ = timing.ntp_time_ms;
   image.SetColorSpace(timing.color_space);
+  if (first_frame_us_ < 0) first_frame_us_ = NowUs();
+  if (is_keyframe) CountKeyFrame();
   image.set_frame_type(is_keyframe ? VideoFrameType::kVideoFrameKey
                                    : VideoFrameType::kVideoFrameDelta);
   bitstream_parser_.ParseBitstream(
@@ -580,6 +600,7 @@ int WmfH264Encoder::Encode(const VideoFrame& input_image,
     }
   }
   if (key_frame) {
+    key_frame_asked_ = true;
     Microsoft::WRL::ComPtr<ICodecAPI> api;
     if (SUCCEEDED(encoder_.As(&api))) {
       SetCodecValue(api.Get(), CODECAPI_AVEncVideoForceKeyFrame, 1);
@@ -630,18 +651,55 @@ void WmfH264Encoder::SetRates(const RateControlParameters& parameters) {
   if (bps == 0 || bps == target_bitrate_bps_) return;  // 0: the layer is paused
   target_bitrate_bps_ = bps;
   window_start_us_ = -1;
-  TellEncoderBitrate(bps);
-  Microsoft::WRL::ComPtr<ICodecAPI> api;
-  if (SUCCEEDED(encoder_.As(&api))) {
-    SetCodecValue(api.Get(), CODECAPI_AVEncCommonBufferSize, bps / 4);
+  // WebRTC changes the bitrate about every second as its estimate of the connection moves, and NVIDIA's encoder seems
+  // to start over with a key frame each time it's told (a key frame a second, the picture blocky after each). So the
+  // encoder only hears of a change of 15% or more, at most every 5 seconds; a drop by a quarter or more (the connection
+  // can't take what it sends) at once. Small differences are evened out by KeepBitrate.
+  const double ratio = encoder_bitrate_bps_ > 0 ? static_cast<double>(bps) / encoder_bitrate_bps_ : 0;
+  if (ratio < 0.75) {
+    TellEncoderBitrate(bps, /*urgent=*/true);
+  } else if (ratio < 0.85 || ratio > 1.15) {
+    TellEncoderBitrate(bps, /*urgent=*/false);
   }
 }
 
-void WmfH264Encoder::TellEncoderBitrate(uint32_t bps) {
+bool WmfH264Encoder::TellEncoderBitrate(uint32_t bps, bool urgent) {
+  const int64_t now = NowUs();
+  if (!urgent && last_bitrate_change_us_ >= 0 && now - last_bitrate_change_us_ < kMinBitrateChangeGapUs) {
+    return false;
+  }
   encoder_bitrate_bps_ = bps;
+  last_bitrate_change_us_ = now;
+  bitrate_changes_++;
   Microsoft::WRL::ComPtr<ICodecAPI> api;
   if (encoder_ && SUCCEEDED(encoder_.As(&api))) {
     SetCodecValue(api.Get(), CODECAPI_AVEncCommonMeanBitRate, bps);
+    // Room for a quarter second's worth in one frame (see ConfigureCodecApi), changed in the same go.
+    SetCodecValue(api.Get(), CODECAPI_AVEncCommonBufferSize, std::max<uint32_t>(bps, 100000) / 4);
+  }
+  return true;
+}
+
+// Sorts a key frame by why it came: WebRTC asked (a viewer joined or lost packets), right after a bitrate change, or
+// neither. After 30 seconds the counts go into the encoder's name once, so a performance report shows the cause.
+void WmfH264Encoder::CountKeyFrame() {
+  const int64_t now = NowUs();
+  if (key_frame_asked_) {
+    key_frame_asked_ = false;
+    keys_asked_++;
+  } else if (last_bitrate_change_us_ >= 0 && now - last_bitrate_change_us_ < 500000) {
+    keys_after_bitrate_++;
+  } else {
+    keys_other_++;
+  }
+  if (!key_note_done_ && first_frame_us_ >= 0 && now - first_frame_us_ >= 30000000) {
+    key_note_done_ = true;
+    std::lock_guard<std::mutex> lock(name_mutex_);
+    name_note_ = "; first 30 s: " + std::to_string(keys_asked_ + keys_after_bitrate_ + keys_other_) +
+                 " key frames, " + std::to_string(keys_asked_) + " asked, " +
+                 std::to_string(keys_after_bitrate_) + " after a bitrate change, " +
+                 std::to_string(keys_other_) + " other; " + std::to_string(bitrate_changes_) +
+                 " bitrate changes";
   }
 }
 
@@ -680,8 +738,9 @@ void WmfH264Encoder::KeepBitrate(size_t bytes, int qp, int64_t time_us) {
     next = (encoder_bitrate_bps_ + target) / 2;  // an easy picture: back towards what was asked
   }
   next = std::clamp(next, target * 0.7, target * 1.5);
+  // Only a real difference, and at most every 5 seconds (see SetRates); one too soon is measured again next window.
   const double change = std::abs(next - encoder_bitrate_bps_) / encoder_bitrate_bps_;
-  if (change > 0.03) TellEncoderBitrate(static_cast<uint32_t>(next));
+  if (change > 0.1) TellEncoderBitrate(static_cast<uint32_t>(next), /*urgent=*/false);
   window_start_us_ = time_us;
   window_bytes_ = 0;
   window_qp_sum_ = 0;
@@ -690,7 +749,10 @@ void WmfH264Encoder::KeepBitrate(size_t bytes, int qp, int64_t time_us) {
 
 VideoEncoder::EncoderInfo WmfH264Encoder::GetEncoderInfo() const {
   EncoderInfo info;
-  info.implementation_name = "WMF_H264 (" + name_ + ")";
+  {
+    std::lock_guard<std::mutex> lock(name_mutex_);
+    info.implementation_name = "WMF_H264 (" + name_ + name_note_ + ")";
+  }
   info.is_hardware_accelerated = true;
   // WebRTC drops frames itself when an encoder it doesn't trust sends more than asked, which showed as skipped
   // frames after a sudden change; this one keeps to its bitrate (CBR, and KeepBitrate).

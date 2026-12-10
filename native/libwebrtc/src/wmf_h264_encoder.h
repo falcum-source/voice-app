@@ -16,6 +16,7 @@
 #include <map>
 #include <optional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -56,7 +57,10 @@ class WmfH264Encoder : public VideoEncoder {
   HRESULT EncodeAsync(const VideoFrame& frame);
   void Deliver(const uint8_t* data, size_t size, LONGLONG sample_time);
   void KeepBitrate(size_t bytes, int qp, int64_t time_us);
-  void TellEncoderBitrate(uint32_t bps);
+  // Gives the encoder a new bitrate (and its buffer); at most every few seconds unless [urgent] (see SetRates).
+  // False when it was too soon.
+  bool TellEncoderBitrate(uint32_t bps, bool urgent);
+  void CountKeyFrame();
 
   struct FrameTiming {
     int64_t timestamp_us = 0;
@@ -77,6 +81,19 @@ class WmfH264Encoder : public VideoEncoder {
   size_t window_bytes_ = 0;
   int window_qp_sum_ = 0;
   int window_qp_count_ = 0;
+  // When the encoder last got a new bitrate (steady clock, us; -1: not yet). NVIDIA's encoder seems to start over
+  // with a key frame on each change, so changes are kept rare.
+  int64_t last_bitrate_change_us_ = -1;
+  // Why key frames came, for the first 30 seconds (shown once in the encoder's name, so performance reports say it).
+  bool key_frame_asked_ = false;
+  int64_t first_frame_us_ = -1;
+  int keys_asked_ = 0;
+  int keys_after_bitrate_ = 0;
+  int keys_other_ = 0;
+  int bitrate_changes_ = 0;
+  bool key_note_done_ = false;
+  mutable std::mutex name_mutex_;
+  std::string name_note_;
   bool initialized_ = false;
   bool mf_started_ = false;
   bool com_initialized_ = false;
