@@ -47,6 +47,8 @@ test('pinning in a server: moderators only, listed newest first, gone when delet
   const notices = page.filter(m => m.kind === 'pin');
   assert.equal(notices.length, 2);
   assert.equal(notices[0].text, 'pana pinned a message.');
+  assert.deepEqual(notices.map(m => m.aboutId), [one.id, two.id], 'a pin line says which message, to go to it');
+  assert.ok(notices.every(m => !m.replyTo), 'and isn\'t shown as a reply');
 
   await api('POST', `/api/messages/${two.id}/pin`, { token: ana.token, body: { pinned: false } });
   const after = (await api('GET', `/api/channels/${general}/messages`, { token: ben.token })).body.messages;

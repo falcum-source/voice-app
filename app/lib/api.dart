@@ -1250,7 +1250,12 @@ class ChatMessage {
     this.poll,
     this.pingedMe = false,
     this.replyPing = true,
+    this.aboutId,
   });
+
+  /// For a notice about a message (someone pinned or unpinned it): that message's id, to go to it. Null on lines from
+  /// before the server kept it.
+  final String? aboutId;
 
   /// A reply that pings the person it answers (off: sent with the reply bar's @ off).
   bool replyPing;
@@ -1389,6 +1394,7 @@ class ChatMessage {
     pinned: json['pinned'] == true,
     poll: json['poll'] == null ? null : Poll.fromJson(json['poll'] as Map<String, dynamic>),
     pingedMe: json['pingedMe'] == true,
+    aboutId: json['aboutId'] as String?,
   );
 }
 
