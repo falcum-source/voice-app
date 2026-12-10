@@ -699,7 +699,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   const namesYou = username => new RegExp(`(?<![\\w@])@${username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_]|\\.[A-Za-z0-9_])`, 'i');
 
   // ---------- Inbox: the messages that tagged you ----------
-  // Across all your servers (or one: ?groupId=), newest first, read or not: those that @name you, ping you through a
+  // Across all your servers (or one: ?groupId=), newest first, read or not, sent since you joined: those that @name you, ping you through a
   // role or @everyone / @here, or reply to you, in channels you can see. ?beforeSeq= gets the next page. Each says
   // its server and channel, whether you've read it yet (`unread`), and why it's here (`reason`: 'mention' or 'reply').
   const INBOX_PAGE = 30;
@@ -714,6 +714,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       AND m.deleted = 0 AND m.enc IS NULL AND m.kind IS NULL
       AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform())
       AND ((r.user_id = @me AND m.no_reply_ping = 0) OR m.text LIKE '%@' || @name || '%' OR role_ping)
+      -- Only since you joined that server: tags from before (or from an earlier time you were in it) aren't for you now.
+      AND m.created_at >= (SELECT mb.joined_at FROM members mb JOIN channels ch ON ch.group_id = mb.group_id
+        WHERE ch.id = m.channel_id AND mb.user_id = @me)
       AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id)
       AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = @me AND h.message_id = m.id)
     ORDER BY m.seq DESC LIMIT ${INBOX_BATCH}`);
