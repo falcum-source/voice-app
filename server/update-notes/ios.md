@@ -1,18 +1,20 @@
-<!-- id: 2026-12-10-roles -->
+<!-- id: 2026-12-10-tickets -->
 ## Added
-- Role settings: add or remove a role's members, or give a role to everyone.
-- Save pictures and videos from chats to your phone; hold a picture or GIF shown big to save or copy it.
-- Picture and GIF links open big.
-- Videos in chats show their first frame before you play them.
-- Search: # in front looks only among channels and * among servers, with a tip line on how @, # and * work.
-- The "pinned" line in a chat opens the pinned messages.
-- Setting: effects (snow, moving cards, sliding role names) only move while you're in the app.
+- Notifications show the sender's picture and say what was sent: an image, a video or a GIF.
+- Chats you've read take their notifications out of Notification Centre.
+- Tickets channels: each server sets up its own ticket types, private tickets, votes, intro and helper roles.
+- Messages show when they were edited ("edited at 12:44").
+- Performance reports go into more detail on what was slow and where.
 
 ## Fixed
-- Tapping a search result works.
-- Smooth scrolling past link cards, GIFs and pictures.
-- Custom statuses can't contain swearing or slurs.
+- Switching back to the app no longer shows a blank dark screen.
+- Tapping a notification opens its chat, without a grey screen.
+- The emoji and GIF panel opens where the keyboard was.
+- The message box sits lower, without an empty band under it.
+- Swiping left in the channel list opens the marked channel.
+- Profile cards show the whole picture; typing dots line up with profile pictures.
 
 ## To test
-- Role settings: add members to a role, or give it to everyone.
-- Saving a picture or video from a chat.
+- Switching to another app and back, during a call too.
+- Tapping a message notification.
+- Message notifications showing the sender's picture.
