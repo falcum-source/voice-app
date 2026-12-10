@@ -914,7 +914,7 @@ class _RailFolder extends StatelessWidget {
                   left: 8,
                   width: 56,
                   top: 0,
-                  bottom: 8,
+                  bottom: 4,
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       color: _folderColor(folder).withValues(alpha: .1),
@@ -925,7 +925,8 @@ class _RailFolder extends StatelessWidget {
                 ),
                 Column(
                   children: [
-                    head,
+                    // The same room above the folder's sign as below its last server.
+                    Padding(padding: const EdgeInsets.only(top: 4), child: head),
                     for (final g in servers)
                       _ServerDropTarget(
                         state: state,

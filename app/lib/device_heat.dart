@@ -8,7 +8,10 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart' show RendererBinding;
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 
 import 'audio_mode.dart' show isIOS;
 
@@ -33,7 +36,9 @@ class DeviceHeat {
     _started = true;
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'thermal' && call.arguments is int) state.value = call.arguments as int;
+      if (call.method == 'redraw') redraw();
     });
+    AppLifecycleListener(onResume: redraw);
     unawaited(
       _channel
           .invokeMethod<int>('thermal')
@@ -42,6 +47,23 @@ class DeviceHeat {
           })
           .catchError((Object e) => debugPrint('Device heat: $e')),
     );
+  }
+
+  /// Draws the whole screen again, now and a few times shortly after. Coming back to the app or taking a screenshot
+  /// (iOS takes its own picture of the app for both) could leave only the dark background showing until something on
+  /// the screen changed: a fresh frame puts everything back.
+  static void redraw() {
+    void frame() {
+      for (final view in RendererBinding.instance.renderViews) {
+        view.markNeedsPaint();
+      }
+      SchedulerBinding.instance.scheduleForcedFrame();
+    }
+
+    frame();
+    for (final ms in const [150, 600, 1500]) {
+      Timer(Duration(milliseconds: ms), frame);
+    }
   }
 
   /// The app's processor time so far in seconds (user + system), its memory in MB and the thermal state; null where
