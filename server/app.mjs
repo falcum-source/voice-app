@@ -374,7 +374,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const activityOf = (userId, chosen) => {
     const playing = activities.get(userId);
     if (!playing || statusOf(userId, chosen) === 'offline') return null;
-    return { kind: 'playing', name: playing.name, since: playing.since };
+    return { kind: playing.kind, name: playing.name, since: playing.since, ...(playing.iconId && { icon: playing.iconId }) };
   };
   // `activity` is only there while someone is playing; apps from before ignore it. [chosen]: their chosen status, when
   // the caller has it (otherwise read).
@@ -1245,27 +1245,47 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     presenceChanged(req.user.id);
     return { customStatus: customStatusOf(req.user.id) };
   }));
-  // What you're playing (the Windows app finds the game running): { name, since } (since: when it started, ms; at most
-  // a day back), or { name: null } when you stopped. Up to 64 characters, no swearing or slurs (a game's name comes
-  // from its folder, which anyone can rename). Only told to others when it changes; the app says it again every few
-  // minutes, as the server forgets it when it restarts.
+  // What you're doing (the Windows app finds the game running, or an app you added in Settings): { name, kind, since,
+  // icon } — kind 'playing' (a game) or 'using' (an app you added); since: when it started, ms, at most a day back;
+  // icon: the program's icon, a small PNG in base64 (optional). Or { name: null } when you stopped. The name is up to
+  // 64 characters, no swearing or slurs (you can write your own, and a game's name comes from its folder). Only told to
+  // others when it changes; the app says it again every few minutes, as the server forgets it when it restarts.
   app.put('/api/me/activity', auth, limiter(120, 600e3, req => req.user.id), route(req => {
     const name = String(req.body.name ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim();
     if ([...name].length > 64) fail(400, 'That name is too long.');
-    if (name && hasProfanity(name)) fail(400, 'That name can’t be shown.');
+    if (name && hasProfanity(name)) fail(400, 'That name can’t have swearing or slurs in it.');
     const before = activities.get(req.user.id);
     if (!name) {
       activities.delete(req.user.id);
       if (before) presenceChanged(req.user.id);
       return { activity: null };
     }
+    const kind = req.body.kind === 'using' ? 'using' : 'playing';
+    let icon = null;
+    if (req.body.icon != null) {
+      icon = typeof req.body.icon === 'string' ? Buffer.from(req.body.icon, 'base64') : Buffer.alloc(0);
+      const png = icon.length > 8 && icon.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      if (!png || icon.length > 20e3) fail(400, 'The icon must be a small PNG.');
+    }
+    const iconId = icon && createHash('sha256').update(icon).digest('base64url').slice(0, 16);
     const asked = Number(req.body.since);
-    const since = before?.name === name ? before.since
+    const same = before?.name === name && before?.kind === kind;
+    const since = same ? before.since
       : Number.isFinite(asked) && asked <= now() && asked > now() - 864e5 ? Math.round(asked) : now();
-    activities.set(req.user.id, { name, since });
-    if (before?.name !== name) presenceChanged(req.user.id);
+    activities.set(req.user.id, { name, kind, since, icon, iconId });
+    if (!same || before?.iconId !== iconId) presenceChanged(req.user.id);
     return { activity: activityOf(req.user.id, req.user.status) };
   }));
+  // The icon of what someone is doing now (its id is in their `activity`), for anyone who can see it.
+  app.get('/api/users/:userId/activity-icon', auth, (req, res, next) => {
+    const playing = activities.get(req.params.userId);
+    if (!playing?.icon || !activityOf(req.params.userId, q.userById.get(req.params.userId)?.status)) {
+      return next(new ApiError(404, 'No icon.'));
+    }
+    res.set({ 'content-type': 'image/png', 'cache-control': 'private, max-age=86400', etag: `"${playing.iconId}"` });
+    if (req.get('if-none-match') === `"${playing.iconId}"`) return res.status(304).end();
+    res.end(playing.icon);
+  });
   app.delete('/api/me/avatar', auth, route(req => { q.dropAvatar.run(req.user.id); }));
 
   // A new name. The #tag stays the same when nobody else has the new name with it; otherwise you get a new one.

@@ -156,9 +156,9 @@ class Desktop {
   static Future<Map<Object?, Object?>?> usage() async =>
       available ? await _channel.invokeMethod<Map<Object?, Object?>>('usage') : null;
 
-  /// The other apps with a window open (windows/runner/games.cpp): each one's program path, window title, and whether
-  /// it's in front or covers its whole screen. Empty where that can't be read.
-  static Future<List<({String path, String title, bool foreground, bool fullscreen})>> runningApps() async {
+  /// The other apps with a window open (windows/runner/games.cpp): each one's program path, window title, whether it's
+  /// in front or covers its whole screen, and its own name for itself ("" if none). Empty where that can't be read.
+  static Future<List<({String path, String title, bool foreground, bool fullscreen, String name})>> runningApps() async {
     final got = await _call<List<Object?>>('runningApps');
     return [
       for (final a in got ?? const [])
@@ -168,8 +168,20 @@ class Desktop {
             title: a['title'] as String? ?? '',
             foreground: a['foreground'] == true,
             fullscreen: a['fullscreen'] == true,
+            name: a['name'] as String? ?? '',
           ),
     ];
+  }
+
+  /// The icon of the program at [path], about [size] pixels: its width, height and pixels (blue, green, red, alpha, top
+  /// row first). Null when it has none.
+  static Future<(int, int, Uint8List)?> appIcon(String path, int size) async {
+    final got = await _call<Map<Object?, Object?>>('appIcon', {'path': path, 'size': size});
+    final (width, height, pixels) = (got?['width'], got?['height'], got?['pixels']);
+    if (width is int && height is int && pixels is Uint8List && width > 0 && pixels.length >= width * height * 4) {
+      return (width, height, pixels);
+    }
+    return null;
   }
 
   /// The processor's name and the graphics cards' ({processor, graphicsCards}).

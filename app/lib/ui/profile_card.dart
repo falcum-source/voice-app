@@ -757,9 +757,13 @@ class _ProfileCardState extends State<_ProfileCard> {
                                 ]),
                               ),
                       ),
-                    // What they're playing, as their Windows app found it.
+                    // What they're doing, as their Windows app found it: a game, or an app they added.
                     if ((isMe ? state.myActivity : p.user.activity) case final playing?) ...[
-                      _box([const Text('PLAYING', style: _section), const SizedBox(height: 8), _Playing(playing)]),
+                      _box([
+                        Text(playing.kind == 'using' ? 'RIGHT NOW' : 'PLAYING', style: _section),
+                        const SizedBox(height: 8),
+                        _Playing(playing, userId: person.id, api: state.api),
+                      ]),
                       const SizedBox(height: 12),
                     ],
                     if (isMe) ...[_statusPicker(), const SizedBox(height: 12)],
@@ -1040,8 +1044,13 @@ class _Chip extends StatelessWidget {
 
 /// A game someone is playing: its name and how long they've been at it (counting on while the card is open).
 class _Playing extends StatefulWidget {
-  const _Playing(this.activity);
+  const _Playing(this.activity, {required this.userId, required this.api});
   final Activity activity;
+  final String userId;
+  final Api api;
+
+  // Others' icons, by their id (they don't change for an id).
+  static final icons = <String, Future<Uint8List?>>{};
 
   @override
   State<_Playing> createState() => _PlayingState();
@@ -1070,17 +1079,42 @@ class _PlayingState extends State<_Playing> {
     return minutes % 60 == 0 ? 'For $hours h' : 'For $hours h ${minutes % 60} min';
   }
 
+  Widget _iconOf(Uint8List png) => SizedBox(
+    width: 40,
+    height: 40,
+    child: Image.memory(png, filterQuality: FilterQuality.medium, gaplessPlayback: true),
+  );
+
+  // Someone else's program icon, from the server (yours comes with your activity).
+  Future<Uint8List?>? get _icon {
+    final id = widget.activity.iconId;
+    if (id == null) return null;
+    if (_Playing.icons.length > 100) _Playing.icons.clear();
+    return _Playing.icons[id] ??= widget.api.activityIcon(widget.userId, id).catchError((Object _) => null);
+  }
+
   @override
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
+    final fallback = Container(
+      width: 40,
+      height: 40,
+      decoration: BoxDecoration(color: accent.withValues(alpha: .18), borderRadius: BorderRadius.circular(10)),
+      child: Icon(
+        widget.activity.kind == 'using' ? Icons.apps_rounded : Icons.sports_esports_rounded,
+        color: accent,
+        size: 24,
+      ),
+    );
     return Row(
       children: [
-        Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(color: accent.withValues(alpha: .18), borderRadius: BorderRadius.circular(10)),
-          child: Icon(Icons.sports_esports_rounded, color: accent, size: 24),
-        ),
+        if (widget.activity.icon case final mine?)
+          _iconOf(mine)
+        else
+          FutureBuilder<Uint8List?>(
+            future: _icon,
+            builder: (context, got) => got.data == null ? fallback : _iconOf(got.data!),
+          ),
         const SizedBox(width: 12),
         Expanded(
           child: Column(

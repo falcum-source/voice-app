@@ -206,3 +206,27 @@ test('what you’re playing shows to others while you play, and not while you sh
   assert.deepEqual((await api('PUT', '/api/me/activity', { token: player.token, body: { name: null } })).body, { activity: null });
   assert.equal(await playerCard(), undefined);
 });
+
+test('an app you added shows with your own text and its icon', async () => {
+  const [ivy, jon] = [await person('ivyivy'), await person('jonjon')];
+  await befriend(ivy, jon);
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest of a picture')]);
+  const set = await api('PUT', '/api/me/activity',
+    { token: ivy.token, body: { name: 'Making beats', kind: 'using', icon: png.toString('base64') } });
+  assert.equal(set.status, 200);
+  assert.equal(set.body.activity.kind, 'using');
+  const card = (await api('GET', `/api/users/${ivy.id}`, { token: jon.token })).body.user.activity;
+  assert.equal(card.name, 'Making beats');
+  assert.ok(card.icon);
+  const icon = await fetch(`${base}/api/users/${ivy.id}/activity-icon`, { headers: { authorization: 'Bearer ' + jon.token } });
+  assert.equal(icon.status, 200);
+  assert.equal(icon.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await icon.arrayBuffer()), png);
+  // Not a PNG, or too big: refused.
+  assert.equal((await api('PUT', '/api/me/activity', { token: ivy.token, body: { name: 'x', icon: 'aGVsbG8=' } })).status, 400);
+  assert.equal((await api('PUT', '/api/me/activity',
+    { token: ivy.token, body: { name: 'x', icon: Buffer.concat([png, Buffer.alloc(21e3)]).toString('base64') } })).status, 400);
+  // Stopped: no icon either.
+  await api('PUT', '/api/me/activity', { token: ivy.token, body: { name: null } });
+  assert.equal((await fetch(`${base}/api/users/${ivy.id}/activity-icon`, { headers: { authorization: 'Bearer ' + jon.token } })).status, 404);
+});
