@@ -46,8 +46,24 @@ import UserNotifications
         window.backgroundColor = dark
         window.rootViewController?.view.backgroundColor = dark
       }
+      self.redraw(scene)
+    }
+    // Back from another app: iOS sometimes showed only the dark window above, not the app, until something on
+    // screen changed (mostly during a call). The app draws itself again (lib/device_heat.dart) as it comes back.
+    NotificationCenter.default.addObserver(forName: UIScene.willEnterForegroundNotification, object: nil, queue: .main) {
+      note in
+      guard let scene = note.object as? UIWindowScene else { return }
+      self.redraw(scene)
     }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  private func redraw(_ scene: UIWindowScene) {
+    for window in scene.windows {
+      window.rootViewController?.view.setNeedsLayout()
+      window.rootViewController?.view.layoutIfNeeded()
+    }
+    deviceChannel?.invokeMethod("redraw", arguments: nil)
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
