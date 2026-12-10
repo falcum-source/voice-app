@@ -13,6 +13,7 @@ import '../api.dart';
 import '../audio_mode.dart';
 import '../incoming_links.dart';
 import '../main.dart';
+import '../perf_context.dart';
 import '../state.dart';
 import '../voice.dart' show VoiceController;
 import '../web_address.dart';
@@ -104,9 +105,20 @@ class _HomeScreenState extends State<HomeScreen> {
     unawaited(showMessageSearch(context, AppScope.of(context), null));
   }
 
+  /// Where you are, for the performance report: only the kind of place, no names.
+  static String _place(AppState state) {
+    final chat = state.chat;
+    final where = state.showFriends ? 'Friends and DMs' : (state.group == null ? 'No server' : 'Server');
+    final what = chat == null
+        ? (state.showFriends ? 'friends list' : 'no chat open')
+        : (chat.isServer ? 'text channel' : '${chat.kind} chat');
+    return '$where, $what${state.voice.connected ? ', in a voice room' : ''}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
+    PerfContextCollector.where = () => _place(state);
     return ListenableBuilder(
       listenable: Listenable.merge([state, state.voice]),
       builder: (context, _) {

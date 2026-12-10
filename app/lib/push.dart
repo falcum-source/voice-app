@@ -109,6 +109,27 @@ class Push {
     if (target != null) onOpen?.call(target);
   }
 
+  // Chats read since the last time their pushes were taken away (sent to iOS together, once per moment).
+  final _read = <String>{};
+  bool _clearing = false;
+
+  /// A chat was read ('dm:…' for a DM or group chat; 'mention:…' for a server's mentions and replies): its pushes go
+  /// from Notification Centre and the lock screen (iOS keeps them there after you've read them in the app).
+  void read(String about) {
+    if (!available) return;
+    final target = about.startsWith('mention:') ? 'group:${about.substring(8)}' : about;
+    if (!target.startsWith('dm:') && !target.startsWith('group:')) return;
+    _read.add(target);
+    if (_clearing) return;
+    _clearing = true;
+    scheduleMicrotask(() {
+      _clearing = false;
+      final targets = _read.toList();
+      _read.clear();
+      unawaited(_channel.invokeMethod<void>('clear', targets).catchError((Object _) {}));
+    });
+  }
+
   Future<Object?> _fromIos(MethodCall call) async {
     switch (call.method) {
       case 'token':

@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'e2ee.dart';
+import 'perf_context.dart';
 
 class ApiException implements Exception {
   ApiException(this.status, this.message, {this.appeal});
@@ -1840,9 +1841,11 @@ class Api {
     // A client of its own unless one is given, closed when the request ends, also when it timed out: a request that
     // timed out (after sleep, or a network blip) otherwise kept its connection open for as long as the app was.
     final own = client == null ? http.Client() : null;
+    final took = Stopwatch()..start();
     try {
       final sending = (client ?? own!).send(request);
       response = await (() async => http.Response.fromStream(await sending))().timeout(timeout);
+      PerfContextCollector.instance.request(path, took.elapsedMilliseconds, response.bodyBytes.length);
     } catch (_) {
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
     } finally {
@@ -1921,6 +1924,19 @@ class Api {
 
   /// A request for bytes (or with bytes): as usual, or in pieces on a network that cuts connections.
   Future<http.Response> _fetch(
+    String method,
+    Uri uri,
+    Map<String, String> headers,
+    Uint8List? body,
+    Duration timeout,
+  ) async {
+    final took = Stopwatch()..start();
+    final response = await _fetchAnyway(method, uri, headers, body, timeout);
+    PerfContextCollector.instance.request(uri.path, took.elapsedMilliseconds, response.bodyBytes.length);
+    return response;
+  }
+
+  Future<http.Response> _fetchAnyway(
     String method,
     Uri uri,
     Map<String, String> headers,

@@ -65,6 +65,7 @@ class AppState extends ChangeNotifier {
       ..openDm = (() => openDm?.id)
       ..onOpen = _openFromNotification
       ..pushActive = (() => push.active)
+      ..onDismiss = push.read
       ..onNotificationsChanged = ((on) => unawaited(push.set(on && signedIn)));
     settingsSync = SettingsSync(api, alerts)
       ..favorites = (() => favoriteEmojis)
@@ -1196,6 +1197,7 @@ class AppState extends ChangeNotifier {
     unawaited(_prefs.setString('lastView', 'dm:${dm.id}'));
     // Opening it reads it: its count (and its picture under Home in the left bar) goes at once, not at the next poll.
     dms = [for (final d in dms) d.id == dm.id && d.unread > 0 ? d.read() : d];
+    push.read('dm:${dm.id}');
     if (chat?.channelId != dm.channelId) {
       _leaveChat();
       chat = ChannelChat(

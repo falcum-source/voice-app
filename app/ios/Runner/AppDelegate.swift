@@ -144,6 +144,19 @@ import UserNotifications
             shared?.removeObject(forKey: "e2ee.public")
           }
           result(nil)
+        case "clear":
+          // Chats you've read in the app (lib/push.dart): their pushes leave Notification Centre.
+          guard let targets = call.arguments as? [String], !targets.isEmpty else { return result(nil) }
+          let read = Set(targets)
+          let center = UNUserNotificationCenter.current()
+          center.getDeliveredNotifications { delivered in
+            let ids = delivered.filter {
+              guard let target = $0.request.content.userInfo["target"] as? String else { return false }
+              return read.contains(target)
+            }.map { $0.request.identifier }
+            if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+          }
+          result(nil)
         case "takeOpened":
           result(self?.pendingTarget)
           self?.pendingTarget = nil
