@@ -12,6 +12,7 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "links_windows.h"
 #include "mic_chain_windows.h"
+#include "overlay.h"
 #include "perf_graph.h"
 #include "tray.h"
 #include "utils.h"
@@ -255,6 +256,46 @@ bool FlutterWindow::OnCreate() {
           perf_graph::Update(values ? *values : std::vector<double>(), BoolArgument(args, "hasGpu"),
                              WideArgument(args, "status"), WideArgument(args, "detail"));
           result->Success();
+        } else if (method == "overlayUpdate") {
+          // The in-game overlay (overlay.cpp, lib/game_overlay.dart).
+          overlay::Settings settings;
+          settings.on = BoolArgument(args, "on");
+          settings.corner = static_cast<int>(IntArgument(args, "corner"));
+          settings.size = DoubleArgument(args, "size");
+          settings.opacity = DoubleArgument(args, "opacity");
+          settings.only_talking = BoolArgument(args, "onlyTalking");
+          settings.only_full_screen = BoolArgument(args, "onlyFullScreen");
+          std::vector<overlay::Member> members;
+          const auto found = args.find(flutter::EncodableValue("members"));
+          const auto* list = found == args.end() ? nullptr : std::get_if<flutter::EncodableList>(&found->second);
+          for (const auto& item : list ? *list : flutter::EncodableList()) {
+            const auto* member = std::get_if<flutter::EncodableMap>(&item);
+            if (!member) continue;
+            overlay::Member m;
+            m.name = WideArgument(*member, "name");
+            const auto picture = member->find(flutter::EncodableValue("picture"));
+            if (picture != member->end()) {
+              if (const auto* key = std::get_if<std::string>(&picture->second)) m.picture = *key;
+            }
+            m.color = static_cast<uint32_t>(IntArgument(*member, "color"));
+            m.speaking = BoolArgument(*member, "speaking");
+            m.muted = BoolArgument(*member, "muted");
+            m.deafened = BoolArgument(*member, "deafened");
+            m.you = BoolArgument(*member, "you");
+            members.push_back(std::move(m));
+          }
+          overlay::Update(settings, WideArgument(args, "title"), members);
+          result->Success();
+        } else if (method == "overlayPicture") {
+          const auto key = args.find(flutter::EncodableValue("key"));
+          const auto* key_text = key == args.end() ? nullptr : std::get_if<std::string>(&key->second);
+          const auto pixels = args.find(flutter::EncodableValue("pixels"));
+          const auto* bytes = pixels == args.end() ? nullptr : std::get_if<std::vector<uint8_t>>(&pixels->second);
+          if (key_text && bytes) {
+            overlay::SetPicture(*key_text, static_cast<int>(IntArgument(args, "width")),
+                                static_cast<int>(IntArgument(args, "height")), *bytes);
+          }
+          result->Success();
         } else if (method == "tray") {
           std::function<void()> check_update;
           if (BoolArgument(args, "checkUpdates")) {
@@ -391,6 +432,7 @@ void FlutterWindow::SetFullScreen(bool on) {
 
 void FlutterWindow::OnDestroy() {
   perf_graph::Close();
+  overlay::Close();
   tray::Remove();
   desktop::SavePlacementNow();
   desktop::Stop();
