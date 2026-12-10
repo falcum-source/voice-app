@@ -8,6 +8,7 @@
 // End-to-end encrypted DMs and group chats: the server can't read those messages, so it can't search them. They're
 // searched here instead, among the ones this chat has loaded (and so opened) on this device, with a note saying so.
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
@@ -31,7 +32,7 @@ import 'theme.dart';
 import 'swipe_back.dart';
 
 /// Opens the search, for [chat] if one is open (then its messages are searched too; in a server, the whole server's
-/// as well). A bar like Spotlight's, near the top in the middle; on a phone, across the top.
+/// as well). A bar like Spotlight's, near the top in the middle; on a phone, on top of the keyboard.
 Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat? chat) => showGeneralDialog<void>(
   context: context,
   barrierDismissible: true,
@@ -44,13 +45,15 @@ Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat
   transitionBuilder: (context, animation, _, child) {
     final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutQuart, reverseCurve: Curves.easeInCubic);
     final fade = CurvedAnimation(parent: animation, curve: const Interval(0, .6, curve: Curves.easeOut));
+    // On a phone it sits on the keyboard, so it rises from just below instead.
+    final phone = MediaQuery.sizeOf(context).width < 820;
     return FadeTransition(
       opacity: fade,
       child: SlideTransition(
-        position: Tween(begin: const Offset(0, -.04), end: Offset.zero).animate(curved),
+        position: Tween(begin: Offset(0, phone ? .04 : -.04), end: Offset.zero).animate(curved),
         child: ScaleTransition(
           scale: Tween(begin: .97, end: 1.0).animate(curved),
-          alignment: Alignment.topCenter,
+          alignment: phone ? Alignment.bottomCenter : Alignment.topCenter,
           child: child,
         ),
       ),
@@ -455,7 +458,8 @@ class _SearchState extends State<_Search> {
             _Item(
               scope: d.isGroup ? _Scope.chats : _Scope.people,
               title: d.title,
-              subtitle: d.isGroup ? 'Group chat' : 'Direct message',
+              // On a phone the picture says enough: just the names, to keep the list short.
+              subtitle: _phone ? null : (d.isGroup ? 'Group chat' : 'Direct message'),
               leading: DmAvatar(d, myId: me, size: 30, showStatus: !d.isGroup),
               action: 'Open chat',
               open: () => _openDm(d),
@@ -862,14 +866,17 @@ class _SearchState extends State<_Search> {
     final faint = dark ? Colors.white38 : Colors.black38;
     final screen = MediaQuery.sizeOf(context);
     final wide = screen.width >= 820;
-    final textStyle = TextStyle(fontSize: wide ? 22 : 18, height: 1.25, color: dark ? Colors.white : Colors.black87);
+    final textStyle = TextStyle(fontSize: wide ? 22 : 16, height: 1.25, color: dark ? Colors.white : Colors.black87);
+    // On a phone it sits on the keyboard (see the end).
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final safe = MediaQuery.paddingOf(context);
 
     // The bar: the magnifier, the words, and the grey fill-in right after them.
     final bar = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: EdgeInsets.symmetric(horizontal: wide ? 14 : 12, vertical: wide ? 10 : 8),
       child: Row(
         children: [
-          Icon(Icons.search, size: wide ? 26 : 22, color: faint),
+          Icon(Icons.search, size: wide ? 26 : 20, color: faint),
           const SizedBox(width: 10),
           Expanded(
             child: Stack(
@@ -906,6 +913,12 @@ class _SearchState extends State<_Search> {
                     style: textStyle,
                     cursorWidth: 2,
                     textInputAction: TextInputAction.search,
+                    // Names and channels, not sentences: no autocorrect or word suggestions.
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    smartDashesType: SmartDashesType.disabled,
+                    smartQuotesType: SmartQuotesType.disabled,
+                    textCapitalization: TextCapitalization.none,
                     decoration: InputDecoration(
                       isCollapsed: true,
                       border: InputBorder.none,
@@ -913,8 +926,10 @@ class _SearchState extends State<_Search> {
                       focusedBorder: InputBorder.none,
                       filled: false,
                       hintText: chat == null
-                          ? 'Search people, chats, servers and settings'
-                          : 'Search ${chat!.isServer ? '#' : ''}${chat!.channelName}, people and more',
+                          ? (wide ? 'Search people, chats, servers and settings' : 'Search')
+                          : wide
+                          ? 'Search ${chat!.isServer ? '#' : ''}${chat!.channelName}, people and more'
+                          : 'Search ${chat!.isServer ? '#' : ''}${chat!.channelName}',
                       hintStyle: textStyle.copyWith(color: faint),
                     ),
                     onChanged: (_) => _changed(),
@@ -936,7 +951,7 @@ class _SearchState extends State<_Search> {
 
     final scopes = _scopes;
     final chips = SizedBox(
-      height: 30,
+      height: wide ? 30 : 28,
       child: ListView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -985,6 +1000,7 @@ class _SearchState extends State<_Search> {
         _Row(
           key: _rowKeys[i],
           item: item,
+          compact: !wide,
           on: i == selected,
           onTap: () => unawaited(item.open()),
           onHover: () {
@@ -1022,7 +1038,7 @@ class _SearchState extends State<_Search> {
     final sign = _sign;
     final tip = sign != null
         ? 'Only ${_signs[sign]!.label.toLowerCase()}. Delete the $sign to search everything.'
-        : words.text.trim().isEmpty
+        : words.text.trim().isEmpty && wide
         ? 'Tip: start with @ to find people, # for channels, * for servers.'
         : null;
 
@@ -1076,15 +1092,32 @@ class _SearchState extends State<_Search> {
         ),
       ),
     );
-    return SafeArea(
-      child: Align(
-        alignment: Alignment.topCenter,
-        child: Padding(
-          padding: EdgeInsets.only(top: wide ? screen.height * .16 : 10, left: 12, right: 12, bottom: 12),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: 680, maxHeight: wide ? screen.height * .66 : screen.height * .8),
-            child: box,
+    if (wide) {
+      return SafeArea(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: Padding(
+            padding: EdgeInsets.only(top: screen.height * .16, left: 12, right: 12, bottom: 12),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: 680, maxHeight: screen.height * .66),
+              child: box,
+            ),
           ),
+        ),
+      );
+    }
+    // A phone: sitting right on the keyboard (or the bottom of the screen before it's up), where the thumb is, so
+    // the chat's text bar doesn't show between them; and no taller than it needs to be.
+    const gap = 6.0;
+    final bottom = math.max(keyboard, safe.bottom) + gap;
+    final room = math.max(160.0, screen.height - safe.top - gap - bottom);
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: Padding(
+        padding: EdgeInsets.only(top: safe.top + gap, left: 8, right: 8, bottom: bottom),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: 680, maxHeight: math.min(room, 420)),
+          child: box,
         ),
       ),
     );
@@ -1181,8 +1214,18 @@ class _Heading extends StatelessWidget {
 
 /// One result: its picture, name and line under it; lit up while the arrow keys or the mouse are on it.
 class _Row extends StatelessWidget {
-  const _Row({super.key, required this.item, required this.on, required this.onTap, required this.onHover});
+  const _Row({
+    super.key,
+    required this.item,
+    required this.on,
+    required this.onTap,
+    required this.onHover,
+    this.compact = false,
+  });
   final _Item item;
+
+  /// On a phone: a little less space around it, and no "Open chat" at the end (there's no mouse to point at it).
+  final bool compact;
   final bool on;
   final VoidCallback onTap;
   final VoidCallback onHover;
@@ -1198,7 +1241,7 @@ class _Row extends StatelessWidget {
         onTap: onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 90),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          padding: EdgeInsets.symmetric(horizontal: 10, vertical: compact ? 6 : 7),
           decoration: BoxDecoration(
             color: on ? (dark ? Colors.white.withValues(alpha: .12) : Colors.black.withValues(alpha: .07)) : null,
             borderRadius: BorderRadius.circular(9),
@@ -1228,7 +1271,7 @@ class _Row extends StatelessWidget {
                   ],
                 ),
               ),
-              if (on)
+              if (on && !compact)
                 Padding(
                   padding: const EdgeInsets.only(left: 8),
                   child: Text(item.action, style: const TextStyle(fontSize: 12, color: mutedText)),
