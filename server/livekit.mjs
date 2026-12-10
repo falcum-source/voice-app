@@ -84,21 +84,32 @@ export function liveKit(config) {
     // Who is in each of these rooms: a map from room to identities (our user ids). One request finds which rooms have
     // anyone in them (most are empty), and only those are asked for names. Answers are reused for two seconds, since
     // everyone with the group open asks every few seconds.
-    async occupants(rooms) {
+    // [wait] (ms): answer by then even if LiveKit hasn't yet, with what was known before (empty rooms if nothing);
+    // its answer still comes into the cache for the next ask. Lists that only show who's in voice (the DM list, the
+    // server list) use it: a new message's notification waits for those lists, and a slow LiveKit held it back.
+    async occupants(rooms, { wait = Infinity } = {}) {
       const out = new Map(rooms.map(room => [room, []]));
       if (!ready || !rooms.length) return out;
       const fresh = Date.now() - 2000;
       const needed = rooms.filter(room => !(occupantCache.get(room)?.at > fresh));
       if (needed.length) {
-        try {
-          const listed = await call('ListRooms', { names: needed }, { roomList: true });
-          const busy = new Set((listed?.rooms ?? []).filter(r => (r.num_participants ?? r.numParticipants ?? 0) > 0).map(r => r.name));
-          await Promise.all(needed.map(async room => {
-            const people = busy.has(room) ? await this.people(room) : [];
-            occupantCache.set(room, { at: Date.now(), ids: people.map(p => p.identity), people: new Map(people.map(p => [p.identity, p])) });
-          }));
-        } catch {
-          // LiveKit didn't answer: show the rooms as empty rather than not at all.
+        const asking = (async () => {
+          try {
+            const listed = await call('ListRooms', { names: needed }, { roomList: true });
+            const busy = new Set((listed?.rooms ?? []).filter(r => (r.num_participants ?? r.numParticipants ?? 0) > 0).map(r => r.name));
+            await Promise.all(needed.map(async room => {
+              const people = busy.has(room) ? await this.people(room) : [];
+              occupantCache.set(room, { at: Date.now(), ids: people.map(p => p.identity), people: new Map(people.map(p => [p.identity, p])) });
+            }));
+          } catch {
+            // LiveKit didn't answer: show the rooms as empty rather than not at all.
+          }
+        })();
+        if (wait === Infinity) await asking;
+        else {
+          let timer;
+          await Promise.race([asking, new Promise(resolve => { timer = setTimeout(resolve, wait); })]);
+          clearTimeout(timer);
         }
       }
       for (const room of rooms) out.set(room, occupantCache.get(room)?.ids ?? []);
