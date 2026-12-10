@@ -93,8 +93,21 @@ export function createPush({ db, now, sender, fail }) {
     remove: db.prepare('DELETE FROM push_devices WHERE token = ? AND user_id = ?'),
     forget: db.prepare('DELETE FROM push_devices WHERE token = ?'),
     // Only tokens whose sign-in is still there: signing out (or a password change ending it) stops them.
-    devices: db.prepare(`SELECT d.token, d.sandbox, u.status, u.settings FROM push_devices d
+    devices: db.prepare(`SELECT d.token, d.sandbox, u.username, u.status, u.settings FROM push_devices d
       JOIN sessions s ON s.token_hash = d.session JOIN users u ON u.id = d.user_id WHERE d.user_id = ?`),
+    name: db.prepare('SELECT username FROM users WHERE id = ?'),
+    // Every saved iPhone, for the admins' check: whether its sign-in is still there (gone: it gets nothing).
+    all: db.prepare(`SELECT d.token, d.sandbox, d.created_at, u.username, u.status,
+        EXISTS (SELECT 1 FROM sessions s WHERE s.token_hash = d.session) AS signed_in
+      FROM push_devices d JOIN users u ON u.id = d.user_id ORDER BY d.created_at DESC LIMIT 500`),
+  };
+
+  // What happened to the last pushes, for /api/admin/push (the server's admins can't see the server's log from
+  // anywhere): Apple's answer, or why none was sent. Kept in memory only, newest last.
+  const recent = [];
+  const note = entry => {
+    recent.push({ at: now(), ...entry });
+    if (recent.length > 100) recent.shift();
   };
 
   // People whose pushes come without a sound for now (user id → until when): an iPhone in a voice room with the
@@ -107,6 +120,7 @@ export function createPush({ db, now, sender, fail }) {
       const token = String(req.body?.token ?? '').toLowerCase();
       if (!/^[0-9a-f]{32,200}$/.test(token)) fail(400, 'Bad request.');
       q.save.run(token, req.user.id, req.tokenHash, req.body?.sandbox === true ? 1 : 0, now());
+      note({ event: 'token saved', user: req.user.username, token: token.slice(-6), sandbox: req.body?.sandbox === true });
       return { ok: true, on: Boolean(sender) };
     }));
     // { seconds: how long pushes stay silent, at most 10 minutes; 0 ends it }
@@ -139,9 +153,16 @@ export function createPush({ db, now, sender, fail }) {
     for (const r of recipients) {
       if (!KINDS.includes(r.kind)) continue;
       let devices;
-      try { devices = q.devices.all(r.userId); } catch { continue; }
+      try { devices = q.devices.all(r.userId); } catch (error) {
+        note({ event: 'error', kind: r.kind, reason: error.message });
+        continue;
+      }
+      if (!devices.length) note({ event: 'no iPhone', kind: r.kind, user: q.name.get(r.userId)?.username ?? null });
       for (const d of devices) {
-        if (!wants(d, r.kind, r.groupId)) continue;
+        if (!wants(d, r.kind, r.groupId)) {
+          note({ event: 'skipped (their choice, muted or Do not disturb)', kind: r.kind, user: d.username, token: d.token.slice(-6) });
+          continue;
+        }
         let sound = !((quietUntil.get(r.userId) ?? 0) > now());
         if (sound) try { sound = JSON.parse(d.settings ?? '{}')?.notifications?.choices?.[r.kind]?.sound !== false; } catch {}
         const payload = {
@@ -155,6 +176,7 @@ export function createPush({ db, now, sender, fail }) {
           ...(r.sealed && { e: r.sealed }),
         };
         sender.send(d.token, d.sandbox === 1, payload).then(({ status, reason }) => {
+          note({ event: 'sent', kind: r.kind, user: d.username, token: d.token.slice(-6), sandbox: d.sandbox === 1, status, reason: reason ?? null });
           // The app was deleted, or the token is no longer good: no more sends to it.
           if (status === 410 || (status === 400 && ['BadDeviceToken', 'DeviceTokenNotForTopic'].includes(reason))) {
             q.forget.run(d.token);
@@ -166,5 +188,32 @@ export function createPush({ db, now, sender, fail }) {
     }
   }
 
-  return { routes, tell, on: Boolean(sender) };
+  /// For the server's admins (GET /api/admin/push): whether Apple's key is set, the saved iPhones and the last pushes.
+  function report() {
+    const iso = ms => new Date(ms).toISOString();
+    return {
+      on: Boolean(sender),
+      devices: q.all.all().map(d => ({
+        user: d.username, token: d.token.slice(-6), sandbox: d.sandbox === 1, signedIn: d.signed_in === 1,
+        doNotDisturb: d.status === 'dnd', savedAt: iso(d.created_at),
+      })),
+      recent: recent.map(e => ({ ...e, at: iso(e.at) })).reverse(),
+    };
+  }
+
+  /// A test push to [username]'s iPhones (admins), whatever their choices: Apple's answers show up in report().
+  function test(username) {
+    const user = db.prepare('SELECT id FROM users WHERE username = ? COLLATE NOCASE').get(String(username ?? ''));
+    if (!user) fail(404, 'No such person.');
+    if (!sender) return { sent: 0, on: false };
+    const devices = q.devices.all(user.id);
+    for (const d of devices) {
+      sender.send(d.token, d.sandbox === 1, { aps: { alert: { title: 'Destinova', body: 'Test notification' }, sound: 'default' } })
+        .then(({ status, reason }) => note({ event: 'test', user: d.username, token: d.token.slice(-6), sandbox: d.sandbox === 1, status, reason: reason ?? null }),
+          () => {});
+    }
+    return { sent: devices.length, on: true };
+  }
+
+  return { routes, tell, report, test, on: Boolean(sender) };
 }

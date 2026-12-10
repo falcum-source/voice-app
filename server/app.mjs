@@ -3435,6 +3435,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       next(error);
     }
   });
+  // iPhone push notifications, for checking from afar why they don't arrive (see push.mjs): whether Apple's key is set,
+  // the saved iPhones and what Apple answered for the last pushes. POST { username } sends that person a test push.
+  app.get('/api/admin/push', limiter(30, 60e3, req => req.ip), route(req => {
+    ticketsKeyOk(req);
+    return push.report();
+  }));
+  app.post('/api/admin/push/test', limiter(10, 60e3, req => req.ip), route(req => {
+    ticketsKeyOk(req);
+    return push.test(req.body?.username);
+  }));
   app.get('/api/admin/tickets', limiter(30, 60e3, req => req.ip), route(req => {
     ticketsKeyOk(req);
     const statuses = String(req.query.status ?? '').split(',').map(x => x.trim()).filter(Boolean);
