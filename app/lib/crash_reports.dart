@@ -49,9 +49,13 @@ class CrashReports {
         ..writeln('${windows ? 'Computer' : 'Phone'}: $device, $os');
       for (final r in reports) {
         final at = DateTime.fromMillisecondsSinceEpoch((r['at'] as num).toInt());
+        final froze = '${r['reason']}'.startsWith('FREEZE');
         text
           ..writeln()
-          ..writeln('Closed: ${at.toIso8601String().substring(0, 19).replaceFirst('T', ' ')} (${r['reason']})');
+          ..writeln(
+            '${froze ? 'Froze' : 'Closed'}: ${at.toIso8601String().substring(0, 19).replaceFirst('T', ' ')} '
+            '(${r['reason']})',
+          );
         if (r['description'] case final String d) text.writeln('Details: $d');
         if (r['trace'] case final String t when t.isNotEmpty) text.writeln(t.trim());
       }

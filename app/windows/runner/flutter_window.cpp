@@ -122,6 +122,7 @@ bool FlutterWindow::OnCreate() {
   StartMicChain(flutter_controller_->engine()->messenger());
   links::Start(flutter_controller_->engine()->messenger());
   crash::Start(flutter_controller_->engine()->messenger());
+  crash::Watch(GetHandle());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   glass_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
