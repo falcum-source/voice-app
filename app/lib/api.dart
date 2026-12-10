@@ -1263,8 +1263,8 @@ class ChatMessage {
   /// Sent by someone whose role has "No link previews": its links show without cards.
   final bool noEmbeds;
 
-  /// 'join' or 'leave' for a server's notice that someone joined or left, 'pin' when someone pinned a message; null
-  /// for a normal message.
+  /// 'join' or 'leave' for a server's notice that someone joined or left, 'pin' when someone pinned or unpinned a
+  /// message; null for a normal message.
   final String? kind;
   final String id;
 
@@ -3203,7 +3203,9 @@ class Api {
   }
 
   // ---------- Profile cards ----------
-  Future<Profile> profile(String userId) async => Profile.fromJson(await _send('GET', '/api/users/$userId'));
+  /// [serverId]: the server the card was opened in, to get when they joined it.
+  Future<Profile> profile(String userId, {String? serverId}) async =>
+      Profile.fromJson(await _send('GET', '/api/users/$userId${serverId == null ? '' : '?server=${Uri.encodeQueryComponent(serverId)}'}'));
 
   // ---------- DMs and group chats ----------
   /// Your DMs and group chats, your message requests (DMs from people who aren't friends, waiting for you to accept
@@ -3301,6 +3303,7 @@ class Profile {
     required this.look,
     required this.user,
     required this.joinedAt,
+    this.serverJoinedAt,
     required this.mutualServers,
     required this.mutualFriends,
     required this.friend,
@@ -3309,6 +3312,9 @@ class Profile {
   final User user;
   final ProfileLook look;
   final DateTime joinedAt;
+
+  /// When they joined the server the card was opened in (null outside a server).
+  final DateTime? serverJoinedAt;
   final List<GroupSummary> mutualServers;
   final List<User> mutualFriends;
 
@@ -3321,6 +3327,10 @@ class Profile {
       user: User.fromJson(user),
       look: ProfileLook.fromJson(user),
       joinedAt: DateTime.fromMillisecondsSinceEpoch((user['joinedAt'] as num).toInt()),
+      serverJoinedAt: switch (json['serverJoinedAt']) {
+        final num ms => DateTime.fromMillisecondsSinceEpoch(ms.toInt()),
+        _ => null,
+      },
       mutualServers: [
         for (final g in json['mutualServers'] as List) GroupSummary(g['id'] as String, g['name'] as String, false, icon: g['icon'] as String?),
       ],
