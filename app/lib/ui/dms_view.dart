@@ -238,6 +238,34 @@ class DmTile extends StatelessWidget {
     }
   }
 
+  /// The newest line is a call's: a phone and, in italics, "Started call" while it's going, "In call" once you're in
+  /// it, and "Call ended" afterwards.
+  Widget _callPreview(Color color) => ListenableBuilder(
+    listenable: state.voice,
+    builder: (context, _) {
+      final going = dm.lastText == 'started a call';
+      final words = !going
+          ? 'Call ended'
+          : state.inCallOf(dm)
+          ? 'In call'
+          : 'Started call';
+      return Row(
+        children: [
+          Icon(going ? Icons.phone_in_talk_rounded : Icons.call_end_rounded, size: 13, color: going ? speakingGreen : color),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              words,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12.5, color: color, fontStyle: FontStyle.italic),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+
   @override
   Widget build(BuildContext context) {
     final open = state.chat?.channelId == dm.channelId;
@@ -292,12 +320,15 @@ class DmTile extends StatelessWidget {
                             ],
                         ],
                       ),
-                      Text(
-                        preview,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12.5, color: unread > 0 ? Colors.white : mutedText),
-                      ),
+                      if (dm.lastKind == 'call' && dm.lastText != null)
+                        _callPreview(unread > 0 ? Colors.white : mutedText)
+                      else
+                        Text(
+                          preview,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12.5, color: unread > 0 ? Colors.white : mutedText),
+                        ),
                     ],
                   ),
                 ),
