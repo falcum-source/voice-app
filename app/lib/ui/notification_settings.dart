@@ -175,8 +175,11 @@ class _NotificationSettingsState extends State<NotificationSettings> {
             AppSwitchTile(
               value: Sounds.instance.voiceSounds,
               secondary: const Icon(Icons.headset_mic_outlined),
-              title: const Text('People joining and leaving voice'),
-              subtitle: const Text('A chime when someone comes into or leaves the voice room you’re in.'),
+              title: const Text('Voice room sounds'),
+              subtitle: const Text(
+                'A chime when someone comes into or leaves your voice room, a stream starts or ends, or someone '
+                'starts or stops watching yours.',
+              ),
               onChanged: (on) async {
                 await alerts.setVoiceSounds(on);
                 _refresh();

@@ -96,3 +96,11 @@ save(f'{out}/christmas_join.wav', chime([C4, E4, G4, C5], 0.08, **bell))
 save(f'{out}/christmas_leave.wav', chime([C5, G4, E4, C4], 0.08, **bell))
 save(f'{out}/christmas_message.wav', chime([G4, C5], 0.07, **{**bell, 'decay': 0.16}))
 save(f'{out}/christmas_ping.wav', chime([E4, G4, C5, E5], 0.06, **{**bell, 'decay': 0.16}))
+
+# Streams (same for every theme): a quick rising run when a stream starts, falling when it ends; a light, high
+# two-note tick when someone starts or stops watching yours.
+A5 = 880
+save(f'{out}/stream_start.wav', chime([C4, E4, G4, C5], 0.055, decay=0.13))
+save(f'{out}/stream_end.wav', chime([C5, G4, E4, C4], 0.055, decay=0.13))
+save(f'{out}/viewer_join.wav', chime([E5, A5], 0.05, decay=0.09, bright=0.8))
+save(f'{out}/viewer_leave.wav', chime([A5, E5], 0.05, decay=0.09, bright=0.8))

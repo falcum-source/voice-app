@@ -1273,13 +1273,61 @@ class VoiceController extends ChangeNotifier {
     if (e.topic != _stateTopic || id == null) return;
     try {
       final json = jsonDecode(utf8.decode(e.data)) as Map<String, dynamic>;
+      final me = _room?.localParticipant?.identity;
+      final wasWatching = me != null && (_peerStates[id]?.watching.contains(me) ?? false);
       _peerStates[id] = (
         micOff: json['micOff'] == true,
         deafened: json['deafened'] == true,
         watching: {...?(json['watching'] as List?)?.whereType<String>()},
       );
+      // Someone started or stopped watching your stream: a light tick (not for people you blocked).
+      final watchingNow = me != null && _peerStates[id]!.watching.contains(me);
+      if (sharingScreen && watchingNow != wasWatching && !_blocked.contains(id)) {
+        if (watchingNow) {
+          Sounds.instance.viewerJoined();
+        } else {
+          Sounds.instance.viewerLeft();
+        }
+      }
       notifyListeners();
     } catch (_) {}
+  }
+
+  // ---------- Stream sounds ----------
+
+  /// Who is live in the room (by id) as last heard, to chime when a stream starts or ends. Null outside a room.
+  Set<String>? _live;
+  Timer? _liveCheck;
+
+  Set<String> _liveNow(Room room) {
+    final local = room.localParticipant;
+    return {
+      if (local != null && sharingScreen) local.identity,
+      for (final person in room.remoteParticipants.values)
+        if (!_blocked.contains(person.identity) &&
+            person.videoTrackPublications.any((p) => p.source == TrackSource.screenShareVideo))
+          person.identity,
+    };
+  }
+
+  /// A stream started or ended in the room (yours or someone else's): its chime. Checked a moment after the change,
+  /// so switching what you share (off and straight back on) plays nothing. Someone leaving the room with a stream on
+  /// only plays the leave chime.
+  void _checkStreams(Room room) {
+    _liveCheck?.cancel();
+    _liveCheck = Timer(const Duration(milliseconds: 400), () {
+      if (_room != room || _live == null) return;
+      final now = _liveNow(room);
+      final started = now.difference(_live!).isNotEmpty;
+      final here = {room.localParticipant?.identity, for (final p in room.remoteParticipants.values) p.identity};
+      final ended = _live!.difference(now).any(here.contains);
+      _live = now;
+      if (started) {
+        Sounds.instance.streamStarted();
+      } else if (ended) {
+        Sounds.instance.streamEnded();
+      }
+    });
   }
 
   /// Your microphone or deafen changed in a room (not a DM call): the app tells the server.
@@ -2617,6 +2665,7 @@ class VoiceController extends ChangeNotifier {
           notifyListeners();
         })
         ..on<TrackPublishedEvent>((_) {
+          _checkStreams(room);
           _applyListening();
           notifyListeners();
           unawaited(_applyScreenLimit());
@@ -2631,6 +2680,7 @@ class VoiceController extends ChangeNotifier {
         })
         ..on<ParticipantDisconnectedEvent>((e) {
           _peerStates.remove(e.participant.identity);
+          _checkStreams(room);
           if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherLeft();
           notifyListeners();
           unawaited(_applyScreenLimit());
@@ -2646,6 +2696,7 @@ class VoiceController extends ChangeNotifier {
           notifyListeners();
         })
         ..on<TrackUnpublishedEvent>((_) {
+          _checkStreams(room);
           _forgetStoppedScreens();
           notifyListeners();
           unawaited(_applyScreenLimit());
@@ -2653,6 +2704,7 @@ class VoiceController extends ChangeNotifier {
         // Someone muted, unmuted, deafened or undeafened (see _announce).
         ..on<DataReceivedEvent>(_heard)
         ..on<LocalTrackPublishedEvent>((_) {
+          _checkStreams(room);
           _syncScreenSound();
           notifyListeners();
           unawaited(_applyScreenLimit());
@@ -2664,6 +2716,7 @@ class VoiceController extends ChangeNotifier {
           if (local != null && sound != null && local.getTrackPublicationBySource(TrackSource.screenShareVideo) == null) {
             unawaited(local.removePublishedTrack(sound.sid).catchError((Object _) {}));
           }
+          _checkStreams(room);
           _syncScreenSound();
           notifyListeners();
           unawaited(_applyScreenLimit());
@@ -2697,6 +2750,7 @@ class VoiceController extends ChangeNotifier {
       _room = room;
       since = DateTime.now();
       Sounds.instance.joined();
+      _live = _liveNow(room); // streams already on make no sound
       // You're in: show it now, and finish the rest without making you wait.
       connecting = false;
       notifyListeners();
@@ -2812,6 +2866,9 @@ class VoiceController extends ChangeNotifier {
     serverMuted = false;
     _watching.clear();
     watchingOwnScreen = false;
+    _live = null;
+    _liveCheck?.cancel();
+    _liveCheck = null;
     sharingFrom = null;
     _forgetLiveQuality();
     _forgetScreenLimit();
