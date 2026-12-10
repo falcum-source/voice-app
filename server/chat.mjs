@@ -510,7 +510,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         && { text: fallbackText(row.picture_id), textIsFallback: true }),
       ...(row.edited_at && { editedAt: row.edited_at }),
       ...(row.deleted && { deleted: true }),
-      ...(row.reply_to && { replyTo: replyPreview(q.message.get(row.reply_to), viewerId, encrypted) }),
+      ...(row.reply_to && !row.kind && { replyTo: replyPreview(q.message.get(row.reply_to), viewerId, encrypted) }),
+      // A notice about a message (a pin): that message's id, to go to it.
+      ...(row.reply_to && row.kind && { aboutId: row.reply_to }),
       ...(row.picture_id && !row.deleted && (encrypted || !row.enc) && attachment(row.picture_id)),
       // The rest of an album, each as { picture } or { video } (apps from before albums show only the first).
       ...(row.more_pictures && !row.deleted && (encrypted || !row.enc) && {
@@ -519,7 +521,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       reactions: row.deleted ? [] : reactions.get(row.id) ?? [],
       ...(row.kind && { kind: row.kind }),
       ...(row.forwarded && !row.deleted && { forwarded: true }),
-      ...(row.reply_to && row.no_reply_ping && { replyPing: false }),
+      ...(row.reply_to && row.no_reply_ping && !row.kind && { replyPing: false }),
       // Sent by someone whose role has "No link previews": apps show its links without cards.
       ...(row.no_embeds && !row.deleted && { noEmbeds: true }),
       ...(row.pinned_at && !row.deleted && { pinned: true }),
@@ -697,7 +699,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   const namesYou = username => new RegExp(`(?<![\\w@])@${username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_]|\\.[A-Za-z0-9_])`, 'i');
 
   // ---------- Inbox: the messages that tagged you ----------
-  // Across all your servers (or one: ?groupId=), newest first, read or not: those that @name you, ping you through a
+  // Across all your servers (or one: ?groupId=), newest first, read or not, sent since you joined: those that @name you, ping you through a
   // role or @everyone / @here, or reply to you, in channels you can see. ?beforeSeq= gets the next page. Each says
   // its server and channel, whether you've read it yet (`unread`), and why it's here (`reason`: 'mention' or 'reply').
   const INBOX_PAGE = 30;
@@ -712,6 +714,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       AND m.deleted = 0 AND m.enc IS NULL AND m.kind IS NULL
       AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform())
       AND ((r.user_id = @me AND m.no_reply_ping = 0) OR m.text LIKE '%@' || @name || '%' OR role_ping)
+      -- Only since you joined that server: tags from before (or from an earlier time you were in it) aren't for you now.
+      AND m.created_at >= (SELECT mb.joined_at FROM members mb JOIN channels ch ON ch.group_id = mb.group_id
+        WHERE ch.id = m.channel_id AND mb.user_id = @me)
       AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id)
       AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = @me AND h.message_id = m.id)
     ORDER BY m.seq DESC LIMIT ${INBOX_BATCH}`);
@@ -1332,7 +1337,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         }
         // A line in the chat, like "ana joined": who pinned or unpinned a message (both kind 'pin', so apps already
         // out show it with the pushpin).
-        postNotice(channel.id, req.user.id, 'pin', `${shownName(req.user.username)} ${pinned ? 'pinned' : 'unpinned'} a message.`);
+        // It keeps which message (`about`), so tapping "pinned" in it goes to that message.
+        postNotice(channel.id, req.user.id, 'pin', `${shownName(req.user.username)} ${pinned ? 'pinned' : 'unpinned'} a message.`, { about: message.id });
         bump(channel.id);
       }
       return { message: shape([q.message.get(message.id)], req.user.id, readsEncrypted(req))[0] };
@@ -1958,13 +1964,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   }
 
   // A line of its own in a chat rather than a message: someone joined or left a server ('join' / 'leave'), pinned a
-  // message ('pin'), or a call started in a DM or group chat ('call'). Gives the message's id.
-  function postNotice(channelId, userId, kind, words, { picture = null, max = MAX_TEXT, platform = null } = {}) {
+  // message ('pin'), or a call started in a DM or group chat ('call'). Gives the message's id. `about`: the message it
+  // is about (a pin's), kept in reply_to with its ping off, so it's never taken for a reply to that message's sender.
+  function postNotice(channelId, userId, kind, words, { picture = null, max = MAX_TEXT, platform = null, about = null } = {}) {
     const channel = channelId && q.channel.get(channelId);
     if (!channel || !words) return null;
     const id = randomUUID();
-    db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, kind, platform) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)')
-      .run(id, channel.id, userId, words.slice(0, max), now(), picture, kind, platform);
+    db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, no_reply_ping, created_at, picture_id, kind, platform) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, channel.id, userId, words.slice(0, max), about, about ? 1 : 0, now(), picture, kind, platform);
     bump(channel.id);
     return id;
   }
