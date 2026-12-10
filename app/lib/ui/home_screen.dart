@@ -2885,17 +2885,18 @@ class UserBar extends StatelessWidget {
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontWeight: FontWeight.w700),
                                 ),
-                                Text(
-                                  voice.connected
-                                      ? 'In voice'
-                                      : custom != null
-                                      ? custom.label
-                                      : isPhone && state.gameAudio
-                                      ? 'Game audio on'
-                                      : statusLook(status).$2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 11, color: mutedText),
-                                ),
+                                if (!voice.connected && custom != null && !custom.expired)
+                                  CustomStatusLine(custom, style: const TextStyle(fontSize: 11, color: mutedText))
+                                else
+                                  Text(
+                                    voice.connected
+                                        ? 'In voice'
+                                        : isPhone && state.gameAudio
+                                        ? 'Game audio on'
+                                        : statusLook(status).$2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 11, color: mutedText),
+                                  ),
                               ],
                             ),
                           ),
