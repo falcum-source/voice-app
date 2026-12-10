@@ -270,6 +270,17 @@ bool FlutterWindow::OnCreate() {
           } else {
             result->Success();
           }
+        } else if (method == "runningApps") {
+          flutter::EncodableList apps;
+          for (const desktop::RunningApp& app : desktop::RunningApps()) {
+            apps.push_back(flutter::EncodableValue(flutter::EncodableMap{
+                {flutter::EncodableValue("path"), flutter::EncodableValue(Utf8FromUtf16(app.path.c_str()))},
+                {flutter::EncodableValue("title"), flutter::EncodableValue(Utf8FromUtf16(app.title.c_str()))},
+                {flutter::EncodableValue("foreground"), flutter::EncodableValue(app.foreground)},
+                {flutter::EncodableValue("fullscreen"), flutter::EncodableValue(app.fullscreen)},
+            }));
+          }
+          result->Success(flutter::EncodableValue(apps));
         } else if (method == "machine") {
           flutter::EncodableList cards;
           for (const std::string& card : desktop::GraphicsCards()) cards.push_back(flutter::EncodableValue(card));

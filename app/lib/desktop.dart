@@ -156,6 +156,22 @@ class Desktop {
   static Future<Map<Object?, Object?>?> usage() async =>
       available ? await _channel.invokeMethod<Map<Object?, Object?>>('usage') : null;
 
+  /// The other apps with a window open (windows/runner/games.cpp): each one's program path, window title, and whether
+  /// it's in front or covers its whole screen. Empty where that can't be read.
+  static Future<List<({String path, String title, bool foreground, bool fullscreen})>> runningApps() async {
+    final got = await _call<List<Object?>>('runningApps');
+    return [
+      for (final a in got ?? const [])
+        if (a is Map)
+          (
+            path: a['path'] as String? ?? '',
+            title: a['title'] as String? ?? '',
+            foreground: a['foreground'] == true,
+            fullscreen: a['fullscreen'] == true,
+          ),
+    ];
+  }
+
   /// The processor's name and the graphics cards' ({processor, graphicsCards}).
   static Future<Map<Object?, Object?>?> machine() => _call<Map<Object?, Object?>>('machine');
 }

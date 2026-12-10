@@ -4,6 +4,7 @@
 // owner can also remove or ban them from that server, and a group chat's owner can remove them from it. While they're
 // in your call: mute them for you and set how loud they are for you. On a PC, a bar at the bottom sends them a DM
 // (Enter) without leaving where you are.
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
@@ -756,6 +757,11 @@ class _ProfileCardState extends State<_ProfileCard> {
                                 ]),
                               ),
                       ),
+                    // What they're playing, as their Windows app found it.
+                    if ((isMe ? state.myActivity : p.user.activity) case final playing?) ...[
+                      _box([const Text('PLAYING', style: _section), const SizedBox(height: 8), _Playing(playing)]),
+                      const SizedBox(height: 12),
+                    ],
                     if (isMe) ...[_statusPicker(), const SizedBox(height: 12)],
                     if (p.look.bio.isNotEmpty) ...[
                       _box([
@@ -1030,4 +1036,67 @@ class _Chip extends StatelessWidget {
       style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color ?? accent),
     ),
   );
+}
+
+/// A game someone is playing: its name and how long they've been at it (counting on while the card is open).
+class _Playing extends StatefulWidget {
+  const _Playing(this.activity);
+  final Activity activity;
+
+  @override
+  State<_Playing> createState() => _PlayingState();
+}
+
+class _PlayingState extends State<_Playing> {
+  late final Timer _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 30), (_) => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _tick.cancel();
+    super.dispose();
+  }
+
+  String get _for {
+    final minutes = DateTime.now().difference(widget.activity.since).inMinutes;
+    if (minutes < 1) return 'Just started';
+    if (minutes < 60) return 'For $minutes min';
+    final hours = minutes ~/ 60;
+    return minutes % 60 == 0 ? 'For $hours h' : 'For $hours h ${minutes % 60} min';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = Theme.of(context).colorScheme.primary;
+    return Row(
+      children: [
+        Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(color: accent.withValues(alpha: .18), borderRadius: BorderRadius.circular(10)),
+          child: Icon(Icons.sports_esports_rounded, color: accent, size: 24),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                widget.activity.name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+              ),
+              Text(_for, style: const TextStyle(color: mutedText, fontSize: 12)),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }

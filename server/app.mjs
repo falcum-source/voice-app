@@ -320,7 +320,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // the name part of their username.
   const seenName = username => displayNames.get(username) ?? shownName(username);
   const publicUser = user => ({ id: user.id, username: user.username, ...(user.email && { email: user.email }),
-    ...(user.status && { status: user.status }), ...withCustomStatus(user.id) });
+    ...(user.status && { status: user.status }), ...withCustomStatus(user.id), ...withActivity(user.id, user.status) });
 
   // ---------- Status ----------
   // Someone is online while their app keeps asking the server for things (it always has a wait open, renewed at least
@@ -368,7 +368,22 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const custom = customStatusOf(userId);
     return custom ? { customStatus: custom } : {};
   };
-  const withStatus = ({ status, ...member }) => ({ ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id) });
+  // What people are playing (the Windows app sees the game running and says so; see PUT /api/me/activity), by user
+  // id. Kept only in memory, like `away`: it ends when the game closes, the app goes quiet, or they show as offline.
+  const activities = new Map();
+  const activityOf = (userId, chosen) => {
+    const playing = activities.get(userId);
+    if (!playing || statusOf(userId, chosen) === 'offline') return null;
+    return { kind: 'playing', name: playing.name, since: playing.since };
+  };
+  // `activity` is only there while someone is playing; apps from before ignore it. [chosen]: their chosen status, when
+  // the caller has it (otherwise read).
+  const withActivity = (userId, chosen) => {
+    const playing = activities.has(userId) && activityOf(userId, chosen === undefined ? q.userById.get(userId)?.status : chosen);
+    return playing ? { activity: playing } : {};
+  };
+  const withStatus = ({ status, ...member }) => ({ ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id),
+    ...withActivity(member.id, status) });
   // Their servers show the change straight away (DM lists catch up at their next check, every few seconds).
   // Friends and the people you have DMs with hear at once too (their friends and DM lists reload).
   const presenceChanged = userId => {
@@ -382,7 +397,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   setInterval(() => {
     for (const [userId, at] of lastSeen) {
       if (now() - at <= ONLINE_MS) wentAway.delete(userId);
-      else if (!wentAway.has(userId)) { wentAway.add(userId); away.delete(userId); presenceChanged(userId); }
+      else if (!wentAway.has(userId)) { wentAway.add(userId); away.delete(userId); activities.delete(userId); presenceChanged(userId); }
       // Away for long and already told: forgotten (no entry reads the same, as offline), so the map doesn't grow forever.
       else if (now() - at > 10 * ONLINE_MS) { lastSeen.delete(userId); wentAway.delete(userId); }
     }
@@ -1230,6 +1245,27 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     presenceChanged(req.user.id);
     return { customStatus: customStatusOf(req.user.id) };
   }));
+  // What you're playing (the Windows app finds the game running): { name, since } (since: when it started, ms; at most
+  // a day back), or { name: null } when you stopped. Up to 64 characters, no swearing or slurs (a game's name comes
+  // from its folder, which anyone can rename). Only told to others when it changes; the app says it again every few
+  // minutes, as the server forgets it when it restarts.
+  app.put('/api/me/activity', auth, limiter(120, 600e3, req => req.user.id), route(req => {
+    const name = String(req.body.name ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim();
+    if ([...name].length > 64) fail(400, 'That name is too long.');
+    if (name && hasProfanity(name)) fail(400, 'That name can’t be shown.');
+    const before = activities.get(req.user.id);
+    if (!name) {
+      activities.delete(req.user.id);
+      if (before) presenceChanged(req.user.id);
+      return { activity: null };
+    }
+    const asked = Number(req.body.since);
+    const since = before?.name === name ? before.since
+      : Number.isFinite(asked) && asked <= now() && asked > now() - 864e5 ? Math.round(asked) : now();
+    activities.set(req.user.id, { name, since });
+    if (before?.name !== name) presenceChanged(req.user.id);
+    return { activity: activityOf(req.user.id, req.user.status) };
+  }));
   app.delete('/api/me/avatar', auth, route(req => { q.dropAvatar.run(req.user.id); }));
 
   // A new name. The #tag stays the same when nobody else has the new name with it; otherwise you get a new one.
@@ -1860,7 +1896,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const serverJoinedAt = server ? q.memberSince.get(server, other.id)?.joined_at : undefined;
     return {
       user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status),
-        ...withCustomStatus(other.id), ...profileShape(other.id) },
+        ...withCustomStatus(other.id), ...withActivity(other.id, other.status), ...profileShape(other.id) },
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
