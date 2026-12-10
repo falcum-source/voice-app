@@ -1290,8 +1290,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           const whose = message.user_id === req.user.id ? 'their own message' : `a message by ${shownName(q.usernameOf.get(message.user_id)?.username ?? 'someone')}`;
           audit(group.id, req.user.id, `${pinned ? 'pinned' : 'unpinned'} ${whose} in #${channel.name}`);
         }
-        // A line in the chat, like "ana joined": who pinned a message (not when one is unpinned).
-        if (pinned) postNotice(channel.id, req.user.id, 'pin', `${shownName(req.user.username)} pinned a message.`);
+        // A line in the chat, like "ana joined": who pinned or unpinned a message (both kind 'pin', so apps already
+        // out show it with the pushpin).
+        postNotice(channel.id, req.user.id, 'pin', `${shownName(req.user.username)} ${pinned ? 'pinned' : 'unpinned'} a message.`);
         bump(channel.id);
       }
       return { message: shape([q.message.get(message.id)], req.user.id, readsEncrypted(req))[0] };
