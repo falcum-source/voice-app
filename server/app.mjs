@@ -714,7 +714,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id) }),
       emojis: eq.list.all(group.id).map(e => ({ id: e.id, name: e.name })),
       ...soundboardOf(group.id),
-      ...(eq.iconAt.get(group.id) && { icon: eq.iconAt.get(group.id).updated_at.toString(36) }) };
+      ...(eq.iconAt.get(group.id) && { icon: eq.iconAt.get(group.id).updated_at.toString(36) }),
+      ...(eq.bannerAt.get(group.id) && { banner: eq.bannerAt.get(group.id).updated_at.toString(36) }) };
   }
 
   // ---------- Roles and join/leave messages ----------
@@ -1419,8 +1420,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.get('/api/invites/:code', auth, lookupLimit, route(req => {
     const group = q.groupByCode.get(codeOf(req.params.code));
     if (!group) fail(404, 'This invite link doesn’t work anymore. Ask for a new one.');
+    const iconAt = eq.iconAt.get(group.id)?.updated_at;
+    const bannerAt = eq.bannerAt.get(group.id)?.updated_at;
     return { invite: { code: group.invite_code, groupId: group.id, name: group.name, members: q.memberCount.get(group.id).n,
-      joined: Boolean(q.member.get(group.id, req.user.id)) } };
+      joined: Boolean(q.member.get(group.id, req.user.id)),
+      ...(iconAt && { icon: iconAt.toString(36) }), ...(bannerAt && { banner: bannerAt.toString(36) }) } };
   }));
 
   // With `mark`, waits until the group has changed since then (see Live group marks).
@@ -2174,6 +2178,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     putIcon: db.prepare(`INSERT INTO group_icons (group_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(group_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     dropIcon: db.prepare('DELETE FROM group_icons WHERE group_id = ?'),
+    bannerAt: db.prepare('SELECT updated_at FROM group_banners WHERE group_id = ?'),
+    banner: db.prepare('SELECT image, type, updated_at FROM group_banners WHERE group_id = ?'),
+    putBanner: db.prepare(`INSERT INTO group_banners (group_id, image, type, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
+    dropBanner: db.prepare('DELETE FROM group_banners WHERE group_id = ?'),
   };
   const emojiNameIn = value => /^:([A-Za-z0-9_]{2,32}):$/.exec(String(value))?.[1] ?? '';
   const emojiName = value => {
@@ -2388,6 +2397,41 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const icon = eq.icon.get(req.params.groupId);
     if (!icon) return next(new ApiError(404, 'No icon.'));
     sendPicture(req, res, icon, icon.updated_at.toString(36));
+  });
+
+  // The server's banner: a wide picture (made 16:9 by the app; GIFs and moving WebPs go up as they are, so up to
+  // 10 MB, like profile banners) across the top of its channel list and on its invites.
+  const groupBannerBody = express.raw({ type: () => true, limit: MAX_BANNER_BYTES });
+  const readGroupBanner = (req, res, next) => groupBannerBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Banners can be up to 10 MB.') : error));
+  app.put('/api/groups/:groupId/banner', auth, limiter(30, 3600e3, req => req.user.id), readGroupBanner, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    const { bytes, type } = pictureIn(req);
+    await moderation.checkPicture(bytes, type, req.user, { where: 'a server banner', groupId: group.id });
+    eq.putBanner.run(group.id, bytes, type, now());
+    audit(group, req, 'changed the server banner');
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  app.delete('/api/groups/:groupId/banner', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    eq.dropBanner.run(group.id);
+    audit(group, req, 'removed the server banner');
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  // Anyone signed in can see a server's banner (it shows on invites too).
+  app.get('/api/groups/:groupId/banner', auth, (req, res, next) => {
+    const banner = eq.banner.get(req.params.groupId);
+    if (!banner) return next(new ApiError(404, 'No banner.'));
+    sendPicture(req, res, banner, banner.updated_at.toString(36));
+  });
+  // And without signing in, to whoever has a working invite: the picture a shared invite link shows in other apps.
+  app.get('/invite/:code/banner', (req, res, next) => {
+    const group = q.groupByCode.get(codeOf(req.params.code));
+    const banner = group && eq.banner.get(group.id);
+    if (!banner) return next(new ApiError(404, 'No banner.'));
+    res.set({ 'cache-control': 'public, max-age=3600', 'content-type': banner.type }).end(Buffer.from(banner.image));
   });
 
   app.delete('/api/roles/:roleId', auth, route(async req => {
@@ -3763,18 +3807,28 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }));
     // Invite and friend links open the site, which asks "Join …?" or "Add … as a friend?". Shared in a chat app, they
     // show a card saying what they are.
-    const page = (title, description) => {
+    // [image]: a wide picture (a server's banner) shown big on the card instead of the app's icon.
+    const page = (title, description, image = null) => {
       const html = readFileSync(`${webDir}/index.html`, 'utf8');
       const safe = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-      return html
+      let out = html
         .replace(/(<meta property="og:title" content=")[^"]*/, `$1${safe(title)}`)
         .replace(/(<meta property="og:description" content=")[^"]*/, `$1${safe(description)}`);
+      if (image) {
+        out = out
+          .replace(/(<meta property="og:image" content=")[^"]*/, `$1${safe(image)}`)
+          .replace(/\s*<meta property="og:image:(width|height)" content="[^"]*">/g, '')
+          .replace(/(<meta name="twitter:card" content=")[^"]*/, '$1summary_large_image');
+      }
+      return out;
     };
     app.get('/invite/:code', (req, res) => {
       const group = q.groupByCode.get(codeOf(req.params.code));
       const members = group ? q.memberCount.get(group.id).n : 0;
+      const bannerAt = group && eq.bannerAt.get(group.id)?.updated_at;
+      const banner = bannerAt && `https://${req.get('host')}/invite/${encodeURIComponent(group.invite_code)}/banner?v=${bannerAt.toString(36)}`;
       res.set('cache-control', 'no-cache').type('html').send(group
-        ? page(`Join ${group.name} on Destinova`, `You’re invited to ${group.name} (${members} ${members === 1 ? 'member' : 'members'}).`)
+        ? page(`Join ${group.name} on Destinova`, `You’re invited to ${group.name} (${members} ${members === 1 ? 'member' : 'members'}).`, banner)
         : page('Destinova', 'This invite link doesn’t work anymore.'));
     });
     app.get('/add/:code', (req, res) => {

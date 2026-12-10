@@ -320,6 +320,13 @@ export function openDatabase(dataDir) {
     type TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   )`);
+  // A server's banner: a wide (16:9) picture across the top of its channel list and on its invites.
+  db.exec(`CREATE TABLE IF NOT EXISTS group_banners (
+    group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
+    image BLOB NOT NULL,
+    type TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`);
   // A server's soundboard: short sounds anyone in its voice rooms can play for the room (see soundboard.mjs). `key` is
   // in the address the apps' players fetch the file from, as they can't sign in; `duration` is in ms when known.
   db.exec(`CREATE TABLE IF NOT EXISTS group_sounds (
