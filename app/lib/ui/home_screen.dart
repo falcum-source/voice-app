@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:material_ui/material_ui.dart';
 
@@ -25,6 +26,7 @@ import 'friends_view.dart';
 import 'inbox_view.dart';
 import 'levels_view.dart';
 import 'loading.dart';
+import 'message_search.dart' show showMessageSearch, isFindKey, SearchShortcut;
 import 'privacy_dialog.dart';
 import 'profile_card.dart' show canMoveIn, changeNickname, moveToRoom;
 import 'role_name.dart';
@@ -47,6 +49,8 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_find);
+    unawaited(SearchShortcut.load());
     // The website opened with an invite or friend link (…/invite/CODE, …/add/CODE): ask about it once signed in,
     // and put the address back to the plain site so a reload doesn't ask again.
     if (kIsWeb) {
@@ -74,8 +78,19 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_find);
     IncomingLinks.instance.stopListening(_openIncoming);
     super.dispose();
+  }
+
+  /// The search shortcut (Ctrl+F unless changed) with no chat on screen (the friends list, a voice room, a server's members): the search, to find
+  /// someone and message them. An open chat takes Ctrl+F itself, to search its messages too.
+  bool _find(KeyEvent event) {
+    if (!isFindKey(event) || !mounted || ChatView.anyOpen) return false;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+    final width = MediaQuery.sizeOf(context).width;
+    unawaited(showMessageSearch(context, AppScope.of(context), null, corner: Offset(width - 8, 52)));
+    return true;
   }
 
   @override
@@ -2953,17 +2968,18 @@ class UserBar extends StatelessWidget {
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontWeight: FontWeight.w700),
                                 ),
-                                Text(
-                                  voice.connected
-                                      ? 'In voice'
-                                      : custom != null
-                                      ? custom.label
-                                      : isPhone && state.gameAudio
-                                      ? 'Game audio on'
-                                      : statusLook(status).$2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 11, color: mutedText),
-                                ),
+                                if (!voice.connected && custom != null && !custom.expired)
+                                  CustomStatusLine(custom, style: const TextStyle(fontSize: 11, color: mutedText))
+                                else
+                                  Text(
+                                    voice.connected
+                                        ? 'In voice'
+                                        : isPhone && state.gameAudio
+                                        ? 'Game audio on'
+                                        : statusLook(status).$2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 11, color: mutedText),
+                                  ),
                               ],
                             ),
                           ),

@@ -14,4 +14,13 @@ void main() {
     final text = parseInline('x <:a_b:12345678-aa> y <:c_d:12345678-bb>').map((s) => s.text).join();
     expect(text, 'x <:a_b:12345678-aa> y <:c_d:12345678-bb>');
   });
+
+  test('a custom status with a custom emoji', () {
+    const token = '<:cool_cat:0f8a3c2e-1b2c-4d5e-8f90-123456789abc>';
+    final status = CustomStatus.fromJson({'customEmoji': token, 'text': 'Chilling'})!;
+    expect(status.emoji, token);
+    expect(status.label, '$token Chilling');
+    expect(status.toJson(), {'customEmoji': token, 'text': 'Chilling'});
+    expect(CustomStatus.fromJson({'emoji': '🎮'})!.toJson(), {'emoji': '🎮'});
+  });
 }
