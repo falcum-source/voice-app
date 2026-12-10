@@ -715,6 +715,13 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The font your name shows in for everyone (an id from font_choices.dart's nameFonts), or null for the app's own.
+  Future<void> setNameFont(String? font) async {
+    await api.setNameFont(font); // (the answer names you, so nameFontOf picks it up)
+    _save();
+    notifyListeners();
+  }
+
   /// Your status: 'online', 'idle', 'dnd' (do not disturb) or 'offline' (you look offline to everyone else).
   Future<void> setStatus(String status) async {
     final before = user;

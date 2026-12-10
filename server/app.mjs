@@ -36,6 +36,9 @@ const SESSION_DAYS = 90;
 const MAX_GROUPS_OWNED = 25;
 const MAX_GROUP_CHAT = 30; // people in a group chat, you included
 const MAX_ROOMS = 20;
+// The fonts people can pick for their name (the apps carry them: app/lib/ui/font_choices.dart, same ids).
+export const NAME_FONTS = ['bangers', 'bebas', 'caveat', 'cinzel', 'comfortaa', 'creepster', 'fredoka', 'lobster', 'monoton',
+  'orbitron', 'pacifico', 'marker', 'pixel', 'righteous', 'spacemono'];
 const CODE_MINUTES = 15;
 const CODE_ATTEMPTS = 5;
 const newCode = () => String(randomInt(0, 1e6)).padStart(6, '0');
@@ -113,10 +116,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Which app is asking, for the rest of the request (update posts for other platforms' builds are left out).
   app.use((req, _res, next) => viewer.run({ platform: viewerPlatform(req) }, next));
   // Everyone named in an answer (any object with a username) comes with the display name they chose, if they chose one,
-  // so the apps show it wherever they show that person. Apps from before display names ignore it.
+  // and the font their name is in (nameFont), so the apps show them wherever they show that person. Apps from before
+  // ignore them.
   app.use((_req, res, next) => {
     const json = res.json.bind(res);
-    res.json = body => json(displayNames.size ? withDisplayNames(body) : body);
+    res.json = body => json(displayNames.size || nameFonts.size ? withDisplayNames(body) : body);
     next();
   });
 
@@ -219,6 +223,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     usersNamed: db.prepare("SELECT * FROM users WHERE username LIKE ? ESCAPE '\\' LIMIT 2"),
     rename: db.prepare('UPDATE users SET username = ? WHERE id = ?'),
     setDisplayName: db.prepare('UPDATE users SET display_name = ? WHERE id = ?'),
+    setNameFont: db.prepare('UPDATE users SET name_font = ? WHERE id = ?'),
     putPending: db.prepare(`INSERT INTO pending_signups (email, username, password, code_hash, expires_at, attempts, terms_at) VALUES (?, ?, ?, ?, ?, 0, ?)
       ON CONFLICT(email) DO UPDATE SET username = excluded.username, password = excluded.password, code_hash = excluded.code_hash,
       expires_at = excluded.expires_at, attempts = 0, terms_at = excluded.terms_at`),
@@ -279,11 +284,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const voiceRoom = roomId => 'room_' + roomId;
   const callRoom = chatId => 'call_' + chatId; // a DM's or group chat's call
   // Display names by username (only people who chose one), read again whenever a name changes or an account goes.
+  // Name fonts the same way: the font each person's name shows in (only people who chose one; see NAME_FONTS).
   const displayNames = new Map();
+  const nameFonts = new Map();
   const loadDisplayNames = () => {
     displayNames.clear();
-    for (const u of db.prepare('SELECT username, display_name FROM users WHERE display_name IS NOT NULL').all()) {
-      displayNames.set(u.username, u.display_name);
+    nameFonts.clear();
+    for (const u of db.prepare('SELECT username, display_name, name_font FROM users WHERE display_name IS NOT NULL OR name_font IS NOT NULL').all()) {
+      if (u.display_name != null) displayNames.set(u.username, u.display_name);
+      if (u.name_font != null && NAME_FONTS.includes(u.name_font)) nameFonts.set(u.username, u.name_font);
     }
   };
   loadDisplayNames();
@@ -291,9 +300,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (Array.isArray(value)) return value.map(withDisplayNames);
     if (!value || typeof value !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return value;
     const out = {};
-    for (const [key, item] of Object.entries(value)) if (key !== 'displayName') out[key] = withDisplayNames(item);
+    for (const [key, item] of Object.entries(value)) if (key !== 'displayName' && key !== 'nameFont') out[key] = withDisplayNames(item);
     const shown = typeof value.username === 'string' && displayNames.get(value.username);
     if (shown) out.displayName = shown;
+    const font = typeof value.username === 'string' && nameFonts.get(value.username);
+    if (font) out.nameFont = font;
     return out;
   };
   // A display name (or a server nickname, [what]): any letters, emoji and spaces (not invisible or control
@@ -1240,6 +1251,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     loadDisplayNames();
     presenceChanged(me.id);
     return { user: publicUser(q.userById.get(me.id)) };
+  }));
+
+  // The font your name shows in for everyone (one of NAME_FONTS, which the apps carry), or null for the app's own.
+  app.put('/api/me/name-font', auth, limiter(30, 3600e3, req => req.user.id), route(req => {
+    const font = req.body?.nameFont ?? null;
+    if (font !== null && !NAME_FONTS.includes(font)) fail(400, 'Unknown font.');
+    q.setNameFont.run(font, req.user.id);
+    loadDisplayNames();
+    presenceChanged(req.user.id);
+    return { user: publicUser(q.userById.get(req.user.id)) };
   }));
 
   // Anyone signed in can see anyone's picture, by username (the app shows people by name everywhere). The answer has

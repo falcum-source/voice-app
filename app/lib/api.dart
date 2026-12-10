@@ -112,6 +112,7 @@ class User {
     'id': id,
     'username': username,
     if (displayName != null) 'displayName': displayName,
+    'nameFont': ?nameFontOf(username),
     'email': email,
     'roleIds': roleIds,
     'status': status,
@@ -171,10 +172,23 @@ String handleName(String username) => username.replaceAll(_tag, '');
 /// Display names by username, as the server last sent them.
 final _displayNames = <String, String>{};
 
-/// Remembers the display name (or that there's none) of a person the server named; gives it.
+/// The font someone picked for their name (an id from font_choices.dart's nameFonts), as the server last sent it; null
+/// for the app's own font.
+String? nameFontOf(String username) => _nameFonts[username];
+
+/// Name fonts by username, as the server last sent them (only people who picked one).
+final _nameFonts = <String, String>{};
+
+/// Remembers the display name and name font (or that there's none) of a person the server named; gives the name.
 String? _learnName(Map json) {
   final username = json['username'];
   if (username is! String) return null;
+  final font = json['nameFont'];
+  if (font is String && font.isNotEmpty) {
+    _nameFonts[username] = font;
+  } else {
+    _nameFonts.remove(username);
+  }
   final shown = json['displayName'];
   if (shown is String && shown.isNotEmpty) return _displayNames[username] = shown;
   _displayNames.remove(username);
@@ -2130,6 +2144,10 @@ class Api {
   );
 
   /// The name people see; empty for none (the name part of your username shows).
+  /// The font your name shows in for everyone (an id from font_choices.dart's nameFonts), or null for the app's own.
+  Future<User> setNameFont(String? font) async =>
+      User.fromJson((await _send('PUT', '/api/me/name-font', {'nameFont': font}))['user'] as Map<String, dynamic>);
+
   Future<User> setDisplayName(String displayName) async => User.fromJson(
     (await _send('PUT', '/api/me/display-name', {'displayName': displayName.trim()}))['user'] as Map<String, dynamic>,
   );

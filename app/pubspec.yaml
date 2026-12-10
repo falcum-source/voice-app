@@ -87,6 +87,8 @@ flutter:
     - assets/icon/icon.png
     - assets/icon/icon_rounded.png
     - assets/sounds/
+    # Fonts people can pick for their name, loaded only when a name is in one (ui/font_choices.dart).
+    - assets/fonts/names/
   # The faint noise over frosted glass (theme.dart's _Grain).
   shaders:
     - shaders/grain.frag

@@ -11,7 +11,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api.dart' show shownName;
 import '../avatars.dart';
+import '../font_file.dart';
 import '../sounds.dart';
+import 'font_choices.dart';
 import 'glass_window.dart';
 
 /// A test app (built with TEST_APP=true): it talks to the test site, has a purple icon and says "Test build" in its
@@ -172,6 +174,12 @@ class Appearance extends ChangeNotifier {
   String highlight = 'classic';
   int highlightFrom = 0xFF5F6D;
   int highlightTo = 0xFFC371;
+  // The app's font (see font_choices.dart's appFontChoices), kept per device, not on the account: installed fonts and
+  // your own file are this device's. [appFontName]: the installed font's name; [ownFontName]: your file's name.
+  String appFont = 'inter';
+  String appFontName = '';
+  String ownFontName = '';
+  String? _ownFamily; // your file, once loaded
 
   static String _knownHighlight(Object? v) =>
       v == 'theme' || v == 'custom' || highlightPresets.any((p) => p.$1 == v) ? v as String : 'classic';
@@ -275,9 +283,65 @@ class Appearance extends ChangeNotifier {
     highlight = _knownHighlight(prefs.getString('appearance.highlight'));
     highlightFrom = (prefs.getInt('appearance.highlightFrom') ?? highlightFrom) & 0xFFFFFF;
     highlightTo = (prefs.getInt('appearance.highlightTo') ?? highlightTo) & 0xFFFFFF;
+    appFont = _knownFont(prefs.getString('appearance.font'));
+    appFontName = prefs.getString('appearance.fontName') ?? '';
+    ownFontName = prefs.getString('appearance.ownFontName') ?? '';
+    if (appFont == 'file') unawaited(_loadOwnFont());
     _apply();
     if (seeThrough) unawaited(setSeeThrough(true, style: glassStyle));
   }
+
+  static String _knownFont(Object? v) => appFontChoices.any((c) => c.$1 == v) ? v as String : 'inter';
+
+  /// Your font file, from this device (the app opens in Inter until it's in).
+  Future<void> _loadOwnFont() async {
+    final bytes = await readOwnFont();
+    final family = bytes == null ? null : await loadOwnFontFamily(bytes);
+    if (family == null || appFont != 'file') return;
+    _ownFamily = family;
+    _changed(byUser: false);
+  }
+
+  /// Picks the app's font: 'inter', 'system', or 'installed' / 'file' once one is given (see [setInstalledFont] and
+  /// [setOwnFont]).
+  void setAppFont(String choice) {
+    appFont = _knownFont(choice);
+    unawaited(_prefs?.setString('appearance.font', appFont));
+    if (appFont == 'file' && _ownFamily == null && ownFontName.isNotEmpty) unawaited(_loadOwnFont());
+    _changed(byUser: false); // kept on this device only
+  }
+
+  /// The app in a font installed on this computer, by its name ("Segoe UI", "Comic Sans MS").
+  void setInstalledFont(String name) {
+    appFontName = name.trim();
+    unawaited(_prefs?.setString('appearance.fontName', appFontName));
+    setAppFont(appFontName.isEmpty ? 'inter' : 'installed');
+  }
+
+  /// The app in a font file you picked ([name]: the file's name, to show). Gives what went wrong, or null.
+  Future<String?> setOwnFont(Uint8List bytes, String name) async {
+    if (bytes.length > maxOwnFontBytes) return 'That file is too big. Fonts can be up to ${maxOwnFontBytes >> 20} MB.';
+    final family = await loadOwnFontFamily(bytes);
+    if (family == null) return 'That isn’t a font the app can use. Pick a .ttf or .otf file.';
+    try {
+      await writeOwnFont(bytes);
+    } catch (e) {
+      return 'Couldn’t keep the font on this device: $e';
+    }
+    _ownFamily = family;
+    ownFontName = name;
+    unawaited(_prefs?.setString('appearance.ownFontName', name));
+    setAppFont('file');
+    return null;
+  }
+
+  /// The family the app's text is in, from the choice (Inter where the choice can't be used, or isn't loaded yet).
+  String? get _fontFamily => switch (appFont) {
+    'system' => kIsWeb ? 'Inter' : null,
+    'installed' => canUseInstalledFonts && appFontName.isNotEmpty ? appFontName : 'Inter',
+    'file' => _ownFamily ?? 'Inter',
+    _ => 'Inter',
+  };
 
   /// Called after each change the user makes here (not after [applyJson] or [resetLocal]), so it can be saved to
   /// their account.
@@ -441,7 +505,8 @@ class Appearance extends ChangeNotifier {
     highlight = 'classic';
     highlightFrom = 0xFF5F6D;
     highlightTo = 0xFFC371;
-    for (final key in ['appearance.highlight', 'appearance.highlightFrom', 'appearance.highlightTo', 'appearance.snowQuality', 'appearance.snowPauseSharing', 'appearance.effectsOnlyInFront', 'appearance.season', 'appearance.snow', 'appearance.snowAlone', 'appearance.seasonSounds', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
+    if (byUser) appFont = 'inter'; // (kept on signing out: it's this device's, not the account's)
+    for (final key in [if (byUser) 'appearance.font', 'appearance.highlight', 'appearance.highlightFrom', 'appearance.highlightTo', 'appearance.snowQuality', 'appearance.snowPauseSharing', 'appearance.effectsOnlyInFront', 'appearance.season', 'appearance.snow', 'appearance.snowAlone', 'appearance.seasonSounds', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
       unawaited(_prefs?.remove(key));
     }
     _changed(byUser: byUser);
@@ -535,6 +600,7 @@ class Appearance extends ChangeNotifier {
     final glass = glassy;
     final theme = seasonTheme;
     Sounds.instance.soundSet = soundSet;
+    appFontFamily = _fontFamily;
     accent = accentColor;
     // Dark text on light accents, white on dark ones; tinted with the accent so it doesn't look grey.
     accentInk = accent.computeLuminance() > .35 ? Color.lerp(Colors.black, accent, .14)! : Colors.white;
@@ -776,7 +842,14 @@ ThemeData buildTheme() {
         : null,
   );
   TextStyle font(double size, FontWeight weight, [Color? color]) =>
-      TextStyle(fontFamily: 'Inter', fontSize: size, fontWeight: weight, color: color, letterSpacing: -.1);
+      TextStyle(
+        fontFamily: appFontFamily,
+        fontFamilyFallback: appFontFallback,
+        fontSize: size,
+        fontWeight: weight,
+        color: color,
+        letterSpacing: -.1,
+      );
   final menuStyle = MenuStyle(
     backgroundColor: WidgetStatePropertyAll(dialogColor),
     surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
@@ -788,7 +861,8 @@ ThemeData buildTheme() {
   final density = phone ? const VisualDensity(horizontal: -1, vertical: -2) : VisualDensity.compact;
   final theme = ThemeData(
     colorScheme: scheme,
-    fontFamily: 'Inter',
+    fontFamily: appFontFamily,
+    fontFamilyFallback: appFontFallback,
     visualDensity: density,
     materialTapTargetSize: phone ? MaterialTapTargetSize.padded : MaterialTapTargetSize.shrinkWrap,
     // In frosted glass, pages open at once: the usual zoom paints a solid backdrop over the glow while it runs,
@@ -1263,7 +1337,13 @@ class DropdownBox<T> extends StatelessWidget {
           borderRadius: BorderRadius.circular(10),
           dropdownColor: dialogColor.withValues(alpha: 1),
           icon: const Icon(Icons.unfold_more_rounded, color: mutedText, size: 16),
-          style: const TextStyle(fontFamily: 'Inter', fontSize: 13.5, fontWeight: FontWeight.w500, color: Colors.white),
+          style: TextStyle(
+            fontFamily: appFontFamily,
+            fontFamilyFallback: appFontFallback,
+            fontSize: 13.5,
+            fontWeight: FontWeight.w500,
+            color: Colors.white,
+          ),
           focusColor: Colors.transparent,
         ),
       ),
