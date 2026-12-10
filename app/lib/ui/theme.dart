@@ -1422,14 +1422,19 @@ class Avatar extends StatelessWidget {
         style: TextStyle(fontSize: size * 0.34, fontWeight: FontWeight.w700, color: Colors.white),
       ),
     );
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 120),
-      width: size,
-      height: size,
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        border: Border.all(color: speaking ? speakingGreen : Colors.transparent, width: 2.5),
+    return SpeakingFade(
+      speaking: speaking,
+      builder: (context, t, child) => Container(
+        width: size,
+        height: size,
+        padding: const EdgeInsets.all(2),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: speakingGreen.withValues(alpha: t), width: 2.5),
+          // A soft glow that grows and fades with the ring.
+          boxShadow: t == 0 ? null : [BoxShadow(color: speakingGreen.withValues(alpha: .35 * t), blurRadius: 8 * t)],
+        ),
+        child: child,
       ),
       child: group || name.trim().isEmpty
           ? initials
@@ -1477,6 +1482,24 @@ class Avatar extends StatelessWidget {
             ),
     );
   }
+}
+
+/// How much someone's speaking ring shows, from 0 to 1: it eases in when they start talking and fades out a little
+/// slower when they stop, instead of switching at once. [child] is passed through untouched (it isn't rebuilt).
+class SpeakingFade extends StatelessWidget {
+  const SpeakingFade({super.key, required this.speaking, required this.builder, this.child});
+  final bool speaking;
+  final Widget Function(BuildContext context, double t, Widget? child) builder;
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+    tween: Tween<double>(end: speaking ? 1.0 : 0.0),
+    duration: Duration(milliseconds: speaking ? 220 : 450),
+    curve: speaking ? Curves.easeOutCubic : Curves.easeInOutCubic,
+    builder: builder,
+    child: child,
+  );
 }
 
 /// Whether moving profile pictures (GIFs) inside play: on in a profile card, and while the mouse is over a message,

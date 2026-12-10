@@ -76,13 +76,17 @@ class CameraBubble extends StatelessWidget {
   final double size;
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    padding: const EdgeInsets.all(2),
-    decoration: BoxDecoration(
-      shape: BoxShape.circle,
-      border: Border.all(color: member.speaking ? speakingGreen : Colors.transparent, width: 2),
+  Widget build(BuildContext context) => SpeakingFade(
+    speaking: member.speaking,
+    builder: (context, t, child) => Container(
+      width: size,
+      height: size,
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(color: speakingGreen.withValues(alpha: t), width: 2),
+      ),
+      child: child,
     ),
     child: ClipOval(child: CameraPicture(member.camera!, mirror: member.isYou && member.mirrorCamera)),
   );
