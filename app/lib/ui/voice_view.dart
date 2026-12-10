@@ -1017,7 +1017,12 @@ class DmCallPanel extends StatelessWidget {
             if (m.camera != null) m.id: m,
       };
       // Dragged taller or shorter at its bottom edge (double-click: back to fitting what's in it). With a height set,
-      // the shared screens (or, without them, the people and their cameras) take the room.
+      // the shared screens (or, without them, the people and their cameras) take the room. The height is only for
+      // this call: the next one starts at the standard size again (AppState resets it when you join or leave; here
+      // for a call you only looked at, once it's over).
+      if (!show && state.dmCallHeight != null && !(voice.dmCall && (voice.connected || voice.connecting))) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => state.setDmCallHeight(null));
+      }
       final screenHeight = MediaQuery.sizeOf(context).height;
       final screens = inIt && voice.screens.isNotEmpty;
       // A screen you watch (yours too) gets at least the room it has without a height set, on top of the people and
@@ -1057,14 +1062,8 @@ class DmCallPanel extends StatelessWidget {
                   h.clamp(minHeight, (screenHeight * .8).clamp(minHeight, double.infinity)),
                   resizing: true,
                 ),
-                onDone: () {
-                  state.setDmCallHeight(state.dmCallHeight);
-                  state.saveLayoutSizes();
-                },
-                onReset: () {
-                  state.setDmCallHeight(null);
-                  state.saveLayoutSizes();
-                },
+                onDone: () => state.setDmCallHeight(state.dmCallHeight),
+                onReset: () => state.setDmCallHeight(null),
                 child: Container(
                   width: double.infinity,
                   height: height,
