@@ -29,7 +29,7 @@ import 'friends_view.dart';
 import 'inbox_view.dart';
 import 'levels_view.dart';
 import 'loading.dart';
-import 'message_search.dart' show showMessageSearch, isFindKey, SearchShortcut, TwoThumbSwipeDown;
+import 'message_search.dart' show showMessageSearch, isFindKey, SearchShortcut, SearchResults, TwoThumbSwipeDown;
 import 'privacy_dialog.dart';
 import 'profile_card.dart' show canMoveIn, changeNickname, memberActions, moveToRoom;
 import 'role_name.dart';
@@ -58,6 +58,7 @@ class _HomeScreenState extends State<HomeScreen> {
     HardwareKeyboard.instance.addHandler(_find);
     _swipe.start();
     unawaited(SearchShortcut.load());
+    unawaited(SearchResults.load());
     // The website opened with an invite or friend link (…/invite/CODE, …/add/CODE): ask about it once signed in,
     // and put the address back to the plain site so a reload doesn't ask again.
     if (kIsWeb) {

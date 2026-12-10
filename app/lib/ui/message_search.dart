@@ -59,6 +59,33 @@ Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat
   },
 );
 
+/// How many results the search shows on a phone under All (Settings → Appearance → Search): 3, 4 or 5.
+class SearchResults {
+  static const choices = [3, 4, 5];
+  static final count = ValueNotifier<int>(5);
+  static bool _loaded = false;
+
+  static Future<void> load() async {
+    if (_loaded) return;
+    _loaded = true;
+    try {
+      final saved = (await SharedPreferences.getInstance()).getInt('searchPhoneResults');
+      if (saved != null && choices.contains(saved)) count.value = saved;
+    } catch (e) {
+      debugPrint('Search results: $e');
+    }
+  }
+
+  static Future<void> set(int to) async {
+    count.value = to;
+    try {
+      await (await SharedPreferences.getInstance()).setInt('searchPhoneResults', to);
+    } catch (e) {
+      debugPrint('Saving the search results: $e');
+    }
+  }
+}
+
 /// The search's shortcut (Settings → Shortcuts): Ctrl+F unless changed, none once removed. It works while the app
 /// is in front (Flutter's key id, with Ctrl 1, Shift 2, Alt 4 held); on a Mac, Cmd counts as Ctrl.
 class SearchShortcut {
@@ -885,7 +912,7 @@ class _SearchState extends State<_Search> {
     final bare = _bare;
     // On a phone, only the best few under All, to keep it small above the keyboard (a picked kind shows them all).
     final all = bare ? <_Item>[] : _rows();
-    final rows = MediaQuery.sizeOf(context).width < 820 && _scope == _Scope.all ? all.take(_phoneRows).toList() : all;
+    final rows = MediaQuery.sizeOf(context).width < 820 && _scope == _Scope.all ? all.take(SearchResults.count.value).toList() : all;
     if (selected >= rows.length) selected = 0;
     // The grey fill-in after the words ("ado – Message") only on a computer: on a phone it gets in the way of typing.
     final fill = MediaQuery.sizeOf(context).width >= 820 ? _fillIn(rows) : null;
@@ -1144,8 +1171,8 @@ class _SearchState extends State<_Search> {
     _keyboardSeen = math.max(_keyboardSeen, keyboard);
     const gap = 6.0;
     final bottom = math.max(math.max(_keyboardSeen, _keyboardHeight), safe.bottom) + gap;
-    // Room for the bar, the chips and [_phoneRows] results with a heading or two.
-    const fits = 96.0 + _phoneRows * 50 + 2 * 28;
+    // Room for the bar, the chips and the results (Settings → Appearance → Search) with a heading or two.
+    final fits = 96.0 + SearchResults.count.value * 50 + 2 * 28;
     final height = math.min(math.max(160.0, screen.height - safe.top - gap - bottom), fits);
     final top = math.max(safe.top + gap, screen.height - bottom - height);
     return Align(
@@ -1161,9 +1188,6 @@ class _SearchState extends State<_Search> {
   }
 
   static final _blur = ImageFilter.blur(sigmaX: 40, sigmaY: 40);
-
-  /// How many results a phone shows.
-  static const _phoneRows = 5;
 
   /// The phone keyboard's height when last seen (a typical iPhone's until then).
   static double _keyboardHeight = 336;

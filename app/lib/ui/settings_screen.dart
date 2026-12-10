@@ -38,6 +38,7 @@ import 'server_settings.dart' show GradientEnd, GradientSwatch;
 import 'stats_view.dart';
 import 'dialogs.dart';
 import 'glass_window.dart';
+import 'message_search.dart' show SearchResults;
 import 'theme.dart';
 import 'voice_input_settings.dart';
 import 'window_frame.dart' show CloseToTray;
@@ -517,6 +518,36 @@ class AppearanceSettings extends StatelessWidget {
               },
             ),
         ]),
+        // Phones only: how many results the search shows before you pick a kind.
+        if (isPhone)
+          SettingsSection('Search', [
+            ValueListenableBuilder<int>(
+              valueListenable: SearchResults.count,
+              builder: (context, count, _) => Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Results shown'),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'How many results the search shows. Tap People, Channels or another kind to see them all.',
+                      style: TextStyle(fontSize: 13, color: mutedText),
+                    ),
+                    const SizedBox(height: 10),
+                    SegmentedButton<int>(
+                      showSelectedIcon: false,
+                      segments: [
+                        for (final n in SearchResults.choices) ButtonSegment(value: n, label: Text('$n')),
+                      ],
+                      selected: {count},
+                      onSelectionChanged: (picked) => unawaited(SearchResults.set(picked.first)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ]),
         SettingsSection('Snow and sounds', [
           ListTile(
             leading: const Icon(Icons.music_note_outlined),
