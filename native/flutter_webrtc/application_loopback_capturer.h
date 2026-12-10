@@ -13,8 +13,10 @@
 #ifdef _WIN32
 
 #include <atomic>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -45,7 +47,10 @@ class ApplicationLoopbackCapturer : public LoopbackCapturer {
   void FeederThread();
   // Which processes play on any output device now (not this app, nor one that started it, nor a mixer); false if no
   // device's sessions can be read.
-  bool ProcessesOnDevice(const std::wstring& device_id, std::vector<DWORD>* result);
+  // Leaves out none below one in `failed` (it couldn't be captured, so they're taken on their own). *names: each
+  // process's program; *inside: those captured with a process above them, and which.
+  bool ProcessesOnDevice(const std::wstring& device_id, const std::set<DWORD>& failed, std::vector<DWORD>* result,
+                         std::map<DWORD, std::wstring>* names, std::map<DWORD, DWORD>* inside);
 
   scoped_refptr<RTCAudioSource> source_;
   std::atomic<bool> running_{false};

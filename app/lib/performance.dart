@@ -12,6 +12,7 @@ import 'package:flutter/scheduler.dart';
 
 import 'api.dart';
 import 'app_usage.dart';
+import 'desktop.dart';
 import 'device_heat.dart';
 import 'perf_context.dart';
 import 'ui/theme.dart' show Appearance;
@@ -282,6 +283,7 @@ class PerformanceRecorder extends ChangeNotifier {
     _lastLimit.clear();
     _lastSending.clear();
     _wasSharing = null;
+    _lastScreenSound = null;
     _wasWatching.clear();
     _lastPlace = null;
     _lastMemory = null;
@@ -400,6 +402,7 @@ class PerformanceRecorder extends ChangeNotifier {
   final _lastLimit = <String, String>{};
   final _lastSending = <String, bool>{};
   bool? _wasSharing;
+  String? _lastScreenSound;
   final _wasWatching = <String>{};
 
   double? _rate(String id, Map<String, Object?> now, String key, double nowMs) {
@@ -556,6 +559,16 @@ class PerformanceRecorder extends ChangeNotifier {
       recent.add(sample);
       if (recent.length > graphSpan) recent.removeAt(0);
       if (recording) {
+        // Windows app: which apps' sound the shared screen takes (native/flutter_webrtc).
+        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+          final sound = await Desktop.screenSoundStatus();
+          if (sound != _lastScreenSound) {
+            if (sound != null || _lastScreenSound != null) {
+              _event(sample.time, sound == null ? 'Screen sound: off' : 'Screen sound: $sound');
+            }
+            _lastScreenSound = sound;
+          }
+        }
         _noteChanges(sample, voice);
         samples.add(sample);
         if (samples.length > maxSamples) samples.removeAt(0);
