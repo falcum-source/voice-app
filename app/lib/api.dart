@@ -1153,7 +1153,8 @@ class ChatMessage {
   /// Sent by someone whose role has "No link previews": its links show without cards.
   final bool noEmbeds;
 
-  /// 'join' or 'leave' for a server's notice that someone joined or left; null for a normal message.
+  /// 'join' or 'leave' for a server's notice that someone joined or left, 'pin' when someone pinned a message; null
+  /// for a normal message.
   final String? kind;
   final String id;
 

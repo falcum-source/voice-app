@@ -342,13 +342,16 @@ class _ChatActions extends StatelessWidget {
 /// The channel's pinned messages, newest pin first, with Unpin for whoever may.
 Future<void> showPins(BuildContext context, AppState state, ChannelChat chat) => showAppDialog<void>(
   context: context,
-  builder: (context) => _PinsDialog(state: state, chat: chat),
+  builder: (_) => _PinsDialog(state: state, chat: chat, outer: context),
 );
 
 class _PinsDialog extends StatefulWidget {
-  const _PinsDialog({required this.state, required this.chat});
+  const _PinsDialog({required this.state, required this.chat, required this.outer});
   final AppState state;
   final ChannelChat chat;
+
+  /// The chat's context: tells there when a pinned message is too far back to reach.
+  final BuildContext outer;
 
   @override
   State<_PinsDialog> createState() => _PinsDialogState();
@@ -389,6 +392,13 @@ class _PinsDialogState extends State<_PinsDialog> {
     }
   }
 
+  /// Closes the list and scrolls the chat to the pinned message, lighting it up (as a search result does).
+  Future<void> _open(ChatMessage m) async {
+    Navigator.pop(context);
+    final reached = await widget.chat.focusOn(m.id, m.seq);
+    if (!reached && widget.outer.mounted) showMessage(widget.outer, 'That message is too far back to scroll to.');
+  }
+
   @override
   Widget build(BuildContext context) {
     final list = pins;
@@ -414,6 +424,7 @@ class _PinsDialogState extends State<_PinsDialog> {
                   final words = m.text.isNotEmpty ? plainMarkdown(m.text) : m.attachmentPreview;
                   return ListTile(
                     contentPadding: EdgeInsets.zero,
+                    onTap: () => unawaited(_open(m)),
                     leading: Avatar(m.username, size: 32),
                     title: Text(
                       '${widget.chat.isServer ? widget.state.group?.nameOf(m.username) ?? shownName(m.username) : shownName(m.username)}'
@@ -475,6 +486,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// The chats open, the newest last: a picture pasted (or dropped on the website) goes to the newest.
   static final _open = <_ChatViewState>[];
+
+  /// Where each chat was scrolled to when last left (while the app runs), by channel: going back to it (say from a
+  /// server to the DM you had open) shows the same place instead of the newest messages. [oldest] is the oldest
+  /// message loaded then, so the pages above the newest are loaded again before scrolling back.
+  static final _scrolledPlaces = <String, ({double pixels, int oldest})>{};
   void Function()? _stopBrowserPictures;
 
   /// People to @mention for what's typed after the @ before the cursor, most likely first; [picked] is highlighted.
@@ -618,7 +634,38 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           unawaited(_addFiles([for (final f in files) (name: f.name, size: f.size, read: () => f.bytes)])),
     );
     _focusSoon();
+    unawaited(_restoreScroll());
   }
+
+  /// Back where you were in this chat when you last left it (see [_scrolledPlaces]).
+  Future<void> _restoreScroll() async {
+    final place = _scrolledPlaces[chat.channelId];
+    if (place == null) return;
+    _restoring = true;
+    try {
+      for (var i = 0; i < 100 && mounted && !chat.loaded; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      int? oldest() => chat.messages.where((m) => m.seq > 0).firstOrNull?.seq;
+      for (var i = 0; i < 40 && mounted && chat.more && (oldest() ?? 0) > place.oldest; i++) {
+        final before = chat.messages.length;
+        await chat.loadOlder();
+        if (chat.messages.length == before) break;
+      }
+      // The list only knows its full length once built, so the jump is made again until it stays put.
+      for (var i = 0; i < 10 && mounted && chat.focusId == null; i++) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || !scroll.hasClients) continue;
+        final target = math.min(place.pixels, scroll.position.maxScrollExtent);
+        if ((scroll.position.pixels - target).abs() < 1) break;
+        scroll.jumpTo(target);
+      }
+    } finally {
+      _restoring = false;
+    }
+  }
+
+  bool _restoring = false;
 
   @override
   void didUpdateWidget(ChatView old) {
@@ -736,6 +783,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   void _scrolled() {
     // The list runs from the bottom: the top (older messages) is the far end.
     if (scroll.position.pixels > scroll.position.maxScrollExtent - 600) unawaited(chat.loadOlder());
+    if (!_restoring) {
+      final oldest = chat.messages.where((m) => m.seq > 0).firstOrNull?.seq;
+      if (scroll.position.pixels > 50 && oldest != null) {
+        _scrolledPlaces[chat.channelId] = (pixels: scroll.position.pixels, oldest: oldest);
+      } else {
+        _scrolledPlaces.remove(chat.channelId);
+      }
+    }
     final jump = scroll.position.pixels > 400;
     if (jump != showJump) setState(() => showJump = jump);
     _checkNewLine();
@@ -3094,8 +3149,8 @@ class _UpdatePostState extends State<_UpdatePost> {
   }
 }
 
-/// A server's notice that someone joined (green arrow in), left (grey arrow out) or was muted (red), or a line of the
-/// audit log.
+/// A server's notice that someone joined (green arrow in), left (grey arrow out), was muted (red) or pinned a message
+/// (pushpin), or a line of the audit log.
 class _Notice extends StatelessWidget {
   const _Notice(this.message, {required this.api, this.group, this.onPerson, super.key});
   final ChatMessage message;
@@ -3114,18 +3169,25 @@ class _Notice extends StatelessWidget {
     if (message.kind == 'level') return _LevelUpNotice(message);
     final joined = message.kind == 'join';
     final muted = message.kind == 'mute';
+    final pinned = message.kind == 'pin';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Icon(
-            muted ? Icons.volume_off_rounded : (joined ? Icons.login_rounded : Icons.logout_rounded),
+            muted
+                ? Icons.volume_off_rounded
+                : pinned
+                ? Icons.push_pin_rounded
+                : (joined ? Icons.login_rounded : Icons.logout_rounded),
             size: 18,
-            color: muted ? Colors.redAccent : (joined ? speakingGreen : mutedText),
+            color: muted ? Colors.redAccent : (pinned ? Colors.amber : (joined ? speakingGreen : mutedText)),
           ),
           const SizedBox(width: 8),
-          Flexible(child: _text(TextStyle(color: joined ? Colors.white : mutedText, fontWeight: FontWeight.w600))),
+          Flexible(
+            child: _text(TextStyle(color: joined || pinned ? Colors.white : mutedText, fontWeight: FontWeight.w600)),
+          ),
           const SizedBox(width: 8),
           Text(
             TimeOfDay.fromDateTime(message.at).format(context),
