@@ -2082,6 +2082,15 @@ class Api {
 
   Future<void> saveSettings(Map<String, dynamic> settings) => _send('PUT', '/api/me/settings', {'settings': settings});
 
+  /// The picture you chose for one of your server folders (see server_folders.dart): its new version.
+  Future<String> setFolderPicture(String folderId, Uint8List bytes, String type) async {
+    final body = await _bytes('PUT', '/api/me/folders/$folderId/picture', body: bytes, type: type);
+    return (jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)['picture'] as String;
+  }
+
+  Future<void> removeFolderPicture(String folderId) => _bytes('DELETE', '/api/me/folders/$folderId/picture');
+  Future<Uint8List?> folderPicture(String folderId) => _bytes('GET', '/api/me/folders/$folderId/picture');
+
   /// This iPhone's push token, so the server sends notifications through Apple (see push.dart). Whether the server
   /// sends them (it doesn't until it's set up with Apple's key).
   Future<bool> savePushToken(String token, {bool sandbox = false}) async =>

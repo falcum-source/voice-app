@@ -314,6 +314,16 @@ export function openDatabase(dataDir) {
     created_at INTEGER NOT NULL,
     UNIQUE (user_id, hash)
   )`);
+  // The picture you chose for one of your server folders in the server list (the folders themselves are in your
+  // settings, under `serverFolders`). Only you see it.
+  db.exec(`CREATE TABLE IF NOT EXISTS folder_pictures (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    folder_id TEXT NOT NULL,
+    image BLOB NOT NULL,
+    type TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, folder_id)
+  )`);
   db.exec(`CREATE TABLE IF NOT EXISTS group_icons (
     group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
     image BLOB NOT NULL,

@@ -2384,6 +2384,40 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     sendPicture(req, res, icon, icon.updated_at.toString(36));
   });
 
+  // A picture for one of your server folders (see db.mjs folder_pictures): yours alone, up to 100 folders.
+  const fpq = {
+    one: db.prepare('SELECT image, type, updated_at FROM folder_pictures WHERE user_id = ? AND folder_id = ?'),
+    count: db.prepare('SELECT COUNT(*) AS n FROM folder_pictures WHERE user_id = ?'),
+    put: db.prepare(`INSERT INTO folder_pictures (user_id, folder_id, image, type, updated_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, folder_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
+    drop: db.prepare('DELETE FROM folder_pictures WHERE user_id = ? AND folder_id = ?'),
+  };
+  const folderIdIn = req => {
+    const id = String(req.params.folderId ?? '');
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) fail(400, 'Bad request.');
+    return id;
+  };
+  app.put('/api/me/folders/:folderId/picture', auth, limiter(60, 3600e3, req => req.user.id), readServerPicture, route(async req => {
+    const id = folderIdIn(req);
+    const { bytes, type } = pictureIn(req);
+    if (!fpq.one.get(req.user.id, id) && fpq.count.get(req.user.id).n >= 100) fail(400, 'You have too many folder pictures.');
+    await moderation.checkPicture(bytes, type, req.user, { where: 'a folder picture' });
+    const at = now();
+    fpq.put.run(req.user.id, id, bytes, type, at);
+    return { picture: at.toString(36) };
+  }));
+  app.delete('/api/me/folders/:folderId/picture', auth, route(req => {
+    fpq.drop.run(req.user.id, folderIdIn(req));
+    return {};
+  }));
+  app.get('/api/me/folders/:folderId/picture', auth, (req, res, next) => {
+    try {
+      const picture = fpq.one.get(req.user.id, folderIdIn(req));
+      if (!picture) return next(new ApiError(404, 'No picture.'));
+      sendPicture(req, res, picture, picture.updated_at.toString(36));
+    } catch (e) { next(e); }
+  });
+
   app.delete('/api/roles/:roleId', auth, route(async req => {
     const { role, group } = managedRole(req);
     if (role.platform) fail(403, 'This role is kept up to date automatically. A site admin can turn platform roles off.');

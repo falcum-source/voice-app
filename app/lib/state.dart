@@ -14,6 +14,7 @@ import 'audio_mode.dart';
 import 'api.dart';
 import 'call_activity.dart';
 import 'live.dart';
+import 'server_folders.dart';
 import 'settings_sync.dart';
 import 'avatars.dart';
 import 'chat.dart';
@@ -75,7 +76,9 @@ class AppState extends ChangeNotifier {
       ..onNotificationsChanged = ((on) => unawaited(push.set(on && signedIn)));
     settingsSync = SettingsSync(api, alerts)
       ..favorites = (() => favoriteEmojis)
-      ..applyFavorites = _applyFavorites;
+      ..applyFavorites = _applyFavorites
+      ..serverFolders = (() => serverLayout.toJson())
+      ..applyServerFolders = _applyServerLayout;
     alerts.addListener(notifyListeners); // muting a server shows on its icon
   }
 
@@ -123,6 +126,9 @@ class AppState extends ChangeNotifier {
     state.askBeforeJoining = prefs.getBool('askBeforeJoining') ?? true;
     state.emojiHistory = prefs.getStringList('emojiHistory') ?? [];
     state.favoriteEmojis = prefs.getStringList('favoriteEmojis') ?? [];
+    try {
+      state.serverLayout = ServerLayout.fromJson(jsonDecode(prefs.getString('serverFolders') ?? '[]'));
+    } catch (_) {}
     state.voice.processing = MicProcessing(
       // Before there were strengths, noise suppression was only on or off.
       noiseStrength: prefs.getInt('noiseStrength') ?? ((prefs.getBool('noiseSuppression') ?? true) ? 2 : 0),
@@ -422,6 +428,48 @@ class AppState extends ChangeNotifier {
     _applyFavorites(adding ? [...favoriteEmojis, emoji] : [...favoriteEmojis.where((e) => e != emoji)]);
     settingsSync.favoritesChanged();
     return adding;
+  }
+
+  /// Your order of the server list and its folders (see server_folders.dart). Kept on your account.
+  ServerLayout serverLayout = ServerLayout();
+
+  /// The server list as it shows.
+  List<RailEntry> get rail => serverLayout.arrange(groups);
+
+  /// Moves a server (its id) or a folder (`folder:<id>`) in the server list.
+  void moveInRail(String dragged, RailDrop drop) {
+    final next = serverLayout.moved(groups, dragged, drop);
+    if (next == null) return;
+    // A folder emptied by the move is gone: so is its picture.
+    final kept = {for (final f in next.items.whereType<ServerFolder>()) f.id};
+    for (final f in serverLayout.items.whereType<ServerFolder>()) {
+      if (f.picture != null && !kept.contains(f.id)) unawaited(api.removeFolderPicture(f.id).catchError((Object _) {}));
+    }
+    serverLayout = next;
+    serverFoldersChanged();
+  }
+
+  /// A folder was changed (named, coloured, opened...) or the list moved: saved here and to your account.
+  void serverFoldersChanged() {
+    unawaited(_prefs.setString('serverFolders', jsonEncode(serverLayout.toJson())));
+    settingsSync.serverFoldersChanged();
+    notifyListeners();
+  }
+
+  /// Takes a folder away; its servers stay where it was.
+  void removeServerFolder(String folderId) {
+    final f = serverLayout.folder(folderId);
+    final next = serverLayout.withoutFolder(folderId);
+    if (next == null) return;
+    if (f?.picture != null) unawaited(api.removeFolderPicture(folderId).catchError((Object _) {}));
+    serverLayout = next;
+    serverFoldersChanged();
+  }
+
+  void _applyServerLayout(Object? json) {
+    serverLayout = ServerLayout.fromJson(json);
+    unawaited(_prefs.setString('serverFolders', jsonEncode(serverLayout.toJson())));
+    notifyListeners();
   }
 
   void _applyFavorites(List<String> emojis) {
@@ -743,6 +791,8 @@ class AppState extends ChangeNotifier {
     // The next account brings its own favourites (and mustn't be given these).
     favoriteEmojis = [];
     unawaited(_prefs.remove('favoriteEmojis'));
+    serverLayout = ServerLayout();
+    unawaited(_prefs.remove('serverFolders'));
     showFriends = false;
     _lastDmId = null;
     alerts.clear();
