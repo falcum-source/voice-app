@@ -48,7 +48,8 @@ foreach ($tag in $tags) {
   New-Item -ItemType Directory $dest | Out-Null
   Copy-Item $dll.FullName (Join-Path $dest 'libwebrtc.dll')
   # What the app shows for it: the release and the commit it was built from (from the release's notes).
-  $notes = gh release view $tag -R $env:GITHUB_REPOSITORY --json body --jq .body
+  # Joined into one text: several lines come as a list, and -match on a list doesn't fill $Matches.
+  $notes = (gh release view $tag -R $env:GITHUB_REPOSITORY --json body --jq .body) -join "`n"
   $commit = if ($notes -match 'built from ([0-9a-f]{7,})') { " (built from $($Matches[1]))" } else { '' }
   Set-Content (Join-Path $dest 'name.txt') "$tag$commit" -NoNewline
   Set-Content (Join-Path $dest 'test.txt') (Get-TestNote $tag) -NoNewline
