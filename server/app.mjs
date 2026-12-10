@@ -12,7 +12,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { codeEmail } from './mail.mjs';
 import { createMedia } from './media.mjs';
 import { createPieces } from './pieces.mjs';
-import { createChat, isEmoji, readsEncrypted, viewer, viewerPlatform } from './chat.mjs';
+import { createChat, isEmoji, isLoneGifLink, readsEncrypted, viewer, viewerPlatform } from './chat.mjs';
 import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunishment } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
@@ -1802,11 +1802,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // whoever it @mentions or replies to (`pinged`, `tagged` the ones it @names). Encrypted words can't be read here: they
   // go along scrambled (`e`), with the conversation's key locked for that person, and the iPhone opens them itself
   // (the app's ios/NotificationService), showing "New message" if it can't. Left out when too long for a push.
-  function pushMessage({ group, channel, sender, words, enc, picture, pinged = null, tagged = new Set() }) {
+  // A picture, video or GIF without words (`media`, see sentNote in chat.mjs) says so: "📷 Sent an image".
+  function pushMessage({ group, channel, sender, words, enc, media, pinged = null, tagged = new Set() }) {
     if (!push.on) return;
     const plain = String(words ?? '').replace(/<:([A-Za-z0-9_]{2,32}):[A-Za-z0-9-]{8,64}>/g, ':$1:')
       .replace(/(\*\*|__|~~|\|\||`)/g, '').replace(/\s+/g, ' ').trim();
-    const body = (enc ? '' : plain.slice(0, 300)) || (picture && !enc ? 'Sent a picture' : 'New message');
+    const body = (media && (enc || !plain || isLoneGifLink(plain)) ? media : enc ? '' : plain.slice(0, 300)) || 'New message';
     const title = seenName(sender.username);
     // Who sent it, for the iPhone to show their picture (`p`) with the app's logo in its corner.
     const from = { u: sender.username, p: pushPicture(sender.username) };

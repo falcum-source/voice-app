@@ -260,3 +260,27 @@ test('encrypted messages go along scrambled, for the iPhone to open itself', asy
   assert.equal(sent[0].payload.aps.alert.body, 'plain');
   assert.equal(sent[0].payload.e, undefined);
 });
+
+test('a picture, video or GIF without words says what was sent', async () => {
+  const [ana, ben] = [await person('mediaana'), await person('mediaben')];
+  await befriend(ana, ben);
+  await api('POST', '/api/me/push', { token: ben.token, body: { token: tokenFor(9) } });
+  const dm = (await api('POST', '/api/dms', { token: ana.token, body: { userIds: [ben.id] } })).body.dm;
+  const upload = async bytes => (await (await fetch(`${base}/api/channels/${dm.channelId}/pictures?width=64&height=64`, {
+    method: 'POST', headers: { 'content-type': 'application/octet-stream', authorization: 'Bearer ' + ana.token }, body: bytes,
+  })).json()).picture;
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 7)]);
+  const gif = Buffer.concat([Buffer.from('GIF89a', 'latin1'), Buffer.alloc(64, 7)]);
+  const bodyOf = async body => {
+    sent.length = 0;
+    assert.equal((await api('POST', `/api/channels/${dm.channelId}/messages`, { token: ana.token, body })).status, 200);
+    await settle();
+    return sent[0].payload.aps.alert.body;
+  };
+  assert.equal(await bodyOf({ pictureId: (await upload(png)).id }), '📷 Sent an image');
+  assert.equal(await bodyOf({ pictureId: (await upload(gif)).id }), '🎞️ Sent a GIF');
+  assert.equal(await bodyOf({ pictureId: (await upload(png)).id, morePictureIds: [(await upload(png)).id] }), '📷 Sent 2 images');
+  assert.equal(await bodyOf({ text: 'https://media2.giphy.com/media/abc123/giphy.gif' }), '🎞️ Sent a GIF');
+  // With words, the words show.
+  assert.equal(await bodyOf({ text: 'look', pictureId: (await upload(png)).id }), 'look');
+});

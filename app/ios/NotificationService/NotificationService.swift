@@ -109,10 +109,20 @@ class NotificationService: UNNotificationServiceExtension {
         authenticating: Data("destinova:\(chat)".utf8))
       guard let text = String(data: opened, encoding: .utf8) else { return nil }
       let plain = tidy(text)
-      return plain.isEmpty ? nil : plain
+      if plain.isEmpty { return nil }  // only a picture or video: the server's "📷 Sent an image" stays
+      return isGifLink(plain) ? "🎞️ Sent a GIF" : plain
     } catch {
       return nil
     }
+  }
+
+  /// Whether [text] is only a link to a GIF (the GIF picker's, or any GIPHY, Tenor or .gif link), as isLoneGifLink in
+  /// the app's gif_picker.dart: its push says "Sent a GIF", not the link.
+  static func isGifLink(_ text: String) -> Bool {
+    text.range(
+      of: "^https?://(?:[^\\s/]+/[^\\s?#]*\\.gif(?:[?#]\\S*)?|(?:www\\.)?giphy\\.com/(?:gifs|stickers)/\\S+"
+        + "|(?:media\\d*|i)\\.giphy\\.com/\\S+|(?:www\\.)?tenor\\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?view/\\S+)$",
+      options: [.regularExpression, .caseInsensitive]) != nil
   }
 
   // As the server does for unencrypted messages (app.mjs pushMessage): custom emoji as :name:, no markdown marks.

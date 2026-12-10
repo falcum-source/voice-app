@@ -48,6 +48,11 @@ export const isCipher = value => typeof value === 'string' && value.length >= 40
   /^[A-Za-z0-9+/]+={0,2}$/.test(value);
 export const readsEncrypted = req => req.get('x-e2ee') === '1';
 
+// Whether a message's words are only a link to a GIF (the app's GIF picker sends GIPHY's; as isLoneGifLink in the
+// app's gif_picker.dart): the app shows the GIF, so its notification says "Sent a GIF".
+const GIF_LINK = /^https?:\/\/(?:[^\s/]+\/[^\s?#]*\.gif(?:[?#]\S*)?|(?:www\.)?giphy\.com\/(?:gifs|stickers)\/\S+|(?:media\d*|i)\.giphy\.com\/\S+|(?:www\.)?tenor\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?view\/\S+)$/i;
+export const isLoneGifLink = words => GIF_LINK.test(String(words ?? '').trim());
+
 export function pictureType(bytes) {
   if (/^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('latin1'))) return 'image/gif';
   if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
@@ -149,6 +154,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     attachmentInfo: db.prepare('SELECT id, type, enc, kind, name, wave, duration, length(image) AS size FROM pictures WHERE id = ?'),
     isVideo: db.prepare('SELECT video FROM pictures WHERE id = ?'),
     attachmentKind: db.prepare('SELECT kind FROM pictures WHERE id = ?'),
+    pictureMime: db.prepare('SELECT type FROM pictures WHERE id = ?'),
     pictureFile: db.prepare('SELECT image, file, type, channel_id, kind, name, enc, video FROM pictures WHERE id = ?'),
     insertVideoFile: db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, video, file, size)
       VALUES (?, ?, ?, X'', ?, ?, ?, ?, ?, 1, ?, ?)`),
@@ -421,9 +427,28 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // A message that is only a picture reads "Photo" where there's no room to show it ("Video" for a video, "File" or
   // "Voice message").
   const kindPreview = { file: '📎 File', voice: '🎤 Voice message' };
+  const isGif = pictureId => q.pictureMime.get(pictureId)?.type === 'image/gif';
   const preview = row => row.text || (row.picture_id
     ? (morePictures(row).length ? `📷 ${morePictures(row).length + 1} photos`
-      : kindPreview[attachmentKind(row.picture_id)] ?? (isVideo(row.picture_id) ? '🎬 Video' : '📷 Photo')) : '');
+      : kindPreview[attachmentKind(row.picture_id)]
+        ?? (isVideo(row.picture_id) ? '🎬 Video' : isGif(row.picture_id) ? '🎞️ GIF' : '📷 Photo')) : '');
+  // What a new message sends, for its notification when it has no words to show (or they're encrypted): "📷 Sent an
+  // image", "🎬 Sent a video", "🎞️ Sent a GIF" (an uploaded GIF, or only a GIF's link), "📷 Sent 3 images", a file or a
+  // voice message; null for one that's only words.
+  const sentNote = (picture, more, words, enc) => {
+    if (!picture) return !enc && isLoneGifLink(words) ? '🎞️ Sent a GIF' : null;
+    const kind = attachmentKind(picture.id);
+    if (kind === 'voice') return '🎤 Sent a voice message';
+    if (kind === 'file') return '📎 Sent a file';
+    const all = [picture, ...more];
+    if (all.length > 1) {
+      const videos = all.filter(p => p.video).length;
+      return videos === all.length ? `🎬 Sent ${all.length} videos`
+        : videos ? `📷 Sent ${all.length} images and videos` : `📷 Sent ${all.length} images`;
+    }
+    if (picture.video) return '🎬 Sent a video';
+    return !picture.enc && isGif(picture.id) ? '🎞️ Sent a GIF' : '📷 Sent an image';
+  };
   // What apps from before files and voice messages show for one sent without words (they can't show the file).
   const durationText = ms => `${Math.floor(ms / 60e3)}:${String(Math.floor(ms / 1e3) % 60).padStart(2, '0')}`;
   const sizeText = bytes => bytes < 1024 * 1024
@@ -1033,13 +1058,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       // DMs and group chats: everyone in it sees the new message (and its unread number) at once.
       if (group.kind !== 'server') {
         onDmActivity(group.id, null);
-        onMessage({ group, channel, sender: req.user, words, enc, picture: Boolean(picture) });
+        onMessage({ group, channel, sender: req.user, words, enc, media: sentNote(picture, more, words, enc) });
       } else {
         // In a server, whoever it pings hears about it at once (their app shows the mention and plays its sound).
         const tagged = new Set();
         const pinged = pingedBy(channel, group, req.user.id, words, noReplyPing ? null : replyTo, roleTagged, tagged);
         onPing(pinged);
-        if (pinged.length) onMessage({ group, channel, sender: req.user, words, enc, picture: Boolean(picture), pinged, tagged });
+        if (pinged.length) onMessage({ group, channel, sender: req.user, words, enc, media: sentNote(picture, more, words, enc), pinged, tagged });
       }
       // Levels (if the server has them on): XP for writing, maybe a level-up.
       if (group.kind === 'server') onServerMessage(group, channel, req.user);
