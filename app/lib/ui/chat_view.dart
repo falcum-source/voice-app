@@ -4187,7 +4187,7 @@ class _Bubble extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (m.text.isNotEmpty) _LinkText(m.text, color: ink, group: group),
+                  if (m.text.isNotEmpty) _LinkText(m.text, color: ink, group: group, chat: chat),
                   if (m.text.isNotEmpty && !m.pending && !m.noEmbeds) LinkCardList(api: chat.api, text: m.text),
                   if (m.editedAt != null)
                     Padding(
@@ -4227,7 +4227,7 @@ class _Bubble extends StatelessWidget {
             orElse: Container(
               padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
               decoration: decoration,
-              child: _LinkText(m.text, color: ink, group: group),
+              child: _LinkText(m.text, color: ink, group: group, chat: chat),
             ),
           ),
           if (m.editedAt != null)
@@ -4299,15 +4299,16 @@ class _Bubble extends StatelessWidget {
                         children: [
                           // A GIF link (from the picker or pasted) shows as the GIF, without its link; the link
                           // shows only if the GIF can't be loaded.
-                          if (m.text.isNotEmpty && !isLoneGifLink(m.text)) _LinkText(m.text, color: ink, group: group),
+                          if (m.text.isNotEmpty && !isLoneGifLink(m.text))
+                            _LinkText(m.text, color: ink, group: group, chat: chat),
                           if (m.text.isNotEmpty && !m.pending && (!m.noEmbeds || isLoneGifLink(m.text)))
                             LinkCardList(
                               api: chat.api,
                               text: m.text,
-                              orElse: isLoneGifLink(m.text) ? _LinkText(m.text, color: ink, group: group) : null,
+                              orElse: isLoneGifLink(m.text) ? _LinkText(m.text, color: ink, group: group, chat: chat) : null,
                             )
                           else if (isLoneGifLink(m.text))
-                            _LinkText(m.text, color: ink, group: group),
+                            _LinkText(m.text, color: ink, group: group, chat: chat),
                           if (m.editedAt != null)
                             Padding(
                               padding: const EdgeInsets.only(top: 2),
@@ -4499,9 +4500,12 @@ class _ReplyQuote extends StatelessWidget {
 
 /// Words with web addresses that open when tapped.
 class _LinkText extends StatefulWidget {
-  const _LinkText(this.text, {required this.color, this.group});
+  const _LinkText(this.text, {required this.color, this.group, this.chat});
   final String text;
   final Color color;
+
+  /// The chat it's in: an @mention of someone in it (or a friend) opens their profile card when tapped.
+  final ChannelChat? chat;
 
   /// Whose own emojis show as pictures.
   final Group? group;
@@ -4647,9 +4651,18 @@ class _LinkTextState extends State<_LinkText> {
       if (match.start > at) spans.addAll(_words(text.substring(at, match.start)));
       final url = match[0]!;
       if (url.startsWith('@')) {
+        final chat = widget.chat;
+        final person = chat == null ? null : _mentioned(AppScope.of(context), chat, url.substring(1));
+        TapGestureRecognizer? tap;
+        if (person != null) {
+          tap = TapGestureRecognizer()..onTap = () => _openMentioned(context, chat!, person);
+          _taps.add(tap);
+        }
         spans.add(
           TextSpan(
             text: url,
+            recognizer: tap,
+            mouseCursor: tap == null ? null : SystemMouseCursors.click,
             style: TextStyle(
               color: accent,
               fontWeight: FontWeight.w700,
@@ -4686,6 +4699,35 @@ class _LinkTextState extends State<_LinkText> {
   }
 
   List<InlineSpan> _words(String words) => withCustomEmojis(words, widget.group, 22);
+}
+
+/// Who an @mention in [chat] names: someone in this server or group chat, in the DM, a friend, or you (by the
+/// username without its #tag, as mentions are written); null for a role, @everyone / @here or someone unknown.
+User? _mentioned(AppState state, ChannelChat chat, String handle) {
+  final h = handle.toLowerCase();
+  bool named(User u) => u.handle.toLowerCase() == h;
+  final dm = chat.isServer ? null : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
+  final me = state.user;
+  return [
+    if (chat.isServer) ...?state.group?.members,
+    ...?dm?.members,
+    ...state.friends.friends,
+    ?me,
+  ].where(named).firstOrNull;
+}
+
+/// The card of someone @mentioned in [chat], with that server (or group chat) so its owner can remove them there.
+void _openMentioned(BuildContext context, ChannelChat chat, User person) {
+  final state = AppScope.of(context);
+  unawaited(
+    personMenu(
+      context,
+      state,
+      person,
+      server: chat.isServer ? state.group : null,
+      groupChat: chat.kind == 'group' ? state.dms.where((d) => d.channelId == chat.channelId).firstOrNull : null,
+    ),
+  );
 }
 
 /// "ana is typing" with three bouncing dots, at the bottom of the chat.
