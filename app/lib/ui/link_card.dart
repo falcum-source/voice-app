@@ -3,6 +3,7 @@
 // Twitch, TikTok, Kick, Spotify, SoundCloud, Steam, GitHub, Reddit, X, Instagram, Discord) get their own colour.
 // An address written inside <angle brackets> gets no card.
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../main.dart';
+import '../pictures.dart' show pictureSizeOf;
 import 'app_links.dart';
 import 'gif_picker.dart' show GifFavouriteStar, isLoneGifLink;
 import 'theme.dart';
@@ -290,6 +292,18 @@ class _Picture extends StatelessWidget {
           errorBuilder: (_, _, _) => const SizedBox.shrink(),
         );
         image = WhileActive(child: image);
+        // Not filling a box of its own (a big picture under a card, a GIF): it takes the size it's drawn at from the
+        // first frame, read from its header. Otherwise it was 0 high until decoded a frame or more later, then grew
+        // up to 300, which pushed the whole chat along: a jump each time the card scrolled into view.
+        final natural = cover ? null : pictureSizeOf(bytes);
+        if (natural != null) {
+          final (w, h) = natural;
+          final across = math.min(w, width); // decoded at most [width] across, and never made bigger
+          image = ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: across.toDouble(), maxHeight: h * across / w),
+            child: AspectRatio(aspectRatio: w / h, child: image),
+          );
+        }
         if (radius > 0) image = ClipRRect(borderRadius: BorderRadius.circular(radius), child: image);
         if (onTap == null) return image;
         return MouseRegion(cursor: SystemMouseCursors.click, child: GestureDetector(onTap: onTap, child: image));
