@@ -30,6 +30,7 @@ import 'headphones.dart';
 import 'mic_chain.dart';
 import 'noise_filter.dart';
 import 'phone_audio.dart';
+import 'screen_sound_room.dart';
 import 'sounds.dart';
 import 'track_volume.dart';
 
@@ -2554,26 +2555,26 @@ class VoiceController extends ChangeNotifier {
 
   Room _newRoom() {
     final filter = newNoiseFilter(strength: processing.noiseStrength, chain: processing.chain);
-    final room = Room(
-      roomOptions: RoomOptions(
-        defaultAudioCaptureOptions: processing.captureOptions(deviceId: _micId, filter: filter),
-        defaultAudioOutputOptions: AudioOutputOptions(deviceId: outputId),
-        defaultAudioPublishOptions: const AudioPublishOptions(dtx: true),
-        // Shared screens: each viewer gets them at the size they're shown, and nothing while they aren't on screen
-        // (another page open, the app in the background), which keeps the voice service's data use down.
-        adaptiveStream: true,
-        dynacast: true,
-        // The iPhone's shared screen (see setScreenShare), which LiveKit publishes itself: 1080p at 30 fps at most.
-        defaultScreenShareCaptureOptions: ScreenShareCaptureOptions(
-          useiOSBroadcastExtension: _iPhone,
-          maxFrameRate: 30,
-          params: _phoneScreen,
-        ),
-        defaultVideoPublishOptions: _iPhone
-            ? _iPhonePublish
-            : VideoPublishOptions(screenShareEncoding: _phoneScreen.encoding),
+    final roomOptions = RoomOptions(
+      defaultAudioCaptureOptions: processing.captureOptions(deviceId: _micId, filter: filter),
+      defaultAudioOutputOptions: AudioOutputOptions(deviceId: outputId),
+      defaultAudioPublishOptions: const AudioPublishOptions(dtx: true),
+      // Shared screens: each viewer gets them at the size they're shown, and nothing while they aren't on screen
+      // (another page open, the app in the background), which keeps the voice service's data use down.
+      adaptiveStream: true,
+      dynacast: true,
+      // The iPhone's shared screen (see setScreenShare), which LiveKit publishes itself: 1080p at 30 fps at most.
+      defaultScreenShareCaptureOptions: ScreenShareCaptureOptions(
+        useiOSBroadcastExtension: _iPhone,
+        maxFrameRate: 30,
+        params: _phoneScreen,
       ),
+      defaultVideoPublishOptions: _iPhone
+          ? _iPhonePublish
+          : VideoPublishOptions(screenShareEncoding: _phoneScreen.encoding),
     );
+    // A shared screen's sound goes out as stereo music (screen_sound_room.dart).
+    final room = roomWithStereoScreenSound(roomOptions);
     if (filter != null) _filters[room] = filter;
     return room;
   }
