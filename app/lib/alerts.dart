@@ -8,6 +8,7 @@ import 'markdown.dart';
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -23,7 +24,7 @@ import 'desktop.dart';
 import 'notification_picture.dart';
 import 'page_title.dart';
 import 'sounds.dart';
-import 'ui/theme.dart' show appName, isTestApp;
+import 'ui/theme.dart' show Avatar, appName, isTestApp;
 
 /// What can tell you something: a message in a DM or a group chat, or in a server an @mention of you or a reply to you.
 enum AlertKind {
@@ -91,6 +92,15 @@ class Alerts extends ChangeNotifier {
     if (replyPing == on) return;
     replyPing = on;
     _changed();
+  }
+
+  /// The Windows app: notifications in the app's own style, a card sliding down at the top of the screen like a
+  /// phone's (windows/runner/banner.cpp), instead of Windows' own. On unless turned off; kept on this device.
+  bool get ownBanners => Desktop.available && (_prefs.getBool('alerts.ownBanners') ?? true);
+
+  Future<void> setOwnBanners(bool on) async {
+    await _prefs.setBool('alerts.ownBanners', on);
+    notifyListeners();
   }
 
   /// Opens what a notification was about: `dm:ID` or `group:ID`.
@@ -443,6 +453,7 @@ class Alerts extends ChangeNotifier {
   /// Takes away the notifications about [about] (it's been read).
   void _dismiss(String about) {
     onDismiss?.call(about);
+    if (Desktop.available) unawaited(Desktop.hideBanner(about));
     final ids = _showing.remove(about);
     if (ids == null || !_ready) return;
     for (final id in ids) {
@@ -514,6 +525,17 @@ class Alerts extends ChangeNotifier {
     if (inFront) return;
     unawaited(Desktop.flash());
     if (!notify || !notificationsOn) return;
+    if (ownBanners) {
+      await _banner(
+        title: title,
+        text: plainMarkdown(body),
+        target: target,
+        about: about ?? target,
+        from: from,
+        conversation: conversation,
+      );
+      return;
+    }
     await _start();
     if (!_ready) return;
     final text = plainMarkdown(body);
@@ -571,6 +593,45 @@ class Alerts extends ChangeNotifier {
     } catch (e) {
       debugPrint('Couldn’t show a notification: $e');
     }
+  }
+
+  // The app's own notification at the top of the screen (see [ownBanners]), with the sender's picture.
+  Future<void> _banner({
+    required String title,
+    required String text,
+    required String target,
+    required String about,
+    String? from,
+    String? conversation,
+  }) async {
+    Uint8List? rgba;
+    var (width, height) = (0, 0);
+    if (from != null) {
+      try {
+        final still = await Avatars.instance.still(from);
+        if (still != null) {
+          final codec = await ui.instantiateImageCodec(still, targetWidth: 96, targetHeight: 96);
+          final image = (await codec.getNextFrame()).image;
+          final pixels = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
+          (width, height) = (image.width, image.height);
+          image.dispose();
+          codec.dispose();
+          rgba = pixels?.buffer.asUint8List();
+        }
+      } catch (_) {}
+    }
+    await Desktop.showBanner(
+      title: title,
+      subtitle: conversation ?? '',
+      text: text,
+      target: target,
+      about: about,
+      color: Avatar.colorFor(from ?? title).toARGB32(),
+      rgba: rgba,
+      width: width,
+      height: height,
+      onClick: _opened,
+    );
   }
 }
 
