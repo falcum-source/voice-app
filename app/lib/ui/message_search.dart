@@ -243,6 +243,9 @@ class _SearchState extends State<_Search> {
   /// Bumped by each new search, so a slow answer to an older one is dropped.
   int _ticket = 0;
 
+  /// Set once something's picked and the search is closing, so a second Enter or click doesn't close what's under it.
+  bool _closing = false;
+
   /// One key per row shown, so the arrow keys can scroll the row they land on into view.
   final _rowKeys = <GlobalKey>[];
 
@@ -486,6 +489,8 @@ class _SearchState extends State<_Search> {
 
   /// Closes the search, then [go]; on a phone, a chat it opened becomes its own page.
   Future<void> _close(Future<void> Function() go, {bool chatPage = false}) async {
+    if (_closing) return;
+    _closing = true;
     final navigator = Navigator.of(context);
     final wide = _wide;
     navigator.pop();
@@ -515,6 +520,8 @@ class _SearchState extends State<_Search> {
 
   /// Opens the result's channel (closing the search) and scrolls to it there.
   Future<void> _open(SearchHit hit) async {
+    if (_closing) return;
+    _closing = true;
     final chat = this.chat!;
     final navigator = Navigator.of(context);
     final wide = _wide;
@@ -672,6 +679,12 @@ class _SearchState extends State<_Search> {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
     final rows = _rows();
     final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+      // Enter opens the picked row (here rather than through the text box's own Enter, which not every platform
+      // sends on).
+      if (event is KeyDownEvent && !words.value.composing.isValid) _enter();
+      return words.value.composing.isValid ? KeyEventResult.ignored : KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
       if (rows.isEmpty) return KeyEventResult.handled;
       final step = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
@@ -789,6 +802,7 @@ class _SearchState extends State<_Search> {
                       hintStyle: textStyle.copyWith(color: faint),
                     ),
                     onChanged: (_) => _changed(),
+                    // Enter is taken in [_key]; a phone's search key still comes here.
                     onSubmitted: (_) => _enter(),
                   ),
                 ),
@@ -831,9 +845,11 @@ class _SearchState extends State<_Search> {
       ),
     );
 
-    _rowKeys
-      ..clear()
-      ..addAll([for (final _ in rows) GlobalKey()]);
+    // The same key for a row's place from one build to the next: a new one would make a new row each time, which
+    // loses a click that's under way and, under a resting mouse, keeps redrawing.
+    while (_rowKeys.length < rows.length) {
+      _rowKeys.add(GlobalKey());
+    }
     final showMessages = _scope == _Scope.messages && chat != null;
     final headings = [
       for (final (i, item) in rows.indexed)
@@ -855,7 +871,9 @@ class _SearchState extends State<_Search> {
           item: item,
           on: i == selected,
           onTap: () => unawaited(item.open()),
-          onHover: () => setState(() => selected = i),
+          onHover: () {
+            if (selected != i) setState(() => selected = i);
+          },
         ),
       ],
       if (showMessages && more && hits != null)

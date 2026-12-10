@@ -686,6 +686,20 @@ class AppearanceSettings extends StatelessWidget {
             ),
             isThreeLine: true,
           ),
+          SwitchListTile(
+            value: look.effectsOnlyInFront,
+            onChanged: look.setEffectsOnlyInFront,
+            secondary: const Icon(Icons.pause_rounded),
+            title: const Text('Only move while you’re in the app'),
+            subtitle: Text(
+              isPhone
+                  ? 'Snow, moving profile cards and sliding role names stop as soon as you leave the app, '
+                        'to save battery.'
+                  : 'Snow, moving profile cards and sliding role names stop as soon as you switch to another window '
+                        '(Alt+Tab), so they don’t slow down your game. They move again when you come back.',
+            ),
+            isThreeLine: true,
+          ),
         ]),
         Center(
           child: TextButton.icon(

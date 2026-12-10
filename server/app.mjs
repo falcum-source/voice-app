@@ -2411,6 +2411,48 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { group: await groupDetail(group, req.user.id) };
   }));
 
+  // From a role's own settings: gives it to members ({ add: [userIds] }), takes it from them ({ remove: [userIds] }), or
+  // gives it to everyone in the server ({ everyone: true }). Same rules as setting someone's roles: the role is below
+  // your own without permissions you lack, and only people below you (or yourself). With everyone, those above you are
+  // left as they are.
+  app.put('/api/roles/:roleId/members', auth, route(async req => {
+    const { role, group } = managedRole(req);
+    if (role.platform) fail(403, 'This role is kept up to date automatically.');
+    const me = powers(group, req.user.id);
+    if (!me.owner && permsOf(role).some(p => !me.perms.has(p))) fail(403, 'You can only give or take roles with permissions you have yourself.');
+    const members = q.members.all(group.id);
+    const inServer = new Set(members.map(m => m.id));
+    const has = new Set(rq.memberRoles.all(group.id).filter(r => r.role_id === role.id).map(r => r.user_id));
+    const mayChange = id => id === req.user.id || outranks(group, req.user.id, id);
+    const ids = value => [...new Set(Array.isArray(value) ? value.map(String) : [])];
+    let give, take = [];
+    if (req.body?.everyone === true) {
+      give = members.map(m => m.id).filter(id => !has.has(id) && mayChange(id));
+    } else {
+      give = ids(req.body?.add).filter(id => !has.has(id));
+      take = ids(req.body?.remove).filter(id => has.has(id));
+      for (const id of [...give, ...take]) {
+        if (!inServer.has(id)) fail(404, 'That person isn’t in this server.');
+        if (id !== req.user.id) mustOutrank(group, req, id, 'change the roles of');
+      }
+    }
+    transaction(() => {
+      for (const id of give) rq.give.run(role.id, group.id, id);
+      for (const id of take) rq.take.run(role.id, id);
+    });
+    if (req.body?.everyone === true) {
+      if (give.length) audit(group, req, `gave the role ${role.name} to everyone (${give.length === 1 ? '1 person' : `${give.length} people`})`);
+    } else {
+      for (const id of give) audit(group, req, `gave the role ${role.name} to ${nameOf(id)}`);
+      for (const id of take) audit(group, req, `took the role ${role.name} from ${nameOf(id)}`);
+    }
+    if (give.length || take.length) {
+      await dropUnseen(group);
+      groupChanged(group.id);
+    }
+    return { group: await groupDetail(group, req.user.id), given: give.length, taken: take.length };
+  }));
+
   // A nickname: the name someone goes by in this server, shown there instead of their display name (same rules as
   // display names; empty clears it). Anyone can set their own; changing someone else's takes Manage nicknames, and
   // only for people below you (like kicking), so nobody can rename the people above them.
