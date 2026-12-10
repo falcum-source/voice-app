@@ -54,7 +54,7 @@ test('looks a player up with the token, sums their seasons, and keeps the answer
   const asked = [];
   const fetchImpl = async (url, options) => {
     asked.push({ url: String(url), auth: options.headers.authorization });
-    if (url.includes('Nobody')) return { ok: false, status: 404, json: async () => ({}) };
+    if (url.includes('Nobody')) return { ok: false, status: 404, text: async () => '{"error":{"code":"user_not_found"}}' };
     return { ok: true, status: 200, json: async () => [profile] };
   };
   const { server, api, token } = await start(createCops({ apiKey: 'cops_t', fetchImpl, log: quiet }));
@@ -91,5 +91,17 @@ test('a refused token is logged on the server and the app is told to try later',
     const r = await api('GET', '/api/cops/player?name=Player123', { token });
     assert.equal(r.status, 502);
     assert.match(said[1], /refused COPS_API_KEY/);
+  } finally { server.close(); }
+});
+
+test('an address that is gone (plain Endpoint Not Found) is not "no such player"', async () => {
+  const said = [];
+  const log = { warn: m => said.push(m), error: m => said.push(m) };
+  const fetchImpl = async () => ({ ok: false, status: 404, text: async () => 'Endpoint Not Found.' });
+  const { server, api, token } = await start(createCops({ fetchImpl, log }));
+  try {
+    const r = await api('GET', '/api/cops/player?name=falcum', { token });
+    assert.equal(r.status, 502);
+    assert.match(said[0], /set COPS_API_KEY/);
   } finally { server.close(); }
 });

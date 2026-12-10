@@ -1,0 +1,30 @@
+import 'package:destinova/activity.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('games are found by name or by a game store folder, and helpers are left out', () {
+    expect(gameName(r'C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe', 'VALORANT'),
+        'VALORANT');
+    expect(gameName(r'D:\SteamLibrary\steamapps\common\Baldurs Gate 3\bin\bg3.exe', "Baldur's Gate 3"),
+        "Baldur's Gate 3");
+    expect(gameName(r'C:\Program Files (x86)\Steam\steamapps\common\Hollow Knight\hollow_knight.exe', 'UnityWndClass'),
+        'Hollow Knight');
+    expect(gameName(r'C:\XboxGames\Forza Horizon 5\Content\ForzaHorizon5.exe', 'Forza Horizon 5'), 'Forza Horizon 5');
+    expect(gameName(r'C:\Program Files\Java\bin\javaw.exe', 'Minecraft 1.21.4'), 'Minecraft');
+    expect(gameName(r'C:\Program Files (x86)\Steam\steam.exe', 'Steam'), isNull);
+    expect(gameName(r'C:\Program Files (x86)\Steam\steamapps\common\SteamVR\bin\vrmonitor.exe', 'SteamVR'), isNull);
+    expect(gameName(r'C:\Program Files\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe', 'Epic'), isNull);
+    expect(gameName(r'C:\Riot Games\Riot Client\RiotClientServices.exe', 'Riot Client'), isNull);
+    expect(gameName(r'C:\Program Files\Google\Chrome\Application\chrome.exe', 'YouTube'), isNull);
+    expect(gameName(r'D:\SteamLibrary\steamapps\common\Some Game\UnityCrashHandler64.exe', ''), isNull);
+  });
+
+  test('added apps are saved and found again by their file name', () {
+    const apps = [ActivityApp(r'C:\Users\me\AppData\Roaming\Spotify\Spotify.exe', 'Vibing')];
+    final back = ActivityApp.listFrom(ActivityApp.listToJson(apps));
+    expect(back.single.label, 'Vibing');
+    expect(back.single.exe, 'spotify.exe');
+    expect(ActivityApp.listFrom('not json'), isEmpty);
+    expect(exeOf(r'C:\Program Files\App\App.EXE'), 'app.exe');
+  });
+}

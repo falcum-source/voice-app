@@ -171,3 +171,62 @@ test('a custom status can\'t have swearing or slurs; one set before loses its te
   assert.equal(db.prepare('SELECT custom_status FROM users WHERE id = ?').get(hal.id).custom_status, null);
   second.closeAllConnections(); second.close();
 });
+
+test('what you’re playing shows to others while you play, and not while you show as offline', async () => {
+  const [gamer, player] = [await person('gamer'), await person('player')];
+  const group = (await api('POST', '/api/groups', { token: gamer.token, body: { name: 'Games' } })).body.group;
+  await api('POST', '/api/groups/join', { token: player.token, body: { code: group.inviteCode } });
+  const playerInServer = async () =>
+    (await api('GET', `/api/groups/${group.id}`, { token: gamer.token })).body.group.members.find(m => m.id === player.id).activity;
+  const playerCard = async () => (await api('GET', `/api/users/${player.id}`, { token: gamer.token })).body.user.activity;
+  assert.equal(await playerCard(), undefined);
+
+  const started = Date.now() - 60e3;
+  const set = await api('PUT', '/api/me/activity', { token: player.token, body: { name: '  Hollow   Knight ', since: started } });
+  assert.equal(set.status, 200);
+  assert.deepEqual(set.body.activity, { kind: 'playing', name: 'Hollow Knight', since: started });
+  assert.deepEqual(await playerCard(), { kind: 'playing', name: 'Hollow Knight', since: started });
+  assert.equal((await playerInServer()).name, 'Hollow Knight');
+  assert.equal((await api('GET', '/api/me', { token: player.token })).body.user.activity.name, 'Hollow Knight');
+  // Said again: the same start, whatever the app sends.
+  await api('PUT', '/api/me/activity', { token: player.token, body: { name: 'Hollow Knight', since: Date.now() } });
+  assert.equal((await playerCard()).since, started);
+  // A start in the future or long ago is taken as now.
+  await api('PUT', '/api/me/activity', { token: player.token, body: { name: 'Celeste', since: Date.now() + 864e5 } });
+  assert.ok(Math.abs((await playerCard()).since - Date.now()) < 5e3);
+
+  // Hidden while she shows as offline.
+  await api('PUT', '/api/me/status', { token: player.token, body: { status: 'offline' } });
+  assert.equal(await playerCard(), undefined);
+  assert.equal(await playerInServer(), undefined);
+  await api('PUT', '/api/me/status', { token: player.token, body: { status: 'online' } });
+  assert.equal((await playerCard()).name, 'Celeste');
+
+  assert.equal((await api('PUT', '/api/me/activity', { token: player.token, body: { name: 'x'.repeat(65) } })).status, 400);
+  assert.deepEqual((await api('PUT', '/api/me/activity', { token: player.token, body: { name: null } })).body, { activity: null });
+  assert.equal(await playerCard(), undefined);
+});
+
+test('an app you added shows with your own text and its icon', async () => {
+  const [ivy, jon] = [await person('ivyivy'), await person('jonjon')];
+  await befriend(ivy, jon);
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest of a picture')]);
+  const set = await api('PUT', '/api/me/activity',
+    { token: ivy.token, body: { name: 'Making beats', kind: 'using', icon: png.toString('base64') } });
+  assert.equal(set.status, 200);
+  assert.equal(set.body.activity.kind, 'using');
+  const card = (await api('GET', `/api/users/${ivy.id}`, { token: jon.token })).body.user.activity;
+  assert.equal(card.name, 'Making beats');
+  assert.ok(card.icon);
+  const icon = await fetch(`${base}/api/users/${ivy.id}/activity-icon`, { headers: { authorization: 'Bearer ' + jon.token } });
+  assert.equal(icon.status, 200);
+  assert.equal(icon.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await icon.arrayBuffer()), png);
+  // Not a PNG, or too big: refused.
+  assert.equal((await api('PUT', '/api/me/activity', { token: ivy.token, body: { name: 'x', icon: 'aGVsbG8=' } })).status, 400);
+  assert.equal((await api('PUT', '/api/me/activity',
+    { token: ivy.token, body: { name: 'x', icon: Buffer.concat([png, Buffer.alloc(21e3)]).toString('base64') } })).status, 400);
+  // Stopped: no icon either.
+  await api('PUT', '/api/me/activity', { token: ivy.token, body: { name: null } });
+  assert.equal((await fetch(`${base}/api/users/${ivy.id}/activity-icon`, { headers: { authorization: 'Bearer ' + jon.token } })).status, 404);
+});

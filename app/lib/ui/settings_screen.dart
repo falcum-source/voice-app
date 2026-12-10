@@ -1,6 +1,7 @@
 // Settings, split up like the dashboard's: a short list of sections, each opening its own page.
 import 'dart:async';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart' as files;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
@@ -10,6 +11,7 @@ import 'package:flutter/services.dart' show FilteringTextInputFormatter, MaxLeng
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../activity.dart';
 import '../api.dart';
 import '../audio_mode.dart';
 import '../desktop.dart';
@@ -1051,7 +1053,7 @@ class _DeviceTile extends StatelessWidget {
         : input
         ? state.voice.inputId
         : state.voice.outputId;
-    final picked = await showDialog<(MediaDevice?,)>(
+    final picked = await showAppDialog<(MediaDevice?,)>(
       context: context,
       builder: (context) => SimpleDialog(
         title: Text(_title),
@@ -1117,6 +1119,51 @@ class SafetySettings extends StatelessWidget {
       // A builder, so the list changes as soon as someone is unblocked.
       builder: () => [
         const SettingsSection('Who can message you', [_DmMode()]),
+        // Only the Windows app can see which game or app is running (activity.dart).
+        if (Desktop.available)
+          SettingsSection('Activity', [
+            AppSwitchTile(
+              value: state.shareActivity,
+              onChanged: state.setShareActivity,
+              secondary: const Icon(Icons.sports_esports_outlined),
+              title: const Text('Show what you’re doing'),
+              subtitle: const Text('Shows the game you have open, or an app you added, on your profile card.'),
+            ),
+            for (final app in state.activityApps)
+              ListTile(
+                leading: _AppIcon(app.path),
+                title: Text(app.label),
+                subtitle: Text(app.exe),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Change the text',
+                      icon: const Icon(Icons.edit_outlined),
+                      onPressed: () async {
+                        final label = await _askActivityText(context, app.label);
+                        if (label == null) return;
+                        await state.setActivityApps([
+                          for (final a in state.activityApps) a == app ? ActivityApp(a.path, label) : a,
+                        ]);
+                      },
+                    ),
+                    IconButton(
+                      tooltip: 'Remove',
+                      icon: const Icon(Icons.close_rounded),
+                      onPressed: () =>
+                          state.setActivityApps([for (final a in state.activityApps) if (a != app) a]),
+                    ),
+                  ],
+                ),
+              ),
+            ListTile(
+              leading: const Icon(Icons.add_rounded),
+              title: const Text('Add an app'),
+              subtitle: const Text('Pick one that’s open now. It shows on your profile card while it runs.'),
+              onTap: () => _addActivityApp(context, state),
+            ),
+          ]),
         SettingsSection('Blocked people', [
           if (state.blocked.isEmpty)
             const ListTile(
@@ -2652,4 +2699,98 @@ class _NoiseRemovalChoice extends StatelessWidget {
       ),
     ],
   );
+}
+
+/// A program's icon (activity.dart), or a plain one while it loads or when it has none.
+class _AppIcon extends StatelessWidget {
+  const _AppIcon(this.path);
+  final String path;
+
+  static final _loading = <String, Future<Uint8List?>>{};
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 32,
+    height: 32,
+    child: FutureBuilder<Uint8List?>(
+      future: _loading[path] ??= appIconPng(path),
+      builder: (context, got) => got.data == null
+          ? const Icon(Icons.apps_rounded)
+          : Image.memory(got.data!, filterQuality: FilterQuality.medium, gaplessPlayback: true),
+    ),
+  );
+}
+
+/// Asks for the text to show for an app (starting as [text]); null if cancelled or left empty.
+Future<String?> _askActivityText(BuildContext context, String text) async {
+  final field = TextEditingController(text: text);
+  final chosen = await showAppDialog<String>(
+    context: context,
+    builder: (context) => DisposeWith([field], child: AlertDialog(
+      title: const Text('What should it say?'),
+      content: SizedBox(
+        width: 360,
+        child: TextField(
+          controller: field,
+          autofocus: true,
+          maxLength: 64,
+          decoration: const InputDecoration(labelText: 'Shown on your profile card'),
+          onSubmitted: (value) => Navigator.pop(context, value),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(context, field.text), child: const Text('Save')),
+      ],
+    )),
+  );
+  final trimmed = chosen?.trim();
+  return trimmed == null || trimmed.isEmpty ? null : trimmed;
+}
+
+/// Lists the apps open now to pick one, then asks for its text (its name to start with) and adds it.
+Future<void> _addActivityApp(BuildContext context, AppState state) async {
+  final running = await Desktop.runningApps();
+  // One entry per program, by name; ones already added left out.
+  final byExe = <String, ({String path, String title, bool foreground, bool fullscreen, String name})>{};
+  for (final app in running) {
+    final exe = exeOf(app.path);
+    if (state.activityApps.any((a) => a.exe == exe)) continue;
+    byExe.putIfAbsent(exe, () => app);
+  }
+  final apps = byExe.values.toList()..sort((a, b) => appNameOf(a).toLowerCase().compareTo(appNameOf(b).toLowerCase()));
+  if (!context.mounted) return;
+  final picked = await showAppDialog<({String path, String title, bool foreground, bool fullscreen, String name})>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Add an app'),
+      contentPadding: const EdgeInsets.symmetric(vertical: 12),
+      content: SizedBox(
+        width: 420,
+        height: 420,
+        child: apps.isEmpty
+            ? const Center(child: Text('No other apps are open.', style: TextStyle(color: mutedText)))
+            : ListView(
+                children: [
+                  for (final app in apps)
+                    ListTile(
+                      leading: _AppIcon(app.path),
+                      title: Text(appNameOf(app), maxLines: 1, overflow: TextOverflow.ellipsis),
+                      subtitle: Text(
+                        app.title.isEmpty ? exeOf(app.path) : app.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onTap: () => Navigator.pop(context, app),
+                    ),
+                ],
+              ),
+      ),
+      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel'))],
+    ),
+  );
+  if (picked == null || !context.mounted) return;
+  final label = await _askActivityText(context, appNameOf(picked));
+  if (label == null) return;
+  await state.setActivityApps([...state.activityApps, ActivityApp(picked.path, label)]);
 }

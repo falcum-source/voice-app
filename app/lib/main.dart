@@ -14,6 +14,7 @@ import 'background_warning.dart';
 import 'crash_reports.dart';
 import 'device_heat.dart';
 import 'incoming_links.dart';
+import 'activity.dart';
 import 'idle.dart';
 import 'sounds.dart';
 import 'start_with_windows.dart';
@@ -85,6 +86,7 @@ void launch(AppState state) {
   hangUpOnExit(state);
   watchWindowActive();
   watchIdle(state);
+  watchActivity(state);
   Appearance.instance.addListener(state.alerts.refreshTitle);
   final app = DestinovaApp(state);
   runApp(app);
