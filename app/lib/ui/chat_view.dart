@@ -159,7 +159,7 @@ class _ChannelTitle extends StatelessWidget {
         listenable: state,
         builder: (context, _) {
           final me = state.user?.id ?? '';
-          final other = state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.other(me);
+          final other = state.dmWith(chat.channelId)?.other(me);
           if (other == null) return _row(context, null);
           final custom = state.customStatusOf(other);
           return _row(
@@ -2170,7 +2170,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 ],
               ),
             ),
-            if (chat.error != 'This channel was deleted.') _composer(),
+            if (chat.error != 'This channel was deleted.')
+              // A message request: accept it before answering (or decline it).
+              if (chat.kind == 'dm' ? widget.state.openRequest : null case final request?
+                  when request.channelId == chat.channelId)
+                MessageRequestBar(widget.state, request, onAnswered: () => setState(() {}))
+              else
+                _composer(),
           ],
         ],
       ),

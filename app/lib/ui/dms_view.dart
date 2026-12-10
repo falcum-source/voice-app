@@ -21,7 +21,7 @@ bool _isWide(BuildContext context) => MediaQuery.sizeOf(context).width >= 820;
 void openDm(BuildContext context, AppState state, DmChat dm) {
   state.openDmChat(dm);
   if (!_isWide(context)) {
-    rememberChat((c) => openDm(c, state, dm), () => state.showFriends && state.dms.any((d) => d.id == dm.id));
+    rememberChat((c) => openDm(c, state, dm), () => state.showFriends && state.dmWith(dm.channelId) != null);
     Navigator.push(context, SwipeBackRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
   }
 }
@@ -127,11 +127,88 @@ class DmList extends StatelessWidget {
                 style: TextStyle(color: mutedText, fontSize: 13),
               ),
             ),
+          // Message requests (from people who aren't friends, when you've chosen that in Privacy & safety), above.
+          if (state.dmRequests.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 6, 0, 4),
+              child: Text('MESSAGE REQUESTS — ${state.dmRequests.length}', style: _section),
+            ),
+            for (final dm in state.dmRequests) DmTile(state, dm),
+            const Padding(padding: EdgeInsets.fromLTRB(8, 6, 0, 4), child: Text('MESSAGES', style: _section)),
+          ],
           for (final dm in dms) DmTile(state, dm),
         ],
       ),
     );
   }
+}
+
+/// In place of the message box in a message request: who it's from, and Accept or Decline.
+class MessageRequestBar extends StatefulWidget {
+  const MessageRequestBar(this.state, this.dm, {super.key, this.onAnswered});
+  final AppState state;
+  final DmChat dm;
+  final VoidCallback? onAnswered;
+
+  @override
+  State<MessageRequestBar> createState() => _MessageRequestBarState();
+}
+
+class _MessageRequestBarState extends State<MessageRequestBar> {
+  bool busy = false;
+
+  Future<void> _answer(bool accept) async {
+    final state = widget.state;
+    if (!accept &&
+        !await confirm(
+          context,
+          title: 'Decline ${widget.dm.title}’s message?',
+          message: 'It goes from your messages, and they can’t message or call you here unless you become friends.',
+          action: 'Decline',
+        )) {
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      await state.answerDmRequest(widget.dm, accept: accept);
+      widget.onAnswered?.call();
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Container(
+    color: panelColor,
+    width: double.infinity,
+    child: SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '${widget.dm.title} isn’t your friend and wants to message you. Accept to reply and let them call you.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: mutedText),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                OutlinedButton(onPressed: busy ? null : () => _answer(false), child: const Text('Decline')),
+                const SizedBox(width: 12),
+                FilledButton(onPressed: busy ? null : () => _answer(true), child: const Text('Accept')),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 /// A conversation in the list: their picture (or the group's), its name, the newest message and how many are unread.
