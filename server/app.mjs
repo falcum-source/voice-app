@@ -434,9 +434,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // ---------- Which apps people use (platform roles) ----------
   // Each app says which it is (x-platform). Older Windows and Android apps don't; a browser is known by its user agent.
-  // A site admin can turn on platform roles in a server: Windows, Android, iPhone and Browser, each given automatically
+  // A site admin can turn on platform roles in a server: Windows, Android, iOS and Browser, each given automatically
   // to everyone there who has used that app, and only a site admin's @Android (etc.) pings them.
-  const PLATFORMS = [['windows', 'Windows', 0x3b82f6], ['android', 'Android', 0x22c55e], ['ios', 'iPhone', 0x8b5cf6],
+  const PLATFORMS = [['windows', 'Windows', 0x3b82f6], ['android', 'Android', 0x22c55e], ['ios', 'iOS', 0x8b5cf6],
     ['browser', 'Browser', 0xf59e0b]];
   const platformOf = req => {
     const said = String(req.get('x-platform') ?? '').toLowerCase();
@@ -2665,7 +2665,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       .map(r => ({ username: r.username, platform: r.platform, lastAt: r.last_at })) };
   }));
 
-  // Adds the platform roles a server is missing (all of them when turning them on; a new one, like iPhone, to a server
+  // Adds the platform roles a server is missing (all of them when turning them on; a new one, like iOS, to a server
   // that already has the others). False when that would go over the role limit.
   function addPlatformRoles(groupId) {
     const have = new Set(pq.roles.all(groupId).map(r => r.platform));
@@ -2681,7 +2681,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     syncPlatformRoles(groupId);
     return true;
   }
-  // Servers that turned platform roles on before the iPhone role existed get it too.
+  // The iOS role was called iPhone at first: rename it where it still has that name.
+  db.prepare("UPDATE roles SET name = 'iOS' WHERE platform = 'ios' AND name = 'iPhone'").run();
+  // Servers that turned platform roles on before the iOS role existed get it too.
   for (const { group_id } of db.prepare('SELECT DISTINCT group_id FROM roles WHERE platform IS NOT NULL').all()) {
     addPlatformRoles(group_id);
   }

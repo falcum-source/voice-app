@@ -661,7 +661,7 @@ export function openDatabase(dataDir) {
   // chat.mjs shareUpdate). Posts from before this are told apart by their first line ("Destinova 0.1.4 for Windows").
   if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'platform')) {
     db.exec('ALTER TABLE messages ADD COLUMN platform TEXT');
-    for (const [platform, where] of [['web', 'on the web'], ['windows', 'for Windows'], ['android', 'for Android'], ['ios', 'for iPhone']]) {
+    for (const [platform, where] of [['web', 'on the web'], ['windows', 'for Windows'], ['android', 'for Android'], ['ios', 'for iPhone'], ['ios', 'for iOS']]) {
       db.prepare(`UPDATE messages SET platform = ? WHERE kind = 'update' AND platform IS NULL
         AND instr(text, char(10)) > 0 AND substr(text, 1, instr(text, char(10)) - 1) LIKE ?`).run(platform, `% ${where}`);
     }

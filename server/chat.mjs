@@ -1979,10 +1979,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // Update notes go into every updates channel once, as a notice of kind 'update' in the server owner's name; a
   // channel made later gets the newest. `updateNotes` (see server.mjs) is { id, version, text } or a list of them, or a
   // function giving that (read again each time). An entry with a `platform` is that platform's build (the website,
-  // Windows, Android, iPhone), listed by the deploy once that build has gone out: each platform gets its own post,
+  // Windows, Android, iOS), listed by the deploy once that build has gone out: each platform gets its own post,
   // "Destinova 0.1.5 for Windows", shown only on that platform (see `viewer`). A channel that already got the notes as
   // one post (before builds were posted per platform) doesn't get them again.
-  const PLATFORM_NAMES = { web: 'on the web', windows: 'for Windows', android: 'for Android', ios: 'for iPhone' };
+  const PLATFORM_NAMES = { web: 'on the web', windows: 'for Windows', android: 'for Android', ios: 'for iOS' };
   const uq = {
     channels: db.prepare(`SELECT c.id, g.id AS group_id, g.owner_id FROM channels c JOIN groups g ON g.id = c.group_id
       WHERE c.kind = 'updates' AND NOT EXISTS (SELECT 1 FROM update_posts p WHERE p.channel_id = c.id AND p.notes_id IN (?, ?))`),

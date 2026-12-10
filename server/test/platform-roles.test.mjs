@@ -1,4 +1,4 @@
-// Platform roles: which app people use is noted; a site admin can turn on Windows/Android/iPhone/Browser roles in a server,
+// Platform roles: which app people use is noted; a site admin can turn on Windows/Android/iOS/Browser roles in a server,
 // which fill themselves, and only a site admin's @Android pings everyone in that role.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -40,7 +40,7 @@ test('platform roles fill themselves and only a site admin can ping them', async
   const on = await api('PUT', `/api/groups/${group.id}/platform-roles`, { token: boss.token, body: { on: true } });
   assert.equal(on.status, 200);
   const roles = on.body.group.roles.filter(r => r.platform);
-  assert.deepEqual(roles.map(r => r.name).sort(), ['Android', 'Browser', 'Windows', 'iPhone']);
+  assert.deepEqual(roles.map(r => r.name).sort(), ['Android', 'Browser', 'Windows', 'iOS']);
   const android = roles.find(r => r.platform === 'android'), windows = roles.find(r => r.platform === 'windows');
   const member = (g, who) => g.members.find(m => m.id === who.id);
   let g = await rolesOf(group, boss);
@@ -52,7 +52,7 @@ test('platform roles fill themselves and only a site admin can ping them', async
   g = await rolesOf(group, boss);
   assert.ok(member(g, ben).roleIds.includes(windows.id));
 
-  // And the iPhone app: the iPhone role.
+  // And the iPhone app: the iOS role.
   const iphone = roles.find(r => r.platform === 'ios');
   await api('GET', '/api/me', { token: ben.token, platform: 'ios' });
   assert.ok(member(await rolesOf(group, boss), ben).roleIds.includes(iphone.id));
@@ -79,7 +79,7 @@ test('platform roles fill themselves and only a site admin can ping them', async
   assert.equal(off.body.group.roles.filter(r => r.platform).length, 0);
 });
 
-test('turning platform roles on again adds none twice, and an iPhone user is in the iPhone role', async () => {
+test('turning platform roles on again adds none twice, and an iPhone user is in the iOS role', async () => {
   const boss = await person('boss2'), cat = await person('pcat');
   await api('GET', '/api/me', { token: cat.token, platform: 'ios' });
   const group = (await api('POST', '/api/groups', { token: boss.token, body: { name: 'Old' } })).body.group;
