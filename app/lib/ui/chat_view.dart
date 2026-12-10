@@ -4995,20 +4995,23 @@ class _HoldLayer extends StatelessWidget {
       type: MaterialType.transparency,
       child: Stack(
         children: [
-          // The chat behind, dimmed and blurred. A tap here puts the message back. Blurred strongly enough that
-          // words and pictures melt into a smooth wash: a light blur left them as grey smudges, which looked dirty.
+          // The chat behind, blurred and lightly dimmed. A tap here puts the message back. Its colours are made a
+          // little richer (as on an iPhone): a heavy black wash over the blur turned it grey and muddy.
           Positioned.fill(
             child: GestureDetector(
               onTap: () => Navigator.pop(context),
               child: AnimatedBuilder(
                 animation: animation,
                 builder: (context, _) => BackdropFilter(
-                  filter: ImageFilter.blur(
-                    sigmaX: 18 * animation.value,
-                    sigmaY: 18 * animation.value,
-                    tileMode: TileMode.mirror,
+                  filter: ImageFilter.compose(
+                    outer: _saturate(1 + .6 * animation.value),
+                    inner: ImageFilter.blur(
+                      sigmaX: 10 * animation.value,
+                      sigmaY: 10 * animation.value,
+                      tileMode: TileMode.mirror,
+                    ),
                   ),
-                  child: ColoredBox(color: Colors.black.withValues(alpha: .3 * animation.value)),
+                  child: ColoredBox(color: Colors.black.withValues(alpha: .2 * animation.value)),
                 ),
               ),
             ),
@@ -6168,4 +6171,16 @@ class _ReactionsSheetState extends State<_ReactionsSheet> {
       },
     );
   }
+}
+
+/// A colour filter that makes colours [s] times as saturated (1: as they are).
+ColorFilter _saturate(double s) {
+  const r = .2126, g = .7152, b = .0722;
+  final i = 1 - s;
+  return ColorFilter.matrix([
+    r * i + s, g * i, b * i, 0, 0, //
+    r * i, g * i + s, b * i, 0, 0,
+    r * i, g * i, b * i + s, 0, 0,
+    0, 0, 0, 1, 0,
+  ]);
 }
