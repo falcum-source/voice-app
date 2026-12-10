@@ -1593,7 +1593,7 @@ class _CallDockState extends State<CallDock> {
                 ),
                 Expanded(
                   child: showing != null
-                      ? ChatView(state, showing, showHeader: false, key: ObjectKey(showing))
+                      ? ChatView(state, showing, showHeader: false, showCall: false, key: ObjectKey(showing))
                       : DmList(
                           state,
                           showHeader: false,

@@ -467,7 +467,7 @@ class _PinsDialogState extends State<_PinsDialog> {
 }
 
 class ChatView extends StatefulWidget {
-  const ChatView(this.state, this.chat, {super.key, this.showHeader = true});
+  const ChatView(this.state, this.chat, {super.key, this.showHeader = true, this.showCall = true});
 
   /// Whether a chat is on screen (it takes Ctrl+F; with none, the main screen does).
   static bool get anyOpen => _ChatViewState._open.isNotEmpty;
@@ -485,6 +485,9 @@ class ChatView extends StatefulWidget {
   final AppState state;
   final ChannelChat chat;
   final bool showHeader;
+  /// A DM's call (its people and streams) above the messages; not in the chat box over a stream watched full screen,
+  /// where it would fill the box with the stream you're already watching.
+  final bool showCall;
 
   @override
   State<ChatView> createState() => _ChatViewState();
@@ -2667,7 +2670,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 ],
               ),
             ),
-          if (!chat.isServer) DmCallPanel(widget.state, chat.channelId),
+          if (!chat.isServer && widget.showCall) DmCallPanel(widget.state, chat.channelId),
           if (!chat.isServer) _SecurityBar(widget.state, chat),
           if (chat.error != null)
             Container(
