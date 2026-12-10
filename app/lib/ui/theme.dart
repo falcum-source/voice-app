@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 import 'dart:ui' show ImageFilter;
+import 'dart:ui' as ui;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -573,8 +574,11 @@ class Appearance extends ChangeNotifier {
 /// Behind the whole app in frosted glass: soft glows in the accent colour (and colours next to it) on near-black,
 /// which show through the see-through panels. Plain near-black otherwise.
 class AppBackground extends StatelessWidget {
-  const AppBackground({super.key, required this.child});
+  const AppBackground({super.key, required this.child, this.grain = true});
   final Widget child;
+
+  /// Lays [_Grain] over everything. Off where another AppBackground with it already covers this one.
+  final bool grain;
 
   @override
   Widget build(BuildContext context) {
@@ -617,9 +621,92 @@ class AppBackground extends StatelessWidget {
           ),
         ),
         Positioned.fill(child: RepaintBoundary(child: child)),
+        if (grain) const Positioned.fill(child: IgnorePointer(child: RepaintBoundary(child: _Grain()))),
       ],
     );
   }
+}
+
+/// Faint noise over the whole app in frosted glass. The glows are soft and dark, and the see-through panels on top
+/// squeeze them into a few shades, so on a screen's 256 levels they showed as flat steps with hard edges (banding).
+/// Adding 0-2 levels of random noise at the very end breaks those edges up, which the glows' own smoothing can't, as
+/// the panels' tint undoes it. Too faint to see as grain.
+class _Grain extends StatefulWidget {
+  const _Grain();
+
+  @override
+  State<_Grain> createState() => _GrainState();
+}
+
+class _GrainState extends State<_Grain> {
+  static Future<ui.Image>? _made;
+  ui.Image? _tile;
+
+  // Opaque grey 0-2 per pixel (two coin flips, so 1 is most common). Drawn through [_asAlpha], so it's the same
+  // whichever way the engine reads the pixels' alpha.
+  static Future<ui.Image> _make() {
+    const size = 128;
+    final random = Random(7);
+    final pixels = Uint8List(size * size * 4);
+    for (var i = 0; i < pixels.length; i += 4) {
+      final v = random.nextInt(2) + random.nextInt(2);
+      pixels[i] = pixels[i + 1] = pixels[i + 2] = v;
+      pixels[i + 3] = 255;
+    }
+    final done = Completer<ui.Image>();
+    ui.decodeImageFromPixels(pixels, size, size, ui.PixelFormat.rgba8888, done.complete);
+    return done.future;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    (_made ??= _make()).then((tile) {
+      if (mounted) setState(() => _tile = tile);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tile = _tile;
+    if (tile == null) return const SizedBox.expand();
+    return CustomPaint(painter: _GrainPainter(tile, MediaQuery.devicePixelRatioOf(context)), size: Size.infinite);
+  }
+}
+
+class _GrainPainter extends CustomPainter {
+  _GrainPainter(this.tile, this.pixelRatio);
+  final ui.Image tile;
+  final double pixelRatio;
+
+  // White with the grey as its alpha: added (plus), each pixel gets 0-2 levels lighter, and where the window is
+  // see-through nothing shows.
+  static const _asAlpha = ColorFilter.matrix([
+    0, 0, 0, 0, 255, //
+    0, 0, 0, 0, 255, //
+    0, 0, 0, 0, 255, //
+    1, 0, 0, 0, 0, //
+  ]);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // One noise pixel per screen pixel.
+    final scale = Float64List(16)
+      ..[0] = 1 / pixelRatio
+      ..[5] = 1 / pixelRatio
+      ..[10] = 1
+      ..[15] = 1;
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()
+        ..shader = ui.ImageShader(tile, TileMode.repeated, TileMode.repeated, scale, filterQuality: FilterQuality.none)
+        ..colorFilter = _asAlpha
+        ..blendMode = BlendMode.plus,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_GrainPainter old) => old.tile != tile || old.pixelRatio != pixelRatio;
 }
 
 /// [showDialog], with what's behind the dialog blurred in frosted glass.
