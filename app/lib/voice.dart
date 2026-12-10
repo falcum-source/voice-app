@@ -3794,6 +3794,25 @@ class VoiceController extends ChangeNotifier {
     return size == null || size.width <= 0 || size.height <= 0 ? null : size;
   }
 
+  /// Why someone's stream has only its full copy for you, so "Watch in" 720p and 360p can't lower it; null when it
+  /// has smaller copies (or that isn't known yet). H.265 goes out as one copy (viewers who can't play it get H.264,
+  /// which has them), and so does a phone's screen.
+  Future<String?> streamOneCopy(String userId) async {
+    final person = _room?.remoteParticipants.values.where((p) => p.identity == userId).firstOrNull;
+    final pub = person?.videoTrackPublications.where((p) => p.source == TrackSource.screenShareVideo).firstOrNull;
+    if (pub == null) return null;
+    final track = pub.track;
+    if (track != null) {
+      final arrival = await streamArrival(track);
+      final h265 = arrival?.codec == 'H265' && (arrival?.plays?.any((c) => c.toUpperCase() == 'H265') ?? false);
+      if (h265) return 'Shared in H.265, which comes as one copy: 720p and 360p look the same as Full';
+    }
+    if (!pub.simulcasted) {
+      return 'Shared as one copy only: 720p and 360p look the same as Full';
+    }
+    return null;
+  }
+
   void setStreamView(String userId, StreamView view) {
     if (view == StreamView.auto) {
       if (_streamViews.remove(userId) == null) return;
