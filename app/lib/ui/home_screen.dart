@@ -278,6 +278,7 @@ class _PhoneLayout extends StatelessWidget {
                       bottom: false,
                       left: false,
                       child: SwipeIntoChat(
+                        marked: (c) => _openMarkedChannel(c, state),
                         child: Column(
                           children: [
                             Expanded(
@@ -1471,6 +1472,17 @@ String? _inCategory(Group group, String? id) => group.categories.any((c) => c.id
 
 /// Phones and tablets (also in a browser there): moving things starts with holding them, so the list still scrolls.
 bool get _touchFirst => defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+
+/// On a phone's channel list: opens the channel marked as the one you're in (the server's last channel), if any.
+bool _openMarkedChannel(BuildContext context, AppState state) {
+  final group = state.group;
+  if (state.showFriends || group == null) return false;
+  final id = state.chat?.channelId ?? state.lastChannelId;
+  final channel = group.channels.where((c) => c.id == id).firstOrNull;
+  if (channel == null) return false;
+  openChannel(context, state, channel);
+  return true;
+}
 
 /// Opens a channel: beside the list on a PC or tablet, as its own page on a phone.
 void openChannel(BuildContext context, AppState state, TextChannel channel) {
