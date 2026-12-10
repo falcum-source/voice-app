@@ -286,11 +286,22 @@ CardStyle customCardStyle(int top, int bottom) {
 
 /// A profile card in its style: [child] on the style's background, in its frame. [radius]: the card's corners.
 class StyledCard extends StatefulWidget {
-  const StyledCard({super.key, required this.style, required this.banner, required this.child, this.radius = 18});
+  const StyledCard({
+    super.key,
+    required this.style,
+    required this.banner,
+    required this.child,
+    this.radius = 18,
+    this.blur = true,
+  });
   final CardStyle style;
   final Color banner;
   final Widget child;
   final double radius;
+
+  /// Blurs what's behind the card (a see-through theme). Off for the small samples in the style picker: thirty-odd
+  /// blurs redrawn on every scroll frame is what made Settings → Profile lag, and nothing readable is behind them.
+  final bool blur;
 
   @override
   State<StyledCard> createState() => _StyledCardState();
@@ -298,8 +309,15 @@ class StyledCard extends StatefulWidget {
 
 class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateMixin {
   // The loop (turning frame, snow, lights): a slow clock, not one frame per screen refresh (240 a second on gaming
-  // monitors, each redrawing the blur behind the card).
-  final _turn = SlowClock(const Duration(seconds: 6), effect: true);
+  // monitors, each redrawing the blur behind the card). One clock for every card, so the style picker's thirty-odd
+  // samples move on the same ticks instead of each asking for its own frames.
+  static final _turn = SlowClock(const Duration(seconds: 6), effect: true);
+
+  /// Whether any of the card is inside the list it's in (always true outside one). A card scrolled out of sight
+  /// doesn't follow the clock, so it isn't redrawn 30 times a second for nobody.
+  bool _onScreen = true;
+  ScrollPosition? _scroll;
+  bool _checkQueued = false;
 
   /// What plays once each time the card opens (the die's roll, the slot machine's spin...), landing on [_face] (the
   /// die) or what [_seed] picks (the reels, the suit, the number).
@@ -314,9 +332,48 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final scroll = Scrollable.maybeOf(context)?.position;
+    if (scroll != _scroll) {
+      _scroll?.removeListener(_queueCheck);
+      _scroll = scroll?..addListener(_queueCheck);
+    }
+    _queueCheck();
+  }
+
+  @override
   void didUpdateWidget(StyledCard old) {
     super.didUpdateWidget(old);
     if (widget.style.decor != old.style.decor) _open();
+  }
+
+  /// Looks again once the frame is drawn (a scroll can move the list mid-layout, when nothing may be measured).
+  void _queueCheck() {
+    if (_checkQueued) return;
+    _checkQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkQueued = false;
+      if (mounted) _checkOnScreen();
+    });
+  }
+
+  void _checkOnScreen() {
+    final scrollable = Scrollable.maybeOf(context);
+    final box = context.findRenderObject();
+    final view = scrollable?.context.findRenderObject();
+    if (scrollable == null || box is! RenderBox || view is! RenderBox || !box.attached || !view.attached) return;
+    if (!box.hasSize || !view.hasSize) return;
+    final rect = MatrixUtils.transformRect(box.getTransformTo(view), Offset.zero & box.size);
+    final onScreen = rect.overlaps(Offset.zero & view.size);
+    if (onScreen == _onScreen) return;
+    setState(() => _onScreen = onScreen);
+    // The opening (a roll, a spin) waits too, and plays on from where it was once the card comes back into sight.
+    if (!onScreen) {
+      _roll.stop();
+    } else if (widget.style.decor.opening != null && _roll.value < 1) {
+      _roll.forward();
+    }
   }
 
   void _open() {
@@ -331,6 +388,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
 
   @override
   void dispose() {
+    _scroll?.removeListener(_queueCheck);
     _roll.dispose();
     super.dispose();
   }
@@ -350,28 +408,31 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
     );
     // With a see-through theme the card's colours let what's behind show through: blur it, so text under the card
     // can't be read through it.
-    final body = ClipRect(
-      child: BackdropFilter(filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30), child: box),
-    );
+    final body = widget.blur
+        ? ClipRect(child: BackdropFilter(filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30), child: box))
+        : box;
     final frame = style.frame;
     if (frame == null && style.decor == CardDecor.none) return body;
-    return AnimatedBuilder(
-      animation: Listenable.merge([if (style.moving) _turn, _roll]),
-      builder: (context, child) => CustomPaint(
-        foregroundPainter: _Frame(
-          frame,
-          style.turning ? _turn.value : 0,
-          glow: style.glow,
-          radius: widget.radius,
-          decor: style.decor,
-          time: _turn.value,
-          roll: _roll.value,
-          face: _face,
-          seed: _seed,
+    // Its own layer: a moving card redraws only itself, not the whole page around it.
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: Listenable.merge([if (style.moving && _onScreen) _turn, _roll]),
+        builder: (context, child) => CustomPaint(
+          foregroundPainter: _Frame(
+            frame,
+            style.turning ? _turn.value : 0,
+            glow: style.glow,
+            radius: widget.radius,
+            decor: style.decor,
+            time: _turn.value,
+            roll: _roll.value,
+            face: _face,
+            seed: _seed,
+          ),
+          child: child,
         ),
-        child: child,
+        child: body,
       ),
-      child: body,
     );
   }
 }
@@ -1220,6 +1281,7 @@ class CardStyleSample extends StatelessWidget {
                 style: style,
                 banner: banner,
                 radius: 10,
+                blur: false,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
