@@ -188,14 +188,17 @@ class AccountSettings extends StatelessWidget {
   }
 }
 
-/// Mute and deafen shortcuts. Not on phones.
+/// Mute, deafen and search shortcuts. Not on phones.
 class ShortcutSettings extends StatelessWidget {
   const ShortcutSettings({super.key});
 
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-    return SettingsPage(title: 'Shortcuts', builder: () => [toggleKeysSection(context, state.voice)]);
+    return SettingsPage(
+      title: 'Shortcuts',
+      builder: () => [toggleKeysSection(context, state.voice), searchKeySection(context, state.voice)],
+    );
   }
 }
 

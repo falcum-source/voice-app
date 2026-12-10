@@ -323,6 +323,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Custom statuses by user id (only people who set one), read once at the start and kept up to date as they change,
   // so member and friend lists don't need another query. One past its time reads as none (and is cleared below).
   const customStatuses = new Map();
+  // One custom emoji (yours or a server's), written <:name:id>: what a status's emoji may be besides an ordinary one.
+  const CUSTOM_EMOJI_TOKEN = /^<:[A-Za-z0-9_]{2,32}:[A-Za-z0-9-]{8,64}>$/;
   for (const u of db.prepare(`SELECT id, custom_status, custom_status_emoji, custom_status_until FROM users
     WHERE custom_status IS NOT NULL OR custom_status_emoji IS NOT NULL`).all()) {
     customStatuses.set(u.id, { text: u.custom_status, emoji: u.custom_status_emoji, until: u.custom_status_until });
@@ -330,7 +332,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const customStatusOf = userId => {
     const set = customStatuses.get(userId);
     if (!set || (set.until != null && set.until <= now())) return null;
-    return { ...(set.text && { text: set.text }), ...(set.emoji && { emoji: set.emoji }), ...(set.until != null && { until: set.until }) };
+    // A custom emoji (<:name:id>) goes as `customEmoji`, so apps from before show just the text, not the code.
+    const custom = set.emoji && CUSTOM_EMOJI_TOKEN.test(set.emoji);
+    return { ...(set.text && { text: set.text }), ...(set.emoji && (custom ? { customEmoji: set.emoji } : { emoji: set.emoji })),
+      ...(set.until != null && { until: set.until }) };
   };
   // `customStatus` is only there when someone has one; apps from before custom statuses ignore it.
   const withCustomStatus = userId => {
@@ -1164,14 +1169,18 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (shown !== before) presenceChanged(req.user.id);
     return { away: req.body.away, status: shown };
   }));
-  // Your custom status: up to 60 characters of text and/or one emoji, clearing itself after `clearAfter` minutes if
-  // given (up to 30 days). Neither text nor emoji clears it.
+  // Your custom status: up to 60 characters of text and/or one emoji (an ordinary one, or a custom one as <:name:id>:
+  // yours or a server's), clearing itself after `clearAfter` minutes if given (up to 30 days). Neither text nor emoji
+  // clears it.
   app.put('/api/me/custom-status', auth, limiter(60, 600e3, req => req.user.id), route(req => {
     const clean = value => String(value ?? '').replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim();
     const text = clean(req.body.text);
     const emoji = clean(req.body.emoji);
     if ([...text].length > 60) fail(400, 'A custom status can be up to 60 characters.');
-    if ([...emoji].length > 16 || /\s/u.test(emoji)) fail(400, 'Choose one emoji.');
+    if (CUSTOM_EMOJI_TOKEN.test(emoji)) {
+      const id = emoji.slice(emoji.lastIndexOf(':') + 1, -1);
+      if (!eq.one.get(id) && !ueq.one.get(id)) fail(400, 'That emoji no longer exists.');
+    } else if ([...emoji].length > 16 || /\s/u.test(emoji)) fail(400, 'Choose one emoji.');
     const minutes = req.body.clearAfter;
     if (minutes != null && !(Number.isFinite(minutes) && minutes > 0 && minutes <= 30 * 24 * 60)) fail(400, 'Bad time to clear it.');
     const until = text || emoji ? (minutes != null ? now() + Math.round(minutes * 60e3) : null) : null;

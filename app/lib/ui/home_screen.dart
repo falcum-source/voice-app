@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:material_ui/material_ui.dart';
 
@@ -25,6 +26,7 @@ import 'friends_view.dart';
 import 'inbox_view.dart';
 import 'levels_view.dart';
 import 'loading.dart';
+import 'message_search.dart' show showMessageSearch, isFindKey, SearchShortcut;
 import 'privacy_dialog.dart';
 import 'profile_card.dart' show canMoveIn, changeNickname, moveToRoom;
 import 'role_name.dart';
@@ -47,6 +49,8 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_find);
+    unawaited(SearchShortcut.load());
     // The website opened with an invite or friend link (…/invite/CODE, …/add/CODE): ask about it once signed in,
     // and put the address back to the plain site so a reload doesn't ask again.
     if (kIsWeb) {
@@ -74,8 +78,19 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_find);
     IncomingLinks.instance.stopListening(_openIncoming);
     super.dispose();
+  }
+
+  /// The search shortcut (Ctrl+F unless changed) with no chat on screen (the friends list, a voice room, a server's members): the search, to find
+  /// someone and message them. An open chat takes Ctrl+F itself, to search its messages too.
+  bool _find(KeyEvent event) {
+    if (!isFindKey(event) || !mounted || ChatView.anyOpen) return false;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+    final width = MediaQuery.sizeOf(context).width;
+    unawaited(showMessageSearch(context, AppScope.of(context), null, corner: Offset(width - 8, 52)));
+    return true;
   }
 
   @override
@@ -784,15 +799,22 @@ class RoomsPanel extends StatelessWidget {
             ),
           ),
         Expanded(
-          child: RefreshIndicator(
-            onRefresh: () => state.reloadGroup(),
-            child: ListView(
-              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-              children: [
-                // Channels and rooms in no category first, then each category with its own (see _ChannelTree).
-                _ChannelTree(state, group),
-                const SizedBox(height: 16),
-              ],
+          // Right-click anywhere in the list (not on a row) to add a channel, voice room or category.
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onSecondaryTapUp: group.can(ServerPermission.manageChannels)
+                ? (d) => _settingsMenu(context, state, group, d.globalPosition)
+                : null,
+            child: RefreshIndicator(
+              onRefresh: () => state.reloadGroup(),
+              child: ListView(
+                padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+                children: [
+                  // Channels and rooms in no category first, then each category with its own (see _ChannelTree).
+                  _ChannelTree(state, group),
+                  const SizedBox(height: 16),
+                ],
+              ),
             ),
           ),
         ),
@@ -873,7 +895,19 @@ class _ChannelTreeState extends State<_ChannelTree> {
     // After the list has put the row back down.
     if (_touchFirst && held != null && stayed) {
       Future<void>.delayed(Duration.zero, () {
-        if (mounted) unawaited(_settingsMenu(context, at, () => _openSettings(held)));
+        if (mounted) {
+          unawaited(
+            _settingsMenu(
+              context,
+              widget.state,
+              group,
+              at,
+              edit: _editLabel(held),
+              open: () => _openSettings(held),
+              categoryId: _categoryOf(held),
+            ),
+          );
+        }
       });
     }
   }
@@ -884,6 +918,20 @@ class _ChannelTreeState extends State<_ChannelTree> {
       _CategoryHeader(widget.state, group, category, folded: false, onFold: () {})._menu(context),
     _Channel(:final channel) => channelMenu(context, widget.state, group, channel),
     _Room(:final room) => roomMenu(context, widget.state, group, room),
+  };
+
+  /// "Edit channel", "Edit voice room" or "Edit category", for the right-click menu.
+  String _editLabel(_Entry entry) => switch (entry) {
+    _Header() => 'Edit category',
+    _Channel() => 'Edit channel',
+    _Room() => 'Edit voice room',
+  };
+
+  /// The category of a channel, room or category header, so what's added from its menu goes there too.
+  String? _categoryOf(_Entry entry) => switch (entry) {
+    _Header(:final category) => category.id,
+    _Channel(:final channel) => _inCategory(group, channel.categoryId),
+    _Room(:final room) => _inCategory(group, room.categoryId),
   };
 
   Group get group => widget.group;
@@ -1170,7 +1218,17 @@ class _CategoryHeader extends StatelessWidget {
         borderRadius: BorderRadius.circular(6),
         onTap: onFold,
         // Right-click: a menu with its settings (on a phone, holding it does the same; see _ChannelTreeState).
-        onSecondaryTapUp: managing ? (d) => _settingsMenu(context, d.globalPosition, () => _menu(context)) : null,
+        onSecondaryTapUp: managing
+            ? (d) => _settingsMenu(
+                context,
+                state,
+                group,
+                d.globalPosition,
+                edit: 'Edit category',
+                open: () => _menu(context),
+                categoryId: category.id,
+              )
+            : null,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(2, 2, 0, 2),
           child: Row(
@@ -1305,7 +1363,15 @@ class _ChannelTile extends StatelessWidget {
             ? () => channelMenu(context, state, group, channel)
             : null,
         onSecondaryTapUp: group.can(ServerPermission.manageChannels)
-            ? (d) => _settingsMenu(context, d.globalPosition, () => channelMenu(context, state, group, channel))
+            ? (d) => _settingsMenu(
+                context,
+                state,
+                group,
+                d.globalPosition,
+                edit: 'Edit channel',
+                open: () => channelMenu(context, state, group, channel),
+                categoryId: _inCategory(group, channel.categoryId),
+              )
             : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -1349,24 +1415,48 @@ class _ChannelTile extends StatelessWidget {
   }
 }
 
-/// Right-click on a channel, room or category (or hold it on a phone), for those who manage channels: a small menu at
-/// [at] whose Settings opens its options.
-Future<void> _settingsMenu(BuildContext context, Offset at, Future<void> Function() open) async {
+/// Right-click in the channel list (or hold a row on a phone), for those who manage channels: a small menu at [at] to
+/// add a channel, voice room or category, and, on a channel, room or category, [edit] to open its options ([open]).
+/// What's added from a row goes into its category ([categoryId]).
+Future<void> _settingsMenu(
+  BuildContext context,
+  AppState state,
+  Group group,
+  Offset at, {
+  String? edit,
+  Future<void> Function()? open,
+  String? categoryId,
+}) async {
   final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+  PopupMenuItem<String> item(String value, IconData icon, String label) => PopupMenuItem(
+    value: value,
+    child: Row(children: [Icon(icon, size: 18), const SizedBox(width: 10), Text(label)]),
+  );
   final picked = await showMenu<String>(
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
-    items: const [
-      PopupMenuItem(
-        value: 'settings',
-        child: Row(
-          children: [Icon(Icons.settings_outlined, size: 18), SizedBox(width: 10), Text('Settings')],
-        ),
-      ),
+    items: [
+      if (edit != null && open != null) ...[item('edit', Icons.edit_outlined, edit), const PopupMenuDivider()],
+      item('channel', Icons.tag, 'Add channel'),
+      item('room', Icons.volume_up_outlined, 'Add voice room'),
+      item('category', Icons.create_new_folder_outlined, 'Add category'),
     ],
   );
-  if (picked == 'settings' && context.mounted) await open();
+  if (picked == null || !context.mounted) return;
+  switch (picked) {
+    case 'edit':
+      await open?.call();
+    case 'channel':
+      await addChannel(context, state, group, categoryId: categoryId);
+    case 'room':
+      await addRoom(context, state, group, categoryId: categoryId);
+    case 'category':
+      await addCategory(context, state, group);
+  }
 }
+
+/// [id] if the server still has that category (else null: outside any category).
+String? _inCategory(Group group, String? id) => group.categories.any((c) => c.id == id) ? id : null;
 
 /// Phones and tablets (also in a browser there): moving things starts with holding them, so the list still scrolls.
 bool get _touchFirst => defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
@@ -1848,7 +1938,15 @@ class _RoomTile extends StatelessWidget {
                 ? () => roomMenu(context, state, group, room)
                 : null,
             onSecondaryTapUp: group.can(ServerPermission.manageChannels)
-                ? (d) => _settingsMenu(context, d.globalPosition, () => roomMenu(context, state, group, room))
+                ? (d) => _settingsMenu(
+                    context,
+                    state,
+                    group,
+                    d.globalPosition,
+                    edit: 'Edit voice room',
+                    open: () => roomMenu(context, state, group, room),
+                    categoryId: _inCategory(group, room.categoryId),
+                  )
                 : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
@@ -2870,17 +2968,18 @@ class UserBar extends StatelessWidget {
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontWeight: FontWeight.w700),
                                 ),
-                                Text(
-                                  voice.connected
-                                      ? 'In voice'
-                                      : custom != null
-                                      ? custom.label
-                                      : isPhone && state.gameAudio
-                                      ? 'Game audio on'
-                                      : statusLook(status).$2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 11, color: mutedText),
-                                ),
+                                if (!voice.connected && custom != null && !custom.expired)
+                                  CustomStatusLine(custom, style: const TextStyle(fontSize: 11, color: mutedText))
+                                else
+                                  Text(
+                                    voice.connected
+                                        ? 'In voice'
+                                        : isPhone && state.gameAudio
+                                        ? 'Game audio on'
+                                        : statusLook(status).$2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 11, color: mutedText),
+                                  ),
                               ],
                             ),
                           ),

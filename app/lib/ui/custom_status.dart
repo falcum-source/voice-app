@@ -4,24 +4,29 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../state.dart';
+import 'custom_emoji.dart';
 import 'emoji_picker.dart';
 import 'theme.dart';
 
-/// A custom status as one small, muted line (nothing when there's none or its time is up).
+/// A custom status as one small, muted line (nothing when there's none or its time is up), a custom emoji as its
+/// picture. [style] and [maxLines] change how it looks.
 class CustomStatusLine extends StatelessWidget {
-  const CustomStatusLine(this.status, {super.key, this.fontSize = 12});
+  const CustomStatusLine(this.status, {super.key, this.fontSize = 12, this.style, this.maxLines = 1});
   final CustomStatus? status;
   final double fontSize;
+  final TextStyle? style;
+  final int maxLines;
 
   @override
   Widget build(BuildContext context) {
     final label = status == null || status!.expired ? '' : status!.label;
     if (label.isEmpty) return const SizedBox.shrink();
-    return Text(
-      label,
-      maxLines: 1,
+    final look = style ?? TextStyle(color: mutedText, fontSize: fontSize, height: 1.2);
+    return Text.rich(
+      TextSpan(children: withCustomEmojis(label, null, (look.fontSize ?? fontSize) * 1.3)),
+      maxLines: maxLines,
       overflow: TextOverflow.ellipsis,
-      style: TextStyle(color: mutedText, fontSize: fontSize, height: 1.2),
+      style: look,
     );
   }
 }
@@ -73,11 +78,12 @@ Future<void> editCustomStatus(BuildContext context, AppState state) async {
                           : GestureDetector(
                               onSecondaryTap: () => setState(() => emoji = null),
                               onLongPress: () => setState(() => emoji = null),
-                              child: Text(emoji!, style: const TextStyle(fontSize: 20)),
+                              child: EmojiGlyph(emoji!, size: 20),
                             ),
                       onPressed: () async {
-                        final picked = await pickEmoji(context);
-                        // A server's own emoji (:name:) can't show everywhere a status does: only ordinary ones.
+                        // Your own emojis and those of your servers too (as <:name:id>, which show anywhere).
+                        final picked = await pickEmoji(context, custom: true);
+                        // A server's own as :name: can't show everywhere a status does.
                         if (picked != null && !picked.startsWith(':')) setState(() => emoji = picked);
                       },
                     ),
