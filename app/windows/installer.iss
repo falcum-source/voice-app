@@ -69,7 +69,9 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupA
 
 [Icons]
 Name: "{group}\{#Name}"; Filename: "{app}\destinova.exe"; IconFilename: "{app}\destinova.ico"
-Name: "{userdesktop}\{#Name}"; Filename: "{app}\destinova.exe"; IconFilename: "{app}\destinova.ico"; Tasks: desktopicon
+; Only on a normal (shown) install: auto-updates run silently and would put the shortcut back each time, even after
+; the user deleted it.
+Name: "{userdesktop}\{#Name}"; Filename: "{app}\destinova.exe"; IconFilename: "{app}\destinova.ico"; Tasks: desktopicon; Check: not WizardSilent
 
 [Run]
 ; Refreshes Windows' saved icons (the taskbar and Start keep showing an old logo otherwise).
