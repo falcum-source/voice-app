@@ -500,13 +500,15 @@ class LiveBadge extends StatelessWidget {
 /// The screens you watch, side by side (one fills the space), under who else is sharing (to watch too). While you're
 /// live, a bar says what you share, with Watch (your own stream as a tile), Change (what and how) and Stop.
 class SharedScreens extends StatelessWidget {
-  const SharedScreens(this.voice, {super.key, this.inCallPanel = false, this.docked});
+  const SharedScreens(this.voice, {super.key, this.inCallPanel = false, this.docked, this.closeInRow = false});
   final VoiceController voice;
   /// In a DM's call panel: each screen also gets a button to fill the panel with it ([screenFillsCallPanel]).
   final bool inCallPanel;
-  /// The screen whose sound, full screen and "back to the call panel" buttons are in the sliding bar ([CallDock]),
-  /// so its tile doesn't show them a second time.
+  /// The screen whose sound, full screen and fill / "back to the call panel" buttons aren't on its tile: in a DM's
+  /// call panel they're in the sliding bar ([CallDock]) or the call's row of buttons, not on the stream as well.
   final SharedScreen? docked;
+  /// The docked screen's close (stop watching) button is in the call's row of buttons too, so not on its tile.
+  final bool closeInRow;
 
   @override
   Widget build(BuildContext context) => ScreensOnView(child: _build(context));
@@ -586,6 +588,7 @@ class SharedScreens extends StatelessWidget {
                       s,
                       inCallPanel: inCallPanel,
                       docked: docked != null && docked!.id == s.id && docked!.isYou == s.isYou,
+                      closeInRow: closeInRow,
                     ),
                   ),
                 ],
@@ -672,12 +675,13 @@ String _screenTitle(SharedScreen screen) => screen.isYou ? 'Your stream' : '${sh
 final screenFillsCallPanel = ValueNotifier(false);
 
 class _ScreenTile extends StatelessWidget {
-  const _ScreenTile(this.voice, this.screen, {this.inCallPanel = false, this.docked = false});
+  const _ScreenTile(this.voice, this.screen, {this.inCallPanel = false, this.docked = false, this.closeInRow = false});
   final VoiceController voice;
   final SharedScreen screen;
   final bool inCallPanel;
   /// Its sound, full screen and "back to the call panel" buttons are in the sliding bar instead (see [SharedScreens]).
   final bool docked;
+  final bool closeInRow;
 
   @override
   // The tile takes the video's own shape (centred in its space), so there are no black bars beside or above it:
@@ -725,7 +729,7 @@ class _ScreenTile extends StatelessWidget {
             Positioned(left: 60, right: 60, top: 10, child: _HevcHint(voice, screen.id)),
           if (!screen.isYou) Positioned(left: 10, top: 60, child: StreamStatsBox(voice, screen.track)),
           // Stop watching: the screen goes back to a Watch bar.
-          Positioned(
+          if (!(docked && closeInRow)) Positioned(
             right: 6,
             top: 6,
             child: IconButton(
