@@ -2,6 +2,7 @@
 // Opened on the website, from a chat, or pasted into "Join a server", they ask first: "Join …?" / "Add … as a
 // friend?". In a chat they show as a card with the button on it, like Discord.
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -15,6 +16,7 @@ import '../web_address.dart';
 import 'custom_emoji.dart' show ServerAvatar;
 import 'server_banner.dart';
 import 'theme.dart';
+import 'window_active.dart' show SlowClock;
 
 /// An invite or friend link, taken apart.
 typedef AppLink = ({bool invite, String code});
@@ -335,9 +337,12 @@ class _CopyLinkBoxState extends State<CopyLinkBox> {
 
 /// An invite or friend link in a chat: the server or person, with a button to join or add them.
 class AppLinkCard extends StatefulWidget {
-  const AppLinkCard({super.key, required this.state, required this.link});
+  const AppLinkCard({super.key, required this.state, required this.link, this.bare = false});
   final AppState state;
   final AppLink link;
+
+  /// On its own in a chat (the message is only this link): no bubble around it, so it has its own background.
+  final bool bare;
 
   @override
   State<AppLinkCard> createState() => _AppLinkCardState();
@@ -397,16 +402,33 @@ class _AppLinkCardState extends State<AppLinkCard> {
   @override
   Widget build(BuildContext context) {
     final data = this.data;
-    if (data == null) return const SizedBox.shrink();
     final invite = widget.link.invite;
+    final card = BoxDecoration(
+      color: widget.bare ? surfaceColor : Colors.black.withValues(alpha: .24),
+      borderRadius: BorderRadius.circular(12),
+      border: widget.bare ? Border.all(color: lineColor) : null,
+    );
+    if (data == null) {
+      // On its own (no bubble around it), it keeps its place while it loads, so the message isn't empty.
+      if (!widget.bare) return const SizedBox.shrink();
+      return Container(
+        width: 400,
+        height: 96,
+        alignment: Alignment.center,
+        decoration: card,
+        child: const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2.4)),
+      );
+    }
     final Widget picture;
     final String title;
-    final String text;
+    Widget subtitle;
     String? action;
     String? done; // shown instead of a button once there's nothing left to do
     Widget? banner;
+    var button = const InviteButton();
+    TextStyle muted = const TextStyle(color: mutedText, fontSize: 13);
     if (data is InviteInfo) {
-      picture = ServerAvatar(data.groupId, data.name, icon: data.icon, size: 48);
+      picture = ServerAvatar(data.groupId, data.name, icon: data.icon, size: 52, square: true);
       if (data.banner case final version?) {
         banner = ClipRRect(
           borderRadius: BorderRadius.circular(8),
@@ -414,13 +436,30 @@ class _AppLinkCardState extends State<AppLinkCard> {
         );
       }
       title = data.name;
-      text = '${data.members} ${data.members == 1 ? 'member' : 'members'}';
+      // "● 3 Online  ● 6 Members"
+      Widget count(Color dot, String words) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(width: 8, height: 8, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
+          const SizedBox(width: 5),
+          Flexible(child: Text(words, maxLines: 1, overflow: TextOverflow.ellipsis, style: muted)),
+        ],
+      );
+      subtitle = Wrap(
+        spacing: 12,
+        runSpacing: 2,
+        children: [
+          if (data.online case final online?) count(const Color(0xFF3BA55C), '$online Online'),
+          count(const Color(0xFF80848E), '${data.members} ${data.members == 1 ? 'Member' : 'Members'}'),
+        ],
+      );
       action = data.joined ? 'Open' : 'Join';
+      button = data.button;
     } else if (data is (User, String?)) {
       final (user, friend) = data;
       picture = Avatar(user.username, size: 48);
       title = user.name;
-      text = friend == 'you' ? 'Your friend link' : 'Wants to be friends';
+      subtitle = Text(friend == 'you' ? 'Your friend link' : 'Wants to be friends', style: muted);
       switch (friend) {
         case 'you':
           break;
@@ -436,63 +475,149 @@ class _AppLinkCardState extends State<AppLinkCard> {
     } else {
       picture = const CircleAvatar(radius: 24, child: Icon(Icons.link_off));
       title = invite ? 'Invite link expired' : 'Friend link expired';
-      text = 'Ask for a new one.';
+      subtitle = Text('Ask for a new one.', style: muted);
     }
-      return Padding(
-        padding: const EdgeInsets.only(top: 6),
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 400),
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(color: Colors.black.withValues(alpha: .24), borderRadius: BorderRadius.circular(10)),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                invite ? 'YOU’VE BEEN INVITED TO JOIN A SERVER' : 'FRIEND INVITE',
-                style: const TextStyle(fontSize: 11, color: mutedText, fontWeight: FontWeight.w700, letterSpacing: .6),
-              ),
-              const SizedBox(height: 10),
-              if (banner != null) ...[banner, const SizedBox(height: 12)],
-              Row(
-                children: [
-                  picture,
+    return Padding(
+      padding: EdgeInsets.only(top: widget.bare ? 0 : 6),
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 400),
+        padding: const EdgeInsets.all(14),
+        decoration: card,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              invite ? 'YOU’VE BEEN INVITED TO JOIN A SERVER' : 'FRIEND INVITE',
+              style: const TextStyle(fontSize: 11, color: mutedText, fontWeight: FontWeight.w700, letterSpacing: .6),
+            ),
+            const SizedBox(height: 10),
+            if (banner != null) ...[banner, const SizedBox(height: 12)],
+            Row(
+              children: [
+                picture,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 2),
+                      subtitle,
+                    ],
+                  ),
+                ),
+                if (action != null) ...[
                   const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-                        Text(text, style: const TextStyle(color: mutedText, fontSize: 13)),
-                      ],
+                  InviteActionButton(style: button, label: action, busy: busy, onPressed: _press),
+                ] else if (done != null) ...[
+                  const SizedBox(width: 12),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.check_circle_rounded, size: 18, color: Color(0xFF3BA55C)),
+                      const SizedBox(width: 6),
+                      Text(done, style: const TextStyle(fontWeight: FontWeight.w700)),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Whether [text] is nothing but one invite or friend link: it then shows as its card alone, without the link or a
+/// bubble around it.
+bool isLoneAppLink(String text, Api api) {
+  final t = text.trim();
+  return t.isNotEmpty && !t.contains(RegExp(r'\s')) && appLinkOf(t, api) != null;
+}
+
+/// The button on an invite card, as the server's owner styled it (Server settings → Overview → Invite button): its
+/// colour and an effect that plays on it.
+class InviteActionButton extends StatelessWidget {
+  const InviteActionButton({super.key, required this.style, required this.label, this.busy = false, this.onPressed});
+  final InviteButton style;
+  final String label;
+  final bool busy;
+  final VoidCallback? onPressed;
+
+  // One slow clock for every invite button, not a frame per screen refresh (see SlowClock).
+  static final _clock = SlowClock(const Duration(milliseconds: 2600), effect: true);
+
+  @override
+  Widget build(BuildContext context) {
+    final effect = style.effect;
+    if (effect.isEmpty) return _face(0);
+    return RepaintBoundary(
+      child: ListenableBuilder(listenable: _clock, builder: (context, _) => _face(_clock.value)),
+    );
+  }
+
+  /// The button at [t] (0 to 1) through its effect's loop.
+  Widget _face(double t) {
+    final base = style.color == null ? accent : Color(0xFF000000 | style.color!);
+    final wave = (1 - math.cos(t * 2 * math.pi)) / 2; // 0 → 1 → 0
+    final rainbow = style.effect == 'rainbow';
+    final fill = rainbow
+        ? LinearGradient(colors: [
+            for (var i = 0; i < 3; i++) HSVColor.fromAHSV(1, (t * 360 + i * 60) % 360, .55, 1).toColor(),
+          ])
+        : null;
+    final ink = rainbow
+        ? Colors.black
+        : style.color == null
+        ? accentInk
+        : (base.computeLuminance() > .45 ? Colors.black : Colors.white);
+    Widget button = Container(
+      constraints: const BoxConstraints(minWidth: 84, minHeight: 40),
+      decoration: BoxDecoration(
+        color: rainbow ? null : base.withValues(alpha: onPressed == null ? .6 : 1),
+        gradient: fill,
+        borderRadius: BorderRadius.circular(10),
+        boxShadow: style.effect == 'glow'
+            ? [BoxShadow(color: base.withValues(alpha: .35 + .45 * wave), blurRadius: 6 + 12 * wave)]
+            : null,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          // A band of light sweeping across, in the first half of each loop.
+          if (style.effect == 'shine' && t < .5)
+            Positioned.fill(
+              child: FractionalTranslation(
+                translation: Offset(-1.2 + t * 4.4, 0),
+                child: const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment(-1, -.4),
+                      end: Alignment(1, .4),
+                      colors: [Color(0x00FFFFFF), Color(0x88FFFFFF), Color(0x00FFFFFF)],
+                      stops: [.3, .5, .7],
                     ),
                   ),
-                  if (action != null) ...[
-                    const SizedBox(width: 12),
-                    FilledButton(
-                      style: FilledButton.styleFrom(minimumSize: const Size(84, 40)),
-                      onPressed: busy ? null : _press,
-                      child: busy
-                          ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2.4))
-                          : Text(action),
-                    ),
-                  ] else if (done != null) ...[
-                    const SizedBox(width: 12),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.check_circle_rounded, size: 18, color: Color(0xFF3BA55C)),
-                        const SizedBox(width: 6),
-                        Text(done, style: const TextStyle(fontWeight: FontWeight.w700)),
-                      ],
-                    ),
-                  ],
-                ],
+                ),
               ),
-            ],
+            ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            child: busy
+                ? SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2.4, color: ink))
+                : Text(label, style: TextStyle(color: ink, fontWeight: FontWeight.w700, fontSize: 14)),
           ),
-        ),
-      );
+        ],
+      ),
+    );
+    if (style.effect == 'pulse') button = Transform.scale(scale: 1 + .06 * wave, child: button);
+    return MouseRegion(
+      cursor: onPressed == null || busy ? MouseCursor.defer : SystemMouseCursors.click,
+      child: GestureDetector(onTap: busy ? null : onPressed, child: button),
+    );
   }
 }

@@ -11,6 +11,7 @@ import '../avatars.dart' show isGif, squarePicture;
 import '../banners.dart';
 import '../main.dart';
 import '../state.dart';
+import 'app_links.dart' show InviteActionButton;
 import 'custom_emoji.dart';
 import 'dialogs.dart';
 import 'emoji_picker.dart' show pickEmoji;
@@ -184,6 +185,10 @@ class _OverviewSettings extends StatelessWidget {
         ),
         _BannerSetting(state, group),
       ]),
+      if (group.settings case final settings?)
+        SettingsSection('Invite button · on this server’s invite links in chats', [
+          _InviteButtonSetting(state, group, settings.inviteButton),
+        ]),
     ],
   );
 
@@ -3016,4 +3021,71 @@ class _MenuBlock extends PopupMenuEntry<String> {
 class _MenuBlockState extends State<_MenuBlock> {
   @override
   Widget build(BuildContext context) => widget.child;
+}
+
+/// The button on this server's invite cards: its colour and an effect, with a preview.
+class _InviteButtonSetting extends StatelessWidget {
+  const _InviteButtonSetting(this.state, this.group, this.button);
+  final AppState state;
+  final Group group;
+  final InviteButton button;
+
+  Future<void> _save(BuildContext context, InviteButton changed) async {
+    try {
+      state.setGroup(await state.api.saveServerSettings(group.id, {'inviteButton': changed.toJson()}));
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Expanded(child: Text('Preview', style: TextStyle(color: mutedText))),
+            InviteActionButton(style: button, label: 'Join', onPressed: () {}),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Row(
+          children: [
+            Expanded(
+              child: GradientEnd(
+                label: button.color == null ? 'Colour · the app’s accent' : 'Colour',
+                color: button.color ?? (accent.toARGB32() & 0xFFFFFF),
+                onPicked: (c) => _save(context, InviteButton(color: c, effect: button.effect)),
+              ),
+            ),
+            if (button.color != null) ...[
+              const SizedBox(width: 8),
+              IconButton(
+                tooltip: 'Back to the app’s accent',
+                icon: const Icon(Icons.restart_alt),
+                onPressed: () => _save(context, InviteButton(effect: button.effect)),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 12),
+        const Text('Effect', style: TextStyle(color: mutedText, fontSize: 12)),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final MapEntry(key: effect, value: name) in InviteButton.effects.entries)
+              ChoiceChip(
+                label: Text(name),
+                selected: button.effect == effect,
+                onSelected: (_) => _save(context, InviteButton(color: button.color, effect: effect)),
+              ),
+          ],
+        ),
+      ],
+    ),
+  );
 }

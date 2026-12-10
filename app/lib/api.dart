@@ -359,7 +359,11 @@ class ServerSettings {
     this.profanityFilter = false,
     this.filterPunish = const FilterPunishment(),
     this.everyoneMentions = false,
+    this.inviteButton = const InviteButton(),
   });
+
+  /// How the button on this server's invite cards looks.
+  final InviteButton inviteButton;
 
   /// Whether everyone in the server can use @everyone, @here and mention every role (off: only roles with
   /// [ServerPermission.mentionEveryone]).
@@ -402,6 +406,7 @@ class ServerSettings {
         ? FilterPunishment.fromJson(json['filterPunish'] as Map<String, dynamic>)
         : const FilterPunishment(),
     everyoneMentions: json['everyoneMentions'] == true,
+    inviteButton: InviteButton.fromJson(json['inviteButton']),
   );
 }
 
@@ -3567,12 +3572,20 @@ class InviteInfo {
     required this.joined,
     this.icon,
     this.banner,
+    this.online,
+    this.button = const InviteButton(),
   });
   final String code;
   final String groupId;
   final String name;
   final int members;
   final bool joined;
+
+  /// How many of its members are online (null: a server from before this).
+  final int? online;
+
+  /// How the server's owner styled the button on its invite cards.
+  final InviteButton button;
 
   /// The server's icon and banner versions, if it has them (servers from before banners send neither).
   final String? icon;
@@ -3585,7 +3598,28 @@ class InviteInfo {
     joined: j['joined'] == true,
     icon: j['icon'] as String?,
     banner: j['banner'] as String?,
+    online: (j['online'] as num?)?.toInt(),
+    button: InviteButton.fromJson(j['button']),
   );
+}
+
+/// The button on a server's invite cards: its [color] (0xRRGGBB; null: the app's accent) and [effect] ('' none,
+/// 'shine', 'pulse', 'glow' or 'rainbow').
+class InviteButton {
+  const InviteButton({this.color, this.effect = ''});
+  final int? color;
+  final String effect;
+
+  static const effects = {'': 'None', 'shine': 'Shine', 'pulse': 'Pulse', 'glow': 'Glow', 'rainbow': 'Rainbow'};
+
+  factory InviteButton.fromJson(Object? j) => j is Map<String, dynamic>
+      ? InviteButton(
+          color: (j['color'] as num?)?.toInt(),
+          effect: effects.containsKey(j['effect']) ? j['effect'] as String : '',
+        )
+      : const InviteButton();
+
+  Map<String, Object?> toJson() => {'color': color, 'effect': effect};
 }
 
 /// A soundboard sound someone played in the room lately.
