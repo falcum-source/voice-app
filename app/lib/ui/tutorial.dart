@@ -105,13 +105,6 @@ class _TutorialState extends State<_Tutorial> {
               child: const Text('Read the full terms of use'),
             ),
           ),
-          CheckboxListTile(
-            value: agreed,
-            onChanged: (v) => setState(() => agreed = v ?? false),
-            contentPadding: EdgeInsets.zero,
-            controlAffinity: ListTileControlAffinity.leading,
-            title: const Text('I’ll follow these guidelines'),
-          ),
         ],
       );
     }
@@ -174,6 +167,15 @@ class _TutorialState extends State<_Tutorial> {
                     child: AnimatedSwitcher(duration: const Duration(milliseconds: 180), child: _body()),
                   ),
                 ),
+                // Outside the scrolling part, so it's never hidden below the guidelines on a small screen.
+                if (_onRules)
+                  CheckboxListTile(
+                    value: agreed,
+                    onChanged: (v) => setState(() => agreed = v ?? false),
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: const Text('I’ll follow these guidelines'),
+                  ),
                 const SizedBox(height: 12),
                 _dots(),
                 const SizedBox(height: 8),
