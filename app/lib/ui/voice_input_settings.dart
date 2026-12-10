@@ -79,7 +79,7 @@ Future<void> _recordKey(BuildContext context, VoiceController voice) async {
   TalkKey? picked;
   if (Desktop.available) {
     // Windows hears the key itself (mouse side buttons too); the dialog only says what to do.
-    final dialog = showDialog<void>(
+    final dialog = showAppDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (context) => const _PressAKey(mouseToo: true),
@@ -89,7 +89,7 @@ Future<void> _recordKey(BuildContext context, VoiceController voice) async {
     await dialog;
     if (got != null) picked = TalkKey(got.$1, got.$3);
   } else {
-    final got = await showDialog<ToggleKey>(context: context, builder: (context) => const _PressAKey(mouseToo: false));
+    final got = await showAppDialog<ToggleKey>(context: context, builder: (context) => const _PressAKey(mouseToo: false));
     if (got != null) picked = TalkKey(got.code, got.name);
   }
   if (picked != null) await voice.setPushToTalk(key: picked);
@@ -155,7 +155,7 @@ Widget searchKeySection(BuildContext context, VoiceController voice) => Settings
             onPressed: () async {
               voice.pickingKey = true;
               try {
-                final picked = await showDialog<ToggleKey>(
+                final picked = await showAppDialog<ToggleKey>(
                   context: context,
                   builder: (context) => const _PressAKey(mouseToo: false, combo: true),
                 );
@@ -188,7 +188,7 @@ Widget searchKeySection(BuildContext context, VoiceController voice) => Settings
 Future<void> _recordToggleKey(BuildContext context, VoiceController voice, {required bool deafen}) async {
   ToggleKey? picked;
   if (Desktop.available) {
-    final dialog = showDialog<void>(
+    final dialog = showAppDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (context) => const _PressAKey(mouseToo: true, combo: true),
@@ -200,7 +200,7 @@ Future<void> _recordToggleKey(BuildContext context, VoiceController voice, {requ
   } else {
     voice.pickingKey = true;
     try {
-      picked = await showDialog<ToggleKey>(
+      picked = await showAppDialog<ToggleKey>(
         context: context,
         builder: (context) => const _PressAKey(mouseToo: false, combo: true),
       );

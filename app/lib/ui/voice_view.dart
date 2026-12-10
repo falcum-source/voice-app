@@ -214,55 +214,7 @@ class _VoiceViewState extends State<VoiceView> {
           // Made a little smaller on a narrow phone rather than running off its edge.
           child: FittedBox(
             fit: BoxFit.scaleDown,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                _RoundButton(
-                  icon: voice.micLive ? Icons.mic : Icons.mic_off,
-                  label: voice.serverMuted
-                      ? 'Muted by a moderator'
-                      : voice.micLive
-                      ? 'Mute'
-                      : 'Unmute',
-                  active: !(voice.micLive),
-                  onTap: voice.toggleMic,
-                ),
-                const SizedBox(width: 16),
-                _RoundButton(
-                  icon: voice.deafened ? Icons.headset_off : Icons.headset,
-                  label: voice.deafened ? 'Undeafen' : 'Deafen',
-                  active: voice.deafened,
-                  onTap: voice.toggleDeafen,
-                ),
-                // Phones: speaker, earpiece, headphones or Bluetooth, and the microphone.
-                if (isPhone) ...[
-                  const SizedBox(width: 16),
-                  const _AudioRouteButton(),
-                ],
-                if (voice.connected) ...[
-                  const SizedBox(width: 16),
-                  _CameraButton(voice),
-                ],
-                if (VoiceController.canShareScreen && voice.connected) ...[
-                  const SizedBox(width: 16),
-                  _RoundButton(
-                    icon: voice.sharingScreen ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded,
-                    label: voice.sharingScreen ? 'Stop sharing' : 'Share your screen',
-                    active: voice.sharingScreen,
-                    onTap: () => toggleScreenShare(context, voice),
-                  ),
-                ],
-                const SizedBox(width: 16),
-                _RoundButton(
-                  icon: Icons.call_end,
-                  label: 'Leave',
-                  color: danger,
-                  // On phones the voice page closes by itself once you've left.
-                  onTap: voice.leave,
-                ),
-              ],
-            ),
+            child: CallControls(voice),
           ),
         ),
       ],
@@ -366,6 +318,64 @@ class _MemberTile extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The call's buttons: mute, deafen, (phones) where sound plays, camera, share your screen, leave. Under the call,
+/// and in a dock at the bottom of a stream watched full screen (screen_share.dart).
+class CallControls extends StatelessWidget {
+  const CallControls(this.voice, {super.key});
+  final VoiceController voice;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    mainAxisAlignment: MainAxisAlignment.center,
+    children: [
+      _RoundButton(
+        icon: voice.micLive ? Icons.mic : Icons.mic_off,
+        label: voice.serverMuted
+            ? 'Muted by a moderator'
+            : voice.micLive
+            ? 'Mute'
+            : 'Unmute',
+        active: !(voice.micLive),
+        onTap: voice.toggleMic,
+      ),
+      const SizedBox(width: 16),
+      _RoundButton(
+        icon: voice.deafened ? Icons.headset_off : Icons.headset,
+        label: voice.deafened ? 'Undeafen' : 'Deafen',
+        active: voice.deafened,
+        onTap: voice.toggleDeafen,
+      ),
+      // Phones: speaker, earpiece, headphones or Bluetooth, and the microphone.
+      if (isPhone) ...[
+        const SizedBox(width: 16),
+        const _AudioRouteButton(),
+      ],
+      if (voice.connected) ...[
+        const SizedBox(width: 16),
+        _CameraButton(voice),
+      ],
+      if (VoiceController.canShareScreen && voice.connected) ...[
+        const SizedBox(width: 16),
+        _RoundButton(
+          icon: voice.sharingScreen ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded,
+          label: voice.sharingScreen ? 'Stop sharing' : 'Share your screen',
+          active: voice.sharingScreen,
+          onTap: () => toggleScreenShare(context, voice),
+        ),
+      ],
+      const SizedBox(width: 16),
+      _RoundButton(
+        icon: Icons.call_end,
+        label: 'Leave',
+        color: danger,
+        // On phones the voice page closes by itself once you've left.
+        onTap: voice.leave,
+      ),
+    ],
+  );
 }
 
 /// Turns your camera on or off (a moderator's mute keeps it off; tapping then says why).
@@ -789,7 +799,7 @@ class StreamViewersRow extends StatelessWidget {
 }
 
 /// Your stream's details, kept up to date while open: what's sent, whether it keeps up, and what helps.
-Future<void> showStreamHealth(BuildContext context, VoiceController voice) => showDialog<void>(
+Future<void> showStreamHealth(BuildContext context, VoiceController voice) => showAppDialog<void>(
   context: context,
   builder: (context) => ValueListenableBuilder<StreamHealth?>(
     valueListenable: voice.screenHealth,
@@ -978,7 +988,7 @@ class DmCallPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([state, state.voice, state.voice.speakers]),
+    listenable: Listenable.merge([state, state.voice, state.voice.speakers, screenFillsCallPanel]),
     builder: (context, _) {
       final voice = state.voice;
       final dm = state.dms.where((d) => d.channelId == channelId).firstOrNull;
@@ -1009,9 +1019,26 @@ class DmCallPanel extends StatelessWidget {
       // Dragged taller or shorter at its bottom edge (double-click: back to fitting what's in it). With a height set,
       // the shared screens (or, without them, the people and their cameras) take the room.
       final screenHeight = MediaQuery.sizeOf(context).height;
-      final minHeight = inIt && voice.screens.isNotEmpty ? 260.0 : 170.0;
-      final height = state.dmCallHeight?.clamp(minHeight, (screenHeight * .8).clamp(minHeight, double.infinity));
-      final cameraHeight = height == null ? 120.0 : (height - 150).clamp(90.0, 480.0);
+      final screens = inIt && voice.screens.isNotEmpty;
+      // A screen you watch (yours too) gets at least the room it has without a height set, on top of the people and
+      // the buttons (about 260): a height saved while nobody was live would leave it a thin strip.
+      final watching = screens && voice.screens.any((s) => s.isYou ? voice.watchingOwnScreen : voice.isWatching(s.id));
+      final minHeight = watching
+          ? (screenHeight * .45).clamp(180.0, 520.0) + 260
+          : screens
+          ? 260.0
+          : 170.0;
+      final height0 = state.dmCallHeight?.clamp(minHeight, (screenHeight * .8).clamp(minHeight, double.infinity));
+      // The stream filling the panel alone (its button on the stream): the panel keeps its height, and the stream
+      // takes the room of the people and the buttons too.
+      final filled = watching && screenFillsCallPanel.value;
+      // Watching nothing any more: the next stream starts back in the panel as usual.
+      if (!watching && screenFillsCallPanel.value) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => screenFillsCallPanel.value = false);
+      }
+      final height = filled ? (height0 ?? minHeight) : height0;
+      // With screens shown they take the room, not the cameras.
+      final cameraHeight = height == null || screens ? 120.0 : (height - 150).clamp(90.0, 480.0);
       final people0 = Wrap(
         alignment: WrapAlignment.center,
         spacing: 18,
@@ -1046,12 +1073,17 @@ class DmCallPanel extends StatelessWidget {
                     color: railColor,
                     border: const Border(bottom: BorderSide(color: Colors.black26)),
                   ),
-                  child: Column(
+                  child: filled
+                      ? SharedScreens(voice, inCallPanel: true)
+                      : Column(
                     children: [
                       // Screens shared in this call.
                       if (inIt && voice.screens.isNotEmpty && height != null)
                         Expanded(
-                          child: Padding(padding: const EdgeInsets.only(bottom: 12), child: SharedScreens(voice)),
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: SharedScreens(voice, inCallPanel: true),
+                          ),
                         )
                       else if (inIt && voice.screens.isNotEmpty)
                         Padding(
@@ -1062,7 +1094,7 @@ class DmCallPanel extends StatelessWidget {
                             height: voice.screens.any((s) => s.isYou ? voice.watchingOwnScreen : voice.isWatching(s.id))
                                 ? (MediaQuery.sizeOf(context).height * .45).clamp(180.0, 520.0)
                                 : 56.0 * voice.screens.length,
-                            child: SharedScreens(voice),
+                            child: SharedScreens(voice, inCallPanel: true),
                           ),
                         ),
                       if (height != null && !(inIt && voice.screens.isNotEmpty))

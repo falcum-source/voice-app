@@ -3,6 +3,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' show DesktopCapturerSource, SourceType, desktopCapturer;
 import 'package:livekit_client/livekit_client.dart'
@@ -19,7 +20,7 @@ import '../voice.dart';
 import 'snowfall.dart' show SnowShield;
 import 'stream_stats.dart';
 import 'theme.dart';
-import 'voice_view.dart' show StreamHealthRow;
+import 'voice_view.dart' show CallControls, StreamHealthRow;
 
 /// Starts sharing, after choosing what and how in [GoLiveDialog], or stops.
 Future<void> toggleScreenShare(BuildContext context, VoiceController voice) async {
@@ -31,7 +32,7 @@ Future<void> toggleScreenShare(BuildContext context, VoiceController voice) asyn
 
 /// Opens [GoLiveDialog] and goes live with what's chosen (switching over if you're already live).
 Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
-  final choice = await showDialog<ShareChoice>(context: context, builder: (_) => GoLiveDialog(voice));
+  final choice = await showAppDialog<ShareChoice>(context: context, builder: (_) => GoLiveDialog(voice));
   if (choice == null) return;
   await voice.setScreenShare(
     true,
@@ -498,8 +499,10 @@ class LiveBadge extends StatelessWidget {
 /// The screens you watch, side by side (one fills the space), under who else is sharing (to watch too). While you're
 /// live, a bar says what you share, with Watch (your own stream as a tile), Change (what and how) and Stop.
 class SharedScreens extends StatelessWidget {
-  const SharedScreens(this.voice, {super.key});
+  const SharedScreens(this.voice, {super.key, this.inCallPanel = false});
   final VoiceController voice;
+  /// In a DM's call panel: each screen also gets a button to fill the panel with it ([screenFillsCallPanel]).
+  final bool inCallPanel;
 
   @override
   Widget build(BuildContext context) => ScreensOnView(child: _build(context));
@@ -573,7 +576,7 @@ class SharedScreens extends StatelessWidget {
               children: [
                 for (final (i, s) in shown.indexed) ...[
                   if (i > 0) const SizedBox(width: 10),
-                  Expanded(child: _ScreenTile(voice, s)),
+                  Expanded(child: _ScreenTile(voice, s, inCallPanel: inCallPanel)),
                 ],
               ],
             ),
@@ -653,10 +656,15 @@ class _LiveQualityButton extends StatelessWidget {
 /// How a shared screen is named on screen.
 String _screenTitle(SharedScreen screen) => screen.isYou ? 'Your stream' : '${shownName(screen.name)}’s screen';
 
+/// Whether the screens you watch fill a DM's call panel (who's in it and the call's buttons hidden), as a full screen
+/// inside the panel alone.
+final screenFillsCallPanel = ValueNotifier(false);
+
 class _ScreenTile extends StatelessWidget {
-  const _ScreenTile(this.voice, this.screen);
+  const _ScreenTile(this.voice, this.screen, {this.inCallPanel = false});
   final VoiceController voice;
   final SharedScreen screen;
+  final bool inCallPanel;
 
   @override
   // The tile takes the video's own shape (centred in its space), so there are no black bars beside or above it:
@@ -710,6 +718,20 @@ class _ScreenTile extends StatelessWidget {
               onPressed: () => screen.isYou ? voice.setWatchingOwnScreen(false) : voice.stopWatching(screen.id),
             ),
           ),
+          if (inCallPanel)
+            Positioned(
+              right: 54,
+              bottom: 6,
+              child: ValueListenableBuilder(
+                valueListenable: screenFillsCallPanel,
+                builder: (context, filled, _) => IconButton(
+                  tooltip: filled ? 'Back to the call panel' : 'Fill the call panel',
+                  style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                  icon: Icon(filled ? Icons.close_fullscreen_rounded : Icons.open_in_full_rounded, color: Colors.white),
+                  onPressed: () => screenFillsCallPanel.value = !filled,
+                ),
+              ),
+            ),
           Positioned(
             right: 6,
             bottom: 6,
@@ -1121,41 +1143,159 @@ class _FullScreen extends StatelessWidget {
       autofocus: true,
       child: Scaffold(
         backgroundColor: Colors.black,
-        body: Stack(
-          children: [
-            Positioned.fill(
-              child: GestureDetector(
-                onSecondaryTapUp: stream == null ? null : (d) => showStreamMenu(context, voice, stream!, d.globalPosition),
-                onLongPressStart: stream == null ? null : (d) => showStreamMenu(context, voice, stream!, d.globalPosition),
-                child: InteractiveViewer(
-                  minScale: 1,
-                  maxScale: 5,
-                  child: VideoTrackRenderer(
-                    track,
-                    fit: VideoViewFit.contain,
-                    mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
+        body: _CallDock(
+          voice,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: GestureDetector(
+                  onSecondaryTapUp: stream == null ? null : (d) => showStreamMenu(context, voice, stream!, d.globalPosition),
+                  onLongPressStart: stream == null ? null : (d) => showStreamMenu(context, voice, stream!, d.globalPosition),
+                  child: InteractiveViewer(
+                    minScale: 1,
+                    maxScale: 5,
+                    child: VideoTrackRenderer(
+                      track,
+                      fit: VideoViewFit.contain,
+                      mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
+                    ),
                   ),
                 ),
               ),
-            ),
-            if (stream != null)
-              Positioned(left: 12, top: 68, child: SafeArea(child: StreamStatsBox(track))),
+              if (stream != null)
+                Positioned(left: 12, top: 68, child: SafeArea(child: StreamStatsBox(track))),
+              Positioned(
+                left: 12,
+                top: 12,
+                child: SafeArea(
+                  child: Row(
+                    children: [
+                      IconButton(
+                        tooltip: 'Close',
+                        style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                        icon: const Icon(Icons.close_rounded, color: Colors.white),
+                        onPressed: () => Navigator.pop(context),
+                      ),
+                      const SizedBox(width: 10),
+                      Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      if (stream != null) ...[const SizedBox(width: 10), StreamVolumeButton(voice, stream!.id)],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  )));
+}
+
+/// The call's buttons (mute, deafen, camera, share, leave) in a dock at the bottom centre of a stream watched full
+/// screen. It shows when the page opens, slides down out of the way after a moment, and comes back while the mouse
+/// is near the bottom (or on a touch). It stays while the mouse is on it.
+class _CallDock extends StatefulWidget {
+  const _CallDock(this.voice, {required this.child});
+  final VoiceController voice;
+  final Widget child;
+
+  @override
+  State<_CallDock> createState() => _CallDockState();
+}
+
+class _CallDockState extends State<_CallDock> {
+  static const _hideAfter = Duration(milliseconds: 2500);
+  /// How near the bottom (in logical pixels) the mouse brings the dock back.
+  static const _bottomZone = 140.0;
+
+  bool _shown = true;
+  bool _onDock = false;
+  Timer? _hide;
+
+  @override
+  void initState() {
+    super.initState();
+    _hideLater();
+  }
+
+  @override
+  void dispose() {
+    _hide?.cancel();
+    super.dispose();
+  }
+
+  void _hideLater() {
+    _hide?.cancel();
+    if (_onDock) return;
+    _hide = Timer(_hideAfter, () {
+      if (mounted && !_onDock) setState(() => _shown = false);
+    });
+  }
+
+  void _show() {
+    if (!_shown) setState(() => _shown = true);
+    _hideLater();
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, size) => MouseRegion(
+      onHover: (e) {
+        if (e.localPosition.dy > size.maxHeight - _bottomZone) _show();
+      },
+      child: Listener(
+        // Touch: any touch brings it back for a moment.
+        onPointerDown: (e) {
+          if (e.kind == PointerDeviceKind.touch) _show();
+        },
+        child: Stack(
+          children: [
+            Positioned.fill(child: widget.child),
             Positioned(
-              left: 12,
-              top: 12,
+              left: 0,
+              right: 0,
+              bottom: 0,
               child: SafeArea(
-                child: Row(
-                  children: [
-                    IconButton(
-                      tooltip: 'Close',
-                      style: IconButton.styleFrom(backgroundColor: Colors.black54),
-                      icon: const Icon(Icons.close_rounded, color: Colors.white),
-                      onPressed: () => Navigator.pop(context),
+                child: Center(
+                  child: IgnorePointer(
+                    ignoring: !_shown,
+                    child: AnimatedSlide(
+                      offset: _shown ? Offset.zero : const Offset(0, 1.6),
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      child: AnimatedOpacity(
+                        opacity: _shown ? 1 : 0,
+                        duration: const Duration(milliseconds: 220),
+                        child: MouseRegion(
+                          onEnter: (_) {
+                            _onDock = true;
+                            _show();
+                          },
+                          onExit: (_) {
+                            _onDock = false;
+                            _hideLater();
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 20),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.6),
+                                borderRadius: BorderRadius.circular(40),
+                              ),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: ListenableBuilder(
+                                  listenable: widget.voice,
+                                  builder: (context, _) => CallControls(widget.voice),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
-                    const SizedBox(width: 10),
-                    Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-                    if (stream != null) ...[const SizedBox(width: 10), StreamVolumeButton(voice, stream!.id)],
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -1163,7 +1303,7 @@ class _FullScreen extends StatelessWidget {
         ),
       ),
     ),
-  )));
+  );
 }
 
 /// How many places show the screens you watch right now (the call, a DM's call, a screen full size). The mini player

@@ -37,6 +37,7 @@ class User {
     this.displayName,
     this.nickname,
     this.customStatus,
+    this.activity,
   });
   final String id;
   final String username;
@@ -68,6 +69,7 @@ class User {
     displayName: displayName,
     nickname: nickname,
     customStatus: customStatus,
+    activity: activity,
   );
 
   /// The short line they set to show under their name ("🎮 Playing Valorant"), if they set one.
@@ -83,7 +85,11 @@ class User {
     displayName: displayName,
     nickname: nickname,
     customStatus: customStatus,
+    activity: activity,
   );
+
+  /// What they're playing now (the Windows app sees the game running), if anything.
+  final Activity? activity;
 
   /// In a server's member list, when the server has levels on: their level there.
   final int? level;
@@ -107,6 +113,7 @@ class User {
     level: (json['level'] as num?)?.toInt(),
     nickname: json['nickname'] as String?,
     customStatus: CustomStatus.fromJson(json['customStatus']),
+    activity: Activity.fromJson(json['activity']),
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -120,7 +127,26 @@ class User {
     if (level != null) 'level': level,
     if (nickname != null) 'nickname': nickname,
     if (customStatus != null) 'customStatus': customStatus!.toJson(),
+    if (activity != null) 'activity': activity!.toJson(),
   };
+}
+
+/// What someone is playing: the game's name and when they started.
+class Activity {
+  const Activity(this.name, this.since);
+  final String name;
+  final DateTime since;
+
+  /// From the server's `activity` (absent, or from an older server: null).
+  static Activity? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final name = json['name'];
+    final since = json['since'];
+    if (name is! String || name.isEmpty) return null;
+    return Activity(name, since is num ? DateTime.fromMillisecondsSinceEpoch(since.toInt()) : DateTime.now());
+  }
+
+  Map<String, dynamic> toJson() => {'kind': 'playing', 'name': name, 'since': since.millisecondsSinceEpoch};
 }
 
 /// A custom status: an emoji and/or a short line of text people see under your name, and when it clears itself (null:
@@ -2204,6 +2230,12 @@ class Api {
     });
     return CustomStatus.fromJson(json['customStatus']);
   }
+
+  /// What you're playing ([activity] null: nothing), so others see it on your profile card.
+  Future<void> setActivity(Activity? activity) => _send('PUT', '/api/me/activity', {
+    'name': activity?.name,
+    if (activity != null) 'since': activity.since.millisecondsSinceEpoch,
+  });
 
   /// Starts a sign-up. Returns the account straight away when the server has no email set up; otherwise null,
   /// and the emailed code goes to [verifySignUp].

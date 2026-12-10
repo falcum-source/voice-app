@@ -13,5 +13,7 @@ bool isMilkyGlass(String style) => false;
 /// Turns the see-through window on or off.
 Future<void> setSeeThrough(bool on, {String style = 'clear'}) async {}
 
+Future<void> reapplySeeThrough() async {}
+
 /// Why Windows won't show the glass on this PC, in words, or null when nothing stops it.
 String? seeThroughProblem() => null;

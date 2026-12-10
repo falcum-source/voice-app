@@ -146,7 +146,7 @@ class _ReportCard extends StatelessWidget {
     final appeal = report['appeal'] != null;
     var allow = false;
     final note = TextEditingController();
-    final go = await showDialog<bool>(
+    final go = await showAppDialog<bool>(
       context: context,
       builder: (context) => DisposeWith([note], child: StatefulBuilder(
         builder: (context, setState) => AlertDialog(
@@ -274,7 +274,7 @@ class _ReportCard extends StatelessWidget {
   /// A picture blocked when this report was handled is fine after all: unblocked, and let through for them (a profile
   /// picture taken off is put back while they have none).
   Future<void> _unblock(BuildContext context) async {
-    final go = await showDialog<bool>(
+    final go = await showAppDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Unblock the picture?'),
