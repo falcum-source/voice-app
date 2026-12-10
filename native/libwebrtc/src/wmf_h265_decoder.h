@@ -7,6 +7,8 @@
 //   e.g. 1080 to 1088 rows) and stride.
 // This one uses the synchronous decoder (Microsoft's, from the HEVC Video Extensions), lets it decode on the graphics
 // card (DXVA) where it can and on the processor where not, and asks for a new key frame whenever it loses its place.
+// When it can't start or keeps failing there, it moves on: graphics card, then processor, then FFmpeg's decoder; its
+// name (ImplementationName) says what went wrong on the way.
 // Same class and functions as the library's, so wmf_h265_factory.cc uses it unchanged.
 
 #ifndef LIB_WEBRTC_WIN_WMF_H265_DECODER_H_
@@ -22,6 +24,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "api/video/encoded_image.h"
@@ -68,12 +71,15 @@ class WmfH265Decoder : public VideoDecoder {
   int32_t DecodeFfmpeg(const EncodedImage& input_image);
   void Stop();
   HRESULT SetUpGpu();
+  // With the picture's size when it's known (0: without).
+  HRESULT SetInputType(UINT32 width, UINT32 height);
   HRESULT SetOutputType();
   HRESULT Feed(const uint8_t* data, size_t size, int64_t sample_time, bool key);
   // Takes out one decoded picture and hands it on. MF_E_TRANSFORM_NEED_MORE_INPUT when there is none.
   HRESULT Drain();
   void DeliverPicture(IMFSample* sample);
-  // Logs, flushes and asks for a key frame; after a few failures on the graphics card, the processor from then on.
+  // Logs, flushes and asks for a key frame; after a few failures on the graphics card, the processor from then on,
+  // and after a few there (H.265), FFmpeg's decoder.
   int32_t Fail(HRESULT hr, const char* where);
 
   const bool h264_;
@@ -83,6 +89,18 @@ class WmfH265Decoder : public VideoDecoder {
   bool started_ = false;
   bool gpu_ = false;           // the decoder has the graphics card
   bool gpu_failed_ = false;    // it didn't work there: on the processor from now on
+  bool windows_failed_ = false;  // Windows' H.265 decoder didn't work at all: FFmpeg's from now on
+  bool output_set_ = false;    // the decoder has its output type (it may only offer one once it has seen the stream)
+  // The picture's size, from the newest key frame (for the input type).
+  UINT32 hint_width_ = 0;
+  UINT32 hint_height_ = 0;
+  // What went wrong, for the name (ImplementationName): why it isn't on the graphics card, why Windows' decoder isn't
+  // used, why FFmpeg's isn't running, and the last frame that failed.
+  std::string gpu_trouble_;
+  std::string windows_trouble_;
+  std::string ffmpeg_trouble_;
+  std::string last_failure_;
+  mutable std::string name_;
   bool need_key_frame_ = true;
   int errors_ = 0;
   int frames_without_picture_ = 0;
