@@ -68,6 +68,9 @@ test('a profile card style shows on the card', async () => {
   // Your own gradient is kept by name, like any other style.
   await api('PUT', '/api/me/card-style', { token: ana.token, body: { style: 'custom-ff5f6d-ffc371' } });
   assert.equal((await api('GET', `/api/users/${ana.id}`, { token: ben.token })).body.user.cardStyle, 'custom-ff5f6d-ffc371');
+  // So is one put together in the Customise menu: colours, frame and effect.
+  await api('PUT', '/api/me/card-style', { token: ana.token, body: { style: 'mix_ff5f6d-ffc371_candy-cane_lightning' } });
+  assert.equal((await api('GET', `/api/users/${ana.id}`, { token: ben.token })).body.user.cardStyle, 'mix_ff5f6d-ffc371_candy-cane_lightning');
   await api('PUT', '/api/me/card-style', { token: ana.token, body: { style: null } });
   assert.equal((await api('GET', `/api/users/${ana.id}`, { token: ben.token })).body.user.cardStyle, undefined);
 });

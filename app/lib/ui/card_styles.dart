@@ -33,6 +33,22 @@ enum CardDecor {
     roulette => const Duration(milliseconds: 3200),
     _ => null,
   };
+
+  /// Its name in the Customise menu.
+  String get label => switch (this) {
+    none => 'None',
+    snow => 'Snow',
+    lights => 'Lights',
+    lightning => 'Lightning',
+    smoke => 'Smoke',
+    fire => 'Flames',
+    water => 'Waves',
+    dice => 'Rolling die',
+    slots => 'Slot machine',
+    cards => 'Royal flush',
+    roulette => 'Roulette',
+    bullets => 'Shootout',
+  };
 }
 
 class CardStyle {
@@ -256,6 +272,7 @@ final List<(String, List<CardStyle>)> cardStyleGroups = [
 
 /// The style called [id]; Plain for none or one this app doesn't know.
 CardStyle cardStyleOf(String? id) {
+  if (id != null && id.startsWith('mix_')) return CardParts.of(id).style;
   final picked = customCardColors(id);
   if (picked != null) return customCardStyle(picked.$1, picked.$2);
   return cardStyles.firstWhere((s) => s.id == id, orElse: () => cardStyles.first);
@@ -282,6 +299,97 @@ CardStyle customCardStyle(int top, int bottom) {
 (int, int)? customCardColors(String? id) {
   final m = RegExp(r'^custom-([0-9a-f]{6})-([0-9a-f]{6})$').firstMatch(id ?? '');
   return m == null ? null : (int.parse(m[1]!, radix: 16), int.parse(m[2]!, radix: 16));
+}
+
+/// A card put together in the Customise menu: its colours (any style's background, or your own gradient), a frame
+/// (any style's, or none) and an effect, each picked on its own.
+///
+/// Saved as the style it matches when it's one of the ready-made ones (or `custom-rrggbb-rrggbb` for a gradient on its
+/// own), so apps from before this still show it; otherwise as `mix_<colours>_<frame>_<effect>`, which those apps show
+/// as Plain.
+class CardParts {
+  const CardParts({this.colours = 'plain', this.gradient, this.frame, this.decor = CardDecor.none});
+
+  /// The id of the style whose background the card has; [customColours] for [gradient].
+  final String colours;
+
+  /// Your own gradient (top, bottom; RGB), kept while other colours are picked so it comes back as it was.
+  final (int, int)? gradient;
+
+  /// The id of the style whose frame the card has; null for none.
+  final String? frame;
+
+  final CardDecor decor;
+
+  static const customColours = 'custom';
+
+  /// The styles whose backgrounds can be picked (Plain first), and those whose frames can.
+  static final backgrounds = [for (final s in cardStyles) if (!s.custom) s];
+  static final frames = [for (final s in cardStyles) if (s.frame != null) s];
+
+  bool get custom => colours == customColours;
+
+  CardParts copyWith({String? colours, (int, int)? gradient, String? frame, bool noFrame = false, CardDecor? decor}) =>
+      CardParts(
+        colours: colours ?? this.colours,
+        gradient: gradient ?? this.gradient,
+        frame: noFrame ? null : (frame ?? this.frame),
+        decor: decor ?? this.decor,
+      );
+
+  /// The parts of the style saved as [id].
+  static CardParts of(String? id) {
+    if (customCardColors(id) case final g?) return CardParts(colours: customColours, gradient: g);
+    if (id != null && id.startsWith('mix_')) {
+      final parts = id.substring(4).split('_');
+      if (parts.length == 3) {
+        final g = customCardColors('custom-${parts[0]}');
+        final colours = g != null ? customColours : (backgrounds.any((s) => s.id == parts[0]) ? parts[0] : 'plain');
+        return CardParts(
+          colours: colours,
+          gradient: g,
+          frame: frames.any((s) => s.id == parts[1]) ? parts[1] : null,
+          decor: CardDecor.values.firstWhere((d) => d.name == parts[2], orElse: () => CardDecor.none),
+        );
+      }
+      return const CardParts();
+    }
+    final s = cardStyles.firstWhere((s) => s.id == id && !s.custom, orElse: () => cardStyles.first);
+    return CardParts(colours: s.id, frame: s.frame != null ? s.id : null, decor: s.decor);
+  }
+
+  /// The name it's saved by; null for the plain card.
+  String? get id {
+    String hex(int c) => (c & 0xFFFFFF).toRadixString(16).padLeft(6, '0');
+    final g = gradient ?? defaultCardGradient;
+    if (custom) {
+      final pair = '${hex(g.$1)}-${hex(g.$2)}';
+      return frame == null && decor == CardDecor.none ? 'custom-$pair' : 'mix_${pair}_${frame ?? 'none'}_${decor.name}';
+    }
+    for (final s in cardStyles) {
+      if (s.custom || s.id != colours) continue;
+      if ((s.frame != null ? s.id : null) == frame && s.decor == decor) return s.plain ? null : s.id;
+    }
+    return 'mix_${colours}_${frame ?? 'none'}_${decor.name}';
+  }
+
+  /// The card these parts make.
+  CardStyle get style {
+    final g = gradient ?? defaultCardGradient;
+    final bg = custom ? customCardStyle(g.$1, g.$2) : backgrounds.firstWhere((s) => s.id == colours, orElse: () => cardStyles.first);
+    final f = frames.where((s) => s.id == frame).firstOrNull;
+    return CardStyle(
+      id ?? 'plain',
+      'Custom',
+      'Custom',
+      colors: bg.colors,
+      fromBanner: bg.fromBanner,
+      frame: f?.frame,
+      turning: f?.turning ?? false,
+      glow: f?.glow ?? false,
+      decor: decor,
+    );
+  }
 }
 
 /// A profile card in its style: [child] on the style's background, in its frame. [radius]: the card's corners.
@@ -1252,8 +1360,11 @@ class _Frame extends CustomPainter {
 
 /// A small sample of a style, to pick it by.
 class CardStyleSample extends StatelessWidget {
-  const CardStyleSample({super.key, required this.style, required this.banner, required this.selected, required this.onTap});
+  const CardStyleSample({super.key, required this.style, required this.banner, required this.selected, required this.onTap, this.label});
   final CardStyle style;
+
+  /// Shown under it instead of the style's name.
+  final String? label;
   final Color banner;
   final bool selected;
   final VoidCallback onTap;
@@ -1262,7 +1373,7 @@ class CardStyleSample extends StatelessWidget {
   Widget build(BuildContext context) => Semantics(
     button: true,
     selected: selected,
-    label: '${style.name} card style',
+    label: '${label ?? style.name} card style',
     child: InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
@@ -1300,7 +1411,7 @@ class CardStyleSample extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 4),
-            Text(style.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+            Text(label ?? style.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
           ],
         ),
       ),
