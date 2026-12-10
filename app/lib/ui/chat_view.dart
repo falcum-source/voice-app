@@ -6108,9 +6108,12 @@ bool _mentions(String text, String username) => RegExp(
 
 /// A picture in a message, sized from its width and height so the chat doesn't jump while it loads. Tap to see it big.
 class _PictureView extends StatefulWidget {
-  const _PictureView(this.message, {super.key, required this.api, this.tile});
+  const _PictureView(this.message, {super.key, required this.api, this.tile, this.album = const []});
   final ChatMessage message;
   final Api api;
+
+  /// In an album: its pictures (this one among them), to go from one to the next when it's shown big.
+  final List<ChatMessage> album;
 
   /// In an album: the tile it fills (cropped to fit), instead of its own shape.
   final Size? tile;
@@ -6165,7 +6168,17 @@ class _PictureViewState extends State<_PictureView> {
                   );
                 }
                 final view = GestureDetector(
-                  onTap: () => showPictureFull(context, bytes, api: widget.api, pictureId: m.picture?.id),
+                  onTap: () => showPictureFull(
+                    context,
+                    bytes,
+                    api: widget.api,
+                    pictureId: m.picture?.id,
+                    gallery: [
+                      for (final part in widget.album)
+                        PictureFullItem(() => _loadPicture(widget.api, part), pictureId: part.picture?.id),
+                    ],
+                    index: widget.album.indexOf(m),
+                  ),
                   child: MouseRegion(
                     cursor: SystemMouseCursors.zoomIn,
                     // Decoded only as big as it's shown (it fills [size]), not at the picture's full size: a
@@ -6200,6 +6213,14 @@ class _PictureViewState extends State<_PictureView> {
   }
 }
 
+/// A picture message's bytes: the one being sent, or the sent one (from the cache or the server).
+Future<Uint8List?> _loadPicture(Api api, ChatMessage m) {
+  final outgoing = m.outgoing;
+  if (outgoing != null) return Future.value(outgoing.bytes);
+  final picture = m.picture;
+  return picture == null ? Future.value() : Pictures.instance.load(api, picture);
+}
+
 /// Several pictures and videos sent in one message, in a grid of squares (each cropped to fill its square). Each opens big (or plays) as it does on its own.
 class _Album extends StatelessWidget {
   const _Album(this.message, {required this.api});
@@ -6231,7 +6252,16 @@ class _Album extends StatelessWidget {
 
   Widget _tile(ChatMessage part, Size size) => part.hasVideo
       ? ChatVideo(part, api: api, tile: size, key: ValueKey('video:${part.picture?.id ?? part.id}'))
-      : _PictureView(part, api: api, tile: size, key: ValueKey('picture:${part.picture?.id ?? part.id}'));
+      : _PictureView(
+          part,
+          api: api,
+          tile: size,
+          album: [
+            for (final p in [message, ...message.more])
+              if (!p.hasVideo) p,
+          ],
+          key: ValueKey('picture:${part.picture?.id ?? part.id}'),
+        );
 }
 
 /// A round outlined button beside the message box.
