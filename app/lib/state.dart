@@ -79,7 +79,9 @@ class AppState extends ChangeNotifier {
       ..favorites = (() => favoriteEmojis)
       ..applyFavorites = _applyFavorites
       ..serverFolders = (() => serverLayout.toJson())
-      ..applyServerFolders = _applyServerLayout;
+      ..applyServerFolders = _applyServerLayout
+      ..pinnedDms = (() => pinnedDms)
+      ..applyPinnedDms = _applyPinnedDms;
     alerts.addListener(notifyListeners); // muting a server shows on its icon
   }
 
@@ -128,6 +130,7 @@ class AppState extends ChangeNotifier {
     state.askBeforeJoining = prefs.getBool('askBeforeJoining') ?? true;
     state.emojiHistory = prefs.getStringList('emojiHistory') ?? [];
     state.favoriteEmojis = prefs.getStringList('favoriteEmojis') ?? [];
+    state.pinnedDms = prefs.getStringList('pinnedDms') ?? [];
     try {
       state.serverLayout = ServerLayout.fromJson(jsonDecode(prefs.getString('serverFolders') ?? '[]'));
     } catch (_) {}
@@ -477,6 +480,30 @@ class AppState extends ChangeNotifier {
   void _applyServerLayout(Object? json) {
     serverLayout = ServerLayout.fromJson(json);
     unawaited(_prefs.setString('serverFolders', jsonEncode(serverLayout.toJson())));
+    notifyListeners();
+  }
+
+  /// The DMs and group chats (their ids) you pinned to the top of your messages, newest pin first. Kept on your
+  /// account, so every device has the same ones.
+  List<String> pinnedDms = [];
+  static const maxPinnedDms = 50;
+  bool isDmPinned(DmChat dm) => pinnedDms.contains(dm.id);
+
+  /// Pins [dm] to the top of your messages, or unpins it. Gives whether it's pinned now.
+  bool togglePinDm(DmChat dm) {
+    final adding = !isDmPinned(dm);
+    if (adding && pinnedDms.length >= maxPinnedDms) throw 'You can pin up to $maxPinnedDms chats. Unpin one first.';
+    _applyPinnedDms(adding ? [dm.id, ...pinnedDms] : [...pinnedDms.where((id) => id != dm.id)]);
+    settingsSync.pinnedDmsChanged();
+    return adding;
+  }
+
+  /// The pinned conversations you're still in, newest pin first.
+  List<DmChat> get pinnedDmChats => [for (final id in pinnedDms) ?dms.where((d) => d.id == id).firstOrNull];
+
+  void _applyPinnedDms(List<String> ids) {
+    pinnedDms = [...ids.toSet()].take(maxPinnedDms).toList();
+    unawaited(_prefs.setStringList('pinnedDms', pinnedDms));
     notifyListeners();
   }
 
@@ -844,6 +871,8 @@ class AppState extends ChangeNotifier {
     unawaited(_prefs.remove('favoriteEmojis'));
     serverLayout = ServerLayout();
     unawaited(_prefs.remove('serverFolders'));
+    pinnedDms = [];
+    unawaited(_prefs.remove('pinnedDms'));
     showFriends = false;
     _lastDmId = null;
     alerts.clear();

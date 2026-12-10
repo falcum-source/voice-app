@@ -100,6 +100,8 @@ class DmList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dms = state.dms;
+    final pinned = state.pinnedDmChats;
+    final rest = pinned.isEmpty ? dms : dms.where((d) => !state.isDmPinned(d)).toList();
     return RefreshIndicator(
       onRefresh: state.loadDms,
       child: ListView(
@@ -135,9 +137,17 @@ class DmList extends StatelessWidget {
               child: Text('MESSAGE REQUESTS — ${state.dmRequests.length}', style: _section),
             ),
             for (final dm in state.dmRequests) DmTile(state, dm),
-            const Padding(padding: EdgeInsets.fromLTRB(8, 6, 0, 4), child: Text('MESSAGES', style: _section)),
+            if (pinned.isEmpty)
+              const Padding(padding: EdgeInsets.fromLTRB(8, 6, 0, 4), child: Text('MESSAGES', style: _section)),
           ],
-          for (final dm in dms) DmTile(state, dm),
+          // Pinned chats stay at the top (hold or right-click one to pin it).
+          if (pinned.isNotEmpty) ...[
+            const Padding(padding: EdgeInsets.fromLTRB(8, 6, 0, 4), child: Text('PINNED', style: _section)),
+            for (final dm in pinned) DmTile(state, dm),
+            if (rest.isNotEmpty)
+              const Padding(padding: EdgeInsets.fromLTRB(8, 6, 0, 4), child: Text('MESSAGES', style: _section)),
+          ],
+          for (final dm in rest) DmTile(state, dm),
         ],
       ),
     );
@@ -218,6 +228,16 @@ class DmTile extends StatelessWidget {
   final AppState state;
   final DmChat dm;
 
+  /// Hold or right-click: a group chat's options, or Pin/Unpin for a DM. Message requests have none.
+  void _tileMenu(BuildContext context) {
+    if (state.dmRequests.any((d) => d.id == dm.id)) return;
+    if (dm.isGroup) {
+      groupChatMenu(context, state, dm);
+    } else {
+      dmMenu(context, state, dm);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final open = state.chat?.channelId == dm.channelId;
@@ -239,8 +259,8 @@ class DmTile extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(8),
           onTap: () => openDm(context, state, dm),
-          onSecondaryTap: dm.isGroup ? () => groupChatMenu(context, state, dm) : null,
-          onLongPress: dm.isGroup ? () => groupChatMenu(context, state, dm) : null,
+          onSecondaryTap: () => _tileMenu(context),
+          onLongPress: () => _tileMenu(context),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
             child: Row(
@@ -281,6 +301,11 @@ class DmTile extends StatelessWidget {
                     ],
                   ),
                 ),
+                if (state.isDmPinned(dm))
+                  const Padding(
+                    padding: EdgeInsets.only(left: 6),
+                    child: Icon(Icons.push_pin, size: 14, color: mutedText),
+                  ),
                 // A call is going on in this conversation.
                 if (dm.inCall.isNotEmpty)
                   const Padding(
@@ -492,6 +517,50 @@ Future<void> newMessage(BuildContext context, AppState state) async {
   }
 }
 
+/// A DM's options (hold or right-click it in the list): pin it to the top, or see who it's with.
+Future<void> dmMenu(BuildContext context, AppState state, DmChat dm) async {
+  final me = state.user?.id ?? '';
+  final other = dm.other(me);
+  final pinned = state.isDmPinned(dm);
+  final choice = await showModalBottomSheet<String>(
+    context: context,
+    builder: (context) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: DmAvatar(dm, myId: me, size: 40),
+            title: Text(dm.title, style: const TextStyle(fontWeight: FontWeight.w700)),
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined),
+            title: Text(pinned ? 'Unpin' : 'Pin to the top'),
+            onTap: () => Navigator.pop(context, 'pin'),
+          ),
+          if (other != null)
+            ListTile(
+              leading: const Icon(Icons.person_outline),
+              title: const Text('Profile'),
+              onTap: () => Navigator.pop(context, 'profile'),
+            ),
+        ],
+      ),
+    ),
+  );
+  if (!context.mounted || choice == null) return;
+  try {
+    switch (choice) {
+      case 'pin':
+        state.togglePinDm(dm);
+      case 'profile':
+        if (other != null) await personMenu(context, state, other);
+    }
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}
+
 /// A group chat's people and options: tap someone for their card; add friends, rename, or leave.
 Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) async {
   final me = state.user?.id;
@@ -510,6 +579,11 @@ Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) asyn
               subtitle: Text('${dm.members.length} people', style: const TextStyle(color: mutedText)),
             ),
             const Divider(height: 1),
+            ListTile(
+              leading: Icon(state.isDmPinned(dm) ? Icons.push_pin : Icons.push_pin_outlined),
+              title: Text(state.isDmPinned(dm) ? 'Unpin' : 'Pin to the top'),
+              onTap: () => Navigator.pop(context, 'pin'),
+            ),
             ListTile(
               leading: const Icon(Icons.person_add_alt_1_outlined),
               title: const Text('Add friends'),
@@ -547,6 +621,8 @@ Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) asyn
     switch (choice) {
       case User person:
         await personMenu(context, state, person, groupChat: dm);
+      case 'pin':
+        state.togglePinDm(dm);
       case 'add':
         final candidates = state.friends.friends.where((f) => !dm.members.any((m) => m.id == f.id)).toList();
         if (candidates.isEmpty) {
