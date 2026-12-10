@@ -145,9 +145,11 @@ export function createPush({ db, now, sender, fail }) {
     return n?.choices?.[kind]?.notify !== false;
   }
 
-  /// Tells each of [recipients] ({ userId, kind, title, body, subtitle, target, groupId, sealed }) on their iPhones.
+  /// Tells each of [recipients] ({ userId, kind, title, body, subtitle, target, groupId, sealed, from }) on their iPhones.
   /// `sealed`: an encrypted message for the iPhone to open itself ({ c: chat, v: key version, m: the scrambled words,
   /// k: the chat key locked for them }); iOS then runs the app's notification extension before showing it.
+  /// `from`: who sent it ({ u: username, p: a signed link to their picture or null }); the extension then shows it as
+  /// a message from them, with their picture and the app's logo in its corner.
   function tell(recipients) {
     if (!sender) return;
     for (const r of recipients) {
@@ -170,10 +172,11 @@ export function createPush({ db, now, sender, fail }) {
             alert: { title: r.title, ...(r.subtitle && { subtitle: r.subtitle }), body: r.body },
             ...(sound && { sound: 'default' }),
             'thread-id': r.target,
-            ...(r.sealed && { 'mutable-content': 1 }),
+            ...((r.sealed || r.from) && { 'mutable-content': 1 }),
           },
           target: r.target,
           ...(r.sealed && { e: r.sealed }),
+          ...(r.from && { f: r.from }),
         };
         sender.send(d.token, d.sandbox === 1, payload).then(({ status, reason }) => {
           note({ event: 'sent', kind: r.kind, user: d.username, token: d.token.slice(-6), sandbox: d.sandbox === 1, status, reason: reason ?? null });
