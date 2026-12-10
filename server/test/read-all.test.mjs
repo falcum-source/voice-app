@@ -54,6 +54,23 @@ test('mark everything read clears servers, DMs and group chats', async () => {
 
   // Someone outside can't, and it needs signing in.
   assert.equal((await api('POST', '/api/read-all')).status, 401);
+  assert.equal((await api('POST', '/api/read-all', { token: ana.token, body: { only: 'nope' } })).status, 400);
+
+  // Only DMs: the servers stay unread.
+  assert.deepEqual((await api('POST', '/api/read-all', { token: ana.token, body: { only: 'dms' } })).body, { channels: 0, chats: 2 });
+  assert.ok((await api('GET', '/api/dms', { token: ana.token })).body.dms.every(d => d.unread === 0));
+  assert.deepEqual((await api('GET', '/api/groups', { token: ana.token })).body.groups.map(g => g.unread), [true, true]);
+  // New DM messages, then only servers: the DMs stay unread.
+  await api('POST', `/api/channels/${dm.channelId}/messages`, { token: ben.token, body: { text: 'again' } });
+  await api('POST', `/api/channels/${chat.channelId}/messages`, { token: cy.token, body: { text: 'again' } });
+  assert.deepEqual((await api('POST', '/api/read-all', { token: ana.token, body: { only: 'servers' } })).body, { channels: 3, chats: 0 });
+  assert.deepEqual((await api('GET', '/api/groups', { token: ana.token })).body.groups.map(g => g.unread), [false, false]);
+  assert.ok((await api('GET', '/api/dms', { token: ana.token })).body.dms.every(d => d.unread > 0));
+  // New server messages again, then everything.
+  await api('POST', `/api/channels/${one.channels[0].id}/messages`, { token: ben.token, body: { text: 'a2' } });
+  await api('POST', `/api/channels/${extra.id}/messages`, { token: ben.token, body: { text: 'b2' } });
+  await api('POST', `/api/channels/${two.channels[0].id}/messages`, { token: cy.token, body: { text: 'c2' } });
+
   const read = await api('POST', '/api/read-all', { token: ana.token });
   assert.equal(read.status, 200);
   assert.deepEqual(read.body, { channels: 3, chats: 2 });
@@ -64,7 +81,7 @@ test('mark everything read clears servers, DMs and group chats', async () => {
   assert.ok(group.channels.every(c => c.unread === 0));
   // Others' unread stay as they were.
   assert.equal((await api('GET', '/api/groups', { token: ben.token })).body.groups.find(g => g.id === two.id), undefined);
-  assert.equal((await api('GET', '/api/dms', { token: ben.token })).body.dms.find(d => d.id === chat.id).unread, 1);
+  assert.equal((await api('GET', '/api/dms', { token: ben.token })).body.dms.find(d => d.id === chat.id).unread, 2);
 
   // Nothing new: nothing changes.
   assert.deepEqual((await api('POST', '/api/read-all', { token: ana.token })).body, { channels: 0, chats: 0 });

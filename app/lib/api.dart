@@ -3202,8 +3202,9 @@ class Api {
     return e2ee.openPicture(chatId, enc, bytes);
   }
 
-  /// Marks everything read: every channel you can see in all your servers, DMs and group chats.
-  Future<void> readAll() => _send('POST', '/api/read-all');
+  /// Marks everything read: every channel you can see in all your servers, DMs and group chats. [only] 'servers' or
+  /// 'dms' (DMs and group chats) marks just those.
+  Future<void> readAll({String? only}) => _send('POST', '/api/read-all', {'only': ?only});
   Future<void> markRead(String channelId, int seq) => _send('POST', '/api/channels/$channelId/read', {'seq': seq});
   Future<void> setTyping(String channelId, bool typing) =>
       _send('POST', '/api/channels/$channelId/typing', {'typing': typing});
