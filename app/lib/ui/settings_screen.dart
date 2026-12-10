@@ -25,6 +25,7 @@ import '../start_with_windows.dart';
 import '../main.dart';
 import '../state.dart';
 import '../updater.dart';
+import 'card_customiser.dart';
 import 'card_styles.dart';
 import 'admins_view.dart';
 import 'crash_reports_view.dart';
@@ -37,7 +38,6 @@ import 'performance_view.dart';
 import 'phone_audio_sheet.dart';
 import 'profile_banner.dart';
 import 'profile_card.dart' show adminBadgeColor, testerBadgeColor;
-import 'role_name.dart' show rolePresets;
 import 'server_settings.dart' show GradientEnd, GradientSwatch;
 import 'stats_view.dart';
 import 'dialogs.dart';
@@ -1641,11 +1641,18 @@ class _ProfileState extends State<_Profile> {
     }
   }
 
-  /// Saves the card's style straight away; puts the old one back if that fails.
-  Future<void> _setCardStyle(CardStyle style) async {
+  /// Opens the Customise menu (colours, frame, effect) and saves what's picked there.
+  Future<void> _customiseCard(String name) async {
+    final current = look;
+    if (current == null) return;
+    final picked = await customiseCard(context, start: current.cardStyle, banner: ProfileBanner.colorOf(name, current));
+    if (mounted) await _setCardStyle(picked);
+  }
+
+  /// Saves the card's style (by name; null for plain) straight away; puts the old one back if that fails.
+  Future<void> _setCardStyle(String? value) async {
     final before = look;
     if (before == null) return;
-    final value = style.plain ? null : style.id;
     if (value == before.cardStyle) return;
     final api = AppScope.of(context).api;
     ProfileLook styled(ProfileLook l, String? s) =>
@@ -1816,30 +1823,24 @@ class _ProfileState extends State<_Profile> {
                 'How your profile card looks to everyone who opens it.',
                 style: TextStyle(color: mutedText, fontSize: 13),
               ),
-              for (final (group, styles) in cardStyleGroups) ...[
-                const SizedBox(height: 12),
-                Text(group, style: const TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 10,
-                  children: [
-                    for (final style in styles)
-                      CardStyleSample(
-                        // Your own gradient shows in its own colours once you've picked them.
-                        style: style.custom && cardStyleOf(look.cardStyle).custom ? cardStyleOf(look.cardStyle) : style,
-                        banner: ProfileBanner.colorOf(name, look),
-                        selected: cardStyleOf(look.cardStyle).kind == style.id,
-                        onTap: () => style.custom
-                            ? (cardStyleOf(look.cardStyle).custom
-                                  ? null
-                                  : _setCardStyle(customCardStyle(defaultCardGradient.$1, defaultCardGradient.$2)))
-                            : _setCardStyle(style),
-                      ),
-                  ],
-                ),
-              ],
-              if (customCardColors(look.cardStyle) case (final top, final bottom)?) ..._customCardPicker(top, bottom),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  CardStyleSample(
+                    style: cardStyleOf(look.cardStyle),
+                    label: cardStyleOf(look.cardStyle).name,
+                    banner: ProfileBanner.colorOf(name, look),
+                    selected: false,
+                    onTap: () => _customiseCard(name),
+                  ),
+                  const SizedBox(width: 14),
+                  FilledButton.icon(
+                    onPressed: () => _customiseCard(name),
+                    icon: const Icon(Icons.palette_outlined),
+                    label: const Text('Customise'),
+                  ),
+                ],
+              ),
               const SizedBox(height: 24),
               const Text('ABOUT ME', style: _label),
               const SizedBox(height: 8),
@@ -1890,32 +1891,6 @@ class _ProfileState extends State<_Profile> {
         ),
       ),
     );
-  }
-
-  /// Your own card gradient: the role gradients ready-made, or any two colours (top and bottom of the card).
-  List<Widget> _customCardPicker(int top, int bottom) {
-    void set(int a, int b) => _setCardStyle(customCardStyle(a, b));
-    return [
-      const SizedBox(height: 14),
-      const Text('Your gradient', style: TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600)),
-      const SizedBox(height: 8),
-      Wrap(
-        spacing: 10,
-        runSpacing: 10,
-        children: [
-          for (final (label, a, b) in rolePresets)
-            GradientSwatch(label: label, color: a, color2: b, selected: top == a && bottom == b, onTap: () => set(a, b)),
-        ],
-      ),
-      const SizedBox(height: 10),
-      Row(
-        children: [
-          Expanded(child: GradientEnd(label: 'Top', color: top, onPicked: (c) => set(c, bottom))),
-          IconButton(tooltip: 'Swap', onPressed: () => set(bottom, top), icon: const Icon(Icons.swap_vert)),
-          Expanded(child: GradientEnd(label: 'Bottom', color: bottom, onPicked: (c) => set(top, c))),
-        ],
-      ),
-    ];
   }
 
   Widget _removeButton(VoidCallback? onPressed, {double height = 48}) => OutlinedButton(

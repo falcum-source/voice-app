@@ -1,6 +1,7 @@
 // Settings → Profile shows thirty-odd moving card samples: ones scrolled out of sight must not keep redrawing.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:destinova/ui/card_customiser.dart';
 import 'package:destinova/ui/card_styles.dart';
 
 void main() {
@@ -45,5 +46,55 @@ void main() {
     debugOnRebuildDirtyWidget = null;
     expect(off, 0);
     expect(rebuilds, greaterThan(0));
+  });
+
+  test('a customised card is saved by the name older apps know when it matches one', () {
+    expect(CardParts.of('neon').id, 'neon');
+    expect(CardParts.of(null).id, null);
+    expect(CardParts.of('custom-ff5f6d-ffc371').id, 'custom-ff5f6d-ffc371');
+    expect(const CardParts(colours: 'midnight').id, 'midnight');
+    final mixed = CardParts.of('neon').copyWith(colours: 'custom', gradient: (0x112233, 0x445566), decor: CardDecor.snow);
+    expect(mixed.id, 'mix_112233-445566_neon_snow');
+    final back = CardParts.of(mixed.id);
+    expect((back.colours, back.gradient, back.frame, back.decor), ('custom', (0x112233, 0x445566), 'neon', CardDecor.snow));
+    final style = cardStyleOf('mix_candy-cane_royal-flush_lightning');
+    expect(style.colors, cardStyleOf('candy-cane').colors);
+    expect(style.frame, cardStyleOf('royal-flush').frame);
+    expect(style.decor, CardDecor.lightning);
+    expect(CardParts.of('mix_plain_none_none').id, null);
+    expect(cardStyleOf('mix_what_ever_this').plain, true);
+  });
+
+  testWidgets('the Customise menu goes colours, frame, effect and saves what was picked', (tester) async {
+    tester.view.physicalSize = const Size(1200, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    String? saved = 'nothing yet';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async => saved = await customiseCard(context, start: 'neon', banner: const Color(0xFF336699)),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('Custom gradient'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Top'), findsOneWidget);
+    await tester.tap(find.text('Next'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Gold'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Next'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Snow'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Save'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(saved, 'mix_ff5f6d-ffc371_gold_snow');
   });
 }
