@@ -19,6 +19,16 @@ void main() {
     expect(gameName(r'D:\SteamLibrary\steamapps\common\Some Game\UnityCrashHandler64.exe', ''), isNull);
   });
 
+  test('a game Windows knows of is found wherever it is installed, by a good name', () {
+    expect(gameName(r'C:\Games\Critical Ops\Critical Ops.exe', 'Critical Ops'), isNull);
+    expect(gameName(r'C:\Games\Critical Ops\Critical Ops.exe', 'Critical Ops', windowsSaysGame: true), 'Critical Ops');
+    expect(gameName(r'D:\Stuff\MyGame\MyGame-Win64-Shipping.exe', 'UnityWndClass', windowsSaysGame: true), 'MyGame');
+    expect(gameName(r'D:\Stuff\x\game.exe', 'Window', windowsSaysGame: true, ownName: 'Cool Game'), 'Cool Game');
+    expect(gameName(r'C:\Program Files\Google\Chrome\Application\chrome.exe', 'YouTube', windowsSaysGame: true),
+        isNull);
+    expect(gameName(r'C:\Games\Thing\Launcher.exe', 'Thing', windowsSaysGame: true), isNull);
+  });
+
   test('added apps are saved and found again by their file name', () {
     const apps = [ActivityApp(r'C:\Users\me\AppData\Roaming\Spotify\Spotify.exe', 'Vibing')];
     final back = ActivityApp.listFrom(ActivityApp.listToJson(apps));

@@ -1,7 +1,8 @@
 // "What you're doing": the Windows app looks at the apps with a window open every 15 seconds and, when one is a game
 // or an app you added (Settings → Privacy & safety → Activity, with your own text), tells the server with the program's
-// icon, so it shows on your profile card ("Hollow Knight, for 25 min"). A game is one of the known ones below, or
-// anything installed in a game store's library folder (Steam, Epic, Riot, Xbox, GOG, Ubisoft, EA). The phone apps and
+// icon, so it shows on your profile card ("Hollow Knight, for 25 min"). A game is one of the known ones below,
+// anything installed in a game store's library folder (Steam, Epic, Riot, Xbox, GOG, Ubisoft, EA), or anything
+// Windows itself takes for a game (Game Bar's list of games, or full screen with DirectX in front). The phone apps and
 // the website can't see other apps, so they show nothing of their own.
 import 'dart:async';
 import 'dart:convert';
@@ -56,7 +57,7 @@ String exeOf(String path) {
 }
 
 /// The name to offer for a running app: its own name for itself, else its file name without ".exe".
-String appNameOf(({String path, String title, bool foreground, bool fullscreen, String name}) app) {
+String appNameOf(RunningApp app) {
   if (app.name.isNotEmpty) return app.name;
   final file = app.path.substring(app.path.lastIndexOf(r'\') + 1);
   return file.toLowerCase().endsWith('.exe') ? file.substring(0, file.length - 4) : file;
@@ -108,7 +109,7 @@ class _ActivityWatcher {
     // What's running that counts: by the name it shows with.
     final found = <String, ({String kind, bool inFront, String path})>{};
     for (final app in await Desktop.runningApps()) {
-      final game = gameName(app.path, app.title);
+      final game = gameName(app.path, app.title, windowsSaysGame: app.game, ownName: app.name);
       final added = state.activityApps.where((a) => a.exe == exeOf(app.path)).firstOrNull;
       final name = added?.label ?? game;
       if (name == null) continue;
@@ -242,9 +243,19 @@ final _helpers = RegExp(
   r'webview|reporter|socialclub|^steam\.exe$|^epicgames',
 );
 
+/// Programs Windows may take for a game (they can run full screen with DirectX) that aren't one.
+final _notGamesAnywhere = RegExp(
+  r'^(chrome|msedge|firefox|opera|opera_gx|brave|vivaldi|iexplore|explorer|vlc|mpc-hc64|mpc-hc|mpv|'
+  r'potplayer(64|mini64)?|'
+  r'wmplayer|video\.ui|microsoft\.media\.player|powerpnt|obs64|obs32|discord|destinova|steamwebhelper)\.exe$',
+);
+
 /// The game [path] (a program's full path) is, with its window titled [title]; null when it isn't one.
+/// [windowsSaysGame]: Windows itself takes it for a game (Game Bar's list, or full screen with DirectX in front);
+/// such a game anywhere else is named by [ownName] (the program's own name for itself), the window's title or its
+/// file name.
 @visibleForTesting
-String? gameName(String path, String title) {
+String? gameName(String path, String title, {bool windowsSaysGame = false, String ownName = ''}) {
   final lower = path.toLowerCase();
   final exe = lower.substring(lower.lastIndexOf(r'\') + 1);
   if (_knownGames[exe] case final known?) return known;
@@ -255,12 +266,22 @@ String? gameName(String path, String title) {
     if (at < 0) continue;
     final start = at + library.length;
     final end = path.indexOf(r'\', start);
-    if (end < 0) return null; // the program sits in the library folder itself
+    if (end < 0) break; // the program sits in the library folder itself
     final folder = path.substring(start, end);
     if (_notGames.contains(folder.toLowerCase())) return null;
     return _nicer(folder, title.trim());
   }
-  return null;
+  if (!windowsSaysGame || _notGamesAnywhere.hasMatch(exe)) return null;
+  // Engines' generic names ("UnityWndClass", "Unreal Engine") aren't the game's: then the file name.
+  bool generic(String s) => RegExp(r'unity|unreal|engine|shipping|win64|launcher', caseSensitive: false).hasMatch(s);
+  final own = ownName.trim(), shown = title.trim();
+  if (own.isNotEmpty && !generic(own)) return own;
+  if (shown.isNotEmpty && shown.length <= 40 && !generic(shown)) return shown;
+  final file = path.substring(path.lastIndexOf(r'\') + 1);
+  final bare = file.toLowerCase().endsWith('.exe') ? file.substring(0, file.length - 4) : file;
+  return bare
+      .replaceAll(RegExp(r'[-_](win64|win32|shipping|x64|dx1[12])', caseSensitive: false), '')
+      .replaceAll('_', ' ');
 }
 
 // The window's title when it's the folder's name written better ("Baldur's Gate 3" for "Baldurs Gate 3"), else the

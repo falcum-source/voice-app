@@ -141,6 +141,7 @@ struct RunningApp {
   bool foreground = false;
   bool fullscreen = false;
   std::wstring name;  // the program's own name for itself (FileDescription), "" if it has none
+  bool game = false;  // Windows takes it for a game: on Game Bar's list, or full screen with DirectX in front
 };
 std::vector<RunningApp> RunningApps();
 
