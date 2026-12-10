@@ -286,7 +286,8 @@ class VoiceSettings extends StatelessWidget {
           ]),
         // Fixes to try one at a time for iPhone sound (hiss, clicks and notification sounds friends hear). All off by
         // default; see audio_mode.dart.
-        if (isIOS)
+        // Hidden for now (showIphoneFixes).
+        if (isIOS && showIphoneFixes)
           SettingsSection('iPhone sound fixes (testing)', [
             const ListTile(
               dense: true,
@@ -338,7 +339,8 @@ class VoiceSettings extends StatelessWidget {
               ),
             ),
           ]),
-        pushToTalkSection(context, state.voice),
+        // The phone apps have no input mode for now (phoneInputMode).
+        if (phoneInputMode || !isPhone) pushToTalkSection(context, state.voice),
         if (VoiceController.canShareScreen)
           ListenableBuilder(
             listenable: state.voice,
@@ -391,9 +393,10 @@ class VoiceSettings extends StatelessWidget {
               boost: processing.inputVolume,
               onBoost: (v) => state.setMicProcessing(processing.copyWith(inputVolume: v)),
             ),
-          // The browser version and the iPhone app have their own clean-up (RNNoise; on the iPhone DeepFilterNet too)
-          // with strengths; the other apps' built-in one is only on or off.
-          if (kIsWeb || isIOS)
+          // The phone apps' noise suppression is fixed for now (noiseLocked): Normal, and the Test noise removal on the
+          // iPhone. The browser version and the iPhone app have their own clean-up (RNNoise; on the iPhone
+          // DeepFilterNet too) with strengths; the Windows app's built-in one is only on or off.
+          if (!noiseLocked && (kIsWeb || isIOS))
             ListTile(
               leading: const Icon(Icons.graphic_eq),
               title: const Text('Noise suppression'),
@@ -453,7 +456,7 @@ class VoiceSettings extends StatelessWidget {
                 ),
               ),
             )
-          else
+          else if (!noiseLocked)
             AppSwitchTile(
               value: processing.noiseSuppression,
               onChanged: (on) => state.setMicProcessing(processing.copyWith(noiseStrength: on ? 2 : 0)),

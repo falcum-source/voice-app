@@ -1876,7 +1876,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (!reactOnly) ...[
         if (!message.deleted) _HoldAction.reply,
         if (!message.deleted) _HoldAction.forward,
-        if (message.text.isNotEmpty) isLoneGifLink(message.text) ? _HoldAction.copyGif : _HoldAction.copy,
+        if (message.text.isNotEmpty)
+          isLoneGifLink(message.text)
+              ? _HoldAction.copyGif
+              // An invite or friend link shows as its card alone, so this is how to get the link itself.
+              : isLoneAppLink(message.text, chat.api)
+              ? _HoldAction.copyLink
+              : _HoldAction.copy,
         if (_copyablePicture(message)) _HoldAction.copyPicture,
         if (_savableMedia(message).isNotEmpty) _HoldAction.saveMedia,
         if (!message.deleted && (isLoneGifLink(message.text) || _gifPicture(message) != null)) _HoldAction.favouriteGif,
@@ -1927,6 +1933,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         case _HoldAction.forward:
           await _forward(message);
         case _HoldAction.copy:
+        case _HoldAction.copyLink:
         case _HoldAction.copyGif:
           // A GIF is copied as its link: pasted in a chat here (or Discord) it's the same GIF, still moving.
           await Clipboard.setData(ClipboardData(text: message.text.trim()));
@@ -4890,6 +4897,7 @@ enum _HoldAction {
   reply('Reply', Icons.undo_rounded),
   forward('Forward', Icons.redo_rounded),
   copy('Copy', Icons.copy_rounded),
+  copyLink('Copy link', Icons.link_rounded),
   copyGif('Copy GIF', Icons.gif_box_outlined),
   copyPicture('Copy image', Icons.image_outlined),
   saveMedia('Download', Icons.download_rounded),
