@@ -347,8 +347,8 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
                 onChanged: (on) => setState(() => _h265 = on ?? false),
                 title: const Text('Share in H.265'),
                 subtitle: const Text(
-                  'Sharper at the same bitrate, made on your graphics card. Anyone who can’t play H.265 gets H.264, '
-                  'which your computer makes too while they watch.',
+                  'Sharper at the same bitrate, made on your graphics card. While someone watches who can’t play '
+                  'H.265, your screen goes out in H.264 instead.',
                   style: TextStyle(color: mutedText, fontSize: 12),
                 ),
               ),
