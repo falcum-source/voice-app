@@ -1021,9 +1021,8 @@ class AppState extends ChangeNotifier {
     final same = answer == _dmsAnswer;
     _dmsAnswer = answer;
     if (poll && same) {
-      // Nothing new (as in refreshGroups): only the friends list is checked too.
+      // Nothing new (as in refreshGroups). (The friends list has its own check every 15 seconds.)
       alerts.dmsLoaded(loaded);
-      await loadFriends(poll: true);
       return;
     }
     dms = loaded;
