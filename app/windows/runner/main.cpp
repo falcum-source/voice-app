@@ -35,6 +35,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::CoUninitialize();
     return EXIT_SUCCESS;
   }
+  // Started again while it's open (maybe hidden in the tray): the open app comes forward and this copy closes.
+  if (link.empty() && links::ShowRunningApp()) {
+    ::CoUninitialize();
+    return EXIT_SUCCESS;
+  }
   links::Keep(link);
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));

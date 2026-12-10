@@ -3,8 +3,10 @@
 // minimise / maximise / close on the right.
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../desktop.dart';
 import '../updater.dart' show appVersion;
 import 'theme.dart';
 
@@ -26,11 +28,21 @@ Future<void> setUpWindow() async {
   });
 }
 
-/// Closing the Windows window waits for [beforeClose] (hanging up voice) before the app quits.
+/// "Keep running in the tray" (Settings → App settings): closing the window only hides it, and the app stays in the
+/// system tray (windows/runner/tray.cpp), still in voice; Quit in the tray icon's menu closes it. On until turned off.
+const keepInTrayKey = 'keepInTray';
+const _trayNoticeKey = 'trayNoticeShown';
+
+bool keepInTray(SharedPreferences prefs) => prefs.getBool(keepInTrayKey) ?? true;
+
+/// Closing the Windows window waits for [beforeClose] (hanging up voice) before the app quits; with "Keep running in
+/// the tray" on, it hides the window instead.
 Future<void> runBeforeWindowCloses(Future<void> Function() beforeClose) async {
   if (!hasCustomTitleBar) return;
   await windowManager.setPreventClose(true);
-  windowManager.addListener(_CloseGuard(beforeClose));
+  final guard = _CloseGuard(beforeClose);
+  windowManager.addListener(guard);
+  Desktop.onTrayQuit(guard.quit);
 }
 
 class _CloseGuard with WindowListener {
@@ -41,7 +53,27 @@ class _CloseGuard with WindowListener {
   @override
   Future<void> onWindowClose() async {
     if (closing) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (keepInTray(prefs)) {
+      await windowManager.hide();
+      // The first time: so you know the app (and your call) is still there.
+      if (prefs.getBool(_trayNoticeKey) != true) {
+        await prefs.setBool(_trayNoticeKey, true);
+        await Desktop.trayNotice(
+          '$appName is still running',
+          'It’s in the tray by the clock, and you stay in voice. Right-click its icon and choose Quit to close it.',
+        );
+      }
+      return;
+    }
+    await quit();
+  }
+
+  /// Hangs up voice and closes the app (Quit in the tray icon's menu, or closing the window with the tray off).
+  Future<void> quit() async {
+    if (closing) return;
     closing = true;
+    await Desktop.quitting();
     await windowManager.hide();
     try {
       await beforeClose().timeout(const Duration(seconds: 4));

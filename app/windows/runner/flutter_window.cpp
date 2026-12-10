@@ -1,6 +1,7 @@
 #include "flutter_window.h"
 
 #include <dwmapi.h>
+#include <flutter/method_result_functions.h>
 #include <flutter/standard_method_codec.h>
 
 #include <memory>
@@ -12,6 +13,7 @@
 #include "links_windows.h"
 #include "mic_chain_windows.h"
 #include "perf_graph.h"
+#include "tray.h"
 #include "utils.h"
 
 namespace {
@@ -86,6 +88,10 @@ std::wstring WideArgument(const flutter::EncodableMap& args, const char* name) {
 }
 
 const UINT kTaskbarButtonCreated = RegisterWindowMessageW(L"TaskbarButtonCreated");
+
+// Another copy of the app was started (from the Start menu or a shortcut) while this one is open, maybe hidden in the
+// tray: this one comes forward instead and answers TRUE, and the new copy closes (main.cpp, links::ShowRunningApp).
+const UINT kShowMessage = RegisterWindowMessageW(L"DestinovaShowWindow");
 
 }  // namespace
 
@@ -244,6 +250,14 @@ bool FlutterWindow::OnCreate() {
           perf_graph::Update(values ? *values : std::vector<double>(), BoolArgument(args, "hasGpu"),
                              WideArgument(args, "status"), WideArgument(args, "detail"));
           result->Success();
+        } else if (method == "quitting") {
+          // The app is closing for real (not just hiding in the tray): a click on the tray icon no longer brings it
+          // back while voice hangs up.
+          tray::SetQuitting(BoolArgument(args, "on"));
+          result->Success();
+        } else if (method == "trayNotice") {
+          tray::Notice(WideArgument(args, "title"), WideArgument(args, "text"));
+          result->Success();
         } else if (method == "machine") {
           flutter::EncodableList cards;
           for (const std::string& card : desktop::GraphicsCards()) cards.push_back(flutter::EncodableValue(card));
@@ -255,6 +269,25 @@ bool FlutterWindow::OnCreate() {
           result->NotImplemented();
         }
       });
+
+  // The icon in the tray. Quit in its menu: the app hangs up voice and closes (window_frame.dart); if the app doesn't
+  // answer, the window just closes.
+  tray::Add(GetHandle(), [this]() {
+    const HWND window = GetHandle();
+    const auto close_now = [window]() {
+      tray::SetQuitting(true);
+      PostMessageW(window, WM_CLOSE, 0, 0);
+    };
+    if (!desktop_channel_) {
+      close_now();
+      return;
+    }
+    desktop_channel_->InvokeMethod(
+        "trayQuit", nullptr,
+        std::make_unique<flutter::MethodResultFunctions<flutter::EncodableValue>>(
+            nullptr, [close_now](const std::string&, const std::string&, const flutter::EncodableValue*) { close_now(); },
+            close_now));
+  });
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -273,6 +306,7 @@ void FlutterWindow::ReapplyGlass() {
 }
 
 void FlutterWindow::OnDestroy() {
+  tray::Remove();
   perf_graph::Close();
   desktop::SavePlacementNow();
   desktop::Stop();
@@ -293,6 +327,17 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   // Remembered for the next launch (before the plugins, which may keep some of these messages to themselves).
   if (message == WM_WINDOWPOSCHANGED || message == WM_SIZE || message == WM_EXITSIZEMOVE) {
     desktop::PlacementChanged(hwnd);
+  }
+
+  // Clicks on the tray icon (tray.h).
+  if (tray::Handle(hwnd, message, wparam, lparam)) {
+    return 0;
+  }
+  // Another copy of the app was started: this one comes forward (unless it's closing).
+  if (message == kShowMessage) {
+    if (tray::Quitting()) return FALSE;
+    tray::ShowWindowFromTray(hwnd);
+    return TRUE;
   }
 
   // An invite or friend link from another copy of the app (see links_windows.h).

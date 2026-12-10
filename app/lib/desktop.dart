@@ -1,5 +1,6 @@
 // The Windows app's reach outside its window (see windows/runner/desktop.cpp): the unread number on its taskbar
-// button, flashing it, push to talk heard even while a game has the keyboard, and the microphone's level in Windows.
+// button, flashing it, its icon in the tray (tray.cpp), push to talk heard even while a game has the keyboard, and the
+// microphone's level in Windows.
 // Everywhere else these do nothing.
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -15,12 +16,19 @@ class Desktop {
   static void Function(bool down)? _onPushToTalk;
   static void Function(int which)? _onToggleKey;
   static void Function()? _onPerfGraphClosed;
+  static void Function()? _onTrayQuit;
 
   // What the Windows side sends: push to talk going down or up, the performance graph window closed.
   static void _listen() => _channel.setMethodCallHandler((call) async {
     if (call.method == 'pushToTalk') _onPushToTalk?.call(call.arguments == true);
     if (call.method == 'toggleKey') _onToggleKey?.call((call.arguments as num?)?.toInt() ?? -1);
     if (call.method == 'perfGraphClosed') _onPerfGraphClosed?.call();
+    if (call.method == 'trayQuit') {
+      // Nobody listening: the Windows side closes the window itself.
+      final quit = _onTrayQuit;
+      if (quit == null) throw MissingPluginException();
+      quit();
+    }
   });
 
   static Future<T?> _call<T>(String method, [Map<String, Object?>? args]) async {
@@ -75,6 +83,20 @@ class Desktop {
   }
 
   static Future<void> closePerfGraph() => _call('perfGraphClose');
+
+  /// [onQuit] hears Quit chosen in the tray icon's menu (windows/runner/tray.cpp).
+  static void onTrayQuit(void Function() onQuit) {
+    if (!available) return;
+    _onTrayQuit = onQuit;
+    _listen();
+  }
+
+  /// The app is about to close for real (not just hide in the tray): the tray icon goes, and opening the app again
+  /// starts a new copy instead of bringing this one back. Before quitting, restarting or updating.
+  static Future<void> quitting() => _call('quitting', {'on': true});
+
+  /// A Windows notification from the tray icon.
+  static Future<void> trayNotice(String title, String text) => _call('trayNotice', {'title': title, 'text': text});
 
   /// What the graph window shows: [readings] oldest first, 5 numbers each (app processor, whole computer, graphics
   /// card 3D, encoding, decoding, in percent; -1 when unknown); [status] and [detail] are the text above the charts.

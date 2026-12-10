@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
+import 'desktop.dart';
+
 /// Android's side of installing an update (MainActivity.kt).
 const _android = MethodChannel('destinova/updates');
 
@@ -61,6 +63,7 @@ Future<void> run(String path) async {
     await _android.invokeMethod<void>('install', {'path': path});
     return;
   }
+  await Desktop.quitting();
   await Process.start(path, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS'],
       mode: ProcessStartMode.detached);
   exit(0);

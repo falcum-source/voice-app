@@ -38,6 +38,7 @@ import 'dialogs.dart';
 import 'glass_window.dart';
 import 'theme.dart';
 import 'voice_input_settings.dart';
+import 'window_frame.dart' show hasCustomTitleBar, keepInTray, keepInTrayKey;
 
 Color get _pageColor => railColor;
 Color get _cardColor => Appearance.instance.glassy ? panelColor : const Color(0xFF1B1C21);
@@ -75,6 +76,7 @@ class SettingsScreen extends StatelessWidget {
           ),
           SettingsNavRow(icon: Icons.speed_rounded, title: 'Performance', onTap: () => open(const PerformanceScreen())),
           if (canStartWithWindows) const _StartWithWindowsTile(),
+          if (hasCustomTitleBar) const _KeepInTrayTile(),
         ]),
         const SizedBox(height: 8),
         // Which build this is, to tell us when something's wrong (selectable, to copy).
@@ -121,6 +123,30 @@ class _StartWithWindowsTileState extends State<_StartWithWindowsTile> {
       }
     },
   );
+}
+
+/// Closing the window keeps the app in the system tray (window_frame.dart). On until turned off.
+class _KeepInTrayTile extends StatefulWidget {
+  const _KeepInTrayTile();
+  @override
+  State<_KeepInTrayTile> createState() => _KeepInTrayTileState();
+}
+
+class _KeepInTrayTileState extends State<_KeepInTrayTile> {
+  @override
+  Widget build(BuildContext context) {
+    final prefs = AppScope.of(context).prefs;
+    return SwitchListTile(
+      secondary: const Icon(Icons.keyboard_arrow_up_rounded),
+      title: const Text('Keep running in the tray'),
+      subtitle: const Text('Closing the window keeps the app by the clock, and you stay in voice.'),
+      value: keepInTray(prefs),
+      onChanged: (value) async {
+        await prefs.setBool(keepInTrayKey, value);
+        if (mounted) setState(() {});
+      },
+    );
+  }
 }
 
 /// Your profile picture, email, server, signing out and deleting the account.

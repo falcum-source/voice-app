@@ -20,6 +20,10 @@ std::string LinkArgument(const std::vector<std::string>& arguments);
 // isn't open (or didn't take it).
 bool PassToRunningApp(const std::string& link);
 
+// Brings this app (the same destinova.exe) forward when it's already open, maybe hidden in the tray. False when it
+// isn't open (or is closing): then this copy opens as usual.
+bool ShowRunningApp();
+
 // The link the app was started with, kept until the app asks for it.
 void Keep(const std::string& link);
 

@@ -3,6 +3,8 @@
 // DESTINOVA_WEBRTC environment variable the app sets for itself before Flutter starts.
 import 'dart:io';
 
+import 'desktop.dart';
+
 String get _folder => File(Platform.resolvedExecutable).parent.path;
 
 File get _choiceFile => File('$_folder${Platform.pathSeparator}webrtc-library.txt');
@@ -42,6 +44,8 @@ Future<void> choose(String choice) async {
 }
 
 Future<void> restart() async {
+  // Or the new copy would just bring this one forward (it may be hidden in the tray) and close.
+  await Desktop.quitting();
   await Process.start(Platform.resolvedExecutable, const [], mode: ProcessStartMode.detached);
   exit(0);
 }

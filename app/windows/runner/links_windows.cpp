@@ -7,6 +7,8 @@
 
 #include <memory>
 
+#include "tray.h"
+
 namespace links {
 
 namespace {
@@ -92,6 +94,18 @@ bool PassToRunningApp(const std::string& link) {
          answer == TRUE;
 }
 
+bool ShowRunningApp() {
+  Search search{ExePath()};
+  EnumWindows(FindOpenApp, reinterpret_cast<LPARAM>(&search));
+  if (!search.found) return false;
+  DWORD process_id = 0;
+  GetWindowThreadProcessId(search.found, &process_id);
+  AllowSetForegroundWindow(process_id);
+  static const UINT show = RegisterWindowMessageW(L"DestinovaShowWindow");
+  DWORD_PTR answer = 0;
+  return SendMessageTimeoutW(search.found, show, 0, 0, SMTO_ABORTIFHUNG, 5000, &answer) != 0 && answer == TRUE;
+}
+
 void Keep(const std::string& link) {
   if (!link.empty()) g_waiting = link;
 }
@@ -126,11 +140,8 @@ bool Received(HWND window, LPARAM lparam) {
   const std::string link(static_cast<const char*>(data->lpData), data->cbData);
   if (!IsLink(link)) return false;
   Give(link);
-  // A window that's hidden is closing: it's left as it is.
-  if (IsWindowVisible(window)) {
-    if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
-    SetForegroundWindow(window);
-  }
+  // Hidden in the tray, or minimised: it comes back (unless it's closing).
+  tray::ShowWindowFromTray(window);
   return true;
 }
 
