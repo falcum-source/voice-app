@@ -2277,7 +2277,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   Widget _messageList() {
     final messages = chat.messages;
-    final myNewest = messages.where((m) => m.mine && !m.deleted).lastOrNull;
+    // Your newest real message: a notice in your name ("you pinned a message", a call) has no receipt of its own.
+    final myNewest = messages.where((m) => m.mine && !m.deleted && m.kind == null).lastOrNull;
     final firstUnread = chat.firstUnread;
     // The bar at the top goes by itself when the line is already on screen (a few new messages).
     if (firstUnread != null && !_newSeen) WidgetsBinding.instance.addPostFrameCallback((_) => _checkNewLine());
