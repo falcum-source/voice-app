@@ -1,8 +1,9 @@
-// Why the Android app last closed unexpectedly (see MainActivity.kt): looked up at each start. A new one is sent to
-// the server for us to read, kept on the phone, and shown with a "Copy report" button so the person can send it to
-// us themselves (in Discord, for example).
+// Why the Android or Windows app last closed unexpectedly (see MainActivity.kt and windows/runner/crash_windows.h):
+// looked up at each start. A new one is sent to the server for us to read, kept on the device, and shown with a
+// "Copy report" button so the person can send it to us themselves (in Discord, for example).
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -18,7 +19,9 @@ class CrashReports {
 
   /// The newest unexpected close since the last start, as text to show and copy; null if there was none.
   static Future<String?> check(SharedPreferences prefs, Api api) async {
-    if (!isAndroid) return null;
+    final windows = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+    if (!isAndroid && !windows) return null;
+    final platform = windows ? 'Windows' : 'Android';
     try {
       final now = DateTime.now().millisecondsSinceEpoch;
       // The first time, the last three days (crashes from before this version are still on record).
@@ -32,7 +35,7 @@ class CrashReports {
       unawaited(
         api
             .sendCrashReports({
-              'platform': 'android',
+              'platform': platform.toLowerCase(),
               'appVersion': appVersion.isEmpty ? 'dev' : appVersion,
               'device': device,
               'os': os,
@@ -42,8 +45,8 @@ class CrashReports {
       );
       final text = StringBuffer()
         ..writeln('$appName crash report')
-        ..writeln('App: ${appVersion.isEmpty ? 'dev' : appVersion} (Android)')
-        ..writeln('Phone: $device, $os');
+        ..writeln('App: ${appVersion.isEmpty ? 'dev' : appVersion} ($platform)')
+        ..writeln('${windows ? 'Computer' : 'Phone'}: $device, $os');
       for (final r in reports) {
         final at = DateTime.fromMillisecondsSinceEpoch((r['at'] as num).toInt());
         text
