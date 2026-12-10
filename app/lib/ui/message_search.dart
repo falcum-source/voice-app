@@ -1,11 +1,15 @@
-// Searching messages, from the magnifier in a chat's header: by words, in this channel or the whole server, from
-// someone, and since or before a day. Each result shows who wrote it, when, where, and its words with the match
-// lit up; picking one opens its channel and scrolls to it.
+// The search, like Spotlight: Ctrl+F (Settings → Shortcuts) or the magnifier in a chat's header opens a bar near the
+// top in the middle. What's typed is looked up at once among your people, chats, the server's channels, your servers
+// and Settings, with the best match ("Top hit") filled in grey after the words (Tab takes it) and picked by Enter;
+// the arrow keys move through the rest. With a chat open, messages are searched too as you type: by words, in this
+// channel or the whole server, from someone, and since or before a day; picking one opens its channel and scrolls
+// to it. "@" and a name finds only people (picking one opens your DM with them).
 // End-to-end encrypted DMs and group chats: the server can't read those messages, so it can't search them. They're
 // searched here instead, among the ones this chat has loaded (and so opened) on this device, with a note saying so.
 import 'dart:async';
-import 'dart:math' show max;
+import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -16,34 +20,36 @@ import '../e2ee.dart';
 import '../state.dart';
 import '../voice.dart' show ToggleKey;
 import 'chat_view.dart' show ChatScreen;
+import 'custom_emoji.dart' show ServerAvatar;
+import 'dms_view.dart' show DmAvatar;
+import 'notification_settings.dart' show NotificationSettings;
+import 'settings_screen.dart'
+    show SettingsScreen, AccountSettings, VoiceSettings, ShortcutSettings, SafetySettings, AppearanceSettings;
 import 'theme.dart';
 import 'swipe_back.dart';
 
-/// Opens the search for [chat] (in a server, it can search the whole server too). On a wide screen it drops down
-/// from the top right, under the magnifier (or [corner], its top-right corner, when opened with Ctrl+F); on a
-/// phone it's a dialog of its own. "@" and a name finds someone and opens your DM with them; with no [chat] open
-/// (Ctrl+F on the friends list, a server's voice or member view), the search only finds people.
-Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat? chat, {Offset? corner}) {
-  final screen = MediaQuery.sizeOf(context);
-  if (screen.width < 820) {
-    return showAppDialog<void>(
-      context: context,
-      builder: (_) => _SearchDialog(state: state, chat: chat, outer: context),
+/// Opens the search, for [chat] if one is open (then its messages are searched too; in a server, the whole server's
+/// as well). A bar like Spotlight's, near the top in the middle; on a phone, across the top.
+Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat? chat) => showGeneralDialog<void>(
+  context: context,
+  barrierDismissible: true,
+  barrierLabel: 'Close search',
+  barrierColor: MediaQuery.sizeOf(context).width < 820 ? Colors.black45 : Colors.black12,
+  transitionDuration: const Duration(milliseconds: 170),
+  pageBuilder: (_, _, _) => _Search(state: state, chat: chat, outer: context),
+  // It pops in like Spotlight: fading in while growing a little from just under its size.
+  transitionBuilder: (context, animation, _, child) {
+    final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+    return FadeTransition(
+      opacity: curved,
+      child: ScaleTransition(
+        scale: Tween(begin: .96, end: 1.0).animate(curved),
+        alignment: Alignment.topCenter,
+        child: child,
+      ),
     );
-  }
-  if (corner == null) {
-    // Under the button it was opened from.
-    final box = context.findRenderObject() as RenderBox?;
-    corner = box != null && box.hasSize
-        ? box.localToGlobal(box.size.bottomRight(Offset.zero))
-        : Offset(screen.width - 8, 56);
-  }
-  return showDialog<void>(
-    context: context,
-    barrierColor: Colors.transparent,
-    builder: (_) => _SearchDialog(state: state, chat: chat, outer: context, corner: corner),
-  );
-}
+  },
+);
 
 /// The search's shortcut (Settings → Shortcuts): Ctrl+F unless changed, none once removed. It works while the app
 /// is in front (Flutter's key id, with Ctrl 1, Shift 2, Alt 4 held); on a Mac, Cmd counts as Ctrl.
@@ -93,33 +99,142 @@ bool isFindKey(KeyEvent event) {
   return mods == key.mods;
 }
 
-class _SearchDialog extends StatefulWidget {
-  const _SearchDialog({required this.state, required this.chat, required this.outer, this.corner});
+/// What the search can look among: everything, or one kind (the chips under the bar).
+enum _Scope {
+  all('All'),
+  people('People'),
+  chats('Group chats'),
+  channels('Channels'),
+  servers('Servers'),
+  messages('Messages'),
+  settings('Settings');
+
+  const _Scope(this.label);
+  final String label;
+}
+
+/// One thing the search found: what it shows, the words the grey fill-in completes to, and what picking it does.
+class _Item {
+  _Item({
+    required this.scope,
+    required this.title,
+    required this.leading,
+    required this.open,
+    this.subtitle,
+    this.action = '',
+    this.score = 0,
+    this.lit = const [],
+  });
+  final _Scope scope;
+  final String title;
+  final String? subtitle;
+  final Widget leading;
+
+  /// Said after the grey fill-in, like Spotlight's "– Send Message": what Enter does with it.
+  final String action;
+  final Future<void> Function() open;
+
+  /// How well it matches: 3 the name starts with the words, 2 a word in it does, 1 it has them somewhere.
+  final int score;
+
+  /// Words lit up in the title (a message's).
+  final List<String> lit;
+}
+
+/// A Settings page the search can open, with the words that find it besides its name.
+class _Page {
+  const _Page(this.title, this.icon, this.words, this.page, {this.pcOnly = false});
+  final String title;
+  final IconData icon;
+  final String words;
+  final Widget Function() page;
+  final bool pcOnly;
+}
+
+final _pages = [
+  _Page('Settings', Icons.settings_outlined, 'preferences options', () => const SettingsScreen()),
+  _Page(
+    'Your account',
+    Icons.person_outline,
+    'profile email password name picture sign out log out',
+    () => const AccountSettings(),
+  ),
+  _Page(
+    'Voice & audio',
+    Icons.mic_none_outlined,
+    'microphone mic speaker headphones sound volume noise echo push to talk input output',
+    () => const VoiceSettings(),
+  ),
+  _Page(
+    'Shortcuts',
+    Icons.keyboard_outlined,
+    'hotkeys keys keyboard keybinds mute deafen search',
+    () => const ShortcutSettings(),
+    pcOnly: true,
+  ),
+  _Page(
+    'Appearance',
+    Icons.palette_outlined,
+    'theme colours colors glass dark light background look',
+    () => const AppearanceSettings(),
+  ),
+  _Page(
+    'Notifications',
+    Icons.notifications_outlined,
+    'notify alerts sounds pings mentions',
+    () => const NotificationSettings(),
+  ),
+  _Page(
+    'Privacy & safety',
+    Icons.shield_outlined,
+    'block blocked privacy safety dms friend requests',
+    () => const SafetySettings(),
+  ),
+];
+
+/// How well [names] match [query] (lower case): 3 one starts with it, 2 a word in one does, 1 one has it, 0 none.
+int _scoreOf(String query, Iterable<String> names) {
+  var best = 0;
+  for (final raw in names) {
+    final name = raw.toLowerCase();
+    if (name.startsWith(query)) return 3;
+    if (best < 2 && name.split(RegExp(r'[\s\-_#.&]+')).any((w) => w.startsWith(query))) best = 2;
+    if (best < 1 && name.contains(query)) best = 1;
+  }
+  return best;
+}
+
+class _Search extends StatefulWidget {
+  const _Search({required this.state, required this.chat, required this.outer});
   final AppState state;
   final ChannelChat? chat;
 
-  /// Where the search hangs from (its top-right corner) on a wide screen; null on a phone (a dialog in the middle).
-  final Offset? corner;
-
-  /// Where the search was opened from: its navigator opens the result's channel.
+  /// Where the search was opened from: its navigator opens what's picked.
   final BuildContext outer;
 
   @override
-  State<_SearchDialog> createState() => _SearchDialogState();
+  State<_Search> createState() => _SearchState();
 }
 
-class _SearchDialogState extends State<_SearchDialog> {
+class _SearchState extends State<_Search> {
   final words = TextEditingController();
+  final scroll = ScrollController();
+  _Scope scope = _Scope.all;
+
+  /// The row the arrow keys are on (Enter opens it).
+  int selected = 0;
+
+  // Message search.
   bool wholeServer = false;
   User? from;
   DateTime? since;
   DateTime? before;
-
   List<SearchHit>? hits;
   bool more = false;
   bool encrypted = false;
   bool loading = false;
   String? error;
+  Timer? _typing;
 
   /// The words searched for last, to light up in the results.
   List<String> _searched = const [];
@@ -127,47 +242,246 @@ class _SearchDialogState extends State<_SearchDialog> {
   /// Bumped by each new search, so a slow answer to an older one is dropped.
   int _ticket = 0;
 
-  ChannelChat get chat => widget.chat!;
+  /// One key per row shown, so the arrow keys can scroll the row they land on into view.
+  final _rowKeys = <GlobalKey>[];
 
-  /// Finding someone to message, not messages: "@" and a name, or anything typed with no chat open.
-  String? get _personQuery {
-    final text = words.text.trimLeft();
-    if (text.startsWith('@')) return text.substring(1).trim().toLowerCase();
-    return widget.chat == null ? text.trim().toLowerCase() : null;
+  AppState get state => widget.state;
+  ChannelChat? get chat => widget.chat;
+  bool get _wide => MediaQuery.sizeOf(context).width >= 820;
+
+  /// "@" in front: people only, without the "@".
+  bool get _at => words.text.trimLeft().startsWith('@');
+  String get _query {
+    final text = words.text.trim();
+    return (_at ? text.substring(1) : text).trim().toLowerCase();
   }
 
-  /// Who "@" can find: your friends, the people in your DMs and group chats, and this server's members.
-  List<User> _matches(String query) {
-    final state = widget.state;
+  _Scope get _scope => _at ? _Scope.people : scope;
+
+  List<_Scope> get _scopes => [
+    _Scope.all,
+    _Scope.people,
+    if (state.dms.any((d) => d.isGroup)) _Scope.chats,
+    if (state.group != null) _Scope.channels,
+    if (state.groups.isNotEmpty) _Scope.servers,
+    if (chat != null) _Scope.messages,
+    _Scope.settings,
+  ];
+
+  @override
+  void dispose() {
+    _typing?.cancel();
+    words.dispose();
+    scroll.dispose();
+    super.dispose();
+  }
+
+  void _changed() {
+    setState(() => selected = 0);
+    _searchSoon();
+  }
+
+  // Messages are looked up a moment after typing stops, not at every letter.
+  void _searchSoon() {
+    _typing?.cancel();
+    final wanted = chat != null && (_scope == _Scope.all || _scope == _Scope.messages) && !_at;
+    if (!wanted || (_query.length < 2 && from == null)) {
+      _ticket++;
+      if (hits != null || loading) {
+        setState(() {
+          hits = null;
+          loading = false;
+          error = null;
+        });
+      }
+      return;
+    }
+    _typing = Timer(const Duration(milliseconds: 280), _search);
+  }
+
+  // ---- What's found ----
+
+  List<User> get _everyone {
     final me = state.user?.id;
     final seen = <String>{};
-    final all = [
-      for (final u in [
-        ...state.friends.friends,
-        for (final d in state.dms) ...d.members,
-        ...?state.group?.members,
-      ])
+    return [
+      for (final u in [...state.friends.friends, for (final d in state.dms) ...d.members, ...?state.group?.members])
         if (u.id != me && seen.add(u.id)) u,
     ];
-    bool has(User u, bool Function(String) test) =>
-        test(u.name.toLowerCase()) || test(shownName(u.username).toLowerCase());
-    // Names that start with what's typed first, then ones that have it anywhere.
-    return [
-      ...all.where((u) => has(u, (n) => n.startsWith(query))),
-      ...all.where((u) => !has(u, (n) => n.startsWith(query)) && has(u, (n) => n.contains(query))),
-    ].take(8).toList();
   }
 
-  /// Opens (or starts) your DM with [person], closing the search.
-  Future<void> _message(User person) async {
-    final state = widget.state;
+  /// Everything that matches what's typed, best first within each kind.
+  List<_Item> _found() {
+    final q = _query;
+    final scope = _scope;
+    final me = state.user?.id ?? '';
+    bool wants(_Scope s) => scope == _Scope.all || scope == s;
+    final items = <_Item>[];
+
+    if (q.isEmpty) {
+      // Nothing typed yet: your latest chats, like Spotlight's suggestions.
+      if (scope == _Scope.all || scope == _Scope.people || scope == _Scope.chats) {
+        final recent = state.dms.where((d) => scope == _Scope.all || (scope == _Scope.chats ? d.isGroup : !d.isGroup));
+        for (final d in recent.take(6)) {
+          items.add(
+            _Item(
+              scope: d.isGroup ? _Scope.chats : _Scope.people,
+              title: d.title,
+              subtitle: d.isGroup ? 'Group chat' : 'Direct message',
+              leading: DmAvatar(d, myId: me, size: 30, showStatus: !d.isGroup),
+              action: 'Open chat',
+              open: () => _openDm(d),
+            ),
+          );
+        }
+      }
+      if (scope == _Scope.channels || scope == _Scope.servers || scope == _Scope.settings) {
+        // A kind picked with nothing typed: all of it.
+        return _matching(' ', scope, me).where((i) => i.scope == scope).toList();
+      }
+      return items;
+    }
+    for (final i in _matching(q, scope, me)) {
+      if (wants(i.scope)) items.add(i);
+    }
+    return items;
+  }
+
+  /// [q] ' ' matches everything (a kind picked with nothing typed).
+  List<_Item> _matching(String q, _Scope scope, String me) {
+    final all = q == ' ';
+    int score(Iterable<String> names) => all ? 1 : _scoreOf(q, names);
+    final out = <_Item>[];
+    final limit = scope == _Scope.all ? 4 : 50;
+    List<_Item> best(Iterable<_Item> found) =>
+        (found.where((i) => i.score > 0).toList()..sort((a, b) => b.score.compareTo(a.score))).take(limit).toList();
+
+    out.addAll(
+      best([
+        for (final u in _everyone)
+          _Item(
+            scope: _Scope.people,
+            title: u.name,
+            subtitle: u.name == shownName(u.username) ? null : shownName(u.username),
+            leading: Avatar(u.username, size: 30, status: state.statusOf(u)),
+            action: 'Message',
+            score: score([u.name, shownName(u.username)]),
+            open: () => _message(u),
+          ),
+      ]),
+    );
+    out.addAll(
+      best([
+        for (final d in state.dms.where((d) => d.isGroup))
+          _Item(
+            scope: _Scope.chats,
+            title: d.title,
+            subtitle: d.members.map((m) => m.name).take(4).join(', '),
+            leading: DmAvatar(d, myId: me, size: 30),
+            action: 'Open chat',
+            score: score([d.title, ...d.members.map((m) => m.name)]),
+            open: () => _openDm(d),
+          ),
+      ]),
+    );
+    final group = state.group;
+    if (group != null) {
+      out.addAll(
+        best([
+          for (final c in group.channels)
+            _Item(
+              scope: _Scope.channels,
+              title: c.name,
+              subtitle: group.name,
+              leading: const _Tile(Icons.tag),
+              action: 'Open channel',
+              score: score([c.name]),
+              open: () => _openChannel(c),
+            ),
+        ]),
+      );
+    }
+    out.addAll(
+      best([
+        for (final g in state.groups)
+          _Item(
+            scope: _Scope.servers,
+            title: g.name,
+            subtitle: 'Server',
+            leading: ServerAvatar(g.id, g.name, icon: g.icon, size: 30),
+            action: 'Open server',
+            score: score([g.name]),
+            open: () => _openServer(g.id),
+          ),
+      ]),
+    );
+    final onPhone = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+    out.addAll(
+      best([
+        for (final p in _pages)
+          if (!(p.pcOnly && onPhone))
+            _Item(
+              scope: _Scope.settings,
+              title: p.title,
+              subtitle: p.title == 'Settings' ? null : 'Settings',
+              leading: _Tile(p.icon),
+              action: 'Open',
+              // The page's own name counts more than the words that also find it.
+              score: all ? 1 : (_scoreOf(q, [p.title]) == 0 ? (_scoreOf(q, p.words.split(' ')) >= 2 ? 1 : 0) : 3),
+              open: () => _openPage(p),
+            ),
+      ]),
+    );
+    return out;
+  }
+
+  List<_Item> _messageItems() {
+    final list = hits;
+    if (list == null) return const [];
+    final showChannel = wholeServer && (chat?.isServer ?? false);
+    return [
+      for (final hit in scope == _Scope.messages ? list : list.take(4))
+        _Item(
+          scope: _Scope.messages,
+          title: hit.message.text.isNotEmpty
+              ? hit.message.text
+              : (hit.message.hasVideo ? '🎬 Video' : (hit.message.hasPicture ? '📷 Photo' : '')),
+          subtitle: [
+            shownName(hit.message.username),
+            _when(hit.message.at),
+            if (showChannel) '#${hit.channelName}',
+          ].join(' · '),
+          leading: Avatar(hit.message.username, size: 30),
+          action: 'Jump to message',
+          lit: _searched,
+          open: () => _open(hit),
+        ),
+    ];
+  }
+
+  /// The rows in the order shown: the top hit first, then each kind's.
+  List<_Item> _rows() {
+    final found = _found();
+    final messages = _messageItems();
+    if (found.isEmpty) return messages;
+    // The best match of all leads, as Spotlight's "Top hit" (the first of the best kind on a tie).
+    var top = found.first;
+    for (final i in found) {
+      if (i.score > top.score) top = i;
+    }
+    return [top, ...found.where((i) => !identical(i, top)), ...messages];
+  }
+
+  // ---- Opening what's picked ----
+
+  /// Closes the search, then [go]; on a phone, a chat it opened becomes its own page.
+  Future<void> _close(Future<void> Function() go, {bool chatPage = false}) async {
     final navigator = Navigator.of(context);
-    final wide = MediaQuery.sizeOf(context).width >= 820;
+    final wide = _wide;
     navigator.pop();
     try {
-      await state.messageUser(person.id);
-      if (!wide && state.chat != null) {
-        // On a phone the DM opens as its own page, from the main screen.
+      await go();
+      if (chatPage && !wide && state.chat != null) {
         final opened = state.chat!;
         navigator.popUntil((route) => route.isFirst);
         unawaited(navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, opened))));
@@ -177,39 +491,61 @@ class _SearchDialogState extends State<_SearchDialog> {
     }
   }
 
-  /// The people the results can be from: the server's members, or the DM's or group chat's.
-  List<User> get _people {
-    if (chat.isServer) return widget.state.group?.members ?? const [];
-    return widget.state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const [];
+  Future<void> _message(User person) => _close(() => state.messageUser(person.id), chatPage: true);
+  Future<void> _openDm(DmChat dm) => _close(() async => state.openDmChat(dm), chatPage: true);
+  Future<void> _openChannel(TextChannel c) => _close(() async => state.openChannel(c), chatPage: true);
+  Future<void> _openServer(String id) => _close(() async {
+    if (!_wide) Navigator.of(widget.outer).popUntil((route) => route.isFirst);
+    await state.openGroup(id);
+  });
+  Future<void> _openPage(_Page p) {
+    final navigator = Navigator.of(context);
+    return _close(() => navigator.push(MaterialPageRoute<void>(builder: (_) => p.page())));
   }
 
-  @override
-  void dispose() {
-    words.dispose();
-    super.dispose();
+  /// Opens the result's channel (closing the search) and scrolls to it there.
+  Future<void> _open(SearchHit hit) async {
+    final chat = this.chat!;
+    final navigator = Navigator.of(context);
+    final wide = _wide;
+    navigator.pop();
+    var target = state.chat;
+    if (hit.channelId != chat.channelId) {
+      final channel = state.group?.channels.where((c) => c.id == hit.channelId).firstOrNull;
+      if (channel == null) return;
+      // On a phone the channel is its own page: back to the server first, then into the result's channel.
+      if (!wide) navigator.popUntil((route) => route.isFirst);
+      state.openChannel(channel);
+      target = state.chat;
+      if (!wide && target != null) {
+        final opened = target;
+        unawaited(navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, opened))));
+      }
+    }
+    if (target == null) return;
+    final reached = await target.focusOn(hit.message.id, hit.message.seq);
+    if (!reached && widget.outer.mounted) showMessage(widget.outer, 'That message is too far back to scroll to.');
   }
 
-  bool get _ready => words.text.trim().isNotEmpty || from != null;
+  // ---- Messages ----
+
+  bool get _ready => _query.isNotEmpty || from != null;
 
   Future<void> _search({bool next = false}) async {
-    if (_personQuery != null) {
-      // Enter picks the first person found.
-      final first = _matches(_personQuery!).firstOrNull;
-      if (!next && first != null) unawaited(_message(first));
-      return;
-    }
-    if (!_ready || (next && loading)) return;
+    final chat = this.chat;
+    if (chat == null || !_ready || (next && loading)) return;
     final ticket = ++_ticket;
+    final text = words.text.trim();
     setState(() {
       loading = true;
       error = null;
-      if (!next) _searched = _wordsOf(words.text);
+      if (!next) _searched = _wordsOf(text);
     });
     try {
       final page = await chat.api.searchMessages(
         channelId: wholeServer ? null : chat.channelId,
-        groupId: wholeServer ? widget.state.group?.id : null,
-        words: words.text,
+        groupId: wholeServer ? state.group?.id : null,
+        words: text,
         from: from?.id,
         after: since,
         before: before,
@@ -217,7 +553,7 @@ class _SearchDialogState extends State<_SearchDialog> {
       );
       if (!mounted || ticket != _ticket) return;
       var found = [...?(next ? hits : null), ...page.hits];
-      if (!next && !chat.isServer) found = _withLoaded(found);
+      if (!next && !chat.isServer) found = _withLoaded(chat, found);
       setState(() {
         hits = found;
         more = page.more;
@@ -235,7 +571,7 @@ class _SearchDialogState extends State<_SearchDialog> {
 
   /// In a DM or group chat: the server's results, with the loaded messages that match added (encrypted ones are only
   /// readable here), newest first.
-  List<SearchHit> _withLoaded(List<SearchHit> found) {
+  List<SearchHit> _withLoaded(ChannelChat chat, List<SearchHit> found) {
     final have = {for (final h in found) h.message.id};
     final wanted = _wordsOf(words.text).map((w) => w.toLowerCase()).toList();
     final local = [
@@ -252,6 +588,13 @@ class _SearchDialogState extends State<_SearchDialog> {
     ];
     if (local.isEmpty) return found;
     return [...found, ...local]..sort((a, b) => b.message.seq.compareTo(a.message.seq));
+  }
+
+  /// The people the results can be from: the server's members, or the DM's or group chat's.
+  List<User> get _people {
+    final chat = this.chat!;
+    if (chat.isServer) return state.group?.members ?? const [];
+    return state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const [];
   }
 
   Future<void> _pickPerson() async {
@@ -299,232 +642,488 @@ class _SearchDialogState extends State<_SearchDialog> {
     if (_ready) unawaited(_search());
   }
 
-  /// Opens the result's channel (closing the search) and scrolls to it there.
-  Future<void> _open(SearchHit hit) async {
-    final (state, chat) = (widget.state, widget.chat);
-    final navigator = Navigator.of(context);
-    final wide = MediaQuery.sizeOf(context).width >= 820;
-    navigator.pop();
-    var target = state.chat;
-    if (hit.channelId != chat.channelId) {
-      final channel = state.group?.channels.where((c) => c.id == hit.channelId).firstOrNull;
-      if (channel == null) return;
-      // On a phone the channel is its own page: back to the server first, then into the result's channel.
-      if (!wide) navigator.popUntil((route) => route.isFirst);
-      state.openChannel(channel);
-      target = state.chat;
-      if (!wide && target != null) {
-        final opened = target;
-        unawaited(navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, opened))));
-      }
+  // ---- Keys ----
+
+  /// The grey words after what's typed: the rest of the top hit's name, when it starts with what's typed.
+  String? _fillIn(List<_Item> rows) {
+    if (rows.isEmpty || selected != 0) return null;
+    final typed = words.text;
+    final sel = words.selection;
+    if (typed.trim().isEmpty || !sel.isCollapsed || sel.end != typed.length || words.value.composing.isValid) {
+      return null;
     }
-    if (target == null) return;
-    final reached = await target.focusOn(hit.message.id, hit.message.seq);
-    if (!reached && widget.outer.mounted) showMessage(widget.outer, 'That message is too far back to scroll to.');
+    final name = rows.first.title;
+    final q = _at ? typed.trimLeft().substring(1) : typed;
+    if (q.isEmpty || q.length >= name.length || !name.toLowerCase().startsWith(q.toLowerCase())) return null;
+    return name.substring(q.length);
   }
+
+  KeyEventResult _key(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
+    final rows = _rows();
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
+      if (rows.isEmpty) return KeyEventResult.handled;
+      final step = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
+      setState(() => selected = (selected + step).clamp(0, rows.length - 1));
+      _showSelected(atEnd: step > 0);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.tab || (key == LogicalKeyboardKey.arrowRight && _fillIn(rows) != null)) {
+      // Tab: takes the grey fill-in (or the picked row's name).
+      if (rows.isEmpty) return KeyEventResult.handled;
+      final name = rows[selected.clamp(0, rows.length - 1)].title;
+      if (rows[selected.clamp(0, rows.length - 1)].scope == _Scope.messages) return KeyEventResult.handled;
+      final text = _at ? '@$name' : name;
+      words.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+      _changed();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// Scrolls the row the arrow keys moved to into view (at the bottom going down, the top going up).
+  void _showSelected({required bool atEnd}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (selected >= _rowKeys.length) return;
+      final row = _rowKeys[selected].currentContext;
+      if (row == null) return;
+      unawaited(
+        Scrollable.ensureVisible(
+          row,
+          duration: const Duration(milliseconds: 120),
+          alignmentPolicy: atEnd
+              ? ScrollPositionAlignmentPolicy.keepVisibleAtEnd
+              : ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+        ),
+      );
+    });
+  }
+
+  void _enter() {
+    final rows = _rows();
+    if (rows.isEmpty) {
+      _typing?.cancel();
+      unawaited(_search());
+      return;
+    }
+    unawaited(rows[selected.clamp(0, rows.length - 1)].open());
+  }
+
+  // ---- Looks ----
 
   @override
   Widget build(BuildContext context) {
-    final list = hits;
-    final corner = widget.corner;
-    final people = _personQuery;
-    final noChat = widget.chat == null;
+    final rows = _rows();
+    if (selected >= rows.length) selected = 0;
+    final fill = _fillIn(rows);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final faint = dark ? Colors.white38 : Colors.black38;
     final screen = MediaQuery.sizeOf(context);
-    return AlertDialog(
-      alignment: corner == null ? null : Alignment.topRight,
-      insetPadding: corner == null
-          ? null
-          : EdgeInsets.fromLTRB(16, corner.dy + 4, max(8.0, screen.width - corner.dx), 16),
-      contentPadding: corner == null ? null : const EdgeInsets.all(16),
-      title: corner != null
-          ? null
-          : Row(
+    final wide = screen.width >= 820;
+    final textStyle = TextStyle(fontSize: wide ? 22 : 18, height: 1.25, color: dark ? Colors.white : Colors.black87);
+
+    // The bar: the magnifier, the words, and the grey fill-in right after them.
+    final bar = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Row(
+        children: [
+          Icon(Icons.search, size: wide ? 26 : 22, color: faint),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Stack(
+              alignment: Alignment.centerLeft,
               children: [
-                const Icon(Icons.search),
-                const SizedBox(width: 8),
-                Text(noChat ? 'Find someone' : 'Search messages'),
-              ],
-            ),
-      content: SizedBox(
-        width: corner == null ? 520 : 440,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: words,
-              autofocus: true,
-              textInputAction: TextInputAction.search,
-              decoration: InputDecoration(
-                hintText: noChat
-                    ? 'Find someone to message'
-                    : chat.isServer && wholeServer
-                    ? 'Search the server, or @ someone'
-                    : 'Search ${chat.isServer ? '#' : ''}${chat.channelName}, or @ someone',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: IconButton(
-                  tooltip: 'Search',
-                  icon: const Icon(Icons.arrow_forward),
-                  onPressed: _ready && (people == null || _matches(people).isNotEmpty) ? () => _search() : null,
-                ),
-              ),
-              onChanged: (_) => setState(() {}),
-              onSubmitted: (_) => _search(),
-            ),
-            if (people != null) ...[const SizedBox(height: 8), Flexible(child: _peopleList(people))],
-            if (people == null) ...[
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                if (chat.isServer && widget.state.group != null) ...[
-                  ChoiceChip(
-                    label: const Text('This channel'),
-                    selected: !wholeServer,
-                    onSelected: (_) {
-                      setState(() => wholeServer = false);
-                      if (_ready) unawaited(_search());
-                    },
+                if (fill != null)
+                  IgnorePointer(
+                    child: Text.rich(
+                      TextSpan(
+                        children: [
+                          TextSpan(
+                            text: words.text,
+                            style: const TextStyle(color: Colors.transparent),
+                          ),
+                          TextSpan(text: fill),
+                          TextSpan(
+                            text: '  –  ${rows.first.action}',
+                            style: TextStyle(color: faint.withValues(alpha: .25)),
+                          ),
+                        ],
+                      ),
+                      style: textStyle.copyWith(color: faint),
+                      maxLines: 1,
+                      overflow: TextOverflow.clip,
+                      softWrap: false,
+                    ),
                   ),
-                  ChoiceChip(
-                    label: const Text('Whole server'),
-                    selected: wholeServer,
-                    onSelected: (_) {
-                      setState(() => wholeServer = true);
-                      if (_ready) unawaited(_search());
-                    },
+                Focus(
+                  onKeyEvent: _key,
+                  child: TextField(
+                    controller: words,
+                    autofocus: true,
+                    style: textStyle,
+                    cursorWidth: 2,
+                    textInputAction: TextInputAction.search,
+                    decoration: InputDecoration(
+                      isCollapsed: true,
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      filled: false,
+                      hintText: chat == null
+                          ? 'Search people, chats, servers and settings'
+                          : 'Search ${chat!.isServer ? '#' : ''}${chat!.channelName}, people and more',
+                      hintStyle: textStyle.copyWith(color: faint),
+                    ),
+                    onChanged: (_) => _changed(),
+                    onSubmitted: (_) => _enter(),
                   ),
-                ],
-                _FilterChip(
-                  icon: Icons.person_outline,
-                  label: from == null ? 'From anyone' : 'From ${shownName(from!.username)}',
-                  set: from != null,
-                  onPressed: _pickPerson,
-                  onClear: () {
-                    setState(() => from = null);
-                    if (_ready) unawaited(_search());
-                  },
-                ),
-                _FilterChip(
-                  icon: Icons.event_outlined,
-                  label: since == null ? 'Since…' : 'Since ${_day(since!)}',
-                  set: since != null,
-                  onPressed: () => _pickDay(isSince: true),
-                  onClear: () {
-                    setState(() => since = null);
-                    if (_ready) unawaited(_search());
-                  },
-                ),
-                _FilterChip(
-                  icon: Icons.event_busy_outlined,
-                  label: before == null ? 'Before…' : 'Before ${_day(before!)}',
-                  set: before != null,
-                  onPressed: () => _pickDay(isSince: false),
-                  onClear: () {
-                    setState(() => before = null);
-                    if (_ready) unawaited(_search());
-                  },
                 ),
               ],
             ),
-            if (!chat.isServer && (encrypted || chat.api.e2ee.security[chat.chatId] == ChatSecurity.encrypted))
-              const Padding(
-                padding: EdgeInsets.only(top: 10),
-                child: Text(
-                  'Encrypted messages can only be searched on your device, among the ones loaded in this chat. '
-                  'Scroll up in the chat to load older ones.',
-                  style: TextStyle(fontSize: 12, color: mutedText),
-                ),
+          ),
+          if (loading)
+            Padding(
+              padding: const EdgeInsets.only(left: 8),
+              child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: faint)),
+            ),
+        ],
+      ),
+    );
+
+    final scopes = _scopes;
+    final chips = SizedBox(
+      height: 30,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        children: [
+          for (final s in scopes)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: _Pill(
+                label: s.label,
+                on: _scope == s,
+                onTap: () {
+                  if (_at && s != _Scope.people) words.text = words.text.trimLeft().substring(1).trimLeft();
+                  setState(() {
+                    scope = s;
+                    selected = 0;
+                  });
+                  _searchSoon();
+                },
               ),
-            const SizedBox(height: 8),
-            Flexible(child: _results(list)),
-            ],
-          ],
+            ),
+        ],
+      ),
+    );
+
+    _rowKeys
+      ..clear()
+      ..addAll([for (final _ in rows) GlobalKey()]);
+    final showMessages = _scope == _Scope.messages && chat != null;
+    final headings = [
+      for (final (i, item) in rows.indexed)
+        i == 0 && _query.isNotEmpty && rows.length > 1 ? 'Top hit' : _headingOf(item),
+    ];
+    final nothing = rows.isEmpty && !loading && (_query.isNotEmpty || _scope != _Scope.all) && error == null;
+
+    final list = <Widget>[
+      if (showMessages) _filters(),
+      if (error != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          child: Text(error!, style: const TextStyle(color: danger)),
+        ),
+      for (final (i, item) in rows.indexed) ...[
+        if (i == 0 || headings[i] != headings[i - 1]) _Heading(headings[i]),
+        _Row(
+          key: _rowKeys[i],
+          item: item,
+          on: i == selected,
+          onTap: () => unawaited(item.open()),
+          onHover: () => setState(() => selected = i),
+        ),
+      ],
+      if (showMessages && more && hits != null)
+        Center(
+          child: TextButton(onPressed: () => _search(next: true), child: const Text('Show older results')),
+        ),
+      if (showMessages &&
+          chat != null &&
+          !chat!.isServer &&
+          (encrypted || chat!.api.e2ee.security[chat!.chatId] == ChatSecurity.encrypted))
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 6, 16, 6),
+          child: Text(
+            'Encrypted messages can only be searched on your device, among the ones loaded in this chat. '
+            'Scroll up in the chat to load older ones.',
+            style: TextStyle(fontSize: 12, color: mutedText),
+          ),
+        ),
+      if (nothing)
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            _query.length < 2 && _scope == _Scope.messages ? 'Type to search messages.' : 'Nothing found.',
+            style: TextStyle(color: faint),
+          ),
+        ),
+    ];
+
+    final radius = BorderRadius.circular(wide ? 16 : 14);
+    final box = DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 40, offset: Offset(0, 16))],
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: BackdropFilter(
+          filter: _blur,
+          child: Material(
+            color: dark ? const Color(0xC8262629) : const Color(0xD0F4F4F7),
+            shape: RoundedRectangleBorder(
+              borderRadius: radius,
+              side: BorderSide(color: dark ? Colors.white24 : Colors.black12, width: .5),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                bar,
+                chips,
+                const SizedBox(height: 6),
+                // Grows and shrinks smoothly as results come and go.
+                Flexible(
+                  child: AnimatedSize(
+                    duration: const Duration(milliseconds: 160),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topCenter,
+                    child: list.isEmpty
+                        ? const SizedBox(width: double.infinity)
+                        : ListView(
+                            controller: scroll,
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+                            children: list,
+                          ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
-      // Dropped down from the top right, it closes like a menu: a click outside or Esc.
-      actions: corner != null
-          ? null
-          : [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
+    );
+    return SafeArea(
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: Padding(
+          padding: EdgeInsets.only(top: wide ? screen.height * .16 : 10, left: 12, right: 12, bottom: 12),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: 680, maxHeight: wide ? screen.height * .66 : screen.height * .8),
+            child: box,
+          ),
+        ),
+      ),
     );
   }
 
-  /// The people "@" finds, picked to open your DM with them.
-  Widget _peopleList(String query) {
-    final found = _matches(query);
-    if (found.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 16),
-        child: Text('No one found.', style: TextStyle(color: mutedText)),
-      );
-    }
-    return ListView(
-      shrinkWrap: true,
-      children: [
-        for (final (i, u) in found.indexed)
-          ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-            // The first is what Enter opens.
-            selected: i == 0,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            leading: Avatar(u.username, size: 32, status: widget.state.statusOf(u)),
-            title: Text(u.name, overflow: TextOverflow.ellipsis),
-            subtitle: u.name == shownName(u.username)
-                ? null
-                : Text(shownName(u.username), style: const TextStyle(fontSize: 12, color: mutedText)),
-            trailing: const Icon(Icons.chat_bubble_outline, size: 18),
-            onTap: () => _message(u),
-          ),
-      ],
-    );
+  static final _blur = ImageFilter.blur(sigmaX: 40, sigmaY: 40);
+
+  String _headingOf(_Item item) {
+    if (_query.isEmpty && _scope == _Scope.all) return 'Recent';
+    return item.scope == _Scope.people && _at ? 'People' : item.scope.label;
   }
 
-  Widget _results(List<SearchHit>? list) {
-    if (error != null) return Text(error!, style: const TextStyle(color: danger));
-    if (list == null) {
-      return loading
-          ? const SizedBox(height: 80, child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
-          : const SizedBox.shrink();
+  /// The message filters (Messages picked): where, from whom, since and before.
+  Widget _filters() {
+    final chat = this.chat!;
+    void again() {
+      if (_ready) unawaited(_search());
     }
-    if (list.isEmpty && !loading) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 16),
-        child: Text('No messages found.', style: TextStyle(color: mutedText)),
-      );
-    }
-    final showChannel = wholeServer && chat.isServer;
-    return ListView.separated(
-      shrinkWrap: true,
-      itemCount: list.length + (more || loading ? 1 : 0),
-      separatorBuilder: (_, _) => const Divider(height: 1),
-      itemBuilder: (context, i) {
-        if (i == list.length) {
-          return Center(
-            child: loading
-                ? const Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator(strokeWidth: 2))
-                : TextButton(onPressed: () => _search(next: true), child: const Text('Show older results')),
-          );
-        }
-        final hit = list[i];
-        final m = hit.message;
-        final words = m.text.isNotEmpty ? m.text : (m.hasVideo ? '🎬 Video' : (m.hasPicture ? '📷 Photo' : ''));
-        return ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: Avatar(m.username, size: 32),
-          title: Text(
-            [shownName(m.username), _when(m.at), if (showChannel) '#${hit.channelName}'].join(' · '),
-            style: const TextStyle(fontSize: 13, color: mutedText),
-            overflow: TextOverflow.ellipsis,
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          if (chat.isServer && state.group != null) ...[
+            _Pill(
+              label: 'This channel',
+              on: !wholeServer,
+              onTap: () {
+                setState(() => wholeServer = false);
+                again();
+              },
+            ),
+            _Pill(
+              label: 'Whole server',
+              on: wholeServer,
+              onTap: () {
+                setState(() => wholeServer = true);
+                again();
+              },
+            ),
+          ],
+          _FilterChip(
+            icon: Icons.person_outline,
+            label: from == null ? 'From anyone' : 'From ${shownName(from!.username)}',
+            set: from != null,
+            onPressed: _pickPerson,
+            onClear: () {
+              setState(() => from = null);
+              again();
+            },
           ),
-          subtitle: Text.rich(
-            TextSpan(children: _lit(words, _searched)),
-            maxLines: 4,
-            overflow: TextOverflow.ellipsis,
+          _FilterChip(
+            icon: Icons.event_outlined,
+            label: since == null ? 'Since…' : 'Since ${_day(since!)}',
+            set: since != null,
+            onPressed: () => _pickDay(isSince: true),
+            onClear: () {
+              setState(() => since = null);
+              again();
+            },
           ),
-          onTap: () => _open(hit),
-        );
-      },
+          _FilterChip(
+            icon: Icons.event_busy_outlined,
+            label: before == null ? 'Before…' : 'Before ${_day(before!)}',
+            set: before != null,
+            onPressed: () => _pickDay(isSince: false),
+            onClear: () {
+              setState(() => before = null);
+              again();
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A small heading over a kind of results ("Top hit", "People", …).
+class _Heading extends StatelessWidget {
+  const _Heading(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(10, 8, 10, 3),
+    child: Text(
+      text,
+      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: mutedText, letterSpacing: .3),
+    ),
+  );
+}
+
+/// One result: its picture, name and line under it; lit up while the arrow keys or the mouse are on it.
+class _Row extends StatelessWidget {
+  const _Row({super.key, required this.item, required this.on, required this.onTap, required this.onHover});
+  final _Item item;
+  final bool on;
+  final VoidCallback onTap;
+  final VoidCallback onHover;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final message = item.scope == _Scope.messages;
+    return MouseRegion(
+      onEnter: (_) => onHover(),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 90),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: on ? (dark ? Colors.white.withValues(alpha: .12) : Colors.black.withValues(alpha: .07)) : null,
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Row(
+            children: [
+              SizedBox(width: 30, height: 30, child: Center(child: item.leading)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text.rich(
+                      TextSpan(children: message ? _lit(item.title, item.lit) : [TextSpan(text: item.title)]),
+                      maxLines: message ? 2 : 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 14.5),
+                    ),
+                    if (item.subtitle != null && item.subtitle!.isNotEmpty)
+                      Text(
+                        item.subtitle!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12, color: mutedText),
+                      ),
+                  ],
+                ),
+              ),
+              if (on)
+                Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: Text(item.action, style: const TextStyle(fontSize: 12, color: mutedText)),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A Settings page's or a channel's icon, in a rounded square like an app icon.
+class _Tile extends StatelessWidget {
+  const _Tile(this.icon);
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 30,
+    height: 30,
+    decoration: BoxDecoration(color: accent.withValues(alpha: .22), borderRadius: BorderRadius.circular(8)),
+    child: Icon(icon, size: 18),
+  );
+}
+
+/// A small rounded chip like Spotlight's: one kind of results, or a message filter.
+class _Pill extends StatelessWidget {
+  const _Pill({required this.label, required this.on, required this.onTap});
+  final String label;
+  final bool on;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return GestureDetector(
+      onTap: onTap,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+          decoration: BoxDecoration(
+            color: on
+                ? accent.withValues(alpha: .55)
+                : (dark ? Colors.white.withValues(alpha: .08) : Colors.black.withValues(alpha: .06)),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Text(label, style: TextStyle(fontSize: 12.5, fontWeight: on ? FontWeight.w600 : FontWeight.w500)),
+        ),
+      ),
     );
   }
 }
