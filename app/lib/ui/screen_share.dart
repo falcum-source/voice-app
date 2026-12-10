@@ -1099,10 +1099,27 @@ Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedS
       const PopupMenuItem(value: 'reset', child: Text('Reset stream volume')),
       PopupMenuItem(value: 'stats', child: Text(streamStatsShown.value ? 'Hide stream stats' : 'Show stream stats')),
       const PopupMenuDivider(),
-      const PopupMenuItem<String>(
+      PopupMenuItem<String>(
         enabled: false,
         height: 32,
-        child: Text('Watch in', style: TextStyle(fontWeight: FontWeight.w600, color: Colors.white)),
+        child: FutureBuilder<String?>(
+          future: voice.streamOneCopy(id),
+          builder: (context, oneCopy) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Watch in', style: TextStyle(fontWeight: FontWeight.w600, color: Colors.white)),
+              if (oneCopy.data != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: SizedBox(
+                    width: 240,
+                    child: Text(oneCopy.data!, style: const TextStyle(color: mutedText, fontSize: 12)),
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
       for (final view in StreamView.values)
         PopupMenuItem(
