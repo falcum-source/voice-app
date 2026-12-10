@@ -1,5 +1,6 @@
 // A picture (or GIF) shown big, over everything: from a chat, a GIF or picture link in a chat, or a ticket. Right-click
-// it (or press and hold on a phone) for a menu; left-click it to zoom in and out to save or copy it, and the link's address when it came from one.
+// it (or press and hold on a phone) for a menu to save or copy it, and the link's address when it came from one.
+// Left-click it to zoom in there, and again to zoom out.
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
