@@ -3717,10 +3717,6 @@ class _MessageRow extends StatefulWidget {
 }
 
 class _MessageRowState extends State<_MessageRow> {
-  static bool get _onPc =>
-      defaultTargetPlatform == TargetPlatform.windows ||
-      defaultTargetPlatform == TargetPlatform.macOS ||
-      defaultTargetPlatform == TargetPlatform.linux;
 
   final bubbleKey = GlobalKey();
   bool hovering = false;
@@ -3805,8 +3801,8 @@ class _MessageRowState extends State<_MessageRow> {
           : null,
       onLongPressEnd: (_) => _press(false),
       onSecondaryTapUp: canHold ? (_) => widget.onHold(m, bubbleKey) : null,
-      // On PC, double-clicking a message replies to it.
-      onDoubleTap: canHold && !m.deleted && _onPc ? widget.onReply : null,
+      // Double-clicking (PC) or double-tapping (phone) a message replies to it.
+      onDoubleTap: canHold && !m.deleted ? widget.onReply : null,
       onTap: m.failed ? () => _failedMenu(context) : null,
       // Lifting the finger or mouse always ends the squeeze. When a double click wins, the long press is dropped
       // without its cancel callback, so without this the bubble stayed shrunk after replying.
@@ -3895,6 +3891,7 @@ class _MessageRowState extends State<_MessageRow> {
       child: _SwipeToReply(
         enabled: canHold && !m.deleted && m.kind == null,
         onReply: widget.onReply,
+        onEdit: widget.onEdit,
         child: _row(context, m, mine, bubble, time),
       ),
     );
@@ -3965,9 +3962,9 @@ class _MessageRowState extends State<_MessageRow> {
                 ),
               Stack(
                 children: [
-                  // On PC, double-clicking anywhere along the message's line (the empty space beside it too)
-                  // replies to it. Behind the row, so clicks on the bubble and picture stay theirs, undelayed.
-                  if (!m.pending && !m.failed && !m.deleted && _onPc)
+                  // Double-clicking or double-tapping anywhere along the message's line (the empty space beside it
+                  // too) replies to it. Behind the row, so clicks on the bubble and picture stay theirs, undelayed.
+                  if (!m.pending && !m.failed && !m.deleted)
                     Positioned.fill(
                       child: GestureDetector(behavior: HitTestBehavior.opaque, onDoubleTap: widget.onReply),
                     ),
@@ -5784,23 +5781,30 @@ class _DropHere extends StatelessWidget {
 }
 
 /// Swiping a message to the left (with a finger) replies to it, like in iMessage: the message follows the finger a
-/// little, a reply arrow shows behind it on the right, and letting go once the arrow is full starts the reply. A swipe
-/// to the right isn't taken, so it still goes back to the channels.
+/// little, a reply arrow shows behind it on the right, and letting go once the arrow is full starts the reply. On your
+/// own messages, pulling on further (past the reply) turns the arrow into a pencil, and letting go there edits it
+/// instead. A swipe to the right isn't taken, so it still goes back to the channels.
 class _SwipeToReply extends StatefulWidget {
-  const _SwipeToReply({required this.enabled, required this.onReply, required this.child});
+  const _SwipeToReply({required this.enabled, required this.onReply, this.onEdit, required this.child});
   final bool enabled;
   final VoidCallback onReply;
+
+  /// Your own message: a longer swipe edits it (null: only replying).
+  final VoidCallback? onEdit;
   final Widget child;
 
   @override
   State<_SwipeToReply> createState() => _SwipeToReplyState();
 }
 
+enum _SwipeAction { none, reply, edit }
+
 class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderStateMixin {
   static const _reach = 64.0; // how far it goes to reply
+  static const _editReach = 150.0; // how far it goes to edit (your own messages)
   late final _back = AnimationController(vsync: this, duration: const Duration(milliseconds: 180));
   double _offset = 0;
-  bool _ready = false;
+  _SwipeAction _action = _SwipeAction.none;
 
   @override
   void initState() {
@@ -5816,21 +5820,41 @@ class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderS
     super.dispose();
   }
 
+  bool get _canEdit => widget.onEdit != null;
+
   void _update(DragUpdateDetails d) {
     _back.stop();
-    // Past the reach it moves slower, so it feels like pulling against something. (_offset is how far left it is.)
-    final raw = math.max(0.0, _offset - d.delta.dx * (_offset > _reach ? .3 : 1));
-    final ready = raw >= _reach;
-    if (ready && !_ready) HapticFeedback.selectionClick();
+    // Past each step it moves slower, so it feels like pulling against something. (_offset is how far left it is.)
+    final drag = _canEdit
+        ? (_offset > _editReach
+              ? .3
+              : _offset > _reach
+              ? .7
+              : 1)
+        : (_offset > _reach ? .3 : 1);
+    final raw = math.max(0.0, _offset - d.delta.dx * drag);
+    final action = _canEdit && raw >= _editReach
+        ? _SwipeAction.edit
+        : raw >= _reach
+        ? _SwipeAction.reply
+        : _SwipeAction.none;
+    if (action != _action && action != _SwipeAction.none) HapticFeedback.selectionClick();
     setState(() {
-      _offset = math.min(raw, _reach * 1.4);
-      _ready = ready;
+      _offset = math.min(raw, (_canEdit ? _editReach : _reach) * (_canEdit ? 1.2 : 1.4));
+      _action = action;
     });
   }
 
   void _end([DragEndDetails? _]) {
-    if (_ready) widget.onReply();
-    _ready = false;
+    switch (_action) {
+      case _SwipeAction.reply:
+        widget.onReply();
+      case _SwipeAction.edit:
+        widget.onEdit?.call();
+      case _SwipeAction.none:
+        break;
+    }
+    _action = _SwipeAction.none;
     _from = _offset;
     _back.forward(from: 0);
   }
@@ -5839,6 +5863,10 @@ class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderS
   Widget build(BuildContext context) {
     if (!widget.enabled) return widget.child;
     final shown = (_offset / _reach).clamp(0.0, 1.0);
+    final ready = _action != _SwipeAction.none;
+    final editing = _action == _SwipeAction.edit;
+    // On your own messages, past the reply the circle follows the message a little, hinting there's more further on.
+    final follow = _canEdit && _offset > _reach ? math.min(_offset - _reach, _editReach - _reach) * .35 : 0.0;
     return RawGestureDetector(
       gestures: {
         _LeftwardDrag: GestureRecognizerFactoryWithHandlers<_LeftwardDrag>(
@@ -5855,18 +5883,28 @@ class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderS
         children: [
           if (_offset > 0)
             Positioned(
-              right: 12,
+              right: 12 + follow,
               child: Opacity(
                 opacity: shown,
                 child: Transform.scale(
                   scale: .6 + .4 * shown,
-                  child: Container(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 140),
                     padding: const EdgeInsets.all(6),
                     decoration: BoxDecoration(
-                      color: _ready ? accent : Colors.white.withValues(alpha: .12),
+                      color: ready ? accent : Colors.white.withValues(alpha: .12),
                       shape: BoxShape.circle,
                     ),
-                    child: Icon(Icons.reply_rounded, size: 18, color: _ready ? accentInk : Colors.white),
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 140),
+                      transitionBuilder: (child, animation) => ScaleTransition(scale: animation, child: child),
+                      child: Icon(
+                        editing ? Icons.edit_rounded : Icons.reply_rounded,
+                        key: ValueKey(editing),
+                        size: 18,
+                        color: ready ? accentInk : Colors.white,
+                      ),
+                    ),
                   ),
                 ),
               ),

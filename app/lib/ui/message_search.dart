@@ -397,8 +397,28 @@ class _SearchState extends State<_Search> {
     if (mounted && !_closing) _field.requestFocus();
   }
 
+  /// Leaving the app (or the browser tab) closes the search, as Spotlight does: on an iPhone, coming back to it
+  /// still open showed only a grey screen.
+  late final _leave = AppLifecycleListener(onHide: _closeForGood, onPause: _closeForGood);
+
+  @override
+  void initState() {
+    super.initState();
+    _leave; // starts listening
+  }
+
+  /// Takes the search away at once, without its closing animation (nothing is drawn while the app is away).
+  void _closeForGood() {
+    if (!mounted || _closing) return;
+    _closing = true;
+    _field.unfocus();
+    final route = ModalRoute.of(context);
+    if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
+  }
+
   @override
   void dispose() {
+    _leave.dispose();
     _shown?.removeStatusListener(_slidIn);
     _field.dispose();
     _typing?.cancel();
