@@ -2085,6 +2085,17 @@ class Api {
     );
   }
 
+  /// The badges you can show on your profile card ('admin', 'tester') and the ones you show.
+  Future<({List<String> available, List<String> shown})> myBadges() async =>
+      _badgesFrom((await _send('GET', '/api/me'))['badges']);
+  Future<({List<String> available, List<String> shown})> setBadges(List<String> shown) async =>
+      _badgesFrom((await _send('PUT', '/api/me/badges', {'badges': shown}))['badges']);
+  ({List<String> available, List<String> shown}) _badgesFrom(Object? json) {
+    final map = json as Map<String, dynamic>? ?? const {};
+    List<String> list(String key) => [for (final b in (map[key] as List?) ?? const []) b as String];
+    return (available: list('available'), shown: list('shown'));
+  }
+
   Future<void> saveSettings(Map<String, dynamic> settings) => _send('PUT', '/api/me/settings', {'settings': settings});
 
   /// The picture you chose for one of your server folders (see server_folders.dart): its new version.
@@ -2744,6 +2755,8 @@ class Api {
   Future<Map<String, dynamic>> siteAdmins() => _send('GET', '/api/admin/admins');
   Future<Map<String, dynamic>> addSiteAdmin(String name) => _send('POST', '/api/admin/admins', {'name': name});
   Future<Map<String, dynamic>> removeSiteAdmin(String userId) => _send('DELETE', '/api/admin/admins/$userId');
+  Future<Map<String, dynamic>> addTester(String name) => _send('POST', '/api/admin/testers', {'name': name});
+  Future<Map<String, dynamic>> removeTester(String userId) => _send('DELETE', '/api/admin/testers/$userId');
 
   // ---------- Text channels ----------
   Future<void> addChannel(String groupId, String name, {String kind = 'text', String? categoryId}) => _send(
@@ -3328,9 +3341,13 @@ class Profile {
     required this.mutualFriends,
     required this.friend,
     required this.blocked,
+    this.badges = const [],
   });
   final User user;
   final ProfileLook look;
+
+  /// The badges they chose to show: 'admin' (one of Destinova's admins) and 'tester' (one of the app's testers).
+  final List<String> badges;
   final DateTime joinedAt;
 
   /// When they joined the server the card was opened in (null outside a server).
@@ -3357,6 +3374,7 @@ class Profile {
       mutualFriends: [for (final u in json['mutualFriends'] as List) User.fromJson(u as Map<String, dynamic>)],
       friend: json['friend'] as String?,
       blocked: json['blocked'] == true,
+      badges: [for (final b in (user['badges'] as List?) ?? const []) b as String],
     );
   }
 }

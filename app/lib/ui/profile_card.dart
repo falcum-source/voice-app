@@ -25,6 +25,10 @@ import 'theme.dart';
 import 'voice_view.dart' show PersonVoiceControls;
 import 'swipe_back.dart';
 
+/// The colours of the Destinova Admin and Tester badges (on the card, and their switches in Settings → Profile).
+const adminBadgeColor = Color(0xFFE5A50A);
+const testerBadgeColor = Color(0xFF2EC4B6);
+
 const _section = TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8);
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -625,6 +629,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                       if (p?.blocked ?? false) const _Chip('Blocked', color: danger),
                       if (widget.server != null && widget.server!.ownerId == person.id)
                         const _Chip('Owner', icon: Icons.star_rounded),
+
                     ],
                   ),
                   // Small, under the name: their name with its # number, what people add them with (tap to copy).
@@ -639,6 +644,16 @@ class _ProfileCardState extends State<_ProfileCard> {
                       },
                       child: Text(person.username, style: const TextStyle(color: mutedText, fontSize: 13)),
                     ),
+                  // Badges they chose to show: one of Destinova's admins (not a server's), one of the app's testers.
+                  if (p != null && p.badges.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Wrap(runSpacing: 4, children: [
+                      if (p.badges.contains('admin'))
+                        const _Chip('Destinova Admin', icon: Icons.verified_user_rounded, color: adminBadgeColor),
+                      if (p.badges.contains('tester'))
+                        const _Chip('Tester', icon: Icons.science_rounded, color: testerBadgeColor),
+                    ]),
+                  ],
                   // Their custom status, if they have one.
                   if (_customStatus case final custom?) ...[
                     const SizedBox(height: 6),

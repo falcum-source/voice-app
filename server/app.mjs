@@ -263,7 +263,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     putBanner: db.prepare(`INSERT INTO banners (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     dropBanner: db.prepare('DELETE FROM banners WHERE user_id = ?'),
-    profileOf: db.prepare('SELECT bio, banner_color, card_style FROM users WHERE id = ?'),
+    profileOf: db.prepare('SELECT bio, banner_color, card_style, email, site_admin, app_tester, badges FROM users WHERE id = ?'),
+    setBadges: db.prepare('UPDATE users SET badges = ? WHERE id = ?'),
     setCardStyle: db.prepare('UPDATE users SET card_style = ? WHERE id = ?'),
     setProfile: db.prepare('UPDATE users SET bio = ?, banner_color = ? WHERE id = ?'),
     settingsOf: db.prepare('SELECT settings FROM users WHERE id = ?'),
@@ -1081,7 +1082,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   };
   app.get('/api/me', auth, route(req => ({ user: publicUser(req.user), admin: moderation.isAdmin(req.user),
     owner: moderation.isOwner(req.user),
-    settings: settingsOf(req.user.id), profile: profileShape(req.user.id) })));
+    settings: settingsOf(req.user.id), profile: profileShape(req.user.id), badges: badgesOf(req.user.id) })));
   // Saves the app's settings for your account (an object of up to 32 KB, such as the accent colour), replacing them.
   app.put('/api/me/settings', auth, limiter(120, 600e3, req => req.user.id), route(req => {
     const settings = req.body?.settings;
@@ -1272,9 +1273,31 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   function profileShape(userId) {
     const row = q.profileOf.get(userId) ?? {};
     const bannerAt = q.bannerAt.get(userId)?.updated_at;
+    const badges = shownBadges(row);
     return { ...(row.bio && { bio: row.bio }), ...(row.banner_color != null && { bannerColor: row.banner_color }),
-      ...(bannerAt && { banner: bannerAt.toString(36) }), ...(row.card_style && { cardStyle: row.card_style }) };
+      ...(bannerAt && { banner: bannerAt.toString(36) }), ...(row.card_style && { cardStyle: row.card_style }),
+      ...(badges.length && { badges }) };
   }
+  // Badges on the profile card: 'admin' for Destinova's admins (the owners and those they made admins; not a server's
+  // admins) and 'tester' for the app's testers (marked by an admin, Settings → Admins). Each shows only once they
+  // turn it on (PUT /api/me/badges), and only while they still are one.
+  const heldBadges = row => [...(moderation.isAdmin(row) ? ['admin'] : []), ...(row.app_tester === 1 ? ['tester'] : [])];
+  const shownBadges = row => {
+    const chosen = String(row.badges ?? '').split(',');
+    return heldBadges(row).filter(b => chosen.includes(b));
+  };
+  const badgesOf = userId => {
+    const row = q.profileOf.get(userId) ?? {};
+    return { available: heldBadges(row), shown: shownBadges(row) };
+  };
+  // Which of your badges show: { badges: ['admin', 'tester'] } (any you don't hold are left out).
+  app.put('/api/me/badges', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
+    const wanted = req.body?.badges;
+    if (!Array.isArray(wanted)) fail(400, 'Bad request.');
+    const held = heldBadges(q.profileOf.get(req.user.id) ?? {});
+    q.setBadges.run(held.filter(b => wanted.includes(b)).join(',') || null, req.user.id);
+    return { badges: badgesOf(req.user.id), profile: profileShape(req.user.id) };
+  }));
   // The style of your profile card: one of the app's styles by name (apps show ones they don't know as the plain
   // card), or null for the plain one.
   app.put('/api/me/card-style', auth, limiter(120, 3600e3, req => req.user.id), route(req => {

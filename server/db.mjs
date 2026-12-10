@@ -392,7 +392,10 @@ export function openDatabase(dataDir) {
     // admin can then let them keep), 'other' for anything else.
     refused_for: 'TEXT' };
   // site_admin (1): made one of Destinova's admins by an owner (ADMIN_EMAILS), from the app (Settings → Admins).
-  const userColumns = { suspended_until: 'INTEGER', suspended_reason: 'TEXT', site_admin: 'INTEGER NOT NULL DEFAULT 0' };
+  // app_tester (1): marked as one of the app's testers by an admin (Settings → Admins). badges: the badges they chose
+  // to show on their profile card ('admin', 'tester', comma-separated; see GET /api/me), shown only while they hold them.
+  const userColumns = { suspended_until: 'INTEGER', suspended_reason: 'TEXT', site_admin: 'INTEGER NOT NULL DEFAULT 0',
+    app_tester: 'INTEGER NOT NULL DEFAULT 0', badges: 'TEXT' };
   for (const [table, columns] of [['reports', reportColumns], ['users', userColumns]]) {
     const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name));
     for (const [name, type] of Object.entries(columns)) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
