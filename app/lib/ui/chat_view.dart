@@ -4569,7 +4569,7 @@ class _TypingRowState extends State<_TypingRow> {
       child: names.isEmpty
           ? const SizedBox(width: double.infinity)
           : Padding(
-              padding: const EdgeInsets.fromLTRB(50, 6, 12, 4),
+              padding: const EdgeInsets.fromLTRB(10, 6, 12, 4),
               child: Row(
                 children: [
                   Container(
