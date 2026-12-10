@@ -72,6 +72,24 @@ class Sounds {
     if (voiceSounds) _play(_sound('leave'));
   }
 
+  /// A stream (a shared screen) starting or ending in your voice room, yours or someone else's, and someone starting
+  /// or stopping watching yours. Same set for every theme; off with the voice chimes.
+  void streamStarted() {
+    if (voiceSounds) _play('sounds/stream_start.wav');
+  }
+
+  void streamEnded() {
+    if (voiceSounds) _play('sounds/stream_end.wav');
+  }
+
+  void viewerJoined() {
+    if (voiceSounds) _play('sounds/viewer_join.wav');
+  }
+
+  void viewerLeft() {
+    if (voiceSounds) _play('sounds/viewer_leave.wav');
+  }
+
   /// You muted or unmuted your mic, deafened or undeafened (falling notes off, rising notes on). Same set for every
   /// theme.
   void muted(bool on) => _play(on ? 'sounds/mute.wav' : 'sounds/unmute.wav');
