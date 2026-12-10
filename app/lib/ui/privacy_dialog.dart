@@ -48,6 +48,7 @@ class _PrivacyDialogState extends State<PrivacyDialog> {
               ),
               const SizedBox(height: 6),
               SegmentedButton<bool>(
+                showSelectedIcon: false,
                 segments: const [
                   ButtonSegment(value: false, label: Text('Everyone')),
                   ButtonSegment(value: true, icon: Icon(Icons.lock_outline, size: 16), label: Text('Private')),

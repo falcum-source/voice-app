@@ -1075,6 +1075,8 @@ class _LevelSettingsBodyState extends State<_LevelSettingsBody> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     DropdownButtonFormField<String>(
+                      borderRadius: BorderRadius.circular(10),
+                      dropdownColor: dialogColor.withValues(alpha: 1),
                       key: ValueKey('level-channel-$channelId'),
                       initialValue: channelId,
                       decoration: const InputDecoration(labelText: 'Channel'),
@@ -1344,6 +1346,8 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       child: DropdownButtonFormField<int>(
+        borderRadius: BorderRadius.circular(10),
+        dropdownColor: dialogColor.withValues(alpha: 1),
         key: ValueKey('$key-$value'),
         initialValue: value,
         decoration: InputDecoration(labelText: label),
@@ -1379,6 +1383,8 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
           child: DropdownButtonFormField<String>(
+            borderRadius: BorderRadius.circular(10),
+            dropdownColor: dialogColor.withValues(alpha: 1),
             key: ValueKey('growth-${p.growth}'),
             initialValue: p.growth,
             decoration: const InputDecoration(labelText: 'Each mute after that'),
@@ -1400,6 +1406,8 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: DropdownButtonFormField<String>(
+              borderRadius: BorderRadius.circular(10),
+              dropdownColor: dialogColor.withValues(alpha: 1),
               key: ValueKey('removal-${p.removal}'),
               initialValue: p.removal,
               decoration: const InputDecoration(labelText: 'Remove by'),
@@ -1497,6 +1505,8 @@ class _RewardDialogState extends State<_RewardDialog> {
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
+              borderRadius: BorderRadius.circular(10),
+              dropdownColor: dialogColor.withValues(alpha: 1),
               initialValue: roleId,
               decoration: const InputDecoration(labelText: 'Role'),
               items: [
@@ -2843,6 +2853,8 @@ class _NoticeSettingState extends State<_NoticeSetting> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   DropdownButtonFormField<String>(
+                    borderRadius: BorderRadius.circular(10),
+                    dropdownColor: dialogColor.withValues(alpha: 1),
                     key: ValueKey(widget.channelId),
                     initialValue: widget.channelId,
                     decoration: const InputDecoration(labelText: 'Channel'),

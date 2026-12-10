@@ -1830,6 +1830,7 @@ class _ChannelAccessDialogState extends State<_ChannelAccessDialog> {
         Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(height: 6),
         SegmentedButton<bool>(
+          showSelectedIcon: false,
           segments: [
             ButtonSegment(value: false, label: Text(everyone)),
             const ButtonSegment(value: true, label: Text('Only some roles')),

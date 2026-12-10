@@ -138,7 +138,7 @@ Until it's done, builds still work (they warn "Communication Notifications is of
 
 ## Step 7: Tell Claude "the iPhone keys are in"
 
-Claude then starts a test iPhone build. It runs on GitHub's Intel Macs (free for this public repository) and takes
+Claude then starts a test iPhone build. It runs on GitHub's Xcode 27 Macs (free for this public repository) and takes
 about 20 minutes, then Apple processes it for about another 15 minutes. If anything goes wrong (usually a typo in a
 secret), Claude can see why in the build and tells you what to fix.
 
