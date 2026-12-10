@@ -12,7 +12,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { codeEmail } from './mail.mjs';
 import { createMedia } from './media.mjs';
 import { createPieces } from './pieces.mjs';
-import { createChat, isEmoji, isLoneGifLink, readsEncrypted, viewer, viewerPlatform } from './chat.mjs';
+import { createChat, isEmoji, isLoneGifLink, readsEncrypted, viewer, viewerBuild, viewerPlatform } from './chat.mjs';
 import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunishment } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
@@ -114,7 +114,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // without one gets their usual 400 instead of crashing into a 500. (Picture uploads still get their raw bytes.)
   app.use((req, _res, next) => { req.body ??= {}; next(); });
   // Which app is asking, for the rest of the request (update posts for other platforms' builds are left out).
-  app.use((req, _res, next) => viewer.run({ platform: viewerPlatform(req) }, next));
+  app.use((req, _res, next) => viewer.run({ platform: viewerPlatform(req), build: viewerBuild(req) }, next));
   // Everyone named in an answer (any object with a username) comes with the display name they chose, if they chose one,
   // and the font their name is in (nameFont), so the apps show them wherever they show that person. Apps from before
   // ignore them.
