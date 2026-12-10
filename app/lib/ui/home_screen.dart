@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../audio_mode.dart';
+import '../banners.dart' show bannerAspect;
 import '../incoming_links.dart';
 import '../main.dart';
 import '../perf_context.dart';
@@ -32,6 +33,7 @@ import 'message_search.dart' show showMessageSearch, isFindKey, SearchShortcut, 
 import 'privacy_dialog.dart';
 import 'profile_card.dart' show canMoveIn, changeNickname, moveToRoom;
 import 'role_name.dart';
+import 'server_banner.dart';
 import 'server_settings.dart';
 import 'settings_screen.dart';
 import 'screen_share.dart' show LiveBadge;
@@ -1346,44 +1348,87 @@ class RoomsPanel extends StatelessWidget {
   /// On phones, where the members aren't shown beside the channels: opens them.
   final VoidCallback? onMembers;
 
+  /// The server's name, how many are in it, and its menu.
+  Widget _header(BuildContext context, {bool onBanner = false}) => Row(
+    children: [
+      Expanded(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              group.name,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+            ),
+            Text(
+              memberCount(group),
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: onBanner ? Colors.white70 : mutedText, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+      if (onMembers != null)
+        IconButton(tooltip: 'Members', icon: const Icon(Icons.people_alt_outlined), onPressed: onMembers),
+      GroupMenu(state, group),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (showHeader)
-          Container(
-            height: 56,
-            padding: const EdgeInsets.only(left: 16),
-            decoration: const BoxDecoration(
-              border: Border(bottom: BorderSide(color: Colors.black26)),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
+          if (group.banner case final banner?)
+            // With a banner: the name over its bottom edge, on a shade so it stays readable.
+            Container(
+              decoration: const BoxDecoration(
+                border: Border(bottom: BorderSide(color: Colors.black26)),
+              ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 160),
+                child: AspectRatio(
+                  aspectRatio: bannerAspect,
+                  child: Stack(
+                    fit: StackFit.expand,
                     children: [
-                      Text(
-                        group.name,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                      ServerBanner(groupId: group.id, version: banner),
+                      const DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [Color(0x33000000), Color(0x00000000), Color(0xB3000000)],
+                            stops: [0, .4, 1],
+                          ),
+                        ),
                       ),
-                      Text(
-                        memberCount(group),
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: mutedText, fontSize: 12),
+                      Align(
+                        alignment: Alignment.bottomCenter,
+                        child: SizedBox(
+                          height: 56,
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 16),
+                            child: _header(context, onBanner: true),
+                          ),
+                        ),
                       ),
                     ],
                   ),
                 ),
-                if (onMembers != null)
-                  IconButton(tooltip: 'Members', icon: const Icon(Icons.people_alt_outlined), onPressed: onMembers),
-                GroupMenu(state, group),
-              ],
+              ),
+            )
+          else
+            Container(
+              height: 56,
+              padding: const EdgeInsets.only(left: 16),
+              decoration: const BoxDecoration(
+                border: Border(bottom: BorderSide(color: Colors.black26)),
+              ),
+              child: _header(context),
             ),
-          ),
         Expanded(
           // Right-click anywhere in the list (not on a row) to add a channel, voice room or category.
           child: GestureDetector(

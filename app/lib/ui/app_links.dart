@@ -12,6 +12,8 @@ import '../incoming_links.dart';
 import '../open_in_app.dart';
 import '../state.dart';
 import '../web_address.dart';
+import 'custom_emoji.dart' show ServerAvatar;
+import 'server_banner.dart';
 import 'theme.dart';
 
 /// An invite or friend link, taken apart.
@@ -209,10 +211,11 @@ Future<void> openAppLink(BuildContext context, AppState state, AppLink link, {Ob
 
 /// "Join Game night? 5 members" or "Add ana as a friend?", with the server's or person's picture.
 class _AskDialog extends StatelessWidget {
-  const _AskDialog({required this.picture, required this.title, required this.text, required this.action});
+  const _AskDialog({required this.picture, required this.title, required this.text, required this.action, this.banner});
 
   factory _AskDialog.invite(InviteInfo info) => _AskDialog(
-    picture: Avatar(info.name, size: 72, group: true),
+    picture: ServerAvatar(info.groupId, info.name, icon: info.icon, size: 72),
+    banner: info.banner == null ? null : ServerBanner(groupId: info.groupId, version: info.banner!),
     title: info.name,
     text: 'You’re invited to join · ${info.members} ${info.members == 1 ? 'member' : 'members'}',
     action: 'Join server',
@@ -234,31 +237,52 @@ class _AskDialog extends StatelessWidget {
   final String text;
   final String action;
 
+  /// The server's banner: across the top, with its icon half over the bottom edge.
+  final Widget? banner;
+
   @override
   Widget build(BuildContext context) => Dialog(
+    clipBehavior: Clip.antiAlias,
     child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 380),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(24, 28, 24, 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            picture,
-            const SizedBox(height: 14),
-            Text(title, textAlign: TextAlign.center, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 6),
-            Text(text, textAlign: TextAlign.center, style: const TextStyle(color: mutedText)),
-            const SizedBox(height: 22),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(action)),
-            ),
-            const SizedBox(height: 6),
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not now')),
-          ],
-        ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ?banner,
+          Padding(padding: EdgeInsets.fromLTRB(24, banner == null ? 28 : 0, 24, 20), child: _body(context)),
+        ],
       ),
     ),
+  );
+
+  Widget _body(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (banner == null)
+        picture
+      else
+        // Half over the banner, on a ring of the dialog's colour.
+        Align(
+          heightFactor: .5,
+          alignment: Alignment.bottomCenter,
+          child: DecoratedBox(
+            decoration: BoxDecoration(color: dialogColor, shape: BoxShape.circle),
+            child: Padding(padding: const EdgeInsets.all(4), child: picture),
+          ),
+        ),
+      const SizedBox(height: 14),
+      Text(title, textAlign: TextAlign.center, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+      const SizedBox(height: 6),
+      Text(text, textAlign: TextAlign.center, style: const TextStyle(color: mutedText)),
+      const SizedBox(height: 22),
+      SizedBox(
+        width: double.infinity,
+        child: FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(action)),
+      ),
+      const SizedBox(height: 6),
+      TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not now')),
+    ],
   );
 }
 
@@ -380,8 +404,15 @@ class _AppLinkCardState extends State<AppLinkCard> {
     final String text;
     String? action;
     String? done; // shown instead of a button once there's nothing left to do
+    Widget? banner;
     if (data is InviteInfo) {
-      picture = Avatar(data.name, size: 48, group: true);
+      picture = ServerAvatar(data.groupId, data.name, icon: data.icon, size: 48);
+      if (data.banner case final version?) {
+        banner = ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: ServerBanner(groupId: data.groupId, version: version, height: 110),
+        );
+      }
       title = data.name;
       text = '${data.members} ${data.members == 1 ? 'member' : 'members'}';
       action = data.joined ? 'Open' : 'Join';
@@ -422,6 +453,7 @@ class _AppLinkCardState extends State<AppLinkCard> {
                 style: const TextStyle(fontSize: 11, color: mutedText, fontWeight: FontWeight.w700, letterSpacing: .6),
               ),
               const SizedBox(height: 10),
+              if (banner != null) ...[banner, const SizedBox(height: 12)],
               Row(
                 children: [
                   picture,
