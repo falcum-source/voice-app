@@ -10,6 +10,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'theme.dart' show Appearance;
+
 /// True while the app is in front with the keyboard (on a phone: open); false behind another window or minimized.
 final windowActive = ValueNotifier<bool>(true);
 
@@ -38,10 +40,14 @@ class WhileActive extends StatelessWidget {
 /// A shared clock for slow, endless animations (sliding role names), from 0 to 1 every [period]. It ticks a set
 /// number of times a second rather than on every screen refresh (144 a second on gaming monitors), only while
 /// something shows it and the app is the window you're using, so all of them move together for little CPU.
+///
+/// An [effect] (sliding role names, moving profile cards) only stops behind other windows while "Only move while
+/// you're in the app" is on (Settings → Appearance → Effects); turned off, it keeps moving until the app is hidden.
 class SlowClock extends ChangeNotifier {
-  SlowClock(this.period, {this.fps = 30});
+  SlowClock(this.period, {this.fps = 30, this.effect = false});
   final Duration period;
   final int fps;
+  final bool effect;
 
   Timer? _timer;
   final _watch = Stopwatch();
@@ -54,6 +60,10 @@ class SlowClock extends ChangeNotifier {
     super.addListener(listener);
     if (_users++ == 0) {
       windowActive.addListener(_sync);
+      if (effect) {
+        _lifecycle ??= AppLifecycleListener(onStateChange: (_) => _sync());
+        Appearance.instance.addListener(_sync);
+      }
       _sync();
     }
   }
@@ -63,12 +73,26 @@ class SlowClock extends ChangeNotifier {
     super.removeListener(listener);
     if (--_users == 0) {
       windowActive.removeListener(_sync);
+      if (effect) {
+        _lifecycle?.dispose();
+        _lifecycle = null;
+        Appearance.instance.removeListener(_sync);
+      }
       _sync();
     }
   }
 
+  AppLifecycleListener? _lifecycle;
+
+  /// On screen, even if another window has focus (an effect with "Only move while you're in the app" off).
+  static bool get _shown {
+    final state = WidgetsBinding.instance.lifecycleState;
+    return state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+  }
+
   void _sync() {
-    final run = _users > 0 && windowActive.value;
+    final moving = windowActive.value || (effect && !Appearance.instance.effectsOnlyInFront && _shown);
+    final run = _users > 0 && moving;
     if (run && _timer == null) {
       _watch.start();
       _timer = Timer.periodic(Duration(microseconds: 1000000 ~/ fps), (_) => notifyListeners());
