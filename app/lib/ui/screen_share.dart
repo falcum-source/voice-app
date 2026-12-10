@@ -830,7 +830,7 @@ class _StreamVolumeButtonState extends State<StreamVolumeButton> {
                                 child: Slider(
                                   value: muted ? 0 : volume,
                                   max: maxPersonVolume,
-                                  divisions: (maxPersonVolume * 20).round(),
+                                  divisions: (maxPersonVolume * 100).round(),
                                   onChanged: (v) => voice.setStreamVolume(id, v),
                                 ),
                               ),
@@ -991,7 +991,7 @@ Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedS
                         child: Slider(
                           value: muted ? 0 : volume,
                           max: maxPersonVolume,
-                          divisions: (maxPersonVolume * 20).round(),
+                          divisions: (maxPersonVolume * 100).round(),
                           onChanged: (v) => voice.setStreamVolume(id, v),
                         ),
                       ),
@@ -1221,24 +1221,6 @@ class _FullScreen extends StatelessWidget {
               ),
               if (stream != null)
                 Positioned(left: 12, top: 68, child: SafeArea(child: StreamStatsBox(voice, track))),
-              // Close and the stream's sound are in the sliding bar. On the right it also says whose stream it is;
-              // with the buttons at the bottom, that's here.
-              ValueListenableBuilder(
-                valueListenable: FullScreenControls.side,
-                builder: (context, side, child) =>
-                    side == FullScreenControlsSide.bottom ? child! : const SizedBox.shrink(),
-                child: Positioned(
-                  left: 12,
-                  top: 12,
-                  child: SafeArea(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
-                      child: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-                    ),
-                  ),
-                ),
-              ),
             ],
           ),
         ),
@@ -1272,8 +1254,8 @@ class FullScreenControls {
 /// The call's buttons on a stream watched full screen (and on one filling a DM's call panel), on the side picked in
 /// [FullScreenControls]: shown when the page
 /// opens, they slide away after a moment and come back while the mouse is near that edge (or on a touch), and stay
-/// while the mouse is on them. Both also have the stream's sound, Close and (in a call panel) full screen; the bar on
-/// the right says who's streaming too.
+/// while the mouse is on them. Both have the same parts: Close, (in a call panel) full screen, who's streaming, the
+/// stream's sound and the call's buttons; the dock at the bottom is the bar on the right laid on its side.
 class CallDock extends StatefulWidget {
   const CallDock(
     this.voice, {
@@ -1367,14 +1349,89 @@ class _CallDockState extends State<CallDock> {
     borderRadius: BorderRadius.circular(28),
   );
 
-  Widget _divider() => Container(
-    width: 48,
-    height: 1,
-    margin: const EdgeInsets.symmetric(vertical: 10),
+  // A line between the bar's parts: across the bar on the right, upright in the dock at the bottom.
+  Widget _divider({bool upright = false}) => Container(
+    width: upright ? 1 : 48,
+    height: upright ? 40 : 1,
+    margin: upright ? const EdgeInsets.symmetric(horizontal: 14) : const EdgeInsets.symmetric(vertical: 10),
     color: Colors.white.withValues(alpha: .1),
   );
 
-  // The bar on the right: Close, who's streaming, the stream's sound, then the call's buttons.
+  // One of the bar's own buttons (Close, full screen), the same on the right and at the bottom.
+  Widget _barButton(IconData icon, String label, VoidCallback onTap) => IconButton(
+    tooltip: label,
+    style: IconButton.styleFrom(backgroundColor: const Color(0xFF22252B), fixedSize: const Size(52, 52)),
+    icon: Icon(icon, color: Colors.white),
+    onPressed: onTap,
+  );
+
+  // Who's streaming (picture, name, LIVE), or the page's title for a camera or your own stream: under each other in
+  // the bar on the right, beside each other in the dock at the bottom.
+  Widget _who({required bool vertical}) {
+    final stream = widget.stream;
+    final name = Text(
+      stream == null ? widget.title : shownName(stream.name),
+      textAlign: vertical ? TextAlign.center : TextAlign.start,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+    );
+    return Tooltip(
+      message: widget.title,
+      child: vertical
+          ? Column(
+              children: [
+                if (stream != null) Avatar(stream.name, size: 40),
+                const SizedBox(height: 4),
+                SizedBox(width: 76, child: name),
+                if (stream != null) ...[const SizedBox(height: 4), const LiveBadge(small: true)],
+              ],
+            )
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (stream != null) ...[Avatar(stream.name, size: 40), const SizedBox(width: 8)],
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 96),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      name,
+                      if (stream != null) ...[const SizedBox(height: 4), const LiveBadge(small: true)],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+
+  // The stream's sound: how loud (in words), the slider and the mute button.
+  Widget _volumeText(bool muted, double volume) =>
+      Text(muted ? 'Muted' : '${(volume * 100).round()}%', style: const TextStyle(fontSize: 11, color: mutedText));
+
+  Widget _volumeSlider(SharedScreen stream, bool muted, double volume) => Slider(
+    value: muted ? 0 : volume,
+    max: maxPersonVolume,
+    divisions: (maxPersonVolume * 100).round(),
+    onChanged: (v) {
+      if (muted && v > 0) widget.voice.setStreamMuted(stream.id, false);
+      widget.voice.setStreamVolume(stream.id, v);
+    },
+  );
+
+  Widget _muteButton(SharedScreen stream, bool muted, double volume) => IconButton(
+    tooltip: muted ? 'Unmute stream' : 'Mute stream',
+    icon: Icon(
+      muted || volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+      color: muted ? danger : Colors.white,
+    ),
+    onPressed: () => widget.voice.setStreamMuted(stream.id, !muted),
+  );
+
+  // The bar on the right: Close, full screen (in a call panel), who's streaming, the stream's sound, then the call's
+  // buttons.
   Widget _rightBar(BuildContext context) {
     final voice = widget.voice;
     final stream = widget.stream;
@@ -1390,68 +1447,21 @@ class _CallDockState extends State<CallDock> {
           return Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              IconButton(
-                tooltip: widget.closeLabel,
-                style: IconButton.styleFrom(backgroundColor: const Color(0xFF22252B), fixedSize: const Size(52, 52)),
-                icon: Icon(widget.closeIcon, color: Colors.white),
-                onPressed: widget.onClose ?? () => Navigator.maybePop(context),
-              ),
+              _barButton(widget.closeIcon, widget.closeLabel, widget.onClose ?? () => Navigator.maybePop(context)),
               if (widget.onFullScreen != null) ...[
                 const SizedBox(height: 10),
-                IconButton(
-                  tooltip: 'Full screen',
-                  style: IconButton.styleFrom(backgroundColor: const Color(0xFF22252B), fixedSize: const Size(52, 52)),
-                  icon: const Icon(Icons.fullscreen_rounded, color: Colors.white),
-                  onPressed: widget.onFullScreen,
-                ),
+                _barButton(Icons.fullscreen_rounded, 'Full screen', widget.onFullScreen!),
               ],
               const SizedBox(height: 10),
-              Tooltip(
-                message: widget.title,
-                child: Column(
-                  children: [
-                    if (stream != null) Avatar(stream.name, size: 40),
-                    const SizedBox(height: 4),
-                    SizedBox(
-                      width: 76,
-                      child: Text(
-                        stream == null ? widget.title : shownName(stream.name),
-                        textAlign: TextAlign.center,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                    if (stream != null) ...[const SizedBox(height: 4), const LiveBadge(small: true)],
-                  ],
-                ),
-              ),
+              _who(vertical: true),
               if (stream != null) ...[
                 _divider(),
-                Text(muted ? 'Muted' : '${(volume * 100).round()}%', style: const TextStyle(fontSize: 11, color: mutedText)),
+                _volumeText(muted, volume),
                 SizedBox(
                   height: 110,
-                  child: RotatedBox(
-                    quarterTurns: 3,
-                    child: Slider(
-                      value: muted ? 0 : volume,
-                      max: maxPersonVolume,
-                      divisions: (maxPersonVolume * 20).round(),
-                      onChanged: (v) {
-                        if (muted && v > 0) voice.setStreamMuted(stream.id, false);
-                        voice.setStreamVolume(stream.id, v);
-                      },
-                    ),
-                  ),
+                  child: RotatedBox(quarterTurns: 3, child: _volumeSlider(stream, muted, volume)),
                 ),
-                IconButton(
-                  tooltip: muted ? 'Unmute stream' : 'Mute stream',
-                  icon: Icon(
-                    muted || volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                    color: muted ? danger : Colors.white,
-                  ),
-                  onPressed: () => voice.setStreamMuted(stream.id, !muted),
-                ),
+                _muteButton(stream, muted, volume),
               ],
               _divider(),
               CallControls(voice, vertical: true),
@@ -1462,26 +1472,13 @@ class _CallDockState extends State<CallDock> {
     );
   }
 
-  // One of the dock's own buttons, round like the call's.
-  Widget _dockButton(IconData icon, String label, VoidCallback onTap, {Color color = Colors.white}) => Tooltip(
-    message: label,
-    child: Material(
-      color: cardColor,
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: onTap,
-        child: Padding(padding: const EdgeInsets.all(16), child: Icon(icon, size: 26, color: color)),
-      ),
-    ),
-  );
-
-  // The dock at the bottom: Close, full screen and the stream's sound, then the call's buttons.
+  // The dock at the bottom: the bar on the right laid on its side, with the same parts in the same order.
   Widget _bottomDock(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 20),
     child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: _panel.copyWith(borderRadius: BorderRadius.circular(40)),
+      // Smaller in a narrow window rather than running off it.
       child: FittedBox(
         fit: BoxFit.scaleDown,
         child: ListenableBuilder(
@@ -1494,45 +1491,20 @@ class _CallDockState extends State<CallDock> {
             return Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _dockButton(widget.closeIcon, widget.closeLabel, widget.onClose ?? () => Navigator.maybePop(context)),
+                _barButton(widget.closeIcon, widget.closeLabel, widget.onClose ?? () => Navigator.maybePop(context)),
                 if (widget.onFullScreen != null) ...[
-                  const SizedBox(width: 16),
-                  _dockButton(Icons.fullscreen_rounded, 'Full screen', widget.onFullScreen!),
+                  const SizedBox(width: 10),
+                  _barButton(Icons.fullscreen_rounded, 'Full screen', widget.onFullScreen!),
                 ],
+                const SizedBox(width: 12),
+                _who(vertical: false),
                 if (stream != null) ...[
-                  const SizedBox(width: 16),
-                  _dockButton(
-                    muted || volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                    muted ? 'Unmute stream' : 'Mute stream',
-                    () => voice.setStreamMuted(stream.id, !muted),
-                    color: muted ? danger : Colors.white,
-                  ),
-                  SizedBox(
-                    width: 130,
-                    child: Slider(
-                      value: muted ? 0 : volume,
-                      max: maxPersonVolume,
-                      divisions: (maxPersonVolume * 20).round(),
-                      onChanged: (v) {
-                        if (muted && v > 0) voice.setStreamMuted(stream.id, false);
-                        voice.setStreamVolume(stream.id, v);
-                      },
-                    ),
-                  ),
-                  SizedBox(
-                    width: 44,
-                    child: Text(
-                      muted ? 'Muted' : '${(volume * 100).round()}%',
-                      style: const TextStyle(fontSize: 11, color: mutedText),
-                    ),
-                  ),
+                  _divider(upright: true),
+                  _muteButton(stream, muted, volume),
+                  SizedBox(width: 130, child: _volumeSlider(stream, muted, volume)),
+                  SizedBox(width: 40, child: _volumeText(muted, volume)),
                 ],
-                Container(
-                  width: 1,
-                  height: 40,
-                  margin: const EdgeInsets.symmetric(horizontal: 14),
-                  color: Colors.white.withValues(alpha: .1),
-                ),
+                _divider(upright: true),
                 CallControls(voice),
               ],
             );

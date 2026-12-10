@@ -1,8 +1,11 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:destinova/api.dart' show learnNames;
 import 'package:destinova/ui/font_choices.dart';
+import 'package:destinova/ui/role_name.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   test('the app has the same name fonts as the server', () {
@@ -61,5 +64,26 @@ void main() {
       expect(await loadOwnFontFamily(bytes), isNotNull);
       expect(await loadOwnFontFamily(Uint8List(100)), isNull);
     });
+  });
+
+  testWidgets('a name shows in the font its person picked, "You" in your own', (tester) async {
+    learnNames({'username': 'ana#4821', 'nameFont': 'pacifico'});
+    String? familyOf(String text) => tester.widget<Text>(find.text(text)).style?.fontFamily;
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Column(
+          children: [
+            MemberName('ana#4821', group: null, userId: '1'),
+            MemberName('You', fontOf: 'ana#4821', group: null, userId: '1'),
+            MemberName('ben#1234', group: null, userId: '2'),
+          ],
+        ),
+      ),
+    );
+    expect(familyOf('ana'), 'destinova-name-pacifico');
+    expect(familyOf('You'), 'destinova-name-pacifico');
+    expect(familyOf('ben'), isNot('destinova-name-pacifico'));
+    learnNames({'username': 'ana#4821'}); // (no font any more)
+    expect(nameStyleOf('ana#4821', null), isNull);
   });
 }
