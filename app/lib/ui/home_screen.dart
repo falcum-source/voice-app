@@ -429,8 +429,9 @@ class GroupRail extends StatelessWidget {
           // Home: Friends and DMs. Its number: friend requests only (unread DMs show as their own pictures below).
           _RailItem(
             selected: state.showFriends,
-            tooltip: 'Home: friends and direct messages',
+            tooltip: 'Home: friends and direct messages (right-click to mark as read)',
             onTap: state.openHome,
+            onMenu: (at) => showMarkReadMenu(context, state, at),
             child: _WithCount(
               state.friends.incoming.length,
               child: SnowLedge(
@@ -446,7 +447,6 @@ class GroupRail extends StatelessWidget {
           // Unread DMs and group chats, like Discord: their picture under Home; a tap opens the conversation, and
           // once it's open (so read) it leaves this list.
           _UnreadDms(state),
-          if (state.anyUnread) _MarkAllRead(state),
           const Padding(padding: EdgeInsets.fromLTRB(20, 0, 20, 8), child: Divider(height: 1)),
           if (state.starting && state.groups.isEmpty) const LoadingServers(),
           for (final e in rail)
@@ -490,36 +490,44 @@ class GroupRail extends StatelessWidget {
   }
 }
 
-/// Marks everything read (all servers, DMs and group chats) and says so.
-Future<void> _markAllRead(BuildContext context, AppState state) async {
+/// The menu on the Home (friends) icon, opened with a right-click or a long press: mark the servers, the DMs and
+/// group chats, or everything read. Each is greyed out while nothing there is unread.
+Future<void> showMarkReadMenu(BuildContext context, AppState state, Offset at) async {
+  final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+  PopupMenuItem<String> item(String value, IconData icon, String label, bool enabled) => PopupMenuItem(
+    value: value,
+    enabled: enabled,
+    child: Row(
+      children: [
+        Icon(icon, size: 20, color: enabled ? accent : mutedText),
+        const SizedBox(width: 12),
+        Text(label),
+      ],
+    ),
+  );
+  final picked = await showMenu<String>(
+    context: context,
+    position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
+    items: [
+      item('servers', Icons.dns_rounded, 'Mark servers as read', state.anyServerUnread),
+      item('dms', Icons.chat_bubble_rounded, 'Mark DMs as read', state.anyDmUnread),
+      item('all', Icons.done_all_rounded, 'Mark all as read', state.anyUnread),
+    ],
+  );
+  if (picked == null || !context.mounted) return;
+  final only = picked == 'all' ? null : picked;
   try {
-    await state.markAllRead();
-    if (context.mounted) showMessage(context, 'Marked everything as read');
+    await state.markAllRead(only: only);
+    if (context.mounted) {
+      showMessage(context, switch (only) {
+        'servers' => 'Marked servers as read',
+        'dms' => 'Marked DMs as read',
+        _ => 'Marked everything as read',
+      });
+    }
   } catch (e) {
     if (context.mounted) showError(context, e);
   }
-}
-
-/// In the left bar, while anything is unread: clears every server's, DM's and group chat's unread at once.
-class _MarkAllRead extends StatelessWidget {
-  const _MarkAllRead(this.state);
-  final AppState state;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 8),
-    child: Center(
-      child: Tooltip(
-        message: 'Mark all as read (servers and DMs)',
-        child: IconButton(
-          iconSize: 20,
-          style: IconButton.styleFrom(fixedSize: const Size(36, 36), backgroundColor: cardColor),
-          onPressed: () => _markAllRead(context, state),
-          icon: Icon(Icons.done_all_rounded, color: accent),
-        ),
-      ),
-    ),
-  );
 }
 
 /// One server's icon in the left bar: the marker for the open one or unread messages, muted, mentions and voice.
@@ -1198,11 +1206,20 @@ class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
 
 /// A round button in the left bar with the white marker when it's the open page.
 class _RailItem extends StatelessWidget {
-  const _RailItem({required this.selected, required this.tooltip, required this.onTap, required this.child});
+  const _RailItem({
+    required this.selected,
+    required this.tooltip,
+    required this.onTap,
+    required this.child,
+    this.onMenu,
+  });
   final bool selected;
   final String tooltip;
   final VoidCallback onTap;
   final Widget child;
+
+  /// A right-click or long press, where it was (on screen).
+  final void Function(Offset at)? onMenu;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -1210,23 +1227,27 @@ class _RailItem extends StatelessWidget {
     child: Tooltip(
       message: tooltip,
       preferBelow: false,
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: onTap,
-        child: Row(
-          children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 150),
-              width: 4,
-              height: selected ? 36 : 0,
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
+      child: GestureDetector(
+        onLongPressStart: onMenu == null ? null : (d) => onMenu!(d.globalPosition),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          onSecondaryTapUp: onMenu == null ? null : (d) => onMenu!(d.globalPosition),
+          child: Row(
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                width: 4,
+                height: selected ? 36 : 0,
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
+                ),
               ),
-            ),
-            const SizedBox(width: 8),
-            child,
-          ],
+              const SizedBox(width: 8),
+              child,
+            ],
+          ),
         ),
       ),
     ),
@@ -1292,18 +1313,25 @@ class GroupList extends StatelessWidget {
     return ListView(
       children: [
         const SizedBox(height: 8),
-        ListTile(
-          leading: CircleAvatar(
-            radius: 20,
-            backgroundColor: cardColor,
-            child: Icon(Icons.people_alt_rounded, color: accent),
+        // Right-click or hold: mark servers, DMs or everything read.
+        GestureDetector(
+          onSecondaryTapUp: (d) => showMarkReadMenu(context, state, d.globalPosition),
+          onLongPressStart: (d) => showMarkReadMenu(context, state, d.globalPosition),
+          child: ListTile(
+            leading: CircleAvatar(
+              radius: 20,
+              backgroundColor: cardColor,
+              child: Icon(Icons.people_alt_rounded, color: accent),
+            ),
+            title: const Text('Friends'),
+            trailing: state.friends.incoming.isEmpty
+                ? null
+                : Badge(label: Text('${state.friends.incoming.length} new')),
+            onTap: () {
+              onPicked?.call();
+              openFriendsScreen(context, state);
+            },
           ),
-          title: const Text('Friends'),
-          trailing: state.friends.incoming.isEmpty ? null : Badge(label: Text('${state.friends.incoming.length} new')),
-          onTap: () {
-            onPicked?.call();
-            openFriendsScreen(context, state);
-          },
         ),
         ListTile(
           leading: CircleAvatar(
@@ -1339,17 +1367,6 @@ class GroupList extends StatelessWidget {
             unawaited(showInbox(context, state));
           },
         ),
-        if (state.anyUnread)
-          ListTile(
-            leading: CircleAvatar(
-              radius: 20,
-              backgroundColor: cardColor,
-              child: Icon(Icons.done_all_rounded, color: accent),
-            ),
-            title: const Text('Mark all as read'),
-            subtitle: const Text('Every server, DM and group chat', style: TextStyle(color: mutedText, fontSize: 12)),
-            onTap: () => _markAllRead(context, state),
-          ),
         const Padding(
           padding: EdgeInsets.fromLTRB(20, 12, 20, 8),
           child: Text(

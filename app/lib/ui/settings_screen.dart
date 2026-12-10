@@ -1983,9 +1983,13 @@ class _ProfileState extends State<_Profile> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  shownName(name),
-                  style: nameStyleOf(name, const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+                // Rebuilt when the app state changes, so a newly picked name font shows here at once.
+                ListenableBuilder(
+                  listenable: AppScope.of(context),
+                  builder: (context, _) => Text(
+                    shownName(name),
+                    style: nameStyleOf(name, const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+                  ),
                 ),
                 // Always here, so the page doesn't jump as you start typing (the real card leaves it out when empty).
                 ...[

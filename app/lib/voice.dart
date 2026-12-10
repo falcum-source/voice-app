@@ -1071,6 +1071,55 @@ class VoiceController extends ChangeNotifier {
   /// Called once you're connected to a room (the app tells the server, so others see you there at once).
   void Function(String roomId)? onJoined;
 
+  /// Alone in a voice room (nobody else in it) for [aloneLimit], you're taken out of voice. [aloneWarning] before
+  /// that, a popup asks whether you're still there ("Stay" starts the time again). Not in calls (they ring instead).
+  static const aloneLimit = Duration(minutes: 5);
+  static const aloneWarning = Duration(minutes: 1);
+
+  /// When you'll be taken out of voice for being alone, while the "Still there?" popup is up; null otherwise.
+  final aloneLeaveAt = ValueNotifier<DateTime?>(null);
+
+  /// Shows the "Still there?" popup (the app's screen does it; it closes itself when [aloneLeaveAt] goes null).
+  void Function()? onAloneWarning;
+
+  /// Shows that you were taken out of voice because nobody else was in it.
+  void Function()? onLeftAlone;
+  Timer? _aloneTimer;
+
+  void _checkAlone() {
+    final room = _room;
+    if (room == null || dmCall || room.remoteParticipants.isNotEmpty) {
+      _stopAloneTimer();
+    } else {
+      _aloneTimer ??= Timer(aloneLimit - aloneWarning, _warnAlone);
+    }
+  }
+
+  void _warnAlone() {
+    _aloneTimer = Timer(aloneWarning, () => unawaited(_leaveAlone()));
+    aloneLeaveAt.value = DateTime.now().add(aloneWarning);
+    onAloneWarning?.call();
+  }
+
+  Future<void> _leaveAlone() async {
+    _stopAloneTimer();
+    if (_room == null) return;
+    await leave();
+    onLeftAlone?.call();
+  }
+
+  /// "Stay" in the "Still there?" popup: the time alone starts again.
+  void stayAlone() {
+    _stopAloneTimer();
+    _checkAlone();
+  }
+
+  void _stopAloneTimer() {
+    _aloneTimer?.cancel();
+    _aloneTimer = null;
+    aloneLeaveAt.value = null;
+  }
+
   // The room you just left and when: your name is hidden there at once, before the server catches up.
   String? _leftRoom;
   DateTime? _leftAt;
@@ -2791,12 +2840,14 @@ class VoiceController extends ChangeNotifier {
           // Someone new: tell them whether you're muted or deafened.
           final local = room.localParticipant;
           if (_room == room && local != null) _announce(local, again: true);
+          if (_room == room) _checkAlone();
           notifyListeners();
         })
         ..on<ParticipantDisconnectedEvent>((e) {
           _peerStates.remove(e.participant.identity);
           _checkStreams(room);
           if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherLeft();
+          if (_room == room) _checkAlone();
           notifyListeners();
           unawaited(_applyScreenLimit());
         })
@@ -2871,6 +2922,7 @@ class VoiceController extends ChangeNotifier {
       }
       _room = room;
       since = DateTime.now();
+      _checkAlone();
       Sounds.instance.joined();
       _live = _liveNow(room); // streams already on make no sound
       // You're in: show it now, and finish the rest without making you wait.
@@ -2964,6 +3016,7 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp() {
+    _stopAloneTimer();
     _headphonesPoll?.cancel();
     _headphonesPoll = null;
     _h265Check?.cancel();
