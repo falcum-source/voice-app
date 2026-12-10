@@ -8,7 +8,8 @@
 // How much it may cost is up to the user (Settings → Appearance → Snow settings → Quality):
 // - low: half the flakes, 20 frames a second (10 on a phone), no snow on the bars, and it stops the moment the app
 //   isn't the focused window;
-// - medium: as described above, stopping once the app is hidden;
+// - medium: as described above, stopping once the app is hidden (or, with Settings → Appearance → Effects → "Only move
+//   while you're in the app", which is on unless turned off, as soon as it isn't the focused window);
 // - high: 60 frames a second (30 on a phone), soft glowing flakes, a fourth layer of a few big flakes up close, and
 //   gentle gusts of wind.
 // Whatever the quality, it can stop while you share your screen, so it doesn't compete with the encoder.
@@ -352,6 +353,7 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
   bool _paused = false; // stopped while you share your screen: nothing drawn
   int _fpsNow = 0; // the timer's rate, to restart it when the quality changes
   String _qualityNow = _quality;
+  bool _inFrontNow = Appearance.instance.effectsOnlyInFront;
   double _time = 0;
   Size _size = Size.zero;
   bool _ready = false; // whether the flakes have places yet (after the first tick that knows the size)
@@ -428,6 +430,11 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
 
   // The quality changed: a new frame rate, and low quality also stops it while the app isn't focused.
   void _lookChanged() {
+    final inFront = Appearance.instance.effectsOnlyInFront;
+    if (inFront != _inFrontNow) {
+      _inFrontNow = inFront;
+      _applyLifecycle();
+    }
     if (_quality == _qualityNow) return;
     _qualityNow = _quality;
     if (!_ledgesOn) {
@@ -447,9 +454,10 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
   void _applyLifecycle() {
     final state = _lifecycle;
     if (state == null) return;
-    // Still shown while another window has focus (inactive), except at low quality; stopped once hidden or in the
-    // background.
-    _shown = state == AppLifecycleState.resumed || (state == AppLifecycleState.inactive && _quality != 'low');
+    // Still shown while another window has focus (inactive), except at low quality or with "Only move while you're in
+    // the app" on (Settings → Appearance → Effects); stopped once hidden or in the background.
+    final keepGoing = _quality != 'low' && !Appearance.instance.effectsOnlyInFront;
+    _shown = state == AppLifecycleState.resumed || (state == AppLifecycleState.inactive && keepGoing);
     if (_shown) {
       if (_onPhone) _woke(); // just opened: counts as a touch
       _start();
