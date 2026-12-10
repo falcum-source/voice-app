@@ -1,6 +1,7 @@
 // Stream stats: a box over a shared screen you watch with what arrives (size, frame rate, bitrate, codec, decoder,
 // losses), read once a second while it's shown. Turned on and off from the stream's right-click menu; one switch for
-// every stream, until the app restarts.
+// every stream, until the app restarts. When no video comes in at all, it says so, with what was agreed for the
+// stream (see VoiceController.streamArrival).
 
 import 'dart:async';
 
@@ -19,19 +20,21 @@ double _millis(double t) => t > 1e14 ? t / 1000 : t;
 
 /// The stats box for [track] (someone else's shared screen), while [streamStatsShown] is on.
 class StreamStatsBox extends StatelessWidget {
-  const StreamStatsBox(this.track, {super.key});
+  const StreamStatsBox(this.voice, this.track, {super.key});
+  final VoiceController voice;
   final VideoTrack track;
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
     valueListenable: streamStatsShown,
     builder: (context, shown, _) =>
-        shown && track is RemoteVideoTrack ? _Box(track as RemoteVideoTrack) : const SizedBox.shrink(),
+        shown && track is RemoteVideoTrack ? _Box(voice, track as RemoteVideoTrack) : const SizedBox.shrink(),
   );
 }
 
 class _Box extends StatefulWidget {
-  const _Box(this.track);
+  const _Box(this.voice, this.track);
+  final VoiceController voice;
   final RemoteVideoTrack track;
 
   @override
@@ -43,6 +46,7 @@ class _BoxState extends State<_Box> {
   Map<String, Object?>? _before;
   List<String> _lines = const ['Reading…'];
   bool _reading = false;
+  int _empty = 0;
 
   @override
   void initState() {
@@ -73,7 +77,20 @@ class _BoxState extends State<_Box> {
           ..['timestamp'] = _millis(_num(r.values['timestamp']) ?? r.timestamp);
         break;
       }
-      if (found == null || !mounted) return;
+      if (!mounted) return;
+      if (found == null) {
+        // WebRTC lists a stream only once something has come in for it: none after a couple of readings means the
+        // voice server sends this app nothing for it.
+        if (++_empty < 2) return;
+        final arrival = await widget.voice.streamArrival(widget.track);
+        if (!mounted) return;
+        setState(() {
+          _before = null;
+          _lines = ['No video arriving (${_empty}s)', ...?arrival?.lines];
+        });
+        return;
+      }
+      _empty = 0;
       final v = found;
       final before = _before;
       _before = v;

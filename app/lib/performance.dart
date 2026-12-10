@@ -34,6 +34,8 @@ class SentCopy {
     this.codec,
     this.qp,
     required this.sending,
+    this.keyFrames,
+    this.keyFrameRequests,
   });
 
   /// LiveKit's name for the copy: f (full), h (half), q (quarter); empty without copies.
@@ -61,6 +63,11 @@ class SentCopy {
 
   /// Whether frames went out since the reading before (copies nobody watches are paused).
   final bool sending;
+
+  /// Key frames sent, and key frames the voice server asked for (PLI), since the share started. A viewer's picture
+  /// starts at a key frame: asked for again and again while they are sent, the voice server doesn't take them as such.
+  final int? keyFrames;
+  final int? keyFrameRequests;
 }
 
 /// A shared screen you're watching, as it arrives.
@@ -83,6 +90,7 @@ class WatchedStream {
     this.keyFrames,
     this.keyFrameRequests,
     this.arriving = true,
+    this.why,
   });
 
   final String name;
@@ -113,6 +121,9 @@ class WatchedStream {
 
   /// False when you watch this stream but no video comes in for it at all (no stats from WebRTC).
   final bool arriving;
+
+  /// When nothing arrives: what was agreed for it (VoiceController.streamArrival), in a few words.
+  final String? why;
 }
 
 class PerfSample {
@@ -421,6 +432,10 @@ class PerformanceRecorder extends ChangeNotifier {
         for (final s in screens)
           if (!s.isYou && voice.isWatching(s.id)) s.track.mediaStreamTrack.id: s.name,
       };
+      final watchedTracks = {
+        for (final s in screens)
+          if (!s.isYou && voice.isWatching(s.id)) s.track.mediaStreamTrack.id: s.track,
+      };
 
       ({int? width, int? height, double? fps})? captured;
       final sent = <SentCopy>[];
@@ -468,6 +483,8 @@ class PerformanceRecorder extends ChangeNotifier {
               codec: mime?.split('/').last,
               qp: frames != null && frames > 0 && qpSum != null ? qpSum / frames : null,
               sending: v['active'] != false && (frames == null || frames > 0),
+              keyFrames: _int(v['keyFramesEncoded']),
+              keyFrameRequests: _int(v['pliCount']),
             ),
           );
           seen[r.id] = v;
@@ -503,7 +520,10 @@ class PerformanceRecorder extends ChangeNotifier {
         }
       }
       for (final e in watchedNames.entries) {
-        if (!arriving.contains(e.key)) watched.add(WatchedStream(name: e.value, arriving: false));
+        if (arriving.contains(e.key)) continue;
+        final track = watchedTracks[e.key];
+        final arrival = track == null ? null : await voice.streamArrival(track);
+        watched.add(WatchedStream(name: e.value, arriving: false, why: arrival?.lines.join('; ')));
       }
       _before
         ..clear()
@@ -659,7 +679,7 @@ class PerformanceRecorder extends ChangeNotifier {
       ..addAll(names);
     for (final w in s.watched) {
       if (_lastArriving[w.name] != w.arriving) {
-        if (!w.arriving) _event(s.time, '${w.name}: no video arriving');
+        if (!w.arriving) _event(s.time, '${w.name}: no video arriving${w.why == null ? '' : ' (${w.why})'}');
         if (w.arriving && _lastArriving[w.name] == false) _event(s.time, '${w.name}: video arriving');
         _lastArriving[w.name] = w.arriving;
       }
@@ -742,6 +762,7 @@ class PerformanceRecorder extends ChangeNotifier {
       codecPlace(c.encoder),
       if (c.encodeMs != null) _ms(c.encodeMs),
       if (c.qp != null) 'QP ${c.qp!.round()}',
+      if (c.keyFrames != null) '${c.keyFrames} key frames${c.keyFrameRequests == null ? '' : ', ${c.keyFrameRequests} asked for'}',
       if (c.limitedBy != null) 'held back by ${_limitName(c.limitedBy!)}',
     ].join(', ');
   }
@@ -1014,7 +1035,7 @@ class PerformanceRecorder extends ChangeNotifier {
       final all = [for (final s in list) ...s.watched.where((w) => w.name == name)];
       final streams = all.where((w) => w.arriving).toList();
       if (streams.isEmpty) {
-        b.writeln('  Watching $name: no video arrived in any reading');
+        b.writeln('  Watching $name: no video arrived in any reading${all.last.why == null ? '' : ' (${all.last.why})'}');
         continue;
       }
       final last = streams.last;
