@@ -26,7 +26,7 @@ import 'friends_view.dart';
 import 'inbox_view.dart';
 import 'levels_view.dart';
 import 'loading.dart';
-import 'message_search.dart' show showMessageSearch, isFindKey, SearchShortcut;
+import 'message_search.dart' show showMessageSearch, isFindKey, SearchShortcut, ThreeFingerSwipeDown;
 import 'privacy_dialog.dart';
 import 'profile_card.dart' show canMoveIn, changeNickname, moveToRoom;
 import 'role_name.dart';
@@ -46,10 +46,13 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  late final _swipe = ThreeFingerSwipeDown(_swipedDown);
+
   @override
   void initState() {
     super.initState();
     HardwareKeyboard.instance.addHandler(_find);
+    _swipe.start();
     unawaited(SearchShortcut.load());
     // The website opened with an invite or friend link (…/invite/CODE, …/add/CODE): ask about it once signed in,
     // and put the address back to the plain site so a reload doesn't ask again.
@@ -79,6 +82,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_find);
+    _swipe.stop();
     IncomingLinks.instance.stopListening(_openIncoming);
     super.dispose();
   }
@@ -90,6 +94,14 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!(ModalRoute.of(context)?.isCurrent ?? true)) return false;
     unawaited(showMessageSearch(context, AppScope.of(context), null));
     return true;
+  }
+
+  /// Three fingers swiped down (phones and tablets): the search, as Ctrl+F. The newest chat on screen takes it, to
+  /// search its messages too; with none, it opens here, as [_find].
+  void _swipedDown() {
+    if (!mounted || ChatView.openSearch()) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    unawaited(showMessageSearch(context, AppScope.of(context), null));
   }
 
   @override
