@@ -22,7 +22,9 @@ import '../page_title.dart' show setPageFullScreen;
 import '../track_volume.dart' show maxPersonVolume;
 import '../voice.dart';
 import 'chat_view.dart' show ChatView;
+import 'custom_emoji.dart' show ServerAvatar;
 import 'dms_view.dart' show DmAvatar, DmList, newMessage;
+import 'home_screen.dart' show channelIcon;
 import 'snowfall.dart' show SnowShield;
 import 'stream_stats.dart';
 import 'theme.dart';
@@ -1376,15 +1378,20 @@ class _CallDockState extends State<CallDock> {
   bool _chatOpen = false;
   /// Shrunk to a small pill in its corner (tap it to bring the box back).
   bool _chatSmall = false;
-  /// Where you dragged the box (or its pill): its bottom-left corner, as distance from the left and from the bottom.
-  /// None: its corner away from the bar. Kept while this stream is open.
+  /// Where you dragged the box (or its pill): its top-left corner. None: its corner away from the bar. Kept while this
+  /// stream is open.
   Offset? _chatAt;
   /// Where it is on screen now (kept inside the stream); dragging moves it from there.
   Offset _chatShownAt = Offset.zero;
 
   void _dragChat(DragUpdateDetails d) =>
-      setState(() => _chatAt = Offset(_chatShownAt.dx + d.delta.dx, _chatShownAt.dy - d.delta.dy));
+      // Every move adds up, also several before the next frame (else the box falls behind the mouse).
+      setState(() => _chatAt = _chatShownAt += d.delta);
   DmChat? _dm;
+  /// The Servers tab, the server picked there (its channels listed) and the channel open from it.
+  bool _servers = false;
+  String? _serverId;
+  String? _channelId;
 
   @override
   void initState() {
@@ -1519,10 +1526,133 @@ class _CallDockState extends State<CallDock> {
       child: ListenableBuilder(
         listenable: state,
         builder: (context, _) {
-          final dm = _dm;
           final chat = state.chat;
-          final showing = dm != null && chat != null && chat.channelId == dm.channelId ? chat : null;
-          if (_chatSmall) return _chatPill(state, showing == null ? null : dm);
+          final dm = _dm;
+          // A DM, or a server's text channel, open in the box (while it's still the one open in the app).
+          final dmChat = dm != null && chat != null && chat.channelId == dm.channelId ? chat : null;
+          final channelChat = dmChat == null && _channelId != null && chat?.channelId == _channelId ? chat : null;
+          final group = state.group?.id == _serverId ? state.group : null;
+          final channel = channelChat == null ? null : group?.channels.where((c) => c.id == _channelId).firstOrNull;
+          final pickingChannel = dmChat == null && channelChat == null && _servers && _serverId != null;
+          if (_chatSmall) {
+            return _chatPill(
+              state,
+              dmChat != null
+                  ? DmAvatar(dm!, myId: state.user?.id ?? '', size: 28)
+                  : channelChat != null && group != null
+                  ? ServerAvatar(group.id, group.name, icon: group.icon, size: 28)
+                  : null,
+              dmChat != null
+                  ? dm!.title
+                  : channelChat != null
+                  ? '#${channel?.name ?? channelChat.channelName}'
+                  : _servers
+                  ? 'Servers'
+                  : 'Messages',
+            );
+          }
+          // The top bar: Back and what's open, or the tabs; then Minimize and Close.
+          final List<Widget> top;
+          if (dmChat != null) {
+            top = [
+              IconButton(
+                tooltip: 'All messages',
+                icon: const Icon(Icons.arrow_back_rounded),
+                onPressed: () => setState(() => _dm = null),
+              ),
+              DmAvatar(dm!, myId: state.user?.id ?? '', size: 28),
+              const SizedBox(width: 8),
+              Expanded(child: _boxTitle(dm.title)),
+            ];
+          } else if (channelChat != null || pickingChannel) {
+            top = [
+              IconButton(
+                tooltip: channelChat != null ? 'All channels' : 'All servers',
+                icon: const Icon(Icons.arrow_back_rounded),
+                onPressed: () => setState(() => channelChat != null ? _channelId = null : _serverId = null),
+              ),
+              if (group != null) ...[
+                ServerAvatar(group.id, group.name, icon: group.icon, size: 28),
+                const SizedBox(width: 8),
+              ],
+              Expanded(
+                child: _boxTitle(
+                  channelChat != null ? '#${channel?.name ?? channelChat.channelName}' : (group?.name ?? 'Loading…'),
+                ),
+              ),
+            ];
+          } else {
+            top = [
+              const SizedBox(width: 8),
+              _tab('Messages', !_servers, () => setState(() => _servers = false)),
+              _tab('Servers', _servers, () => setState(() => _servers = true)),
+              const Spacer(),
+              if (!_servers)
+                IconButton(
+                  tooltip: 'New message or group chat',
+                  icon: const Icon(Icons.edit_square, size: 20),
+                  onPressed: () => newMessage(context, state),
+                ),
+            ];
+          }
+          final Widget body;
+          if (dmChat != null) {
+            body = ChatView(state, dmChat, showHeader: false, showCall: false, key: ObjectKey(dmChat));
+          } else if (channelChat != null) {
+            body = ChatView(state, channelChat, showHeader: false, showCall: false, key: ObjectKey(channelChat));
+          } else if (pickingChannel) {
+            body = group == null
+                ? const Center(child: CircularProgressIndicator())
+                : ListView(
+                    padding: const EdgeInsets.all(8),
+                    children: [
+                      for (final c in group.channels)
+                        _boxRow(
+                          leading: Icon(channelIcon(c), color: mutedText, size: 20),
+                          title: c.name,
+                          unread: c.mentions > 0 ? c.mentions : 0,
+                          bold: c.unread > 0,
+                          onTap: () {
+                            state.openChannel(c);
+                            setState(() => _channelId = c.id);
+                          },
+                        ),
+                    ],
+                  );
+          } else if (_servers) {
+            body = state.groups.isEmpty
+                ? const Center(
+                    child: Text("You're not in any servers yet.", style: TextStyle(color: mutedText)),
+                  )
+                : ListView(
+                    padding: const EdgeInsets.all(8),
+                    children: [
+                      for (final g in state.groups)
+                        _boxRow(
+                          leading: ServerAvatar(g.id, g.name, icon: g.icon, size: 34),
+                          title: g.name,
+                          unread: g.mentions,
+                          bold: g.unread,
+                          onTap: () {
+                            setState(() {
+                              _serverId = g.id;
+                              _channelId = null;
+                            });
+                            unawaited(state.openGroup(g.id).catchError((Object _) {}));
+                          },
+                        ),
+                    ],
+                  );
+          } else {
+            body = DmList(
+              state,
+              showHeader: false,
+              onOpen: (dm) {
+                state.openDmChat(dm);
+                setState(() => _dm = dm);
+              },
+            );
+          }
           return Container(
             width: box.width,
             height: box.height,
@@ -1542,67 +1672,30 @@ class _CallDockState extends State<CallDock> {
                   child: GestureDetector(
                     onPanUpdate: _dragChat,
                     child: Container(
-                  height: 56,
-                  padding: const EdgeInsets.only(left: 6, right: 4, top: 4),
-                  decoration: BoxDecoration(
-                    border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: .08))),
-                  ),
-                  child: Row(
-                    children: [
-                      if (showing != null) ...[
-                        IconButton(
-                          tooltip: 'All messages',
-                          icon: const Icon(Icons.arrow_back_rounded),
-                          onPressed: () => setState(() => _dm = null),
-                        ),
-                        DmAvatar(dm!, myId: state.user?.id ?? '', size: 28),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            dm.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontWeight: FontWeight.w700),
+                      height: 56,
+                      padding: const EdgeInsets.only(left: 6, right: 4, top: 4),
+                      decoration: BoxDecoration(
+                        border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: .08))),
+                      ),
+                      child: Row(
+                        children: [
+                          ...top,
+                          IconButton(
+                            tooltip: 'Minimize',
+                            icon: const Icon(Icons.minimize_rounded),
+                            onPressed: () => setState(() => _chatSmall = true),
                           ),
-                        ),
-                      ] else ...[
-                        const SizedBox(width: 12),
-                        const Expanded(
-                          child: Text('Messages', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                        ),
-                        IconButton(
-                          tooltip: 'New message or group chat',
-                          icon: const Icon(Icons.edit_square, size: 20),
-                          onPressed: () => newMessage(context, state),
-                        ),
-                      ],
-                      IconButton(
-                        tooltip: 'Minimize',
-                        icon: const Icon(Icons.minimize_rounded),
-                        onPressed: () => setState(() => _chatSmall = true),
+                          IconButton(
+                            tooltip: 'Close',
+                            icon: const Icon(Icons.close_rounded),
+                            onPressed: () => setState(() => _chatOpen = false),
+                          ),
+                        ],
                       ),
-                      IconButton(
-                        tooltip: 'Close messages',
-                        icon: const Icon(Icons.close_rounded),
-                        onPressed: () => setState(() => _chatOpen = false),
-                      ),
-                    ],
-                  ),
                     ),
                   ),
                 ),
-                Expanded(
-                  child: showing != null
-                      ? ChatView(state, showing, showHeader: false, showCall: false, key: ObjectKey(showing))
-                      : DmList(
-                          state,
-                          showHeader: false,
-                          onOpen: (dm) {
-                            state.openDmChat(dm);
-                            setState(() => _dm = dm);
-                          },
-                        ),
-                ),
+                Expanded(child: body),
               ],
             ),
           );
@@ -1611,72 +1704,137 @@ class _CallDockState extends State<CallDock> {
     );
   }
 
-  // The chat box minimized: who you're texting (or Messages), and how many messages you haven't read.
-  Widget _chatPill(AppState state, DmChat? dm) {
+  Widget _boxTitle(String text) =>
+      Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700));
+
+  // Messages or Servers at the top of the box.
+  Widget _tab(String label, bool on, VoidCallback onTap) => Padding(
+    padding: const EdgeInsets.only(right: 4),
+    child: Material(
+      color: on ? cardColor : Colors.transparent,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          child: Text(
+            label,
+            style: TextStyle(fontWeight: FontWeight.w700, color: on ? Colors.white : mutedText),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  // A server or channel in the box's lists: its picture or sign, name (bold while unread) and @mentions.
+  Widget _boxRow({
+    required Widget leading,
+    required String title,
+    required int unread,
+    required bool bold,
+    required VoidCallback onTap,
+  }) => Material(
+    color: Colors.transparent,
+    borderRadius: BorderRadius.circular(8),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+        child: Row(
+          children: [
+            leading,
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
+                  color: bold ? Colors.white : mutedText,
+                ),
+              ),
+            ),
+            if (unread > 0)
+              Badge(label: Text(unread > 99 ? '99+' : '$unread'), backgroundColor: danger, textColor: Colors.white),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  // The chat box minimized: what's open in it (or Messages, Servers), and how many DMs you haven't read.
+  Widget _chatPill(AppState state, Widget? picture, String title) {
     final unread = state.dmUnread;
     // Dragged, it moves (with the box it opens into); tapped, it opens.
     return GestureDetector(
       onPanUpdate: _dragChat,
       child: Material(
-      color: const Color(0xF0111215),
-      shape: StadiumBorder(side: BorderSide(color: Colors.white.withValues(alpha: .12), width: 1.5)),
-      elevation: 6,
-      child: InkWell(
-        customBorder: const StadiumBorder(),
-        onTap: () => setState(() => _chatSmall = false),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (dm != null)
-                DmAvatar(dm, myId: state.user?.id ?? '', size: 28)
-              else
-                const Padding(padding: EdgeInsets.all(4), child: Icon(Icons.chat_bubble_rounded, size: 20)),
-              const SizedBox(width: 8),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 160),
-                child: Text(
-                  dm?.title ?? 'Messages',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-              ),
-              if (unread > 0) ...[
+        color: const Color(0xF0111215),
+        shape: StadiumBorder(side: BorderSide(color: Colors.white.withValues(alpha: .12), width: 1.5)),
+        elevation: 6,
+        child: InkWell(
+          customBorder: const StadiumBorder(),
+          onTap: () => setState(() => _chatSmall = false),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                picture ?? const Padding(padding: EdgeInsets.all(4), child: Icon(Icons.chat_bubble_rounded, size: 20)),
                 const SizedBox(width: 8),
-                Badge(
-                  label: Text(unread > 99 ? '99+' : '$unread'),
-                  backgroundColor: danger,
-                  textColor: Colors.white,
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 180),
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                if (unread > 0) ...[
+                  const SizedBox(width: 8),
+                  Badge(label: Text(unread > 99 ? '99+' : '$unread'), backgroundColor: danger, textColor: Colors.white),
+                ],
+                IconButton(
+                  tooltip: 'Close',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                  onPressed: () => setState(() => _chatOpen = false),
                 ),
               ],
-              IconButton(
-                tooltip: 'Close messages',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.close_rounded, size: 18),
-                onPressed: () => setState(() => _chatOpen = false),
-              ),
-            ],
+            ),
           ),
         ),
       ),
-    ),
     );
   }
 
-  // The chat box where it goes: where you dragged it, or its corner; as tall as fits above that, up to a phone's.
+  // The chat box where it goes: where you dragged it (it moves with the mouse, its size stays), or its corner; kept
+  // wholly on the stream. Minimized, its pill sits where the box's bottom was, so it opens back into the same place.
   Widget _placedChatBox(BuildContext context, FullScreenControlsSide side, BoxConstraints size) {
-    final width = size.maxWidth < 400 ? size.maxWidth - 24 : 350.0;
+    final width = size.maxWidth < 470 ? size.maxWidth - 24 : 420.0;
+    final height = math.min(size.maxHeight, (size.maxHeight - 40).clamp(200.0, 640.0));
     final low = side == FullScreenControlsSide.bottom && size.maxWidth < 1400 ? 120.0 : 20.0;
-    final wanted = _chatAt ?? Offset(side == FullScreenControlsSide.right ? 20 : size.maxWidth - 20 - width, low);
+    final wanted =
+        _chatAt ??
+        Offset(
+          side == FullScreenControlsSide.right ? 20 : size.maxWidth - 20 - width,
+          size.maxHeight - low - height,
+        );
     final at = Offset(
       wanted.dx.clamp(0.0, math.max(0.0, size.maxWidth - width)),
-      wanted.dy.clamp(0.0, math.max(0.0, size.maxHeight - 260)),
+      wanted.dy.clamp(0.0, math.max(0.0, size.maxHeight - height)),
     );
     _chatShownAt = at;
-    final height = (size.maxHeight - at.dy - 20).clamp(200.0, 640.0);
-    return Positioned(left: at.dx, bottom: at.dy, child: _chatBox(context, Size(width, height)));
+    const pillHeight = 54.0;
+    return Positioned(
+      left: at.dx,
+      top: _chatSmall ? at.dy + height - pillHeight : at.dy,
+      child: _chatBox(context, Size(width, height)),
+    );
   }
 
   // Who's streaming (picture, name, LIVE), or the page's title for a camera or your own stream: under each other in
