@@ -868,6 +868,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const fill = (template, user, group) => template.replaceAll('{user}', seenName(user.username)).replaceAll('{server}', group.name);
 
   function memberJoined(group, user) {
+    chat.markGroupRead(group.id, user.id);
     for (const r of rq.autoRoles.all(group.id)) rq.give.run(r.id, group.id, user.id);
     // Back after leaving: the reward roles for the level they had.
     const level = lq.of.get(group.id, user.id)?.level ?? 0;
@@ -3944,6 +3945,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = code && q.groupByCode.get(code);
     if (!group || userId === 'deleted' || q.banned.get(group.id, userId)) return null;
     if (!q.insertMember.run(group.id, userId, now()).changes) return null;
+    if (!welcome) chat.markGroupRead(group.id, userId);
     if (welcome) {
       memberJoined(group, q.userById.get(userId));
       chat.audit(group.id, userId, 'joined (new account, put in this server automatically)');

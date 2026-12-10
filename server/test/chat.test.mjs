@@ -272,3 +272,17 @@ test('categories: new servers get two, channels and rooms move in and out of the
   assert.equal(g.rooms[0].categoryId, voice);
   assert.equal(g.rooms[0].name, 'Lobby');
 });
+
+test('joining a server starts with its older messages read', async () => {
+  const [poster, joiner] = [await person('oldposter'), await person('newjoiner')];
+  const group = (await api('POST', '/api/groups', { token: poster.token, body: { name: 'Old Talk' } })).body.group;
+  const general = group.channels[0].id;
+  await api('POST', `/api/channels/${general}/messages`, { token: poster.token, body: { text: 'from before' } });
+  const joined = (await api('POST', '/api/groups/join', { token: joiner.token, body: { code: group.inviteCode } })).body.group;
+  assert.equal(joined.channels.find(c => c.id === general).unread, 0);
+  assert.equal((await api('GET', '/api/groups', { token: joiner.token })).body.groups.find(g => g.id === group.id).unread, false);
+  // What's posted after joining still lights up.
+  await api('POST', `/api/channels/${general}/messages`, { token: poster.token, body: { text: 'after' } });
+  const later = (await api('GET', `/api/groups/${group.id}`, { token: joiner.token })).body.group;
+  assert.equal(later.channels.find(c => c.id === general).unread, 1);
+});
