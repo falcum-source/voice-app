@@ -2040,6 +2040,18 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// The channel's pinned messages (from "pinned" in a pin line).
   void _openPins() => unawaited(showPins(context, widget.state, chat));
 
+  /// "pinned" in a pin line: goes to the message that was pinned, lighting it up (as from the pinned messages list).
+  /// A line from before the server kept which message (or one too far back) opens the pinned messages instead.
+  Future<void> _openPinned(ChatMessage notice) async {
+    final id = notice.aboutId;
+    if (id == null) {
+      _openPins();
+      return;
+    }
+    final reached = await chat.focusOn(id, null);
+    if (!reached && mounted) showMessage(context, 'That message is too far back to scroll to.');
+  }
+
   /// The card of whoever a join, leave or mute line is about (their name in it was tapped).
   void _noticePerson(ChatMessage m) {
     if (m.userId.isEmpty) return;
@@ -2346,9 +2358,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                   behavior: HitTestBehavior.opaque,
                   onLongPress: () => _deleteNotice(m),
                   onSecondaryTap: () => _deleteNotice(m),
-                  child: _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: _openPins),
+                  child: _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: () => unawaited(_openPinned(m))),
                 )
-              : _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: _openPins, key: ValueKey(m.id)),
+              : _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: () => unawaited(_openPinned(m)), key: ValueKey(m.id)),
         );
         rows.last = _focusable(m, rows.last);
         if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at, key: ValueKey('time:${m.id}')));
@@ -3366,7 +3378,7 @@ class _Notice extends StatelessWidget {
   final ChatMessage message;
   final Api api;
 
-  /// Opens the channel's pinned messages: "pinned" in a pin line can be tapped.
+  /// Goes to the message the pin line is about (or opens the pinned messages): "pinned" in a pin line can be tapped.
   final VoidCallback? onPins;
 
   /// Opens the card of whoever the line is about: their name in it can be tapped.
