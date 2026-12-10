@@ -1,5 +1,6 @@
 // A picture (or GIF) shown big, over everything: from a chat, a GIF or picture link in a chat, or a ticket. Right-click
-// it (or press and hold on a phone) for a menu to save or copy it, and the link's address when it came from one.
+// it (or press and hold on a phone) for a menu; left-click it to zoom in and out to save or copy it, and the link's address when it came from one.
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -11,7 +12,8 @@ import 'gif_picker.dart' show favouriteGifFrom, favouriteGifPicture, isLoneGifLi
 import 'media_download.dart';
 import 'theme.dart';
 
-/// The picture over everything, as big as fits; pinch or scroll to zoom. Tap outside it, or ✕, to close. The buttons
+/// The picture over everything, as big as fits; pinch or scroll to zoom, or (with a mouse) click the picture to zoom
+/// in there and click again to zoom back out. Tap outside it, or ✕, to close. The buttons
 /// (and the right-click menu) save it (on a phone, into its photos) and copy it. A GIF sent in a chat ([api] and
 /// [pictureId] given) or a GIF's [link] also has a star, to favourite it (phones have no hover star); a [link] also
 /// has a button to open it.
@@ -77,21 +79,7 @@ void showPictureFull(BuildContext context, Uint8List bytes, {Api? api, String? p
             onTap: () => Navigator.pop(context),
             onSecondaryTapUp: (d) => menu(context, d.globalPosition),
             onLongPressStart: (d) => menu(context, d.globalPosition),
-            child: InteractiveViewer(
-              maxScale: 5,
-              // At most twice the screen's size (sharp when zoomed in a little), not a big photo's full size.
-              child: Center(
-                child: Image(
-                  image: ResizeImage(
-                    MemoryImage(bytes),
-                    width: (MediaQuery.sizeOf(context).width * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
-                    height: (MediaQuery.sizeOf(context).height * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
-                    policy: ResizeImagePolicy.fit,
-                  ),
-                  fit: BoxFit.contain,
-                ),
-              ),
-            ),
+            child: _ZoomablePicture(bytes: bytes, onClose: () => Navigator.pop(context)),
           ),
         ),
         Positioned(
@@ -136,4 +124,94 @@ void showPictureFull(BuildContext context, Uint8List bytes, {Api? api, String? p
       ],
     ),
   );
+}
+
+/// The picture, zoomable. A mouse click on it zooms in to 2.5x at that spot; a click while zoomed (anywhere) zooms
+/// back out. A tap with a finger, or a click beside the picture when not zoomed, closes it ([onClose]).
+class _ZoomablePicture extends StatefulWidget {
+  const _ZoomablePicture({required this.bytes, required this.onClose});
+  final Uint8List bytes;
+  final VoidCallback onClose;
+
+  @override
+  State<_ZoomablePicture> createState() => _ZoomablePictureState();
+}
+
+class _ZoomablePictureState extends State<_ZoomablePicture> with SingleTickerProviderStateMixin {
+  static const _clickZoom = 2.5;
+  final _controller = TransformationController();
+  final _viewer = GlobalKey();
+  late final _animation = AnimationController(vsync: this, duration: const Duration(milliseconds: 220))
+    ..addListener(() => _controller.value = _tween.evaluate(CurvedAnimation(parent: _animation, curve: Curves.easeOutCubic)));
+  Matrix4Tween _tween = Matrix4Tween();
+
+  bool get _zoomed => _controller.value.getMaxScaleOnAxis() > 1.01;
+
+  void _animateTo(Matrix4 to) {
+    _tween = Matrix4Tween(begin: _controller.value.clone(), end: to);
+    _animation.forward(from: 0);
+  }
+
+  void _zoomOut() => _animateTo(Matrix4.identity());
+
+  void _zoomIn(Offset global) {
+    final box = _viewer.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null) return;
+    final at = box.globalToLocal(global);
+    // Scale around the clicked spot, so it stays under the mouse.
+    _animateTo(Matrix4.diagonal3Values(_clickZoom, _clickZoom, 1)
+      ..setTranslationRaw(at.dx * (1 - _clickZoom), at.dy * (1 - _clickZoom), 0));
+  }
+
+  @override
+  void dispose() {
+    _animation.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final ratio = MediaQuery.devicePixelRatioOf(context);
+    return GestureDetector(
+      // Beside the picture: zoom out if zoomed, else close.
+      onTap: () => _zoomed ? _zoomOut() : widget.onClose(),
+      child: InteractiveViewer(
+        key: _viewer,
+        transformationController: _controller,
+        maxScale: 5,
+        child: Center(
+          child: GestureDetector(
+            onTapUp: (d) {
+              if (d.kind != PointerDeviceKind.mouse) {
+                _zoomed ? _zoomOut() : widget.onClose();
+              } else if (_zoomed) {
+                _zoomOut();
+              } else {
+                _zoomIn(d.globalPosition);
+              }
+            },
+            child: ListenableBuilder(
+              listenable: _controller,
+              builder: (context, child) => MouseRegion(
+                cursor: _zoomed ? SystemMouseCursors.zoomOut : SystemMouseCursors.zoomIn,
+                child: child,
+              ),
+              child: Image(
+                // At most twice the screen's size (sharp when zoomed in a little), not a big photo's full size.
+                image: ResizeImage(
+                  MemoryImage(widget.bytes),
+                  width: (size.width * 2 * ratio).ceil(),
+                  height: (size.height * 2 * ratio).ceil(),
+                  policy: ResizeImagePolicy.fit,
+                ),
+                fit: BoxFit.contain,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
