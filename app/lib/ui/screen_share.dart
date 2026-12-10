@@ -1357,12 +1357,18 @@ class _CallDockState extends State<CallDock> {
     color: Colors.white.withValues(alpha: .1),
   );
 
-  // One of the bar's own buttons (Close, full screen), the same on the right and at the bottom.
-  Widget _barButton(IconData icon, String label, VoidCallback onTap) => IconButton(
-    tooltip: label,
-    style: IconButton.styleFrom(backgroundColor: const Color(0xFF22252B), fixedSize: const Size(52, 52)),
-    icon: Icon(icon, color: Colors.white),
-    onPressed: onTap,
+  // One of the bar's own buttons (Close, full screen): round like the call's, the same on the right and at the bottom.
+  Widget _barButton(IconData icon, String label, VoidCallback onTap) => Tooltip(
+    message: label,
+    child: Material(
+      color: cardColor,
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        child: Padding(padding: const EdgeInsets.all(16), child: Icon(icon, size: 26, color: Colors.white)),
+      ),
+    ),
   );
 
   // Who's streaming (picture, name, LIVE), or the page's title for a camera or your own stream: under each other in
@@ -1476,8 +1482,9 @@ class _CallDockState extends State<CallDock> {
   Widget _bottomDock(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 20),
     child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: _panel.copyWith(borderRadius: BorderRadius.circular(40)),
+      // The same shape as the bar on the right: as tall as that one is wide, with its corners.
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+      decoration: _panel,
       // Smaller in a narrow window rather than running off it.
       child: FittedBox(
         fit: BoxFit.scaleDown,
