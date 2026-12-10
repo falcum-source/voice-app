@@ -69,9 +69,13 @@ class VoiceMember {
 /// How you watch someone's stream: the smaller copies the streamer also sends (see the screen share's simulcast
 /// layers) take much less of the processor to show, as every frame is unpacked on it.
 enum StreamView {
-  auto('Best', 'Sharpest that fits where it’s shown', VideoQuality.HIGH),
+  auto('Auto', 'Sharpest that fits where it’s shown', VideoQuality.HIGH),
+  full('Full', 'Their whole picture (up to 1440p), at any size', VideoQuality.HIGH),
   medium('720p', 'Uses less of your processor', VideoQuality.MEDIUM),
   low('360p', 'Uses the least of your processor', VideoQuality.LOW);
+
+  /// Whether this copy is the one you get however small the stream is shown (all but [auto], which follows the size).
+  bool get fixed => this != auto;
 
   const StreamView(this.label, this.note, this.quality);
   final String label;
@@ -3262,6 +3266,14 @@ class VoiceController extends ChangeNotifier {
   final _streamViews = <String, StreamView>{};
 
   StreamView streamViewOf(String userId) => _streamViews[userId] ?? StreamView.auto;
+
+  /// The size someone's shared screen is sent at (its full copy), as the streamer's app tells the voice service; null
+  /// before that's known.
+  VideoDimensions? streamSize(String userId) {
+    final person = _room?.remoteParticipants.values.where((p) => p.identity == userId).firstOrNull;
+    final size = person?.videoTrackPublications.where((p) => p.source == TrackSource.screenShareVideo).firstOrNull?.dimensions;
+    return size == null || size.width <= 0 || size.height <= 0 ? null : size;
+  }
 
   void setStreamView(String userId, StreamView view) {
     if (view == StreamView.auto) {
