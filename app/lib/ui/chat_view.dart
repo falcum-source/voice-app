@@ -5655,7 +5655,7 @@ class _HoldLayer extends StatelessWidget {
                 animation: animation,
                 builder: (context, _) => BackdropFilter(
                   filter: ImageFilter.compose(
-                    outer: _saturate(1 + .6 * animation.value),
+                    outer: saturate(1 + .6 * animation.value),
                     inner: ImageFilter.blur(
                       sigmaX: 10 * animation.value,
                       sigmaY: 10 * animation.value,
@@ -6920,16 +6920,4 @@ class _ReactionsSheetState extends State<_ReactionsSheet> {
       },
     );
   }
-}
-
-/// A colour filter that makes colours [s] times as saturated (1: as they are).
-ColorFilter _saturate(double s) {
-  const r = .2126, g = .7152, b = .0722;
-  final i = 1 - s;
-  return ColorFilter.matrix([
-    r * i + s, g * i, b * i, 0, 0, //
-    r * i, g * i + s, b * i, 0, 0,
-    r * i, g * i, b * i + s, 0, 0,
-    0, 0, 0, 1, 0,
-  ]);
 }
