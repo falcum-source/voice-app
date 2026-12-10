@@ -30,7 +30,14 @@ class _FriendsViewState extends State<FriendsView> {
   bool linkOpen = false; // the friend link part, opened by tapping its heading
 
   @override
+  void initState() {
+    super.initState();
+    widget.state.friendsShown(true);
+  }
+
+  @override
   void dispose() {
+    widget.state.friendsShown(false);
     username.dispose();
     super.dispose();
   }
