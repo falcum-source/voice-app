@@ -373,12 +373,14 @@ class _ProfileCardState extends State<_ProfileCard> {
                 const Icon(Icons.edit_outlined, size: 16, color: mutedText),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text(
-                    custom?.label ?? 'Set a custom status',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontWeight: FontWeight.w600, color: custom == null ? mutedText : null),
-                  ),
+                  child: custom != null && !custom.expired
+                      ? CustomStatusLine(custom, maxLines: 2, style: const TextStyle(fontWeight: FontWeight.w600))
+                      : const Text(
+                          'Set a custom status',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontWeight: FontWeight.w600, color: mutedText),
+                        ),
                 ),
                 if (custom != null)
                   IconButton(
@@ -572,7 +574,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                   // Their custom status, if they have one.
                   if (_customStatus case final custom?) ...[
                     const SizedBox(height: 6),
-                    Text(custom.label, style: const TextStyle(fontSize: 14)),
+                    CustomStatusLine(custom, maxLines: 3, style: const TextStyle(fontSize: 14)),
                   ],
                   const SizedBox(height: 16),
                   if (error != null)

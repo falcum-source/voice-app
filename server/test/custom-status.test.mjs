@@ -114,6 +114,20 @@ test('a custom status shows in member, friend and DM lists, on the profile card 
   assert.ok(!('customStatus' in (await api('GET', '/api/me', { token: dee.token })).body.user));
 });
 
+test('a custom status can have a custom emoji (yours or a server\'s), sent apart so older apps show just the text', async () => {
+  const fay = await person('fay');
+  const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
+  const mine = await (await fetch(`${base}/api/me/custom-emojis?name=cool_cat`, { method: 'POST', body: png,
+    headers: { 'content-type': 'image/png', authorization: 'Bearer ' + fay.token } })).json();
+  const token = `<:cool_cat:${mine.mine[0].id}>`;
+  const set = await api('PUT', '/api/me/custom-status', { token: fay.token, body: { text: 'Chilling', emoji: token } });
+  assert.deepEqual(set.body.customStatus, { text: 'Chilling', customEmoji: token });
+  assert.deepEqual((await api('GET', '/api/me', { token: fay.token })).body.user.customStatus, { text: 'Chilling', customEmoji: token });
+  // One that doesn't exist: refused.
+  const gone = await api('PUT', '/api/me/custom-status', { token: fay.token, body: { emoji: '<:nope:00000000-0000-0000-0000-000000000000>' } });
+  assert.equal(gone.status, 400);
+});
+
 test('custom statuses are kept when the server restarts', async () => {
   const db = openDatabase(':memory:');
   const first = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000 }).listen(0);

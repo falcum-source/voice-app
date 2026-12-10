@@ -123,6 +123,8 @@ class User {
 /// when you clear it).
 class CustomStatus {
   const CustomStatus({this.emoji, this.text = '', this.until});
+
+  /// An ordinary emoji, or a custom one (yours or a server's) as <:name:id>.
   final String? emoji;
   final String text;
   final DateTime? until;
@@ -136,7 +138,9 @@ class CustomStatus {
   /// From the server's `customStatus` (absent, or from an older server: null).
   static CustomStatus? fromJson(Object? json) {
     if (json is! Map) return null;
-    final emoji = json['emoji'];
+    // A custom emoji comes as `customEmoji`, apart, so apps from before show just the text.
+    final custom = json['customEmoji'];
+    final emoji = custom is String && CustomEmoji.fromToken(custom) != null ? custom : json['emoji'];
     final text = json['text'];
     final until = json['until'];
     final status = CustomStatus(
@@ -148,7 +152,7 @@ class CustomStatus {
   }
 
   Map<String, dynamic> toJson() => {
-    'emoji': ?emoji,
+    if (emoji != null) (CustomEmoji.fromToken(emoji!) != null ? 'customEmoji' : 'emoji'): emoji,
     if (text.isNotEmpty) 'text': text,
     if (until != null) 'until': until!.millisecondsSinceEpoch,
   };
