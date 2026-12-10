@@ -1,4 +1,5 @@
 import Flutter
+import Photos
 import UIKit
 import UserNotifications
 
@@ -76,6 +77,35 @@ import UserNotifications
         forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
       ) { [weak self] _ in
         self?.deviceChannel?.invokeMethod("thermal", arguments: ProcessInfo.processInfo.thermalState.rawValue)
+      }
+    }
+    // Saving a picture or video from a chat into Photos (lib/file_saver_io.dart): "saved", or "denied" when you
+    // haven't let Destinova add to your photos.
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DestinovaFiles") {
+      let channel = FlutterMethodChannel(name: "destinova/files", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { call, result in
+        guard call.method == "saveMedia", let args = call.arguments as? [String: String],
+          let path = args["path"], let type = args["type"]
+        else { return result(FlutterMethodNotImplemented) }
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+          guard status == .authorized || status == .limited else {
+            return DispatchQueue.main.async { result("denied") }
+          }
+          PHPhotoLibrary.shared().performChanges({
+            let options = PHAssetResourceCreationOptions()
+            options.originalFilename = args["name"]
+            PHAssetCreationRequest.forAsset().addResource(
+              with: type.hasPrefix("video/") ? .video : .photo, fileURL: URL(fileURLWithPath: path), options: options)
+          }) { done, error in
+            DispatchQueue.main.async {
+              if done {
+                result("saved")
+              } else {
+                result(FlutterError(code: "save", message: error?.localizedDescription, details: nil))
+              }
+            }
+          }
+        }
       }
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DestinovaPush") {
