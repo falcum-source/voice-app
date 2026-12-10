@@ -3,6 +3,7 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -126,6 +127,11 @@ void PlacementChanged(HWND window);
 
 // Saves now if a save is waiting (the window is closing).
 void SavePlacementNow();
+
+// A video's picture, as Windows shows it for the file (its own thumbnail, from near the start), at most [size] on its
+// long side: [pixels] blue, green, red, unused, top row first. False when Windows can't make one (no thumbnail for that
+// kind of video, or it can't be read).
+bool VideoFrame(const std::wstring& path, int size, int* width, int* height, std::vector<uint8_t>* pixels);
 
 }  // namespace desktop
 

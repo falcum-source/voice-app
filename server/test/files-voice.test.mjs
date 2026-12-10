@@ -150,3 +150,45 @@ test('encrypted DMs: files and voice messages go scrambled, names and loudness t
   const last = (await api('GET', '/api/dms', { token: ben.token })).body.dms[0].last;
   assert.equal(last.hasVoice, true);
 });
+
+test('encrypted videos: the app sends the first frame (scrambled), once and before sending', async () => {
+  const [ana, ben] = [await person('encvana'), await person('encvben')];
+  await api('POST', '/api/friends', { token: ana.token, body: { username: ben.username } });
+  await api('POST', `/api/friends/${ana.id}/accept`, { token: ben.token });
+  const b64 = n => randomBytes(n).toString('base64');
+  const keyPair = () => ({ publicKey: b64(32), privateKey: b64(60), salt: b64(16), iterations: 310000 });
+  for (const who of [ana, ben]) await api('PUT', '/api/me/keys', { token: who.token, body: keyPair() });
+  const dm = (await api('POST', '/api/dms', { token: ana.token, body: { userIds: [ben.id] } })).body.dm;
+  const state = (await api('GET', `/api/dms/${dm.id}/keys`, { token: ana.token })).body;
+  const keys = state.members.map(m => ({ userId: m.id, publicKey: m.publicKey, key: b64(92) }));
+  assert.equal((await api('POST', `/api/dms/${dm.id}/keys`, { token: ana.token, body: { version: 1, keys } })).status, 200);
+
+  const video = (await (await upload(ana, `/api/channels/${dm.channelId}/videos?enc=1&width=640&height=360`, randomBytes(4000))).json()).video;
+  assert.equal(video.poster, undefined);
+  const putPoster = (who, bytes) => fetch(`${base}/api/pictures/${video.id}/poster`, {
+    method: 'PUT', headers: { authorization: 'Bearer ' + who.token, 'content-type': 'application/octet-stream' }, body: bytes,
+  });
+  const frame = randomBytes(500);
+  assert.equal((await putPoster(ben, frame)).status, 404); // not theirs
+  assert.equal((await putPoster(ana, randomBytes(10))).status, 400);
+  const put = await putPoster(ana, frame);
+  assert.equal(put.status, 200);
+  assert.equal((await put.json()).video.poster, true);
+  assert.equal((await putPoster(ana, frame)).status, 409); // only once
+
+  const sent = (await api('POST', `/api/channels/${dm.channelId}/messages`, { token: ana.token, body: { cipher: b64(40), enc: 1, pictureId: video.id } })).body.message;
+  assert.equal(sent.video.poster, true);
+  const got = await fetch(`${base}/api/pictures/${video.id}/poster`, { headers: { authorization: 'Bearer ' + ben.token } });
+  assert.equal(got.status, 200);
+  assert.equal(got.headers.get('content-type'), 'application/octet-stream');
+  assert.deepEqual(Buffer.from(await got.arrayBuffer()), frame);
+
+  // An unencrypted video's first frame comes from the server, not the app.
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Clips' } })).body.group;
+  const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), Buffer.alloc(2000)]);
+  const plain = (await (await upload(ana, `/api/channels/${group.channels[0].id}/videos?width=640&height=360`, mp4)).json()).video;
+  const plainPut = await fetch(`${base}/api/pictures/${plain.id}/poster`, {
+    method: 'PUT', headers: { authorization: 'Bearer ' + ana.token, 'content-type': 'image/jpeg' }, body: frame,
+  });
+  assert.equal(plainPut.status, 400);
+});

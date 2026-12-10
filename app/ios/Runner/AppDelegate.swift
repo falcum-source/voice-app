@@ -1,3 +1,4 @@
+import AVFoundation
 import Flutter
 import Photos
 import UIKit
@@ -10,6 +11,19 @@ import UserNotifications
   private var pushChannel: FlutterMethodChannel?
   private var pendingTarget: String?
   private var deviceChannel: FlutterMethodChannel?
+
+  /// A video's first frame, turned the way it's shown, at most [size] on its long side, as a JPEG.
+  static func videoFrame(path: String, size: Int, done: @escaping (Data?) -> Void) {
+    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: path)))
+    generator.appliesPreferredTrackTransform = true
+    generator.maximumSize = CGSize(width: size, height: size)
+    let jpeg = { (image: CGImage?) in done(image.flatMap { UIImage(cgImage: $0).jpegData(compressionQuality: 0.85) }) }
+    if #available(iOS 16, *) {
+      generator.generateCGImageAsynchronously(for: .zero) { image, _, _ in jpeg(image) }
+    } else {
+      DispatchQueue.global(qos: .userInitiated).async { jpeg(try? generator.copyCGImage(at: .zero, actualTime: nil)) }
+    }
+  }
 
   /// The app's processor time so far (all its threads, user and system), in seconds.
   static func cpuSeconds() -> Double {
@@ -94,6 +108,18 @@ import UserNotifications
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DestinovaFiles") {
       let channel = FlutterMethodChannel(name: "destinova/files", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler { call, result in
+        // A video's first frame as a JPEG (lib/video_poster_io.dart), for one sent to an encrypted chat; nil when it
+        // can't be read.
+        if call.method == "videoFrame" {
+          guard let args = call.arguments as? [String: Any], let path = args["path"] as? String else {
+            return result(nil)
+          }
+          let size = (args["size"] as? Int) ?? 640
+          AppDelegate.videoFrame(path: path, size: size) { jpeg in
+            DispatchQueue.main.async { result(jpeg.map { FlutterStandardTypedData(bytes: $0) }) }
+          }
+          return
+        }
         guard call.method == "saveMedia", let args = call.arguments as? [String: String],
           let path = args["path"], let type = args["type"]
         else { return result(FlutterMethodNotImplemented) }

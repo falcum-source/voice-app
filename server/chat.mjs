@@ -28,6 +28,8 @@ export const SLOW_MODES = [0, 5, 10, 30, 60, 300, 900, 3600];
 const TYPING_MS = 6000;
 const WAIT_MS = 25000;
 export const MAX_PICTURE_BYTES = 20 * 1024 * 1024;
+// A video's first frame, sent by the app for an encrypted video (a small JPEG, scrambled).
+const MAX_POSTER_BYTES = 1024 * 1024;
 export const MAX_ALBUM = 10; // the most pictures and videos sent together in one message
 export const MAX_VIDEO_BYTES = 250 * 1024 * 1024;
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -150,7 +152,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       wave, duration) VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?)`),
     pictureInfo: db.prepare(`SELECT id, channel_id, user_id, width, height, attached, enc, video, length(poster) > 0 AS has_poster
       FROM pictures WHERE id = ?`),
-    poster: db.prepare('SELECT channel_id, poster FROM pictures WHERE id = ?'),
+    poster: db.prepare('SELECT channel_id, poster, enc FROM pictures WHERE id = ?'),
+    setPoster: db.prepare('UPDATE pictures SET poster = ? WHERE id = ?'),
     attachmentInfo: db.prepare('SELECT id, type, enc, kind, name, wave, duration, length(image) AS size FROM pictures WHERE id = ?'),
     isVideo: db.prepare('SELECT video FROM pictures WHERE id = ?'),
     attachmentKind: db.prepare('SELECT kind FROM pictures WHERE id = ?'),
@@ -1223,12 +1226,26 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         const row = q.poster.get(req.params.pictureId);
         if (!row?.poster?.length) fail(404, 'That video has no picture.');
         channelFor(req, row.channel_id);
-        res.set({ 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' });
+        res.set({ 'content-type': row.enc ? 'application/octet-stream' : 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' });
         res.end(Buffer.from(row.poster));
       } catch (error) {
         next(error);
       }
     });
+
+    // The first frame of an encrypted video you've just uploaded, made and scrambled by your app (the server can't
+    // read the video, so it can't make one itself). Only before it's sent, and only once. Its raw scrambled bytes.
+    app.put('/api/pictures/:pictureId/poster', auth, pictureLimit, raw({ type: () => true, limit: MAX_POSTER_BYTES }), route(req => {
+      const p = q.pictureInfo.get(req.params.pictureId);
+      if (!p || !p.video || p.user_id !== req.user.id) fail(404, 'That video is gone.');
+      // An unencrypted one gets its first frame from the server (which checks it like any picture).
+      if (!p.enc) fail(400, 'The server makes this video’s picture itself.');
+      if (p.attached || p.has_poster) fail(409, 'That video already has its picture.');
+      const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (bytes.length <= 28) fail(400, 'Send the video’s first frame.');
+      q.setPoster.run(bytes, p.id);
+      return { video: pictureShape(p.id) };
+    }));
 
     // A link to play a video you can see, for players that can't send the sign-in header (see media.mjs). Encrypted
     // ones aren't streamed: the app has to open the whole video first.

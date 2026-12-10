@@ -919,4 +919,36 @@ void Stop() {
   StopUsage();
 }
 
+bool VideoFrame(const std::wstring& path, int size, int* width, int* height, std::vector<uint8_t>* pixels) {
+  if (path.empty() || size <= 0) return false;
+  IShellItemImageFactory* factory = nullptr;
+  if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&factory)))) return false;
+  HBITMAP bitmap = nullptr;
+  // Only a real thumbnail (not the file type's icon).
+  const HRESULT made = factory->GetImage(SIZE{size, size}, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT, &bitmap);
+  factory->Release();
+  if (FAILED(made) || !bitmap) return false;
+  BITMAP info = {};
+  bool ok = GetObjectW(bitmap, sizeof(info), &info) != 0 && info.bmWidth > 0 && info.bmHeight != 0;
+  if (ok) {
+    const int w = info.bmWidth;
+    const int h = info.bmHeight < 0 ? -info.bmHeight : info.bmHeight;
+    BITMAPINFO format = {};
+    format.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    format.bmiHeader.biWidth = w;
+    format.bmiHeader.biHeight = -h;  // top row first
+    format.bmiHeader.biPlanes = 1;
+    format.bmiHeader.biBitCount = 32;
+    format.bmiHeader.biCompression = BI_RGB;
+    pixels->assign(static_cast<size_t>(w) * h * 4, 0);
+    HDC screen = GetDC(nullptr);
+    ok = GetDIBits(screen, bitmap, 0, h, pixels->data(), &format, DIB_RGB_COLORS) == h;
+    ReleaseDC(nullptr, screen);
+    *width = w;
+    *height = h;
+  }
+  DeleteObject(bitmap);
+  return ok;
+}
+
 }  // namespace desktop

@@ -11,6 +11,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'e2ee.dart';
 import 'perf_context.dart';
+import 'pictures.dart';
+import 'video_poster.dart';
 
 class ApiException implements Exception {
   ApiException(this.status, this.message, {this.appeal});
@@ -1525,11 +1527,13 @@ class ChatPicture {
   /// A video, not a picture (fetched the same way).
   final bool video;
 
-  /// A video whose first frame the server keeps (not an encrypted one), to show before it's played.
+  /// A video whose first frame the server keeps, to show before it's played (for an encrypted one, made and scrambled
+  /// by the app that sent it).
   final bool poster;
 
   /// That first frame, loaded like a picture (a JPEG); null when there's none.
-  ChatPicture? get posterPicture => video && poster ? ChatPicture('$id/poster', width, height) : null;
+  ChatPicture? get posterPicture =>
+      video && poster ? ChatPicture('$id/poster', width, height, chatId: chatId, enc: enc) : null;
 
   /// For an end-to-end encrypted picture: its conversation and the key version it was locked with.
   final String? chatId;
@@ -2978,6 +2982,9 @@ class Api {
   Future<ChatPicture> uploadPicture(String channelId, OutgoingPicture picture) async {
     final lock = await _lockFor(channelId);
     final what = picture.video ? 'video' : 'picture';
+    // In an encrypted chat the server can't read a video, so its first frame (shown before it's played) is made here,
+    // while it uploads.
+    final poster = lock != null && picture.video ? videoPoster(picture.bytes, picture.type) : null;
     final body = await _bytes(
       'POST',
       '/api/channels/$channelId/${what}s?width=${picture.width}&height=${picture.height}${lock == null ? '' : '&enc=${lock.$2.$2}'}',
@@ -2987,6 +2994,23 @@ class Api {
     );
     final json = (jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)[what] as Map<String, dynamic>;
     if (lock != null) json['chat'] = lock.$1;
+    if (lock != null && poster != null && json['poster'] != true) {
+      // Scrambled like the video. Sending the video doesn't wait on it working.
+      final frame = await poster.catchError((Object _) => null);
+      if (frame != null) {
+        try {
+          await _bytes(
+            'PUT',
+            '/api/pictures/${json['id']}/poster',
+            body: await e2ee.encryptBytes(lock.$1, lock.$2, frame),
+            type: 'application/octet-stream',
+            timeout: const Duration(minutes: 1),
+          );
+          json['poster'] = true;
+          Pictures.instance.put('${json['id']}/poster', frame);
+        } catch (_) {}
+      }
+    }
     return ChatPicture.fromJson(json, video: picture.video);
   }
 

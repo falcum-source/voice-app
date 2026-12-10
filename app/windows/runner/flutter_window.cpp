@@ -253,6 +253,20 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "hideToTray") {
           tray::HideWindow(GetHandle());
           result->Success();
+        } else if (method == "videoFrame") {
+          // A video's first frame (lib/video_poster_io.dart), for one sent to an encrypted chat: its pixels, or null.
+          int width = 0, height = 0;
+          std::vector<uint8_t> pixels;
+          if (desktop::VideoFrame(WideArgument(args, "path"), static_cast<int>(IntArgument(args, "size")), &width,
+                                  &height, &pixels)) {
+            result->Success(flutter::EncodableValue(flutter::EncodableMap{
+                {flutter::EncodableValue("width"), flutter::EncodableValue(width)},
+                {flutter::EncodableValue("height"), flutter::EncodableValue(height)},
+                {flutter::EncodableValue("pixels"), flutter::EncodableValue(std::move(pixels))},
+            }));
+          } else {
+            result->Success();
+          }
         } else if (method == "machine") {
           flutter::EncodableList cards;
           for (const std::string& card : desktop::GraphicsCards()) cards.push_back(flutter::EncodableValue(card));

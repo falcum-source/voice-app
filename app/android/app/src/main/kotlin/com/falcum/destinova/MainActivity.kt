@@ -7,6 +7,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -17,6 +19,7 @@ import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.PrintWriter
@@ -32,6 +35,29 @@ class MainActivity : FlutterActivity() {
         if (!inVoice) return super.popSystemNavigator()
         moveTaskToBack(true)
         return true
+    }
+
+    private fun videoFrame(path: String, size: Int): ByteArray? {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(path)
+            val found = if (Build.VERSION.SDK_INT >= 27) {
+                retriever.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, size, size)
+            } else {
+                retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            }
+            val frame = found ?: return null
+            val out = ByteArrayOutputStream()
+            frame.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            frame.recycle()
+            return out.toByteArray()
+        } finally {
+            try {
+                retriever.release()
+            } catch (e: Exception) {
+                // Already let go.
+            }
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -121,6 +147,19 @@ class MainActivity : FlutterActivity() {
         // Opening a file sent in a chat with an app that can (see lib/file_saver_io.dart): false when none can. And
         // saving a picture or video from a chat into the phone's photos.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/files").setMethodCallHandler { call, result ->
+            if (call.method == "videoFrame") {
+                // A video's first frame as a JPEG (lib/video_poster_io.dart), for one sent to an encrypted chat; null
+                // when it can't be read. Not on the main thread.
+                Thread {
+                    val jpeg = try {
+                        videoFrame(call.argument<String>("path")!!, call.argument<Int>("size") ?: 640)
+                    } catch (e: Exception) {
+                        null
+                    }
+                    runOnUiThread { result.success(jpeg) }
+                }.start()
+                return@setMethodCallHandler
+            }
             if (call.method == "saveMedia") {
                 // Copying a video can take a moment: not on the main thread.
                 Thread {
