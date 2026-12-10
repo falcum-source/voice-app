@@ -2911,8 +2911,10 @@ class VoiceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Mutes or unmutes. While deafened it undeafens and unmutes (like Discord).
   Future<void> toggleMic() async {
     if (deafened) {
+      micOn = true;
       return toggleDeafen();
     }
     micOn = !micOn;
@@ -2921,10 +2923,11 @@ class VoiceController extends ChangeNotifier {
     await _applyMic();
   }
 
-  /// Deafened: you hear no one, and you're muted too (like Discord).
+  /// Deafened: you hear no one, and you're muted too. Undeafening leaves your microphone as it was before: muted if
+  /// you had muted it, on otherwise. This is how Discord does it, so one shortcut for both apps keeps them in step
+  /// (undeafening used to always unmute here, and from then on each press muted one app and unmuted the other).
   Future<void> toggleDeafen() async {
     deafened = !deafened;
-    if (!deafened && !micOn) micOn = true;
     Sounds.instance.deafened(deafened);
     notifyListeners();
     _applyListening();
