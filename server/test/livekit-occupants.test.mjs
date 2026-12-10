@@ -1,0 +1,30 @@
+// A self-hosted LiveKit can list a room with people in it as having 0: the room is still asked who's in it, or
+// everyone not in the room saw it empty.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { liveKit } from '../livekit.mjs';
+
+test('occupants asks every running room, even one listed with 0 people', async () => {
+  const lk_ = createServer((req, res) => {
+    let body = '';
+    req.on('data', d => { body += d; });
+    req.on('end', () => {
+      const reply = req.url.endsWith('/ListRooms')
+        ? { rooms: [{ name: 'room_a', num_participants: 0 }, { name: 'room_b' }] }
+        : { participants: JSON.parse(body).room === 'room_a' ? [{ identity: 'u1' }, { identity: 'u2' }] : [{ identity: 'u3' }] };
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply));
+    });
+  });
+  await new Promise(resolve => lk_.listen(0, '127.0.0.1', resolve));
+  try {
+    const lk = liveKit({ url: `ws://127.0.0.1:${lk_.address().port}`, apiKey: 'k', apiSecret: 's' });
+    const found = await lk.occupants(['room_a', 'room_b', 'room_c']);
+    assert.deepEqual(found.get('room_a'), ['u1', 'u2']);
+    assert.deepEqual(found.get('room_b'), ['u3']);
+    assert.deepEqual(found.get('room_c'), []);
+  } finally {
+    lk_.closeAllConnections();
+    lk_.close();
+  }
+});
