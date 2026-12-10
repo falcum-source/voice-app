@@ -421,10 +421,14 @@ class ServerSettings {
     this.filterPunish = const FilterPunishment(),
     this.everyoneMentions = false,
     this.inviteButton = const InviteButton(),
+    this.inviteChannelId,
   });
 
   /// How the button on this server's invite cards looks.
   final InviteButton inviteButton;
+
+  /// The channel people joining with the invite open in (null: the usual one). Always one everyone can see.
+  final String? inviteChannelId;
 
   /// Whether everyone in the server can use @everyone, @here and mention every role (off: only roles with
   /// [ServerPermission.mentionEveryone]).
@@ -468,6 +472,7 @@ class ServerSettings {
         : const FilterPunishment(),
     everyoneMentions: json['everyoneMentions'] == true,
     inviteButton: InviteButton.fromJson(json['inviteButton']),
+    inviteChannelId: json['inviteChannelId'] as String?,
   );
 }
 
@@ -2391,8 +2396,11 @@ class Api {
     return (Group.fromJson(json['group'] as Map<String, dynamic>), (json['imported'] as Map?)?.cast<String, dynamic>() ?? {});
   }
 
-  Future<Group> joinGroup(String code) async =>
-      Group.fromJson((await _send('POST', '/api/groups/join', {'code': code}))['group'] as Map<String, dynamic>);
+  /// Joins with an invite: the server, and the channel the invite opens in (null: the usual one).
+  Future<(Group, String?)> joinGroup(String code) async {
+    final json = await _send('POST', '/api/groups/join', {'code': code});
+    return (Group.fromJson(json['group'] as Map<String, dynamic>), json['channelId'] as String?);
+  }
   Future<void> renameGroup(String id, String name) => _send('PATCH', '/api/groups/$id', {'name': name});
 
   Future<Group> _groupFrom(Future<Map<String, dynamic>> request) async =>

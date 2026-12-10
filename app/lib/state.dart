@@ -1606,9 +1606,17 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> joinGroup(String code) async {
-    final joined = await api.joinGroup(code);
+    final (joined, channelId) = await api.joinGroup(code);
     await refreshGroups();
+    // A server whose invite opens in a chosen channel: that one (it's public), on phones too. Else the usual one.
     await openGroup(joined.id);
+    if (channelId == null || group?.id != joined.id) return;
+    for (final c in group!.channels) {
+      if (c.id == channelId) {
+        openChannel(c);
+        break;
+      }
+    }
   }
 
   Future<void> leaveOrDeleteGroup(Group g) async {

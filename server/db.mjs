@@ -790,6 +790,10 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'invite_button_effect')) {
     db.exec("ALTER TABLE server_settings ADD COLUMN invite_button_effect TEXT NOT NULL DEFAULT ''");
   }
+  // The channel people joining with the server's invite open in (NULL: the app's usual one). Only a public channel.
+  if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'invite_channel_id')) {
+    db.exec('ALTER TABLE server_settings ADD COLUMN invite_channel_id TEXT REFERENCES channels(id) ON DELETE SET NULL');
+  }
   // Everyone's name ends in # and 4 digits (ana#4821): the name is what people see, and the whole thing is how they're
   // added as a friend, so names don't have to be unique. Accounts from before get theirs here. The two accounts with
   // an .invalid email (Deleted user, the app review account) keep a plain name.

@@ -3094,6 +3094,14 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
   ].take(20).toList();
   final sent = <String>{};
   final sending = <String>{};
+  // Where people joining with the link land: a channel everyone sees (not private, not in a private category, not
+  // the audit log), picked by those who manage the server.
+  var landing = group.settings?.inviteChannelId;
+  final public = [
+    for (final c in group.channels)
+      if (c.viewRoles == null && c.kind != 'audit' && categoryIn(group, c.categoryId)?.viewRoles == null) c,
+  ];
+  final picksLanding = group.can(ServerPermission.manageServer) && group.settings != null && public.isNotEmpty;
   await showAppDialog<void>(
     context: context,
     builder: (context) => StatefulBuilder(
@@ -3111,6 +3119,36 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
               ),
               const SizedBox(height: 16),
               CopyLinkBox(link: inviteLinkOf(state.api, code)),
+              if (picksLanding) ...[
+                const SizedBox(height: 16),
+                DropdownButtonFormField<String?>(
+                  key: ValueKey(landing), // shows the saved one again if saving fails
+                  initialValue: public.any((c) => c.id == landing) ? landing : null,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Opens in',
+                    helperText: 'The channel people see first after joining. Only channels everyone can see.',
+                    helperMaxLines: 2,
+                  ),
+                  items: [
+                    const DropdownMenuItem<String?>(child: Text('The first channel')),
+                    for (final c in public)
+                      DropdownMenuItem<String?>(value: c.id, child: Text('# ${c.name}', overflow: TextOverflow.ellipsis)),
+                  ],
+                  onChanged: (id) async {
+                    final before = landing;
+                    setLocal(() => landing = id);
+                    try {
+                      state.setGroup(await state.api.saveServerSettings(group.id, {'inviteChannelId': id}));
+                    } catch (e) {
+                      if (context.mounted) {
+                        setLocal(() => landing = before);
+                        showError(context, e);
+                      }
+                    }
+                  },
+                ),
+              ],
               if (recent.isNotEmpty) ...[
                 const SizedBox(height: 20),
                 const Text(
