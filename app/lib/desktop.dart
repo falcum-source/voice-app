@@ -44,6 +44,9 @@ class Desktop {
   /// Why Windows didn't show the last badge, if it didn't (shown in Settings → Notifications).
   static String? badgeProblem;
 
+  /// The window covering the whole monitor, taskbar included, or back as it was.
+  static Future<void> fullScreen(bool on) => _call('fullScreen', {'on': on});
+
   /// Flashes the taskbar button until the window is opened (not while it's in front).
   static Future<void> flash() => _call('flash');
 

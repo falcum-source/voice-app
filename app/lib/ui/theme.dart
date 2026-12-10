@@ -687,13 +687,14 @@ class AppBackground extends StatelessWidget {
           ),
         ),
         Positioned.fill(child: RepaintBoundary(child: child)),
-        if (grain) const Positioned.fill(child: IgnorePointer(child: RepaintBoundary(child: _Grain()))),
+        // Not in the see-through window: there Windows blends it with the desktop behind and it shows as grain.
+        if (grain && !clear) const Positioned.fill(child: IgnorePointer(child: RepaintBoundary(child: _Grain()))),
       ],
     );
   }
 }
 
-/// Faint noise over the whole app in frosted glass. The glows are soft and dark, and the see-through panels on top
+/// Faint noise over the whole app in frosted glass (not in the see-through window, where it showed as grain). The glows are soft and dark, and the see-through panels on top
 /// squeeze them into a few shades, so on a screen's 256 levels they showed as flat steps with hard edges (banding).
 /// Adding 0-2 levels of random noise at the very end breaks those edges up, which the glows' own smoothing can't, as
 /// the panels' tint undoes it. Too faint to see as grain. Made per pixel by a shader (shaders/grain.frag): a repeated

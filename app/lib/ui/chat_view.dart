@@ -1869,7 +1869,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (message.pending || message.failed || heldId != null) return;
     final box = bubbleKey.currentContext?.findRenderObject() as RenderBox?;
     if (box == null || !box.attached) return;
-    final rect = box.localToGlobal(Offset.zero) & box.size;
+    // Measured from the page layer the held message is shown on, not the window: on a PC the title bar (and on the
+    // website the download bar) sits above it, and the message would be lifted out that much lower.
+    final navigator = Navigator.of(context);
+    final layer = navigator.overlay?.context.findRenderObject() ?? navigator.context.findRenderObject();
+    final rect = box.localToGlobal(Offset.zero, ancestor: layer) & box.size;
     unawaited(HapticFeedback.mediumImpact());
     final canDeleteForAll = _canDeleteForAll(message);
     final actions = <_HoldAction>[
@@ -4945,8 +4949,10 @@ class _HoldLayer extends StatelessWidget {
   static const _gap = 10.0;
 
   @override
-  Widget build(BuildContext context) {
-    final screen = MediaQuery.sizeOf(context);
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, c) => _build(context, c.biggest));
+
+  // [screen]: the page layer's size, which on a PC is the window less its title bar.
+  Widget _build(BuildContext context, Size screen) {
     final padding = MediaQuery.paddingOf(context);
     final top0 = padding.top + 12, bottom0 = screen.height - padding.bottom - 12;
     final barH = reactions == null ? 0.0 : _barHeight + _gap;
@@ -4989,15 +4995,20 @@ class _HoldLayer extends StatelessWidget {
       type: MaterialType.transparency,
       child: Stack(
         children: [
-          // The chat behind, dimmed and blurred. A tap here puts the message back.
+          // The chat behind, dimmed and blurred. A tap here puts the message back. Blurred strongly enough that
+          // words and pictures melt into a smooth wash: a light blur left them as grey smudges, which looked dirty.
           Positioned.fill(
             child: GestureDetector(
               onTap: () => Navigator.pop(context),
               child: AnimatedBuilder(
                 animation: animation,
                 builder: (context, _) => BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 10 * animation.value, sigmaY: 10 * animation.value),
-                  child: ColoredBox(color: Colors.black.withValues(alpha: .45 * animation.value)),
+                  filter: ImageFilter.blur(
+                    sigmaX: 18 * animation.value,
+                    sigmaY: 18 * animation.value,
+                    tileMode: TileMode.mirror,
+                  ),
+                  child: ColoredBox(color: Colors.black.withValues(alpha: .3 * animation.value)),
                 ),
               ),
             ),
