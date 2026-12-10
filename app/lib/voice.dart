@@ -2132,6 +2132,43 @@ class VoiceController extends ChangeNotifier {
     return (height: q.height, fps: q.fps, kbps: kbpsFor(q));
   }
 
+  /// What your live screen goes out at before the call's limit: [_sharedAt], but never bigger than the picture
+  /// captured, so a 1080p screen (or a small window) picked at 1440p goes out at its own size, with the bitrate for
+  /// that size rather than 1440p's (a bitrate picked by hand stays as picked).
+  ({int height, int fps, int kbps}) get _sentAt {
+    final shared = _sharedAt;
+    final short = _sourceSize?.short;
+    if (isPhone || short == null || short + 8 >= shared.height) return shared;
+    final height = short.round();
+    if (screenKbps != null) return (height: height, fps: shared.fps, kbps: shared.kbps);
+    final preset = ScreenQuality.values.where((v) => v.height == height && v.fps == shared.fps).firstOrNull;
+    final kbps = preset?.kbps ?? (shared.kbps * height * height / (shared.height * shared.height)).round();
+    return (height: height, fps: shared.fps, kbps: kbps);
+  }
+
+  /// The short side of your live screen's captured picture in pixels, once it's known (see [_limitOwnScreen]).
+  double? get liveSourceHeight => sharingScreen ? _sourceSize?.short : null;
+
+  /// The short side of your biggest screen in pixels, in the Windows app (null on the website and phones, where it
+  /// isn't known): a screen can't go out above it, so the Go live dialog doesn't offer more.
+  static double? get biggestScreen {
+    if (kIsWeb || isPhone) return null;
+    double? most;
+    for (final d in WidgetsBinding.instance.platformDispatcher.displays) {
+      final short = min(d.size.width, d.size.height);
+      if (short > 0 && (most == null || short > most)) most = short;
+    }
+    return most;
+  }
+
+  /// Whether [q] is bigger than a picture [short] pixels tall (null: not known, so it fits).
+  static bool tallerThan(ScreenQuality q, double? short) => short != null && q.height > short + 8;
+
+  /// [q], or the best quality below it that fits a picture [short] pixels tall.
+  static ScreenQuality fitting(ScreenQuality q, double? short) => !tallerThan(q, short)
+      ? q
+      : ScreenQuality.values.lastWhere((v) => v.index < q.index && !tallerThan(v, short), orElse: () => ScreenQuality.values.first);
+
   bool _changingLiveQuality = false;
 
   void _forgetLiveQuality() {
@@ -2186,14 +2223,14 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  /// What your live screen actually goes out at, when the call's limit lowers it (see [ScreenLimit]); else null.
+  /// What your live screen actually goes out at, when the call's limit (see [ScreenLimit]) or the size of what you
+  /// share (see [_sentAt]) makes it lower than the quality picked; else null.
   String? get screenLoweredTo {
-    final shared = _sharedAt;
     if (!sharingScreen) return null;
-    final limit = screenLimit;
-    if (!limit.lowers(shared.height, shared.fps)) return null;
-    final height = min(shared.height, limit.height);
-    return '${height}p, ${min(shared.fps, limit.fps)} fps';
+    final shared = _sharedAt, sent = _sentAt, limit = screenLimit;
+    final height = min(sent.height, limit.height), fps = min(sent.fps, limit.fps);
+    if (height >= shared.height && fps >= shared.fps) return null;
+    return '${height}p, $fps fps';
   }
 
   // Keeping your live screen within the call's limit (see _limitOwnScreen).
@@ -2293,8 +2330,9 @@ class VoiceController extends ChangeNotifier {
       } catch (_) {}
     }
     final source = _sourceSize ?? _guessSourceSize(shared.height * base.scale);
+    final sent = _sentAt;
     final limit = screenLimit;
-    final maxShort = min(shared.height, limit.height).toDouble();
+    final maxShort = min(sent.height, limit.height).toDouble();
     // A phone's one copy also keeps its long side within 1080p's (a phone's screen is often bigger, up to 1440x3200,
     // which made Android's encoder fall behind and the picture choppy). The iPhone's one copy keeps its
     // full size: its H.264 encoder is handed the full frame whatever the copy's size, and wrote past a smaller copy's
@@ -2304,10 +2342,10 @@ class VoiceController extends ChangeNotifier {
         : base.scale *
             max(1.0, max(source.short / base.scale / maxShort, isPhone ? source.long / base.scale / (maxShort * 16 / 9) : 0));
     // The frame rate and bitrate of the quality it goes out at (see setLiveScreenQuality), within the limit.
-    final fps = min(isPhone ? base.fps ?? shared.fps : shared.fps, limit.fps);
+    final fps = min(isPhone ? base.fps ?? sent.fps : sent.fps, limit.fps);
     // A bitrate picked by hand (screenKbps) may go above the quality's own while yours is the only screen live.
     final kbps = min(
-      isPhone ? base.kbps ?? shared.kbps * 1000 : shared.kbps * 1000,
+      isPhone ? base.kbps ?? sent.kbps * 1000 : sent.kbps * 1000,
       (screenKbps != null && limit == ScreenLimit.none ? max(limit.kbps, screenKbps!) : limit.kbps) * 1000,
     );
     // The smaller copies keep their own height (720p, 360p) from the real picture: they were sized from the chosen

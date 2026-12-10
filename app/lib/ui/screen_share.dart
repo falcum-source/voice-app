@@ -88,7 +88,13 @@ class GoLiveDialog extends StatefulWidget {
 enum _ShareKind { screen, window, camera }
 
 class _GoLiveDialogState extends State<GoLiveDialog> {
-  late ScreenQuality _quality = widget.voice.screenQuality;
+  late ScreenQuality _picked = widget.voice.screenQuality;
+
+  /// Sharing a screen in the Windows app, nothing above your biggest screen's size is offered (a 1080p screen can't
+  /// go out at 1440p); a window or camera goes out at most at its own size once live (see VoiceController._sentAt).
+  double? get _screenHeight => _kind == _ShareKind.screen ? VoiceController.biggestScreen : null;
+
+  ScreenQuality get _quality => VoiceController.fitting(_picked, _screenHeight);
   late bool _sound = widget.voice.shareScreenSound;
   late bool _h265 = widget.voice.shareInH265;
   bool _canH265 = false;
@@ -261,9 +267,17 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             const SizedBox(height: 8),
             SegmentedButton<ScreenQuality>(
               showSelectedIcon: false,
-              segments: [for (final q in ScreenQuality.values) ButtonSegment(value: q, label: Text(q.label))],
+              segments: [
+                for (final q in ScreenQuality.values)
+                  ButtonSegment(
+                    value: q,
+                    label: Text(q.label),
+                    enabled: !VoiceController.tallerThan(q, _screenHeight),
+                    tooltip: VoiceController.tallerThan(q, _screenHeight) ? 'Bigger than your screen' : null,
+                  ),
+              ],
               selected: {_quality},
-              onSelectionChanged: (picked) => setState(() => _quality = picked.first),
+              onSelectionChanged: (picked) => setState(() => _picked = picked.first),
             ),
             const SizedBox(height: 6),
             Text(
@@ -635,6 +649,7 @@ class _LiveQualityButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final current = voice.liveScreenQuality;
+    final source = voice.liveSourceHeight;
     final hint = TextStyle(fontSize: 12, color: Theme.of(context).hintColor);
     Widget check(bool on) => SizedBox(width: 26, child: on ? const Icon(Icons.check_rounded, size: 18) : null);
     return PopupMenuButton<Object>(
@@ -648,12 +663,17 @@ class _LiveQualityButton extends StatelessWidget {
         for (final q in ScreenQuality.values)
           PopupMenuItem<Object>(
             value: q,
+            // Not above the size of what you share (a 1080p screen can't go out at 1440p).
+            enabled: q == current || !VoiceController.tallerThan(q, source),
             child: Row(
               children: [
                 check(q == current),
                 Text(q.label),
                 const SizedBox(width: 12),
-                Text('~${_uploadMbps(voice, q)} Mbit/s', style: hint),
+                Text(
+                  VoiceController.tallerThan(q, source) ? 'Bigger than what you share' : '~${_uploadMbps(voice, q)} Mbit/s',
+                  style: hint,
+                ),
               ],
             ),
           ),
