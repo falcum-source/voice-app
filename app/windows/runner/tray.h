@@ -8,12 +8,14 @@
 
 // The app's icon in the notification area (the system tray), for "Close to the system tray" (Settings → App
 // settings): with it on, the close button hides the window there instead of quitting. Clicking the icon brings the
-// window back; its menu has Open and Quit. Only Shell_NotifyIcon and ShowWindow: nothing here touches the
-// see-through glass (FlutterWindow::ReapplyGlass puts it back when the window is shown again).
+// window back; its menu has Open, Check for updates (when [on_check_update] is given) and Quit. Only
+// Shell_NotifyIcon and ShowWindow: nothing here touches the see-through glass (FlutterWindow::ReapplyGlass puts it back when the window is shown again).
 namespace tray {
 
-// Puts the icon in the tray ([tooltip] when hovered), or takes it away. [on_quit] hears Quit in its menu.
-void Set(HWND window, bool on, const std::wstring& tooltip, std::function<void()> on_quit);
+// Puts the icon in the tray ([tooltip] when hovered), or takes it away. [on_quit] hears Quit in its menu,
+// [on_check_update] Check for updates (left out of the menu when empty).
+void Set(HWND window, bool on, const std::wstring& tooltip, std::function<void()> on_quit,
+         std::function<void()> on_check_update);
 
 // Hides the window into the tray (the icon is put there if it isn't yet).
 void HideWindow(HWND window);
