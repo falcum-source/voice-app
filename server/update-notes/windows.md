@@ -1,20 +1,15 @@
-<!-- id: 2026-12-10-roles -->
+<!-- id: 2026-12-10-tray -->
 ## Added
-- Role settings: add or remove a role's members, or give a role to everyone.
-- Save pictures and videos from chats; right-click a picture or GIF shown big to save or copy it.
-- Picture and GIF links open big.
-- Videos in chats show their first frame before you play them.
-- Search: # in front looks only among channels and * among servers, with a tip line on how @, # and * work.
-- The "pinned" line in a chat opens the pinned messages.
-- Setting: effects (snow, moving cards, sliding role names) only move while you're in the app.
+- Closing the window sends the app to the system tray (setting, on by default); the tray icon has Open and Quit.
+- Tickets channels: each server sets up its own ticket types, private tickets, votes, intro and helper roles.
+- Messages show when they were edited ("edited at 12:44").
+- Performance reports go into more detail on what was slow and where.
 
 ## Fixed
-- Opening the app again brings the open window forward instead of starting a second copy.
-- Clicking a search result works, and Enter opens the selected one.
-- Smooth scrolling past link cards, GIFs and pictures.
-- Custom statuses can't contain swearing or slurs.
+- Profile cards show the whole picture, and the Friend chip lines up with the name.
+- Settings > Profile no longer lags: card style samples stop moving when scrolled out of sight.
+- Typing dots line up with profile pictures.
 
 ## To test
-- Role settings: add members to a role, or give it to everyone.
-- Saving a picture or video from a chat.
-- Opening the app from the Start menu while it's already open.
+- Closing to the tray, then opening the app again from the tray icon and the Start menu.
+- Setting up a tickets channel on your own server.
