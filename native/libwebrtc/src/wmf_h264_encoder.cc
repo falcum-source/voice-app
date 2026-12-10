@@ -270,9 +270,11 @@ void WmfH264Encoder::ConfigureCodecApi() {
                 std::max<uint32_t>(target_bitrate_bps_, 100000));
   // Room for a quarter second's worth in one frame: a sudden change (a new scene in a game, a key frame when someone
   // starts watching) gets the bits to look sharp at once, instead of being squeezed into one frame's share and
-  // smearing for a moment. WebRTC's pacer spreads it out on the way.
+  // smearing for a moment. WebRTC's pacer spreads it out on the way. Sized from the most this copy may send and set
+  // only here: changed while streaming (it was, with every new bitrate), NVIDIA's encoder started over with a key
+  // frame each time, about one a second, and the picture went blocky after each.
   SetCodecValue(api.Get(), CODECAPI_AVEncCommonBufferSize,
-                std::max<uint32_t>(target_bitrate_bps_, 100000) / 4);
+                std::max<uint32_t>(std::max(max_bitrate_bps_, target_bitrate_bps_), 100000) / 4);
   SetCodecBool(api.Get(), CODECAPI_AVLowLatencyMode, true);
   SetCodecValue(api.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
   // Key frames only when WebRTC asks (a viewer joins or loses packets), not every second or two: they are big.
@@ -296,6 +298,7 @@ int WmfH264Encoder::InitEncode(const VideoCodec* codec_settings,
   width_ = codec_settings->width & ~1;
   height_ = codec_settings->height & ~1;
   target_bitrate_bps_ = codec_settings->startBitrate * 1000;
+  max_bitrate_bps_ = codec_settings->maxBitrate * 1000;
   encoder_bitrate_bps_ = target_bitrate_bps_;
   window_start_us_ = -1;
   frame_rate_ = codec_settings->maxFramerate;
@@ -630,11 +633,7 @@ void WmfH264Encoder::SetRates(const RateControlParameters& parameters) {
   if (bps == 0 || bps == target_bitrate_bps_) return;  // 0: the layer is paused
   target_bitrate_bps_ = bps;
   window_start_us_ = -1;
-  TellEncoderBitrate(bps);
-  Microsoft::WRL::ComPtr<ICodecAPI> api;
-  if (SUCCEEDED(encoder_.As(&api))) {
-    SetCodecValue(api.Get(), CODECAPI_AVEncCommonBufferSize, bps / 4);
-  }
+  TellEncoderBitrate(bps);  // the mean bitrate only: the buffer size stays as set up (see ConfigureCodecApi)
 }
 
 void WmfH264Encoder::TellEncoderBitrate(uint32_t bps) {

@@ -70,6 +70,7 @@ class WmfH264Encoder : public VideoEncoder {
   int32_t width_ = 0;
   int32_t height_ = 0;
   uint32_t target_bitrate_bps_ = 0;
+  uint32_t max_bitrate_bps_ = 0;  // the most this copy may send (its buffer is sized from it)
   uint32_t frame_rate_ = 30;
   // What the encoder is told to send, kept near what WebRTC asks for by what it really sends (see KeepBitrate).
   uint32_t encoder_bitrate_bps_ = 0;
