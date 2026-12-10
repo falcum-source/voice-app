@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'updater_install_stub.dart' if (dart.library.io) 'updater_install_io.dart' as install;
+import 'webrtc_library.dart';
 
 /// This copy's version, set by the build: the release it is (0.1.3), or for a test build the release it leads up to
 /// (0.1.4-test.240). Empty in development builds, which never update.
@@ -79,7 +80,15 @@ Future<String?> downloadUpdate(AvailableUpdate update, [void Function(double pro
 
 /// Windows: starts a downloaded installer and closes the app; the installer reopens the new version.
 /// Android: opens Android's own "update this app?" screen for the downloaded APK.
-Future<void> runUpdate(String path) => install.run(path);
+/// A test Windows app started with a trial WebRTC library keeps it: an update found at start closes the app before
+/// [WebRtcLibrary.confirmStarted] has run, and the new version would otherwise take that as a failed start and go back
+/// to the usual library.
+Future<void> runUpdate(String path) async {
+  try {
+    await WebRtcLibrary.confirmStarted();
+  } catch (_) {}
+  await install.run(path);
+}
 
 /// Android: deletes a downloaded APK once it's no longer needed (the update is installed).
 Future<void> clearDownloadedUpdate() => install.clear();
