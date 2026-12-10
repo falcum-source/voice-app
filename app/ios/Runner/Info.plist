@@ -29,6 +29,11 @@
 	</array>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<!-- Flutter draws into Apple's own Metal layer, not its FlutterMetalLayer: that one could stay blank after
+	     switching back to the app (mostly during a call), as it waits on a frame from before going to the
+	     background that never finishes. -->
+	<key>FLTUseFlutterMetalLayer</key>
+	<false/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
