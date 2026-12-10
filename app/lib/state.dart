@@ -654,8 +654,24 @@ class AppState extends ChangeNotifier {
   Future<bool> signUp(String email, String username, String password) async {
     final session = await api.signUp(email, username, password);
     if (session == null) return true;
-    await _signedIn(Future.value(session), password);
+    await _newAccount(_signedIn(Future.value(session), password));
     return false;
+  }
+
+  /// A new account sees the welcome tour and community guidelines when Destinova opens ([showTutorial]). Kept until
+  /// it's finished, so closing the app half-way shows it again.
+  bool get tutorialPending => _prefs.getBool('tutorialPending') ?? false;
+
+  Future<void> tutorialDone() => _prefs.setBool('tutorialPending', false);
+
+  Future<void> _newAccount(Future<void> signingIn) async {
+    await _prefs.setBool('tutorialPending', true);
+    try {
+      await signingIn;
+    } catch (_) {
+      if (!signedIn) await tutorialDone();
+      rethrow;
+    }
   }
 
   /// Joins as a guest (test site): only a name. The password is made up here and not shown, so signing out loses
@@ -663,11 +679,11 @@ class AppState extends ChangeNotifier {
   Future<void> joinAsGuest(String username) {
     final random = Random.secure();
     final password = base64Url.encode(List.generate(24, (_) => random.nextInt(256)));
-    return _signedIn(api.joinAsGuest(username, password), password);
+    return _newAccount(_signedIn(api.joinAsGuest(username, password), password));
   }
 
   Future<void> verifySignUp(String email, String code, String password) =>
-      _signedIn(api.verifySignUp(email, code), password);
+      _newAccount(_signedIn(api.verifySignUp(email, code), password));
   Future<void> resetPassword(String email, String code, String password) =>
       _signedIn(api.resetPassword(email, code, password), password);
 
@@ -733,6 +749,7 @@ class AppState extends ChangeNotifier {
     try {
       await api.signOut();
     } catch (_) {}
+    await tutorialDone(); // the next account to sign in here isn't new
     await _forget();
   }
 
