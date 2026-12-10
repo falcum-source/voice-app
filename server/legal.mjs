@@ -48,7 +48,7 @@ ${body}
   const privacy = page('Privacy policy', `
 <h1>Privacy policy</h1>
 <p class="muted">Last updated: ${LEGAL_UPDATED}</p>
-<p>Destinova is a voice and text chat app for gamers, on the web, Android, iPhone and Windows. This policy explains what
+<p>Destinova is a voice and text chat app for gamers, on the web, Android, iOS and Windows. This policy explains what
 personal data we use, why, for how long, who else handles it, and the rights you have. It is written to meet the EU
 General Data Protection Regulation (GDPR) and similar laws.</p>
 

@@ -634,7 +634,7 @@ class _RoleSettings extends StatelessWidget {
               secondary: const Icon(Icons.devices_outlined),
               title: const Text('Platform roles'),
               subtitle: const Text(
-                'Windows, Android, iPhone and Browser roles, given automatically to everyone here who uses that app. '
+                'Windows, Android, iOS and Browser roles, given automatically to everyone here who uses that app. '
                 'Only site admins can @mention them.',
               ),
               value: group.roles.any((r) => r.platform != null),
@@ -1540,7 +1540,7 @@ class _RewardDialogState extends State<_RewardDialog> {
 String _platformLabel(String platform) => switch (platform) {
   'windows' => 'the Windows app',
   'android' => 'the Android app',
-  'ios' => 'the iPhone app',
+  'ios' => 'the iOS app',
   _ => 'the website',
 };
 

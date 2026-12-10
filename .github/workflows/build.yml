@@ -285,7 +285,7 @@ jobs:
           if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             # The release's notes: each platform's notes (server/update-notes/<platform>.md), under its name.
             notes="$RUNNER_TEMP/release-notes.md"; : > "$notes"
-            for p in windows:Windows android:Android web:Website ios:iPhone; do
+            for p in windows:Windows android:Android web:Website ios:iOS; do
               if [ "${p%%:*}" = windows ] && [ "$BUILT_WINDOWS" != "true" ]; then continue; fi
               f="src/server/update-notes/${p%%:*}.md"
               if [ -f "$f" ]; then printf '# %s\n\n%s\n\n' "${p#*:}" "$(sed '1{/^<!--/d}' "$f")" >> "$notes"; fi
@@ -969,7 +969,7 @@ jobs:
       # The iPhone's own update post (see deploy-site), only now that its build is uploaded: on the live site for a live
       # build, else the test site.
       # A failure here doesn't fail the build, which is already uploaded.
-      - name: Post the update notes for iPhone
+      - name: Post the update notes for iOS
         if: ${{ env.ASC_KEY_ID != '' && github.ref == 'refs/heads/main' }}
         continue-on-error: true
         working-directory: .
@@ -992,7 +992,7 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add update-builds.json
-            git commit -q -m "iPhone ${APP_VERSION} is out (update post)"
+            git commit -q -m "iOS ${APP_VERSION} is out (update post)"
             if git push origin "$IOS_DEPLOY_BRANCH"; then exit 0; fi
             echo "The deploy branch changed meanwhile; trying again."
             sleep $((attempt * 5))
