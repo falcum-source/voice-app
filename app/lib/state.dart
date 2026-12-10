@@ -62,6 +62,11 @@ class AppState extends ChangeNotifier {
         dmCallHeightForStream = false;
         resizingDmCall = false;
       }
+      // Joining a call that's ringing for you from its chat (not with Answer): it stops ringing at once.
+      if (call != null && incomingCalls.any((c) => c.chatId == call)) {
+        incomingCalls = incomingCalls.where((c) => c.chatId != call).toList();
+        notifyListeners();
+      }
     });
     // iPhone: the call on the lock screen and in the Dynamic Island (call_activity.dart).
     CallActivity.follow(voice, () {
@@ -1282,8 +1287,13 @@ class AppState extends ChangeNotifier {
 
   // ---------- Calls in DMs and group chats ----------
 
-  /// Calls ringing for you right now ("… is calling").
-  List<IncomingCall> incomingCalls = [];
+  /// Calls ringing for you right now ("… is calling"). The ringtone plays while there's one (see alerts.dart).
+  List<IncomingCall> get incomingCalls => _incomingCalls;
+  List<IncomingCall> _incomingCalls = [];
+  set incomingCalls(List<IncomingCall> calls) {
+    _incomingCalls = calls;
+    alerts.calling(calls.isNotEmpty);
+  }
   String _callsMark = '';
 
   /// Follows calls to you: the server answers the moment someone calls, answers or hangs up.

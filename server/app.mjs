@@ -186,7 +186,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     setNickname: db.prepare('UPDATE members SET nickname = ? WHERE group_id = ? AND user_id = ?'),
     banned: db.prepare('SELECT 1 FROM bans WHERE group_id = ? AND user_id = ?'),
     insertBan: db.prepare('INSERT OR IGNORE INTO bans (group_id, user_id) VALUES (?, ?)'),
-    rooms: db.prepare('SELECT id, name, category_id, position, user_limit, view_roles FROM rooms WHERE group_id = ? ORDER BY position IS NULL, position, created_at, id'),
+    rooms: db.prepare('SELECT id, name, category_id, position, user_limit, view_roles, join_roles FROM rooms WHERE group_id = ? ORDER BY position IS NULL, position, created_at, id'),
     categories: db.prepare('SELECT id, name, view_roles FROM categories WHERE group_id = ? ORDER BY position, created_at, id'),
     category: db.prepare('SELECT * FROM categories WHERE id = ?'),
     categoryCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), -1) AS top FROM categories WHERE group_id = ?'),
@@ -194,6 +194,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     renameCategory: db.prepare('UPDATE categories SET name = ? WHERE id = ?'),
     setCategoryAccess: db.prepare('UPDATE categories SET view_roles = ? WHERE id = ?'),
     setRoomAccess: db.prepare('UPDATE rooms SET view_roles = ? WHERE id = ?'),
+    setRoomJoin: db.prepare('UPDATE rooms SET join_roles = ? WHERE id = ?'),
     setCategoryPosition: db.prepare('UPDATE categories SET position = ? WHERE id = ? AND group_id = ?'),
     deleteCategory: db.prepare('DELETE FROM categories WHERE id = ?'),
     unfileChannels: db.prepare('UPDATE channels SET category_id = NULL WHERE category_id = ?'),
@@ -714,7 +715,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       // At most this many people in it at once (only when it has a limit; apps from before ignore it).
       ...(room.user_limit > 0 && { userLimit: room.user_limit }),
       // For those who can manage channels: the roles it's private to (null: everyone).
-      ...(managing && { viewRoles: chat.viewRolesOf(room, group.id) }),
+      ...(managing && { viewRoles: chat.viewRolesOf(room, group.id), joinRoles: chat.viewRolesOf(room, group.id, 'join_roles') }),
+      // Seen but not for you to join (it's only for some roles): apps show it locked and don't try.
+      ...(!chat.joinsRoom(room, group, viewerId) && { canJoin: false }),
       // With how each is doing (microphone off, deafened, sharing their screen), for those who aren't in the room.
       inVoice: inRooms.get(voiceRoom(room.id)).filter(id => names.has(id)).map(id => ({
         id, username: names.get(id),
@@ -1770,6 +1773,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const to = q.room.get(String(req.body?.roomId ?? ''));
     if (!to || to.group_id !== group.id || !chat.seesPlace(to, group, req.user.id)) fail(404, 'That voice room isn’t in this server.');
     if (!chat.seesPlace(to, group, target)) fail(403, `${nameOf(target)} can’t see ${to.name}: it’s private to some roles.`);
+    if (!chat.joinsRoom(to, group, target)) fail(403, `${nameOf(target)} can’t join ${to.name}: only some roles can.`);
     const rooms = q.rooms.all(group.id);
     for (const room of rooms) liveKit.forget(voiceRoom(room.id));
     const inRooms = await liveKit.occupants(rooms.map(room => voiceRoom(room.id)));
@@ -2988,14 +2992,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!chat.seesPlace(room, group, req.user.id)) fail(404, 'That room was not found.');
     return { room, group };
   }
-  // After a room, a category or someone's roles change: takes whoever can no longer see a room out of its voice.
+  // After a room, a category or someone's roles change: takes whoever can no longer see or join a room out of its voice.
   async function leaveUnseenRooms(group) {
     if (group.kind !== 'server') return;
     const rooms = q.rooms.all(group.id);
     for (const room of rooms) liveKit.forget(voiceRoom(room.id));
     const inRooms = await liveKit.occupants(rooms.map(room => voiceRoom(room.id)));
     await Promise.all(rooms.flatMap(room => (inRooms.get(voiceRoom(room.id)) ?? [])
-      .filter(id => !chat.seesPlace(room, group, id)).map(id => liveKit.removeParticipant(voiceRoom(room.id), id))));
+      .filter(id => !chat.joinsRoom(room, group, id)).map(id => liveKit.removeParticipant(voiceRoom(room.id), id))));
   }
   const dropUnseen = group => leaveUnseenRooms(group).catch(error => console.error('Leaving private rooms:', error?.message ?? error));
 
@@ -3004,7 +3008,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     allowedGroup(req, 'manage_channels', group.id);
     // { name } renames it, { categoryId } moves it into a category (null: into none), { userLimit } sets how many
     // people can be in it at once (0 or null: no limit), { viewRoles } makes it private to those roles (null:
-    // everyone). Any can be left out.
+    // everyone), { joinRoles } lets only those roles join it (null: everyone who sees it). Any can be left out.
     const limit = 'userLimit' in req.body ? roomLimit(req.body.userLimit) : null;
     if (req.body.name != null) q.renameRoom.run(text(req.body.name, { max: 32, name: 'Room name' }), room.id);
     if ('categoryId' in req.body) q.roomCategory.run(chat.categoryOf(group.id, req.body.categoryId), room.id);
@@ -3020,7 +3024,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         audit(group, req, roles == null ? `made the voice room ${room.name} open to everyone` : `made the voice room ${room.name} private`);
       }
     }
-    if ('categoryId' in req.body || 'viewRoles' in req.body) await dropUnseen(group);
+    if ('joinRoles' in req.body) {
+      if (group.kind !== 'server') fail(400, 'Only a server’s rooms can be limited to some roles.');
+      const roles = chat.viewRolesIn(group.id, req.body.joinRoles);
+      if (roles !== room.join_roles) {
+        q.setRoomJoin.run(roles, room.id);
+        audit(group, req, roles == null ? `let everyone who sees ${room.name} join it` : `let only some roles join ${room.name}`);
+      }
+    }
+    if ('categoryId' in req.body || 'viewRoles' in req.body || 'joinRoles' in req.body) await dropUnseen(group);
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
   }));
@@ -3041,6 +3053,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const deviceId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : undefined;
   app.post('/api/rooms/:roomId/token', auth, route(async req => {
     const { room, group } = roomFor(req);
+    if (!chat.joinsRoom(room, group, req.user.id)) fail(403, `You can’t join ${room.name}: only some roles can.`);
     if (!liveKit.ready) fail(503, 'Voice is not set up on this server yet.');
     // A room with a people limit that's full: no pass (someone already in it, coming back, isn't counted twice).
     if (room.user_limit > 0 && !passesLimit(group, room, req.user.id)) {
@@ -3092,6 +3105,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const { room, group } = roomFor(req);
     const vr = voiceRoom(room.id);
     liveKit.forget(vr);
+    // In with a pass from before the room was limited to some roles: out again.
+    if (!chat.joinsRoom(room, group, req.user.id)) {
+      await liveKit.removeParticipant(vr, req.user.id);
+      groupChanged(group.id);
+      fail(403, `You can’t join ${room.name}: only some roles can.`);
+    }
     if (room.user_limit > 0 && !passesLimit(group, room, req.user.id)) {
       const ids = (await liveKit.occupants([vr])).get(vr) ?? [];
       if (ids.includes(req.user.id) && ids.length > room.user_limit) {

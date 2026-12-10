@@ -66,6 +66,14 @@ def chime(notes, gap, wet=0.12, tail=None, shimmer=0, **kw):
     out = out / np.sqrt((out ** 2).mean()) * 0.075  # a bit quieter than the old sounds' 0.085: these are brighter
     return out / max(1, np.abs(out).max() / 0.6)
 
+def ringtone(notes, gap, times=2, apart=0.62, rest=1.1, **kw):
+    # the phrase a few times, then a rest: the file is played in a loop while a call rings
+    one = chime(notes, gap, **kw)
+    out = np.zeros(int(R * (apart * (times - 1) + rest)) + len(one))
+    for k in range(times):
+        o = int(R * apart * k); out[o:o + len(one)] += one
+    return out / max(1, np.abs(out).max() / 0.6)
+
 def save(path, x):
     w = wave.open(path, 'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(R)
     w.writeframes(np.round(x * 32767).astype('<i2').tobytes()); w.close()
@@ -104,3 +112,6 @@ save(f'{out}/stream_start.wav', chime([C4, E4, G4, C5], 0.055, decay=0.13))
 save(f'{out}/stream_end.wav', chime([C5, G4, E4, C4], 0.055, decay=0.13))
 save(f'{out}/viewer_join.wav', chime([E5, A5], 0.05, decay=0.09, bright=0.8))
 save(f'{out}/viewer_leave.wav', chime([A5, E5], 0.05, decay=0.09, bright=0.8))
+
+# Someone's calling you (same for every theme): up and back down, twice, then a rest; looped until you answer or decline.
+save(f'{out}/ring.wav', ringtone([C5, E5, G5, E5], 0.1, decay=0.16, bright=1.3))

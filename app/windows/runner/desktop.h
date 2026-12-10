@@ -148,6 +148,10 @@ std::vector<RunningApp> RunningApps();
 // row first. False when it has none that can be read.
 bool AppIcon(const std::wstring& path, int size, int* width, int* height, std::vector<uint8_t>* pixels);
 
+// The fonts installed on this computer (fonts.cpp), by family name ("Segoe UI", "Comic Sans MS"), as the app can ask
+// for them. Empty if Windows can't say.
+std::vector<std::wstring> InstalledFonts();
+
 }  // namespace desktop
 
 #endif  // RUNNER_DESKTOP_H_

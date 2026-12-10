@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "desktop.cpp"
   "flutter_window.cpp"
+  "fonts.cpp"
   "games.cpp"
   "links_windows.cpp"
   "main.cpp"
@@ -48,6 +49,8 @@ target_link_libraries(${BINARY_NAME} PRIVATE "pdh.lib" "dxgi.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "gdiplus.lib")
 # games.cpp: programs' own names (their version info).
 target_link_libraries(${BINARY_NAME} PRIVATE "version.lib")
+# fonts.cpp: the installed fonts' names, from DirectWrite.
+target_link_libraries(${BINARY_NAME} PRIVATE "dwrite.lib")
 # mic_chain_windows.cpp reaches flutter_webrtc's voice engine: build its headers the way the plugin itself does.
 target_compile_definitions(${BINARY_NAME} PRIVATE "LIB_WEBRTC_API_DLL" "RTC_DESKTOP_DEVICE")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
