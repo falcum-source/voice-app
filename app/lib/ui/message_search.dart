@@ -883,7 +883,9 @@ class _SearchState extends State<_Search> {
   @override
   Widget build(BuildContext context) {
     final bare = _bare;
-    final rows = bare ? <_Item>[] : _rows();
+    // On a phone, only the best few under All, to keep it small above the keyboard (a picked kind shows them all).
+    final all = bare ? <_Item>[] : _rows();
+    final rows = MediaQuery.sizeOf(context).width < 820 && _scope == _Scope.all ? all.take(_phoneRows).toList() : all;
     if (selected >= rows.length) selected = 0;
     // The grey fill-in after the words ("ado – Message") only on a computer: on a phone it gets in the way of typing.
     final fill = MediaQuery.sizeOf(context).width >= 820 ? _fillIn(rows) : null;
@@ -1142,7 +1144,9 @@ class _SearchState extends State<_Search> {
     _keyboardSeen = math.max(_keyboardSeen, keyboard);
     const gap = 6.0;
     final bottom = math.max(math.max(_keyboardSeen, _keyboardHeight), safe.bottom) + gap;
-    final height = math.min(math.max(160.0, screen.height - safe.top - gap - bottom), 420.0);
+    // Room for the bar, the chips and [_phoneRows] results with a heading or two.
+    const fits = 96.0 + _phoneRows * 50 + 2 * 28;
+    final height = math.min(math.max(160.0, screen.height - safe.top - gap - bottom), fits);
     final top = math.max(safe.top + gap, screen.height - bottom - height);
     return Align(
       alignment: Alignment.topCenter,
@@ -1157,6 +1161,9 @@ class _SearchState extends State<_Search> {
   }
 
   static final _blur = ImageFilter.blur(sigmaX: 40, sigmaY: 40);
+
+  /// How many results a phone shows.
+  static const _phoneRows = 5;
 
   /// The phone keyboard's height when last seen (a typical iPhone's until then).
   static double _keyboardHeight = 336;
