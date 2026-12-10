@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../state.dart';
 import '../voice.dart';
 import 'settings_screen.dart' show SettingsSection;
+import 'theme.dart' show AppSwitchTile;
 
 String _db(double v) => '${v > 0 ? '+' : ''}${v.toStringAsFixed(v == v.roundToDouble() ? 0 : 1)} dB';
 
@@ -93,7 +94,7 @@ Widget micBoostTile(AppState state, MicProcessing p) => _SliderTile(
 
 /// Automatic volume, and while it's on, its three settings.
 List<Widget> autoVolumeTiles(AppState state, MicProcessing p) => [
-  SwitchListTile(
+  AppSwitchTile(
     value: p.autoGain,
     onChanged: (on) => state.setMicProcessing(p.copyWith(autoGain: on)),
     secondary: const Icon(Icons.tune),
@@ -150,7 +151,7 @@ List<Widget> autoVolumeTiles(AppState state, MicProcessing p) => [
 
 /// The three-band equaliser.
 Widget equaliserSection(AppState state, MicProcessing p) => SettingsSection('Equaliser', [
-  SwitchListTile(
+  AppSwitchTile(
     value: p.eq,
     onChanged: (on) => state.setMicProcessing(p.copyWith(eq: on)),
     secondary: const Icon(Icons.equalizer),
@@ -226,7 +227,7 @@ Widget equaliserSection(AppState state, MicProcessing p) => SettingsSection('Equ
 
 /// The compressor.
 Widget compressorSection(AppState state, MicProcessing p) => SettingsSection('Compressor', [
-  SwitchListTile(
+  AppSwitchTile(
     value: p.compressor,
     onChanged: (on) => state.setMicProcessing(p.copyWith(compressor: on)),
     secondary: const Icon(Icons.compress),

@@ -86,6 +86,19 @@ flutter:
     - assets/icon/icon.png
     - assets/icon/icon_rounded.png
     - assets/sounds/
+  # The app's font on every platform (Inter, cut down to Latin, Greek and Cyrillic; licence in assets/fonts).
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter-Regular.ttf
+        - asset: assets/fonts/Inter-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Inter-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Inter-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Inter-ExtraBold.ttf
+          weight: 800
 
   # To add assets to your application, add an assets section, like this:
   # assets:

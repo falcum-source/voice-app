@@ -112,7 +112,7 @@ class _StartWithWindowsTileState extends State<_StartWithWindowsTile> {
   bool on = startsWithWindows();
 
   @override
-  Widget build(BuildContext context) => SwitchListTile(
+  Widget build(BuildContext context) => AppSwitchTile(
     secondary: const Icon(Icons.power_settings_new_rounded),
     title: Text('Open $appName when Windows starts'),
     subtitle: const Text('Opens the app when you sign in to your PC.'),
@@ -138,7 +138,7 @@ class _CloseToTrayTileState extends State<_CloseToTrayTile> {
   bool on = CloseToTray.on;
 
   @override
-  Widget build(BuildContext context) => SwitchListTile(
+  Widget build(BuildContext context) => AppSwitchTile(
     secondary: const Icon(Icons.move_to_inbox_outlined),
     title: const Text('Close to the system tray'),
     subtitle: Text('The close button keeps $appName running in the tray. Quit from its icon there.'),
@@ -249,7 +249,7 @@ class VoiceSettings extends StatelessWidget {
     final processing = state.voice.processing;
     return [
         SettingsSection('Joining', [
-          SwitchListTile(
+          AppSwitchTile(
             value: state.askBeforeJoining,
             onChanged: state.setAskBeforeJoining,
             secondary: const Icon(Icons.help_outline_rounded),
@@ -260,7 +260,7 @@ class VoiceSettings extends StatelessWidget {
         // Game audio mode only does anything in the phone apps, so the PC app and website don't show it.
         if (isPhone)
           SettingsSection('Your game', [
-            SwitchListTile(
+            AppSwitchTile(
               value: state.gameAudio,
               onChanged: (on) async {
                 await state.setGameAudio(on);
@@ -289,7 +289,7 @@ class VoiceSettings extends StatelessWidget {
               title: Text('Try these one at a time. Ones marked “rejoin” take effect the next time you join a room.'),
             ),
             for (final fix in iphoneFixes)
-              SwitchListTile(
+              AppSwitchTile(
                 value: iphoneFixesOn.contains(fix.id),
                 onChanged: (on) => state.setIphoneFix(fix.id, on),
                 title: Text(fix.rejoin ? '${fix.title} (rejoin)' : fix.title),
@@ -339,7 +339,7 @@ class VoiceSettings extends StatelessWidget {
           ListenableBuilder(
             listenable: state.voice,
             builder: (context, _) => SettingsSection('Screen sharing', [
-              SwitchListTile(
+              AppSwitchTile(
                 secondary: const Icon(Icons.volume_up_outlined),
                 title: const Text('Share sound'),
                 subtitle: Text(
@@ -450,7 +450,7 @@ class VoiceSettings extends StatelessWidget {
               ),
             )
           else
-            SwitchListTile(
+            AppSwitchTile(
               value: processing.noiseSuppression,
               onChanged: (on) => state.setMicProcessing(processing.copyWith(noiseStrength: on ? 2 : 0)),
               secondary: const Icon(Icons.graphic_eq),
@@ -530,7 +530,7 @@ class AppearanceSettings extends StatelessWidget {
               },
             ),
           ),
-          SwitchListTile(
+          AppSwitchTile(
               value: look.snowing,
               onChanged: (on) {
                 look.setSnow(on);
@@ -600,7 +600,7 @@ class AppearanceSettings extends StatelessWidget {
         ]),
         SettingsSection('Effects', [
           if (canSeeThrough)
-            SwitchListTile(
+            AppSwitchTile(
               value: look.seeThrough,
               onChanged: look.setSeeThroughWindow,
               secondary: const Icon(Icons.window_outlined),
@@ -703,7 +703,7 @@ class AppearanceSettings extends StatelessWidget {
                 ],
               ),
             ),
-          SwitchListTile(
+          AppSwitchTile(
             value: look.frosted,
             onChanged: look.setFrosted,
             secondary: const Icon(Icons.blur_on),
@@ -716,7 +716,7 @@ class AppearanceSettings extends StatelessWidget {
             ),
             isThreeLine: true,
           ),
-          SwitchListTile(
+          AppSwitchTile(
             value: look.effectsOnlyInFront,
             onChanged: look.setEffectsOnlyInFront,
             secondary: const Icon(Icons.pause_rounded),
@@ -2158,7 +2158,7 @@ class _SnowSettings extends StatelessWidget {
           value: look.snowSize,
           onChanged: look.setSnowSize,
         ),
-        SwitchListTile(
+        AppSwitchTile(
           value: look.snowPile,
           onChanged: look.setSnowPile,
           secondary: const Icon(Icons.landscape_outlined),
@@ -2172,14 +2172,14 @@ class _SnowSettings extends StatelessWidget {
           ),
         ),
         if (look.snowPile)
-          SwitchListTile(
+          AppSwitchTile(
             value: look.snowSweep,
             onChanged: look.setSnowSweep,
             secondary: const Icon(Icons.mouse_outlined),
             title: const Text('Brush snow away'),
             subtitle: const Text('Move the mouse (or drag a finger) over the piled-up snow to clear it.'),
           ),
-        SwitchListTile(
+        AppSwitchTile(
           value: look.snowPauseSharing,
           onChanged: look.setSnowPauseSharing,
           secondary: const Icon(Icons.screen_share_outlined),

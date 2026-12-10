@@ -122,7 +122,7 @@ class _PollDialogState extends State<_PollDialog> {
                 onPressed: () => setState(() => options.add(TextEditingController())),
               ),
             const SizedBox(height: 8),
-            SwitchListTile(
+            AppSwitchTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Allow several answers'),
               value: multi,

@@ -605,7 +605,7 @@ class _RoleSettings extends StatelessWidget {
         // roles with "Mention @everyone, @here and all roles" can.
         if (group.settings case final settings?)
           SettingsSection('Everyone · all members, whatever their roles', [
-            SwitchListTile(
+            AppSwitchTile(
               secondary: const Icon(Icons.campaign_outlined),
               title: const Text('Mention @everyone, @here and all roles'),
               subtitle: const Text(
@@ -625,7 +625,7 @@ class _RoleSettings extends StatelessWidget {
         // admin's @Android (etc.) pings.
         if (state.admin)
           SettingsSection('Site admin', [
-            SwitchListTile(
+            AppSwitchTile(
               secondary: const Icon(Icons.devices_outlined),
               title: const Text('Platform roles'),
               subtitle: const Text(
@@ -1043,7 +1043,7 @@ class _LevelSettingsBodyState extends State<_LevelSettingsBody> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SettingsSection('Levels', [
-          SwitchListTile(
+          AppSwitchTile(
             value: s.levelsOn,
             secondary: const Icon(Icons.military_tech_outlined),
             title: const Text('Levels'),
@@ -1063,7 +1063,7 @@ class _LevelSettingsBodyState extends State<_LevelSettingsBody> {
         ]),
         if (s.levelsOn) ...[
           SettingsSection('Level-up message', [
-            SwitchListTile(
+            AppSwitchTile(
               value: s.levelAnnounce,
               title: const Text('Post a message when someone levels up'),
               onChanged: busy ? null : (on) => _save({'levelAnnounce': on}),
@@ -1239,7 +1239,7 @@ class _WordFilterBodyState extends State<_WordFilterBody> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SettingsSection('Profanity', [
-          SwitchListTile(
+          AppSwitchTile(
             secondary: const Icon(Icons.do_not_disturb_on_outlined),
             title: const Text('Profanity filter'),
             subtitle: const Text(
@@ -1364,7 +1364,7 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
     final p = widget.group.settings?.filterPunish ?? const FilterPunishment();
     final mutes = [for (final m in _mutes) (m, _time(m))];
     return SettingsSection('When someone uses a blocked word', [
-      SwitchListTile(
+      AppSwitchTile(
         secondary: const Icon(Icons.volume_off_outlined),
         title: const Text('Mute them'),
         subtitle: const Text(
@@ -2232,7 +2232,7 @@ class _RolePageState extends State<_RolePage> {
             ],
           ),
           if (color2 != null)
-            SwitchListTile(
+            AppSwitchTile(
               value: animated,
               onChanged: (on) => setState(() => animated = on),
               secondary: const Icon(Icons.auto_awesome_outlined),
@@ -2285,14 +2285,14 @@ class _RolePageState extends State<_RolePage> {
           ),
         ]),
         SettingsSection('Display', [
-          SwitchListTile(
+          AppSwitchTile(
             value: !plain,
             onChanged: (on) => setState(() => plain = !on),
             secondary: const Icon(Icons.palette_outlined),
             title: const Text('Colour names'),
             subtitle: const Text('Off: people with this role keep the colour of their next role down, or none.'),
           ),
-          SwitchListTile(
+          AppSwitchTile(
             value: !hidden,
             onChanged: (on) => setState(() => hidden = !on),
             secondary: const Icon(Icons.badge_outlined),
@@ -2303,7 +2303,7 @@ class _RolePageState extends State<_RolePage> {
         // Platform roles are pinged only by site admins, so this doesn't apply to them.
         if (widget.role?.platform == null)
           SettingsSection('Mentions', [
-            SwitchListTile(
+            AppSwitchTile(
               value: mentionable,
               onChanged: (on) => setState(() => mentionable = on),
               secondary: const Icon(Icons.alternate_email),
@@ -2315,14 +2315,14 @@ class _RolePageState extends State<_RolePage> {
             ),
           ]),
         SettingsSection('Links', [
-          SwitchListTile(
+          AppSwitchTile(
             value: noLinks,
             onChanged: (on) => setState(() => noLinks = on),
             secondary: const Icon(Icons.link_off),
             title: const Text('Can’t send links'),
             subtitle: const Text('Messages with links are refused. GIFs still work. Not for the owner, admins or moderators.'),
           ),
-          SwitchListTile(
+          AppSwitchTile(
             value: noEmbeds,
             onChanged: (on) => setState(() => noEmbeds = on),
             secondary: const Icon(Icons.visibility_off_outlined),
@@ -2331,7 +2331,7 @@ class _RolePageState extends State<_RolePage> {
           ),
         ]),
         SettingsSection('New members', [
-          SwitchListTile(
+          AppSwitchTile(
             value: auto,
             onChanged: (on) => setState(() => auto = on),
             secondary: const Icon(Icons.person_add_alt_1_outlined),
@@ -2341,7 +2341,7 @@ class _RolePageState extends State<_RolePage> {
         ]),
         SettingsSection('Permissions', [
           for (final (p, title, about) in ServerPermission.all)
-            SwitchListTile(
+            AppSwitchTile(
               // Administrator turns everything on; the others show as on (and fixed) while it is.
               value: perms.contains(p) || (admin && p != ServerPermission.admin),
               onChanged: !group.can(p) || (admin && p != ServerPermission.admin)
@@ -2839,7 +2839,7 @@ class _NoticeSettingState extends State<_NoticeSetting> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SwitchListTile(
+          AppSwitchTile(
             value: on,
             title: Text(widget.label),
             onChanged: busy || group.channels.isEmpty
