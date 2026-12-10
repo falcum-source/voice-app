@@ -1633,7 +1633,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // ---------- Friends ----------
   const MAX_PENDING = 100;
-  const unfriend = (a, b) => { q.dropFriends.run(a, b, b, a); q.dropRequests.run(a, b, b, a); };
+  const unfriend = (a, b) => { q.dropFriends.run(a, b, b, a); q.dropRequests.run(a, b, b, a); friendsChanged(a, b); };
   const friendList = userId => ({ friends: q.friendsOf.all(userId).map(withStatus), incoming: q.incoming.all(userId), outgoing: q.outgoing.all(userId) });
   function befriend(a, b) {
     transaction(() => {
@@ -1641,6 +1641,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       q.insertFriend.run(a, b, now());
       q.insertFriend.run(b, a, now());
     });
+    friendsChanged(a, b);
   }
 
   app.get('/api/friends', auth, route(req => friendList(req.user.id)));
@@ -1657,7 +1658,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }
     if (q.outgoingCount.get(me.id).n >= MAX_PENDING) fail(400, 'You have too many requests waiting. Cancel some first.');
     // Someone who blocked you never sees your request, but you aren't told that.
-    if (!q.blockedEither.get(other.id, me.id, other.id, me.id)) q.insertRequest.run(me.id, other.id, now());
+    if (!q.blockedEither.get(other.id, me.id, other.id, me.id)) {
+      q.insertRequest.run(me.id, other.id, now());
+      friendsChanged(me.id, other.id);
+    }
     return { ...friendList(me.id), message: `Friend request sent to ${seenName(other.username)}.` };
   }
   const friendLimit = limiter(60, 3600e3, req => req.user.id);
@@ -2917,6 +2921,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       callsChanged(id);
     }
   }
+  // Your friends or friend requests changed: wakes your /api/calls wait, whose answer's `friends` then differs, so
+  // the app reloads the friends list (and its "new requests" badge) at once; it doesn't check it on a timer.
+  function friendsChanged(...userIds) {
+    for (const id of userIds) {
+      userLives.entry(id).friends = userLives.next();
+      callsChanged(id);
+    }
+  }
   // Your DMs and group chats changed (a new message, or you read one): wakes your /api/calls wait, whose answer's
   // `dms` then differs, so the app reloads the DM list right away instead of at its next 8-second check.
   function dmsChanged(chatId, userId) {
@@ -3054,7 +3066,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     // A moderator moved you to another voice room in the last minute: the app leaves `from` and joins `roomId`.
     const move = userLives.entry(me).move;
     return { calls, mark: nextMark, dms: `${callsBoot}.${userLives.value(me, 'dms')}`,
-      pings: `${callsBoot}.${userLives.value(me, 'pings')}`, ...(move && now() - move.at < 60e3 && { move }) };
+      pings: `${callsBoot}.${userLives.value(me, 'pings')}`, friends: `${callsBoot}.${userLives.value(me, 'friends')}`,
+      ...(move && now() - move.at < 60e3 && { move }) };
   }));
 
   // Everything an open app follows, in one waiting request: calls ringing for you, the open server and the open
