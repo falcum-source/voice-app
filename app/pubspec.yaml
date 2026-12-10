@@ -87,6 +87,9 @@ flutter:
     - assets/icon/icon.png
     - assets/icon/icon_rounded.png
     - assets/sounds/
+  # The faint noise over frosted glass (theme.dart's _Grain).
+  shaders:
+    - shaders/grain.frag
   # The app's font on every platform (Inter, cut down to Latin, Greek and Cyrillic; licence in assets/fonts).
   fonts:
     - family: Inter

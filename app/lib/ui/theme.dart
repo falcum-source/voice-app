@@ -630,7 +630,8 @@ class AppBackground extends StatelessWidget {
 /// Faint noise over the whole app in frosted glass. The glows are soft and dark, and the see-through panels on top
 /// squeeze them into a few shades, so on a screen's 256 levels they showed as flat steps with hard edges (banding).
 /// Adding 0-2 levels of random noise at the very end breaks those edges up, which the glows' own smoothing can't, as
-/// the panels' tint undoes it. Too faint to see as grain.
+/// the panels' tint undoes it. Too faint to see as grain. Made per pixel by a shader (shaders/grain.frag): a repeated
+/// noise picture showed its repeats as a grid.
 class _Grain extends StatefulWidget {
   const _Grain();
 
@@ -639,74 +640,52 @@ class _Grain extends StatefulWidget {
 }
 
 class _GrainState extends State<_Grain> {
-  static Future<ui.Image>? _made;
-  ui.Image? _tile;
-
-  // Opaque grey 0-2 per pixel (two coin flips, so 1 is most common). Drawn through [_asAlpha], so it's the same
-  // whichever way the engine reads the pixels' alpha.
-  static Future<ui.Image> _make() {
-    const size = 128;
-    final random = Random(7);
-    final pixels = Uint8List(size * size * 4);
-    for (var i = 0; i < pixels.length; i += 4) {
-      final v = random.nextInt(2) + random.nextInt(2);
-      pixels[i] = pixels[i + 1] = pixels[i + 2] = v;
-      pixels[i + 3] = 255;
-    }
-    final done = Completer<ui.Image>();
-    ui.decodeImageFromPixels(pixels, size, size, ui.PixelFormat.rgba8888, done.complete);
-    return done.future;
-  }
+  static Future<ui.FragmentProgram?>? _loading;
+  ui.FragmentShader? _shader;
 
   @override
   void initState() {
     super.initState();
-    (_made ??= _make()).then((tile) {
-      if (mounted) setState(() => _tile = tile);
+    (_loading ??= ui.FragmentProgram.fromAsset('shaders/grain.frag').then<ui.FragmentProgram?>(
+      (program) => program,
+      onError: (Object e) {
+        debugPrint('Grain shader: $e');
+        return null;
+      },
+    )).then((program) {
+      if (mounted && program != null) setState(() => _shader = program.fragmentShader());
     });
   }
 
   @override
+  void dispose() {
+    _shader?.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final tile = _tile;
-    if (tile == null) return const SizedBox.expand();
-    return CustomPaint(painter: _GrainPainter(tile, MediaQuery.devicePixelRatioOf(context)), size: Size.infinite);
+    final shader = _shader;
+    if (shader == null) return const SizedBox.expand();
+    return CustomPaint(painter: _GrainPainter(shader), size: Size.infinite);
   }
 }
 
 class _GrainPainter extends CustomPainter {
-  _GrainPainter(this.tile, this.pixelRatio);
-  final ui.Image tile;
-  final double pixelRatio;
+  _GrainPainter(this.shader);
+  final ui.FragmentShader shader;
 
-  // White with the grey as its alpha: added (plus), each pixel gets 0-2 levels lighter, and where the window is
-  // see-through nothing shows.
-  static const _asAlpha = ColorFilter.matrix([
-    0, 0, 0, 0, 255, //
-    0, 0, 0, 0, 255, //
-    0, 0, 0, 0, 255, //
-    1, 0, 0, 0, 0, //
-  ]);
+  // Added (plus): each pixel gets 0-2 levels lighter, and where the window is see-through nothing shows.
+  @override
+  void paint(Canvas canvas, Size size) => canvas.drawRect(
+    Offset.zero & size,
+    Paint()
+      ..shader = shader
+      ..blendMode = BlendMode.plus,
+  );
 
   @override
-  void paint(Canvas canvas, Size size) {
-    // One noise pixel per screen pixel.
-    final scale = Float64List(16)
-      ..[0] = 1 / pixelRatio
-      ..[5] = 1 / pixelRatio
-      ..[10] = 1
-      ..[15] = 1;
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()
-        ..shader = ui.ImageShader(tile, TileMode.repeated, TileMode.repeated, scale, filterQuality: FilterQuality.none)
-        ..colorFilter = _asAlpha
-        ..blendMode = BlendMode.plus,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_GrainPainter old) => old.tile != tile || old.pixelRatio != pixelRatio;
+  bool shouldRepaint(_GrainPainter old) => old.shader != shader;
 }
 
 /// [showDialog], with what's behind the dialog blurred in frosted glass.
