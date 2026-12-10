@@ -37,6 +37,16 @@ import UserNotifications
   ) -> Bool {
     // Notifications (flutter_local_notifications): tapping one opens its chat.
     UNUserNotificationCenter.current().delegate = self
+    // Dark behind Flutter, not white: wherever the Flutter view doesn't cover the window for a moment (an iPad
+    // resizing or rotating, the keyboard, under the home indicator), the app's rail colour shows instead.
+    NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main) { note in
+      guard let scene = note.object as? UIWindowScene else { return }
+      let dark = UIColor(red: 0x11 / 255.0, green: 0x12 / 255.0, blue: 0x15 / 255.0, alpha: 1)
+      for window in scene.windows {
+        window.backgroundColor = dark
+        window.rootViewController?.view.backgroundColor = dark
+      }
+    }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
