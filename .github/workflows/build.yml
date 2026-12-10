@@ -73,7 +73,7 @@ on:
         type: string
         default: webrtc-win-h264-next
       intel_mac:
-        description: Build the iPhone app on GitHub's Intel Macs (Xcode 26; Apple warns its SDK is too old from April 2027) instead of the Xcode 27 ones, if those are too busy to start
+        description: Build the iPhone app on GitHub's Intel Macs instead of the Apple Silicon ones (both Xcode 26), if those are too busy to start
         type: boolean
         default: false
 
@@ -742,9 +742,10 @@ jobs:
     # Only when "ios" is ticked: with a release, the live iPhone app; without, a test one (test server, TEST BUILD).
     # With the Apple keys set, either is uploaded to App Store Connect (TestFlight); without them it's only checked.
     if: github.event_name == 'workflow_dispatch' && inputs.ios
-    # GitHub's Xcode 27 Macs (Apple Silicon): App Store Connect wants the iOS 27 SDK from April 2027 and warns on every
-    # upload built with an older one. Only that image has Xcode 27 ("intel_mac": the Intel ones, Xcode 26, if it's busy).
-    runs-on: ${{ inputs.intel_mac && 'macos-15-intel' || 'xcode-27' }}
+    # GitHub's standard Apple Silicon Macs (Xcode 26; "intel_mac": the Intel ones). The Xcode 27 image (`xcode-27`) never
+    # started a job (Dec 2026); App Store Connect warns about the iOS 26 SDK until it's used, which doesn't block TestFlight.
+    # Go back to it once Xcode 27 is fully out on GitHub's Macs.
+    runs-on: ${{ inputs.intel_mac && 'macos-15-intel' || 'macos-latest' }}
     # A build that hangs stops here instead of using up Mac minutes (which count 10x) for hours.
     timeout-minutes: 120
     # To add the iPhone's update post to the deploy branch once the build is uploaded.

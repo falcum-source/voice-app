@@ -18,7 +18,7 @@ env:
 
 jobs:
   ios:
-    runs-on: xcode-27 # as build.yml's iPhone build (Xcode 27)
+    runs-on: macos-latest # as build.yml's iPhone build
     timeout-minutes: 90
     defaults: { run: { working-directory: app } }
     steps:
