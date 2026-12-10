@@ -212,7 +212,15 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
         builder: (context) => SimpleDialog(
           title: Text('Mute $name for…'),
           children: [
-            for (final (label, minutes) in const [('10 minutes', 10), ('1 hour', 60), ('1 day', 24 * 60), ('1 week', 7 * 24 * 60)])
+            for (final (label, minutes) in const [
+              ('1 minute', 1),
+              ('5 minutes', 5),
+              ('10 minutes', 10),
+              ('1 hour', 60),
+              ('1 day', 24 * 60),
+              ('1 week', 7 * 24 * 60),
+              ('28 days', 28 * 24 * 60),
+            ])
               SimpleDialogOption(onPressed: () => Navigator.pop(context, minutes), child: Text(label)),
           ],
         ),
@@ -268,6 +276,43 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
       )) {
         await state.removeFromDm(groupChat, person.id);
       }
+  }
+}
+
+/// Something a moderator can do to a member of a server, for menus: [action] goes to [actOnMember].
+typedef MemberAction = ({String action, IconData icon, String label, bool red});
+
+/// What you ([me]) can do to [personId] in [server]: mute or unmute, nickname, move, disconnect, kick and ban. Each
+/// needs its permission, and (but your own nickname) that they're below you in the server's roles.
+List<MemberAction> memberActions(Group server, String me, String personId) {
+  final inServer = server.members.any((m) => m.id == personId);
+  final above = inServer && personId != me && server.outranks(me, personId);
+  final muted = inServer && server.members.any((m) => m.id == personId && m.muted);
+  final canMute = above && server.can(ServerPermission.mute);
+  final inVoice = server.rooms.any((r) => r.inVoice.any((u) => u.id == personId));
+  return [
+    if (canMute && muted)
+      (action: 'unmute', icon: Icons.volume_up_outlined, label: 'Unmute in ${server.name}', red: false),
+    if (canMute && !muted)
+      (action: 'mute', icon: Icons.volume_off_outlined, label: 'Mute in ${server.name}…', red: false),
+    if (canNickname(server, me, personId))
+      (action: 'nickname', icon: Icons.badge_outlined, label: 'Change nickname', red: false),
+    if (canMoveIn(server, me, personId)) (action: 'move', icon: Icons.move_down, label: 'Move to…', red: false),
+    if (above && inVoice && server.can(ServerPermission.disconnect))
+      (action: 'disconnect', icon: Icons.phone_disabled_outlined, label: 'Disconnect from voice', red: false),
+    if (above && server.can(ServerPermission.kick))
+      (action: 'remove', icon: Icons.person_remove_outlined, label: 'Kick from ${server.name}', red: true),
+    if (above && server.can(ServerPermission.ban))
+      (action: 'ban', icon: Icons.gavel, label: 'Ban from ${server.name}', red: true),
+  ];
+}
+
+/// Does one of [memberActions] to [person] in [server] (asking first where it should), and shows what went wrong.
+Future<void> actOnMember(BuildContext context, AppState state, Group server, User person, String action) async {
+  try {
+    await _act(context, state, person, action, server: server);
+  } catch (e) {
+    if (context.mounted) showError(context, e);
   }
 }
 
@@ -815,17 +860,7 @@ class _ProfileCardState extends State<_ProfileCard> {
   Widget _moreMenu(Profile p) {
     final server = widget.server;
     final chat = widget.groupChat;
-    // Kicking, banning and disconnecting: with the permission, and only people below you in the server's roles.
     final me = state.user?.id ?? '';
-    final inServer = server != null && server.members.any((m) => m.id == widget.person.id);
-    final above = inServer && server.outranks(me, widget.person.id);
-    final canKick = above && server.can(ServerPermission.kick);
-    final canBan = above && server.can(ServerPermission.ban);
-    final canDisconnect = above && server.can(ServerPermission.disconnect);
-    final canMute = above && server.can(ServerPermission.mute);
-    final canMove = server != null && canMoveIn(server, me, widget.person.id);
-    final canNick = server != null && canNickname(server, me, widget.person.id);
-    final muted = inServer && server.members.any((m) => m.id == widget.person.id && m.muted);
     final ownsChat = chat != null && chat.isOwner && chat.members.any((m) => m.id == widget.person.id);
     PopupMenuItem<String> item(String value, IconData icon, String label, {bool red = false}) => PopupMenuItem(
       value: value,
@@ -842,13 +877,8 @@ class _ProfileCardState extends State<_ProfileCard> {
         if (p.blocked) item('unblock', Icons.volume_up_outlined, 'Unblock') else item('block', Icons.block, 'Block', red: true),
         item('report', Icons.flag_outlined, 'Report', red: true),
         if (ownsChat) item('removeFromChat', Icons.person_remove_outlined, 'Remove from group chat', red: true),
-        if (canMute && muted) item('unmute', Icons.volume_up_outlined, 'Unmute in ${server.name}'),
-        if (canMute && !muted) item('mute', Icons.volume_off_outlined, 'Mute in ${server.name}…'),
-        if (canNick) item('nickname', Icons.badge_outlined, 'Change nickname'),
-        if (canMove) item('move', Icons.move_down, 'Move to…'),
-        if (canDisconnect) item('disconnect', Icons.phone_disabled_outlined, 'Disconnect from voice'),
-        if (canKick) item('remove', Icons.person_remove_outlined, 'Kick from ${server.name}', red: true),
-        if (canBan) item('ban', Icons.gavel, 'Ban from ${server.name}', red: true),
+        if (server != null)
+          for (final a in memberActions(server, me, widget.person.id)) item(a.action, a.icon, a.label, red: a.red),
       ],
     );
   }
