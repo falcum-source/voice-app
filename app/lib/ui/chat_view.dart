@@ -2734,8 +2734,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       ),
                     ),
                   ],
-                  // The emoji button sits by Send while the box is empty, and makes room once you start typing.
-                  if (!recording && input.text.isEmpty) ...[
+                  // The emoji button sits by Send. On a phone it makes room once you start typing; on a computer it stays.
+                  if (!recording && (!compact || input.text.isEmpty)) ...[
                     const SizedBox(width: 8),
                     _EmojiButton(onPick: _insertEmoji, group: _group),
                   ],
