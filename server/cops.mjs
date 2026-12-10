@@ -56,7 +56,18 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
     const res = await fetchImpl(`${apiKey ? API : OLD_API}/profile?usernames=${encodeURIComponent(username)}`,
       { headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {}, signal: AbortSignal.timeout(8000) });
     let answer;
-    if (res.status === 404) answer = null;
+    if (res.status === 404) {
+      // A missing player is a JSON error (user_not_found). A plain "Endpoint Not Found." means the address itself is
+      // gone (the old token-free API, once Critical Ops switches it off): that's not "no such player".
+      let body = null;
+      try { body = JSON.parse(await res.text()); } catch {}
+      if (!body) {
+        log.error(apiKey ? 'Critical Ops answered Endpoint Not Found.'
+          : 'The token-free Critical Ops API is gone (Endpoint Not Found): set COPS_API_KEY in this site’s settings.');
+        throw new Error('Critical Ops address gone');
+      }
+      answer = null;
+    }
     else if (res.status === 429) throw Object.assign(new Error('Critical Ops limit'), { busy: true });
     else if (res.status === 401) {
       log.error('Critical Ops refused COPS_API_KEY (wrong, cut short or revoked): check it in this site’s settings.');
