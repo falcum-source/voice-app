@@ -652,6 +652,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   // Typing while nothing else takes the keys (say after clicking a message) types into the message box, as if it
   // had been clicked first.
   bool _typedAnywhere(KeyEvent event) {
+    if (_isFind(event) && _hasKeyboard && mounted && !_isTickets) {
+      // Ctrl+F: the search, dropped down from the top right of the chat (the newest chat on screen takes it).
+      if (_open.lastOrNull != this || !(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+      final box = context.findRenderObject() as RenderBox?;
+      final corner = box != null && box.hasSize ? box.localToGlobal(Offset(box.size.width - 8, 52)) : null;
+      unawaited(showMessageSearch(context, widget.state, chat, corner: corner));
+      return true;
+    }
     if (!_hasKeyboard || event is! KeyDownEvent || focus.hasFocus || !mounted || _isTickets) return false;
     // The mute and deafen shortcuts mute and deafen; they don't start a message.
     if (context.getInheritedWidgetOfExactType<AppScope>()?.state.voice.isToggleShortcut(event) ?? false) return false;
@@ -684,6 +692,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final current = FocusManager.instance.primaryFocus?.context;
     return current != null &&
         (current.widget is EditableText || current.findAncestorWidgetOfExactType<EditableText>() != null);
+  }
+
+  static bool _isFind(KeyEvent event) {
+    final keys = HardwareKeyboard.instance;
+    return event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.keyF &&
+        (keys.isControlPressed || keys.isMetaPressed) &&
+        !keys.isAltPressed &&
+        !keys.isShiftPressed;
   }
 
   static bool _isPaste(KeyEvent event) {
