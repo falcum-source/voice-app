@@ -516,7 +516,8 @@ export function openDatabase(dataDir) {
   }
   // Profile: a short "about me" (bio), a banner colour, and the app's settings that follow you to every device
   // (settings: JSON, such as the accent colour), and the style of their profile card (card_style; NULL: the plain one).
-  for (const [column, type] of [['bio', 'TEXT'], ['banner_color', 'INTEGER'], ['settings', 'TEXT'], ['card_style', 'TEXT']]) {
+  // ...and the font their name shows in for everyone (name_font: one of NAME_FONTS in app.mjs; NULL: the app's own).
+  for (const [column, type] of [['bio', 'TEXT'], ['banner_color', 'INTEGER'], ['settings', 'TEXT'], ['card_style', 'TEXT'], ['name_font', 'TEXT']]) {
     if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
   }
   // A custom status: a short line people see under your name ("Playing Valorant"), with an emoji before it if you

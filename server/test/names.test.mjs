@@ -134,3 +134,19 @@ test('a display name shows for you everywhere people are named, and can be clear
   assert.equal(cleared.body.user.displayName, undefined);
   assert.equal((await api('GET', '/api/friends', { token: friend.token })).body.friends.find(f => f.id === me.user.id).displayName, undefined);
 });
+
+test('a name font goes with the name wherever the server names someone', async () => {
+  const me = (await signUp('fonty', 'fonty@example.com')).body;
+  const friend = (await signUp('fontfriend', 'fontfriend@example.com')).body;
+  assert.equal((await api('PUT', '/api/me/name-font', { token: me.token, body: { nameFont: 'comic' } })).status, 400);
+  const set = await api('PUT', '/api/me/name-font', { token: me.token, body: { nameFont: 'pacifico' } });
+  assert.equal(set.status, 200);
+  assert.equal(set.body.user.nameFont, 'pacifico');
+  // Someone else sees it with the name too (here: in their friend request).
+  const sent = await api('POST', '/api/friends', { token: friend.token, body: { username: me.user.username } });
+  assert.equal(sent.body.outgoing.find(u => u.id === me.user.id).nameFont, 'pacifico');
+  // Null goes back to the app's own font.
+  const cleared = await api('PUT', '/api/me/name-font', { token: me.token, body: { nameFont: null } });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.body.user.nameFont, undefined);
+});
