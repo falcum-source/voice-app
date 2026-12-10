@@ -342,13 +342,16 @@ class _ChatActions extends StatelessWidget {
 /// The channel's pinned messages, newest pin first, with Unpin for whoever may.
 Future<void> showPins(BuildContext context, AppState state, ChannelChat chat) => showAppDialog<void>(
   context: context,
-  builder: (context) => _PinsDialog(state: state, chat: chat),
+  builder: (_) => _PinsDialog(state: state, chat: chat, outer: context),
 );
 
 class _PinsDialog extends StatefulWidget {
-  const _PinsDialog({required this.state, required this.chat});
+  const _PinsDialog({required this.state, required this.chat, required this.outer});
   final AppState state;
   final ChannelChat chat;
+
+  /// The chat's context: tells there when a pinned message is too far back to reach.
+  final BuildContext outer;
 
   @override
   State<_PinsDialog> createState() => _PinsDialogState();
@@ -389,6 +392,13 @@ class _PinsDialogState extends State<_PinsDialog> {
     }
   }
 
+  /// Closes the list and scrolls the chat to the pinned message, lighting it up (as a search result does).
+  Future<void> _open(ChatMessage m) async {
+    Navigator.pop(context);
+    final reached = await widget.chat.focusOn(m.id, m.seq);
+    if (!reached && widget.outer.mounted) showMessage(widget.outer, 'That message is too far back to scroll to.');
+  }
+
   @override
   Widget build(BuildContext context) {
     final list = pins;
@@ -414,6 +424,7 @@ class _PinsDialogState extends State<_PinsDialog> {
                   final words = m.text.isNotEmpty ? plainMarkdown(m.text) : m.attachmentPreview;
                   return ListTile(
                     contentPadding: EdgeInsets.zero,
+                    onTap: () => unawaited(_open(m)),
                     leading: Avatar(m.username, size: 32),
                     title: Text(
                       '${widget.chat.isServer ? widget.state.group?.nameOf(m.username) ?? shownName(m.username) : shownName(m.username)}'
