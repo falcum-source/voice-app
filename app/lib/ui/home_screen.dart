@@ -543,6 +543,9 @@ class _RailServer extends StatelessWidget {
       child: Tooltip(
         message: g.name,
         preferBelow: false,
+        // On a phone, holding a server drags it (into a folder or another place); the name's own hold would win
+        // over the drag, so it isn't shown on a hold there.
+        triggerMode: _holdToDrag ? TooltipTriggerMode.manual : null,
         child: Row(
           children: [
             // Like Discord: a tall marker for the open group, a dot for one with unread messages.
