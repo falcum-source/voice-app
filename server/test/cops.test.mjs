@@ -6,6 +6,8 @@ import { createCops } from '../cops.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
+const quiet = { warn() {}, error() {} };
+
 async function start(cops) {
   const server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, cops }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
@@ -18,8 +20,6 @@ async function start(cops) {
     body: JSON.stringify({ email: 'c@example.com', username: 'copser', password: 'password123' }) });
   return { server, api, token: (await r.json()).token };
 }
-
-const quiet = { warn() {}, error() {} };
 
 const profile = {
   basic_info: { user_id: 42, name: 'Player123', player_level: { level: 57 } },
@@ -34,12 +34,19 @@ const profile = {
   },
 };
 
-test('without a token /search says it is not set up', async () => {
-  const { server, api, token } = await start(createCops());
+test('without a token /search asks the old API, with no token sent', async () => {
+  const asked = [];
+  const fetchImpl = async (url, options) => {
+    asked.push({ url: String(url), auth: options.headers.authorization });
+    return { ok: true, status: 200, json: async () => [profile] };
+  };
+  const { server, api, token } = await start(createCops({ fetchImpl, log: quiet }));
   try {
-    const r = await api('GET', '/api/cops/player?name=x', { token });
-    assert.equal(r.status, 503);
-    assert.match(r.body.error, /set up/);
+    const r = await api('GET', '/api/cops/player?name=Player123', { token });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.player.name, 'Player123');
+    assert.match(asked[0].url, /\/api\/public\/profile\?usernames=Player123$/);
+    assert.equal(asked[0].auth, undefined);
   } finally { server.close(); }
 });
 
@@ -63,7 +70,7 @@ test('looks a player up with the token, sums their seasons, and keeps the answer
     assert.deepEqual(p.total, { kills: 35, deaths: 20, assists: 3, wins: 6, losses: 4 });
     assert.equal(p.ranked.mmr, 2100);
     assert.deepEqual(p.seasonRanked, { kills: 20, deaths: 10, assists: 2 });
-    assert.match(asked[0].url, /\/profile\?usernames=Player123$/);
+    assert.match(asked[0].url, /\/v2\/profile\?usernames=Player123$/);
     assert.equal(asked[0].auth, 'Bearer cops_t');
     await api('GET', '/api/cops/player?name=player123', { token });
     assert.equal(asked.length, 1);
