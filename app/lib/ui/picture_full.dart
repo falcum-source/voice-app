@@ -145,7 +145,7 @@ class _SwipeToClose extends StatefulWidget {
 
 class _SwipeToCloseState extends State<_SwipeToClose> with SingleTickerProviderStateMixin {
   final _zoom = TransformationController();
-  late final _back = AnimationController(vsync: this, duration: const Duration(milliseconds: 200))
+  late final AnimationController _back = AnimationController(vsync: this, duration: const Duration(milliseconds: 200))
     ..addListener(
       () => setState(() => _offset = Offset.lerp(_from, Offset.zero, Curves.easeOut.transform(_back.value))!),
     );
@@ -239,9 +239,9 @@ class _ZoomablePicture extends StatefulWidget {
 class _ZoomablePictureState extends State<_ZoomablePicture> with SingleTickerProviderStateMixin {
   static const _clickZoom = 2.5;
   final _viewer = GlobalKey();
-  late final _animation = AnimationController(vsync: this, duration: const Duration(milliseconds: 220))
+  late final AnimationController _animation = AnimationController(vsync: this, duration: const Duration(milliseconds: 220))
     ..addListener(() => widget.controller.value = _tween.evaluate(_curve));
-  late final _curve = CurvedAnimation(parent: _animation, curve: Curves.easeOutCubic);
+  late final CurvedAnimation _curve = CurvedAnimation(parent: _animation, curve: Curves.easeOutCubic);
   Matrix4Tween _tween = Matrix4Tween();
 
   bool get _zoomed => widget.controller.value.getMaxScaleOnAxis() > 1.01;
