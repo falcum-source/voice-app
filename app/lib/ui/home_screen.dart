@@ -3629,6 +3629,13 @@ class UserBar extends StatelessWidget {
   const UserBar(this.state, {super.key});
   final AppState state;
 
+  /// Where the bar is on the screen, for your profile card to open up out of it.
+  static Rect? _barBox(BuildContext context) {
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return null;
+    return box.localToGlobal(Offset.zero) & box.size;
+  }
+
   @override
   Widget build(BuildContext context) {
     final voice = state.voice;
@@ -3663,6 +3670,7 @@ class UserBar extends StatelessWidget {
                             state,
                             state.user!,
                             server: state.showFriends ? null : state.group,
+                            above: _barBox(context),
                           ),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 4),
