@@ -3,7 +3,8 @@
 // and Settings, with the best match ("Top hit") filled in grey after the words (Tab takes it) and picked by Enter;
 // the arrow keys move through the rest. With a chat open, messages are searched too as you type: by words, in this
 // channel or the whole server, from someone, and since or before a day; picking one opens its channel and scrolls
-// to it. "@" and a name finds only people (picking one opens your DM with them).
+// to it. A sign in front looks among one kind only: "@" people (picking one opens your DM with them), "#" the
+// server's channels, "*" your servers.
 // End-to-end encrypted DMs and group chats: the server can't read those messages, so it can't search them. They're
 // searched here instead, among the ones this chat has loaded (and so opened) on this device, with a note saying so.
 import 'dart:async';
@@ -242,6 +243,9 @@ class _SearchState extends State<_Search> {
   /// Bumped by each new search, so a slow answer to an older one is dropped.
   int _ticket = 0;
 
+  /// Set once something's picked and the search is closing, so a second Enter or click doesn't close what's under it.
+  bool _closing = false;
+
   /// One key per row shown, so the arrow keys can scroll the row they land on into view.
   final _rowKeys = <GlobalKey>[];
 
@@ -249,14 +253,23 @@ class _SearchState extends State<_Search> {
   ChannelChat? get chat => widget.chat;
   bool get _wide => MediaQuery.sizeOf(context).width >= 820;
 
-  /// "@" in front: people only, without the "@".
-  bool get _at => words.text.trimLeft().startsWith('@');
+  /// The signs that, typed in front, look among one kind only (and aren't searched for themselves).
+  static const _signs = {'@': _Scope.people, '#': _Scope.channels, '*': _Scope.servers};
+
+  /// The sign typed in front ("@", "#" or "*"), if any.
+  String? get _sign {
+    final text = words.text.trimLeft();
+    return text.isNotEmpty && _signs.containsKey(text[0]) ? text[0] : null;
+  }
+
+  /// A sign in front: one kind only, without the sign.
+  bool get _at => _sign != null;
   String get _query {
     final text = words.text.trim();
     return (_at ? text.substring(1) : text).trim().toLowerCase();
   }
 
-  _Scope get _scope => _at ? _Scope.people : scope;
+  _Scope get _scope => _signs[_sign] ?? scope;
 
   List<_Scope> get _scopes => [
     _Scope.all,
@@ -476,6 +489,8 @@ class _SearchState extends State<_Search> {
 
   /// Closes the search, then [go]; on a phone, a chat it opened becomes its own page.
   Future<void> _close(Future<void> Function() go, {bool chatPage = false}) async {
+    if (_closing) return;
+    _closing = true;
     final navigator = Navigator.of(context);
     final wide = _wide;
     navigator.pop();
@@ -505,6 +520,8 @@ class _SearchState extends State<_Search> {
 
   /// Opens the result's channel (closing the search) and scrolls to it there.
   Future<void> _open(SearchHit hit) async {
+    if (_closing) return;
+    _closing = true;
     final chat = this.chat!;
     final navigator = Navigator.of(context);
     final wide = _wide;
@@ -662,6 +679,12 @@ class _SearchState extends State<_Search> {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
     final rows = _rows();
     final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+      // Enter opens the picked row (here rather than through the text box's own Enter, which not every platform
+      // sends on).
+      if (event is KeyDownEvent && !words.value.composing.isValid) _enter();
+      return words.value.composing.isValid ? KeyEventResult.ignored : KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
       if (rows.isEmpty) return KeyEventResult.handled;
       final step = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
@@ -674,7 +697,7 @@ class _SearchState extends State<_Search> {
       if (rows.isEmpty) return KeyEventResult.handled;
       final name = rows[selected.clamp(0, rows.length - 1)].title;
       if (rows[selected.clamp(0, rows.length - 1)].scope == _Scope.messages) return KeyEventResult.handled;
-      final text = _at ? '@$name' : name;
+      final text = '${_sign ?? ''}$name';
       words.value = TextEditingValue(
         text: text,
         selection: TextSelection.collapsed(offset: text.length),
@@ -779,6 +802,7 @@ class _SearchState extends State<_Search> {
                       hintStyle: textStyle.copyWith(color: faint),
                     ),
                     onChanged: (_) => _changed(),
+                    // Enter is taken in [_key]; a phone's search key still comes here.
                     onSubmitted: (_) => _enter(),
                   ),
                 ),
@@ -808,7 +832,7 @@ class _SearchState extends State<_Search> {
                 label: s.label,
                 on: _scope == s,
                 onTap: () {
-                  if (_at && s != _Scope.people) words.text = words.text.trimLeft().substring(1).trimLeft();
+                  if (_at && s != _signs[_sign]) words.text = words.text.trimLeft().substring(1).trimLeft();
                   setState(() {
                     scope = s;
                     selected = 0;
@@ -821,9 +845,11 @@ class _SearchState extends State<_Search> {
       ),
     );
 
-    _rowKeys
-      ..clear()
-      ..addAll([for (final _ in rows) GlobalKey()]);
+    // The same key for a row's place from one build to the next: a new one would make a new row each time, which
+    // loses a click that's under way and, under a resting mouse, keeps redrawing.
+    while (_rowKeys.length < rows.length) {
+      _rowKeys.add(GlobalKey());
+    }
     final showMessages = _scope == _Scope.messages && chat != null;
     final headings = [
       for (final (i, item) in rows.indexed)
@@ -845,7 +871,9 @@ class _SearchState extends State<_Search> {
           item: item,
           on: i == selected,
           onTap: () => unawaited(item.open()),
-          onHover: () => setState(() => selected = i),
+          onHover: () {
+            if (selected != i) setState(() => selected = i);
+          },
         ),
       ],
       if (showMessages && more && hits != null)
@@ -937,7 +965,7 @@ class _SearchState extends State<_Search> {
 
   String _headingOf(_Item item) {
     if (_query.isEmpty && _scope == _Scope.all) return 'Recent';
-    return item.scope == _Scope.people && _at ? 'People' : item.scope.label;
+    return item.scope.label;
   }
 
   /// The message filters (Messages picked): where, from whom, since and before.

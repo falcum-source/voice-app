@@ -53,6 +53,7 @@ import 'theme.dart';
 import 'tickets_view.dart';
 import 'video_view.dart';
 import 'window_active.dart';
+import 'settled.dart';
 
 // Bubbles are dark with a thin outline; yours have a tint of the accent colour (green by default).
 const _theirBubble = Color(0xFF232428);
@@ -1940,6 +1941,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   bool get _canManageMessages =>
       chat.isServer && (widget.state.group?.can(ServerPermission.manageMessages) ?? false);
 
+  /// The channel's pinned messages (from "pinned" in a pin line).
+  void _openPins() => unawaited(showPins(context, widget.state, chat));
+
   /// The card of whoever a join, leave or mute line is about (their name in it was tapped).
   void _noticePerson(ChatMessage m) {
     if (m.userId.isEmpty) return;
@@ -2244,12 +2248,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                   behavior: HitTestBehavior.opaque,
                   onLongPress: () => _deleteNotice(m),
                   onSecondaryTap: () => _deleteNotice(m),
-                  child: _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson),
+                  child: _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: _openPins),
                 )
-              : _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, key: ValueKey(m.id)),
+              : _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: _openPins, key: ValueKey(m.id)),
         );
         rows.last = _focusable(m, rows.last);
-        if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
+        if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at, key: ValueKey('time:${m.id}')));
         continue;
       }
       rows.add(
@@ -2284,7 +2288,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ),
       );
       rows.last = _focusable(m, rows.last);
-      if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
+      if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at, key: ValueKey('time:${m.id}')));
     }
     if (messages.isNotEmpty && identical(messages.first, firstUnread)) rows.add(_NewMessagesLine(key: _newLine));
     if (chat.more || chat.loadingOlder) {
@@ -2919,7 +2923,7 @@ class _Focused extends StatelessWidget {
 
 /// The time, centred between messages, where there was a long gap (as in iMessage).
 class _TimeLine extends StatelessWidget {
-  const _TimeLine(this.at);
+  const _TimeLine(this.at, {super.key});
   final DateTime at;
 
   @override
@@ -3183,9 +3187,12 @@ class _UpdatePostState extends State<_UpdatePost> {
 /// A server's notice that someone joined (green arrow in), left (grey arrow out), was muted (red) or pinned a message
 /// (pushpin), or a line of the audit log.
 class _Notice extends StatelessWidget {
-  const _Notice(this.message, {required this.api, this.group, this.onPerson, super.key});
+  const _Notice(this.message, {required this.api, this.group, this.onPerson, this.onPins, super.key});
   final ChatMessage message;
   final Api api;
+
+  /// Opens the channel's pinned messages: "pinned" in a pin line can be tapped.
+  final VoidCallback? onPins;
 
   /// Opens the card of whoever the line is about: their name in it can be tapped.
   final void Function(ChatMessage message)? onPerson;
@@ -3234,7 +3241,8 @@ class _Notice extends StatelessWidget {
   Widget _text(TextStyle style) {
     final text = message.text;
     final open = onPerson == null || message.userId.isEmpty ? null : () => onPerson!(message);
-    if (open == null) return Text(text, textAlign: TextAlign.center, style: style);
+    final pinsAt = message.kind == 'pin' && onPins != null ? text.indexOf('pinned') : -1;
+    if (open == null && pinsAt < 0) return Text(text, textAlign: TextAlign.center, style: style);
     final names = {group?.nameOf(message.username), shownName(message.username), message.username}
         .whereType<String>()
         .where((n) => n.isNotEmpty);
@@ -3247,34 +3255,41 @@ class _Notice extends StatelessWidget {
         break;
       }
     }
-    if (at < 0) {
+    if (open == null) at = -1;
+    if (at < 0 && pinsAt < 0) {
       return MouseRegion(
         cursor: SystemMouseCursors.click,
         child: GestureDetector(onTap: open, child: Text(text, textAlign: TextAlign.center, style: style)),
       );
     }
-    return Text.rich(
-      TextSpan(
-        style: style,
-        children: [
-          TextSpan(text: text.substring(0, at)),
-          WidgetSpan(
-            alignment: PlaceholderAlignment.baseline,
-            baseline: TextBaseline.alphabetic,
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: open,
-                child: Text(name, style: style.copyWith(fontWeight: FontWeight.w800)),
-              ),
+    // The tappable parts, in order: the person's name (their card) and, in a pin line, "pinned" (the pinned messages).
+    final parts = <(int, int, VoidCallback, TextStyle)>[
+      if (at >= 0) (at, at + name.length, open!, style.copyWith(fontWeight: FontWeight.w800)),
+      if (pinsAt >= 0 && (at < 0 || pinsAt >= at + name.length || pinsAt + 6 <= at))
+        (pinsAt, pinsAt + 6, onPins!, style.copyWith(fontWeight: FontWeight.w800, decoration: TextDecoration.underline)),
+    ]..sort((a, b) => a.$1.compareTo(b.$1));
+    final spans = <InlineSpan>[];
+    var from = 0;
+    for (final (start, end, onTap, partStyle) in parts) {
+      spans.add(TextSpan(text: text.substring(from, start)));
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.baseline,
+          baseline: TextBaseline.alphabetic,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              child: Text(text.substring(start, end), style: partStyle),
             ),
           ),
-          TextSpan(text: text.substring(at + name.length)),
-        ],
-      ),
-      textAlign: TextAlign.center,
-    );
+        ),
+      );
+      from = end;
+    }
+    spans.add(TextSpan(text: text.substring(from)));
+    return Text.rich(TextSpan(style: style, children: spans), textAlign: TextAlign.center);
   }
 }
 
@@ -5126,7 +5141,7 @@ class _PictureViewState extends State<_PictureView> {
 
   Future<Uint8List?> get _bytes {
     final outgoing = widget.message.outgoing;
-    if (outgoing != null) return Future.value(outgoing.bytes);
+    if (outgoing != null) return loading ??= keepSettled(Future.value(outgoing.bytes));
     return loading ??= Pictures.instance.load(widget.api, widget.message.picture!);
   }
 
@@ -5152,8 +5167,8 @@ class _PictureViewState extends State<_PictureView> {
           borderRadius: BorderRadius.circular(widget.tile == null ? 9 : 6),
           child: SizedBox.fromSize(
             size: size,
-            child: FutureBuilder<Uint8List?>(
-              future: _bytes,
+            child: settledBuilder<Uint8List?>(
+              _bytes,
               builder: (context, snapshot) {
                 final bytes = snapshot.data;
                 if (bytes == null) {

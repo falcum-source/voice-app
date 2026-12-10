@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../main.dart' show AppScope;
 import 'window_active.dart';
+import 'settled.dart';
 
 Color _rgb(int rgb) => Color(0xFF000000 | rgb);
 
@@ -37,7 +38,7 @@ class _Slide extends GradientTransform {
 }
 
 /// Every sliding name moves along this one clock: one loop every 4 seconds.
-final _slideClock = SlowClock(const Duration(seconds: 4));
+final _slideClock = SlowClock(const Duration(seconds: 4), effect: true);
 
 /// [text] in a role's colours; plain (in [style]'s colour) with no role.
 class RoleName extends StatelessWidget {
@@ -145,15 +146,15 @@ class RoleIcon extends StatelessWidget {
     final api = AppScope.of(context).api;
     final key = '${role.id}:$version';
     // The newest 100 are kept (a role's older versions go first, as they're no longer asked for).
-    final bytes = _iconCache.remove(key) ?? api.roleIcon(role.id).catchError((Object _) => null);
+    final bytes = _iconCache.remove(key) ?? keepSettled(api.roleIcon(role.id).catchError((Object _) => null));
     _iconCache[key] = bytes;
     while (_iconCache.length > 100) {
       _iconCache.remove(_iconCache.keys.first);
     }
     return Tooltip(
       message: role.name,
-      child: FutureBuilder(
-        future: bytes,
+      child: settledBuilder(
+        bytes,
         builder: (context, got) => got.data == null ? SizedBox.square(dimension: size) : image(got.data!),
       ),
     );
