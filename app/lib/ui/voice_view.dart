@@ -1213,6 +1213,29 @@ class DmCallPanel extends StatelessWidget {
                                 color: danger,
                                 onTap: voice.leave,
                               ),
+                              // The stream you watch: fill the panel with it, or full screen (as in the sliding
+                              // bar once it fills the panel), at the far right.
+                              if (watching && docked != null) ...[
+                                Container(
+                                  width: 1,
+                                  height: 30,
+                                  margin: const EdgeInsets.symmetric(horizontal: 12),
+                                  color: Colors.white.withValues(alpha: .1),
+                                ),
+                                _RoundButton(
+                                  small: true,
+                                  icon: Icons.open_in_full_rounded,
+                                  label: 'Fill the call panel',
+                                  onTap: () => screenFillsCallPanel.value = true,
+                                ),
+                                const SizedBox(width: 12),
+                                _RoundButton(
+                                  small: true,
+                                  icon: Icons.fullscreen_rounded,
+                                  label: 'Full screen',
+                                  onTap: () => openScreen(context, voice, docked),
+                                ),
+                              ],
                             ],
                           ),
                         )
