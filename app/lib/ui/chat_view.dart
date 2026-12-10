@@ -3916,21 +3916,41 @@ class _MessageRowState extends State<_MessageRow> {
 
     return OverlayPortal(
       controller: toolsShown,
-      overlayChildBuilder: (context) => !hovering || !canHold || widget.hidden
-          ? const SizedBox.shrink()
-          : Align(
-              alignment: Alignment.topLeft,
-              child: CompositedTransformFollower(
-                link: toolsLink,
-                showWhenUnlinked: false,
-                // Under a sender's name, the bar goes beside the name, not over it, so the name can still be
-                // clicked.
-                targetAnchor: _named ? Alignment.bottomRight : Alignment.topRight,
-                followerAnchor: _named ? Alignment.bottomLeft : Alignment.bottomRight,
-                offset: _named ? const Offset(10, 3) : Offset(mine ? 0 : 36, 4),
-                child: tools,
-              ),
+      overlayChildBuilder: (overlay) {
+        if (!hovering || !canHold || widget.hidden) return const SizedBox.shrink();
+        // The bar stays inside the chat's list: it never covers the call panel or anything else above or below
+        // the chat. A message right at the top of the list shows its bar below its top edge instead of above it.
+        final area = _listArea(overlay);
+        final below = area != null && _top(overlay) - _barHeight < area.top;
+        final bar = Align(
+          alignment: Alignment.topLeft,
+          child: CompositedTransformFollower(
+            link: toolsLink,
+            showWhenUnlinked: false,
+            // Under a sender's name, the bar goes beside the name, not over it, so the name can still be
+            // clicked.
+            targetAnchor: _named
+                ? (below ? Alignment.topRight : Alignment.bottomRight)
+                : (below ? Alignment.bottomRight : Alignment.topRight),
+            followerAnchor: _named
+                ? (below ? Alignment.topLeft : Alignment.bottomLeft)
+                : (below ? Alignment.topRight : Alignment.bottomRight),
+            offset: _named
+                ? Offset(10, below ? -3 : 3)
+                : Offset(mine ? 0 : 36, below ? -4 : 4),
+            child: tools,
+          ),
+        );
+        if (area == null) return bar;
+        return Stack(
+          children: [
+            Positioned.fromRect(
+              rect: area,
+              child: ClipRect(child: bar),
             ),
+          ],
+        );
+      },
       child: _SwipeToReply(
         enabled: canHold && !m.deleted && m.kind == null,
         onReply: widget.onReply,
@@ -3938,6 +3958,25 @@ class _MessageRowState extends State<_MessageRow> {
         child: _row(context, m, mine, bubble, time),
       ),
     );
+  }
+
+  static const _barHeight = 36.0;
+
+  /// Where the chat's list is, in the overlay's coordinates (null when it can't be found).
+  Rect? _listArea(BuildContext overlay) {
+    final list = Scrollable.maybeOf(context)?.context.findRenderObject();
+    final into = overlay.findRenderObject();
+    if (list is! RenderBox || into is! RenderBox || !list.hasSize || !into.hasSize) return null;
+    final origin = into.globalToLocal(list.localToGlobal(Offset.zero));
+    return origin & list.size;
+  }
+
+  /// This message row's top, in the overlay's coordinates.
+  double _top(BuildContext overlay) {
+    final row = context.findRenderObject();
+    final into = overlay.findRenderObject();
+    if (row is! RenderBox || into is! RenderBox || !row.hasSize) return double.infinity;
+    return into.globalToLocal(row.localToGlobal(Offset.zero)).dy;
   }
 
   /// A mouse wheel notch over the hover bar scrolls the chat, as it would over the message itself.
