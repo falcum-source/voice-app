@@ -1901,6 +1901,8 @@ class VoiceController extends ChangeNotifier {
   static bool? onGraphicsCard(String? implementation) {
     if (implementation == null || implementation.isEmpty) return null;
     final name = implementation.toLowerCase();
+    // The Windows app's H.265 decoder when it couldn't start at all (the name says why).
+    if (name.contains('not running')) return null;
     if (name.contains('fallback') || name.contains('processor') || name.contains('openh264') || name.contains('libvpx') || name.contains('ffmpeg')) {
       return false;
     }
