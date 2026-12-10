@@ -88,7 +88,7 @@ class SettingsScreen extends StatelessWidget {
         // Which build this is, to tell us when something's wrong (selectable, to copy).
         Center(
           child: SelectableText(
-            '$appName ${appVersion.isEmpty ? 'dev' : appVersion} · ${kIsWeb ? 'website' : isAndroid ? 'Android' : isIOS ? 'iPhone' : defaultTargetPlatform.name}',
+            '$appName ${appVersion.isEmpty ? 'dev' : appVersion} · ${kIsWeb ? 'website' : isAndroid ? 'Android' : isIOS ? 'iOS' : defaultTargetPlatform.name}',
             style: const TextStyle(color: mutedText, fontSize: 12),
           ),
         ),
@@ -288,7 +288,7 @@ class VoiceSettings extends StatelessWidget {
         // default; see audio_mode.dart.
         // Hidden for now (showIphoneFixes).
         if (isIOS && showIphoneFixes)
-          SettingsSection('iPhone sound fixes (testing)', [
+          SettingsSection('iOS sound fixes (testing)', [
             const ListTile(
               dense: true,
               title: Text('Try these one at a time. Ones marked “rejoin” take effect the next time you join a room.'),
@@ -464,7 +464,7 @@ class VoiceSettings extends StatelessWidget {
               title: const Text('Noise suppression'),
               subtitle: const Text(
                 'Filters out background noise like fans, keyboards, hiss and hum. The app’s voice engine only offers it '
-                'on or off; the website and the iPhone app also have strengths.',
+                'on or off; the website and the iOS app also have strengths.',
               ),
             ),
           // iPhone: Apple's Voice Isolation, for calls without headphones (call mode).

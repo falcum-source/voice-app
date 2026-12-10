@@ -81,7 +81,7 @@ class _ReviewLogins extends StatelessWidget {
   final Future<Map<String, dynamic>> future;
 
   static String _app(String? platform) => switch (platform) {
-    'ios' => 'iPhone',
+    'ios' => 'iOS',
     'android' => 'Android',
     'windows' => 'Windows',
     'macos' => 'Mac',

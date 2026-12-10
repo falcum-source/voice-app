@@ -108,14 +108,14 @@ test('each platform gets its own post, once its build is out, and notes already 
   await wait();
   await wait();
   assert.deepEqual(await posts(), ['Destinova 0.1.4', 'Destinova 0.1.5-test.9 on the web', 'Destinova 0.1.5-test.9 for Windows',
-    'Destinova 0.1.5-test.9 for Android', 'Destinova 0.1.5 for iPhone']);
+    'Destinova 0.1.5-test.9 for Android', 'Destinova 0.1.5 for iOS']);
 
   // Each app only sees the post for its own build (and posts not for one platform); an older app that doesn't say
   // which it is sees them all. The same for what's unread.
   const seen = async (platform, headers = { 'x-platform': platform }) => (await (await fetch(`${base}/api/channels/${channel}/messages`,
     { headers: { authorization: 'Bearer ' + ana.token, ...headers } })).json()).messages.filter(m => m.kind === 'update').map(m => m.text.split('\n')[0]);
   assert.deepEqual(await seen('windows'), ['Destinova 0.1.4', 'Destinova 0.1.5-test.9 for Windows']);
-  assert.deepEqual(await seen('ios'), ['Destinova 0.1.4', 'Destinova 0.1.5 for iPhone']);
+  assert.deepEqual(await seen('ios'), ['Destinova 0.1.4', 'Destinova 0.1.5 for iOS']);
   assert.deepEqual(await seen('web', { 'user-agent': 'Mozilla/5.0' }), ['Destinova 0.1.4', 'Destinova 0.1.5-test.9 on the web']);
   const unread = async platform => (await (await fetch(`${base}/api/groups/${group.id}`,
     { headers: { authorization: 'Bearer ' + ana.token, 'x-platform': platform } })).json()).group.channels.find(c => c.id === channel).unread;
@@ -149,7 +149,7 @@ test("an app's update post only reaches apps that have that build, with its unre
   assert.deepEqual(await seen({ 'x-platform': 'ios', 'x-app-build': '499' }), []);
   assert.equal(await unread({ 'x-platform': 'ios', 'x-app-build': '499' }), 0);
   assert.deepEqual(await seen({ 'x-platform': 'ios' }), []);
-  assert.deepEqual(await seen({ 'x-platform': 'ios', 'x-app-build': '500' }), ['Destinova 0.1.6 for iPhone']);
+  assert.deepEqual(await seen({ 'x-platform': 'ios', 'x-app-build': '500' }), ['Destinova 0.1.6 for iOS']);
   assert.equal(await unread({ 'x-platform': 'ios', 'x-app-build': '501' }), 1);
   // The website's post has no build: every browser sees it.
   assert.deepEqual(await seen({ 'x-platform': 'web', 'x-app-build': '1' }), ['Destinova 0.1.6 on the web']);
