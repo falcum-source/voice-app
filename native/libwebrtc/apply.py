@@ -185,17 +185,33 @@ replace_once(h265_encoder,
              '    EncodedImage encoded_image;\n'
              '    encoded_image.SetEncodedData(\n'
              '        EncodedImageBuffer::Create(payload, payload_size));\n')
-# The encoder's name says where its key frames get their parameter sets, so a performance report from the sharer
-# shows it: the voice server only starts sending a stream to a viewer at a key frame that carries them.
+# The encoder's name says which encoder it is and where its key frames get their parameter sets, so a performance
+# report from the sharer shows it: the voice server only starts sending a stream to a viewer at a key frame that
+# carries them. When no encoder could be started it says why instead (see InitEncode below).
 replace_once(h265_encoder,
              '  info.implementation_name = "WMF_H265";\n',
              '  // Destinova: see apply.py.\n'
-             '  info.implementation_name =\n'
-             '      params_state_ == 1   ? "WMF_H265 (key frames come with parameter sets)"\n'
-             '      : params_state_ == 2 ? "WMF_H265 (parameter sets added to key frames)"\n'
-             '      : params_state_ == 3 ? "WMF_H265 (parameter sets added from the output type)"\n'
-             '      : params_state_ == 4 ? "WMF_H265 (key frames without parameter sets)"\n'
-             '                           : "WMF_H265";\n')
+             '  const char* params =\n'
+             '      params_state_ == 1   ? "key frames come with parameter sets"\n'
+             '      : params_state_ == 2 ? "parameter sets added to key frames"\n'
+             '      : params_state_ == 3 ? "parameter sets added from the output type"\n'
+             '      : params_state_ == 4 ? "key frames without parameter sets"\n'
+             '                           : "";\n'
+             '  std::string notes;\n'
+             '  auto note = [&notes](const std::string& text) {\n'
+             '    if (text.empty()) return;\n'
+             '    if (!notes.empty()) notes += "; ";\n'
+             '    notes += text;\n'
+             '  };\n'
+             '  if (dead_) {\n'
+             '    note(trouble_);\n'
+             '  } else {\n'
+             '    note(mft_name_);\n'
+             '    note(params);\n'
+             '    if (!trouble_.empty()) note("started after: " + trouble_);\n'
+             '  }\n'
+             '  info.implementation_name = dead_ ? "H265 encoder not running" : "WMF_H265";\n'
+             '  if (!notes.empty()) info.implementation_name += " (" + notes + ")";\n')
 # A new encoder starts without the old one's parameter sets (another size has other ones).
 replace_once(h265_encoder,
              '  last_timing_ = FrameTiming();\n'
@@ -243,6 +259,180 @@ replace_once(h265_encoder,
              '  }\n'
              '  if (FAILED(hr)) {\n'
              '    RTC_LOG(LS_ERROR) << "SetOutputType failed: " << HrStr(hr);\n')
+
+# The library's H.265 encoder let go of the graphics card's encoder without shutting it down. Windows asks for that
+# of every asynchronous (hardware) encoder: left out, the encoder keeps itself alive, and with it its place on the
+# graphics card (NVIDIA cards give out only a few). WebRTC starts the encoder anew every time a shared screen gets its
+# first viewer again, so after a few of those no new one could start: WebRTC then quietly sent the screen in VP8 on
+# the processor, which the voice server doesn't pass on for a stream announced as H.265 (viewers saw black, "no video
+# arriving"). As in wmf_h264_encoder.cc.
+replace_once(h265_encoder,
+             '    encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);\n'
+             '    encoder_.Reset();\n',
+             '    encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);\n'
+             '    // Destinova: async hardware MFTs hold a reference to themselves until shut down.\n'
+             '    Microsoft::WRL::ComPtr<IMFShutdown> shutdown;\n'
+             '    if (SUCCEEDED(encoder_.As(&shutdown))) shutdown->Shutdown();\n'
+             '    encoder_.Reset();\n')
+# Starting it no longer fails for WebRTC, which answers a failed start by sending VP8 (see above). Every hardware
+# H.265 encoder Windows lists is tried, NVIDIA's first as for H.264 (the library took only the first of the list: on a
+# computer with two graphics cards that can be the one that isn't in use), then the first once more after a moment (a
+# graphics card still letting go of the encoder just released turns a new one down). If none starts, the encoder
+# stays quiet and its name says which step failed with which error ("H265 encoder not running (…)"): the app reads
+# that, shares the screen in H.264 instead and keeps the reason for the performance report.
+replace_once(os.path.join(lib, 'src', 'win', 'wmf_h265_encoder.h'),
+             '  int params_state_ = 0;\n',
+             '  int params_state_ = 0;\n'
+             '  // Destinova: starting the encoder (see apply.py). InitEncodeOnce tries the encoder numbered mft_index_\n'
+             '  // of mft_count_; trouble_ collects what failed; dead_ when none could be started.\n'
+             '  int InitEncodeOnce(const VideoCodec* codec_settings,\n'
+             '                     const Settings& settings);\n'
+             '  void Trouble(const char* step, HRESULT hr);\n'
+             '  UINT32 mft_index_ = 0;\n'
+             '  UINT32 mft_count_ = 0;\n'
+             '  std::string mft_name_;\n'
+             '  std::string trouble_;\n'
+             '  bool dead_ = false;\n')
+replace_once(h265_encoder,
+             '#include <algorithm>\n',
+             '#include <wchar.h>\n'
+             '\n'
+             '#include <algorithm>\n')
+replace_once(h265_encoder,
+             'int WmfH265Encoder::InitEncode(const VideoCodec* codec_settings,\n'
+             '                                const Settings& settings) {\n'
+             '  if (!codec_settings) {\n'
+             '    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;\n'
+             '  }\n'
+             '\n'
+             '  Release();\n',
+             '// Destinova: see apply.py.\n'
+             'void WmfH265Encoder::Trouble(const char* step, HRESULT hr) {\n'
+             '  char code[32];\n'
+             '  snprintf(code, sizeof(code), " 0x%08X", static_cast<unsigned int>(hr));\n'
+             '  if (trouble_.size() > 400) return;\n'
+             '  if (!trouble_.empty()) trouble_ += "; ";\n'
+             '  trouble_ += (mft_name_.empty() ? std::string("encoder") : mft_name_) + ": " + step + code;\n'
+             '}\n'
+             '\n'
+             'int WmfH265Encoder::InitEncode(const VideoCodec* codec_settings,\n'
+             '                                const Settings& settings) {\n'
+             '  if (!codec_settings) {\n'
+             '    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;\n'
+             '  }\n'
+             '  trouble_.clear();\n'
+             '  mft_name_.clear();\n'
+             '  dead_ = false;\n'
+             '  mft_count_ = 0;\n'
+             '  for (UINT32 index = 0; index < 4; ++index) {\n'
+             '    mft_index_ = index;\n'
+             '    if (InitEncodeOnce(codec_settings, settings) == WEBRTC_VIDEO_CODEC_OK) {\n'
+             '      return WEBRTC_VIDEO_CODEC_OK;\n'
+             '    }\n'
+             '    if (index + 1 >= mft_count_) break;\n'
+             '  }\n'
+             '  Release();\n'
+             '  Sleep(300);\n'
+             '  mft_index_ = 0;\n'
+             '  if (InitEncodeOnce(codec_settings, settings) == WEBRTC_VIDEO_CODEC_OK) {\n'
+             '    return WEBRTC_VIDEO_CODEC_OK;\n'
+             '  }\n'
+             '  Release();\n'
+             '  dead_ = true;\n'
+             '  RTC_LOG(LS_ERROR) << "WMF H.265 encoder not running: " << trouble_;\n'
+             '  // Not an error for WebRTC: it would send the screen in VP8 instead (see apply.py).\n'
+             '  return WEBRTC_VIDEO_CODEC_OK;\n'
+             '}\n'
+             '\n'
+             'int WmfH265Encoder::InitEncodeOnce(const VideoCodec* codec_settings,\n'
+             '                                    const Settings& settings) {\n'
+             '  Release();\n')
+replace_once(h265_encoder,
+             '  HRESULT hr = InitMediaFoundation();\n'
+             '  if (FAILED(hr)) {\n',
+             '  HRESULT hr = InitMediaFoundation();\n'
+             '  if (FAILED(hr)) {\n'
+             '    Trouble("Media Foundation", hr);\n')
+replace_once(h265_encoder,
+             '  hr = CreateHEVCEncoder();\n'
+             '  if (FAILED(hr)) {\n',
+             '  hr = CreateHEVCEncoder();\n'
+             '  if (FAILED(hr)) {\n'
+             '    Trouble("opening it", hr);\n')
+replace_once(h265_encoder,
+             '  hr = ConfigureOutputType();\n'
+             '  if (FAILED(hr)) {\n',
+             '  hr = ConfigureOutputType();\n'
+             '  if (FAILED(hr)) {\n'
+             '    Trouble("output type", hr);\n')
+replace_once(h265_encoder,
+             '  hr = ConfigureInputType();\n'
+             '  if (FAILED(hr)) {\n',
+             '  hr = ConfigureInputType();\n'
+             '  if (FAILED(hr)) {\n'
+             '    Trouble("input type", hr);\n')
+replace_once(h265_encoder,
+             '    RTC_LOG(LS_ERROR) << "Failed to start encoder streaming: " << HrStr(hr);\n',
+             '    RTC_LOG(LS_ERROR) << "Failed to start encoder streaming: " << HrStr(hr);\n'
+             '    Trouble("start of stream", hr);\n')
+replace_once(h265_encoder,
+             '  // Activate the first (highest priority) encoder\n'
+             '  hr = activate[0]->ActivateObject(IID_PPV_ARGS(&encoder_));\n',
+             '  // Destinova: NVIDIA\'s first, as in wmf_h264_encoder.cc, then the one InitEncode asks for (see apply.py).\n'
+             '  for (UINT32 i = 1; i < count; i++) {\n'
+             '    LPWSTR vendor = nullptr;\n'
+             '    UINT32 vendor_len = 0;\n'
+             '    if (SUCCEEDED(activate[i]->GetAllocatedString(\n'
+             '            MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, &vendor, &vendor_len)) &&\n'
+             '        vendor) {\n'
+             '      const bool nvidia = _wcsicmp(vendor, L"VEN_10DE") == 0;\n'
+             '      CoTaskMemFree(vendor);\n'
+             '      if (nvidia) {\n'
+             '        std::swap(activate[0], activate[i]);\n'
+             '        break;\n'
+             '      }\n'
+             '    }\n'
+             '  }\n'
+             '  mft_count_ = count;\n'
+             '  const UINT32 pick = mft_index_ < count ? mft_index_ : 0;\n'
+             '  mft_name_ = "encoder";\n'
+             '  {\n'
+             '    LPWSTR friendly = nullptr;\n'
+             '    UINT32 friendly_len = 0;\n'
+             '    if (SUCCEEDED(activate[pick]->GetAllocatedString(\n'
+             '            MFT_FRIENDLY_NAME_Attribute, &friendly, &friendly_len)) &&\n'
+             '        friendly) {\n'
+             '      mft_name_ = webrtc::ToUtf8(friendly, friendly_len);\n'
+             '      CoTaskMemFree(friendly);\n'
+             '    }\n'
+             '    // The name goes between brackets in the encoder\'s name.\n'
+             '    for (char& c : mft_name_) {\n'
+             '      if (c == \'(\' || c == \')\' || c == \',\' || c == \';\') c = \' \';\n'
+             '    }\n'
+             '  }\n'
+             '  // Only the first may be one that isn\'t on a graphics card, as before.\n'
+             '  UINT32 url_len = 0;\n'
+             '  const bool hardware = SUCCEEDED(activate[pick]->GetStringLength(\n'
+             '      MFT_ENUM_HARDWARE_URL_Attribute, &url_len));\n'
+             '  hr = pick > 0 && !hardware\n'
+             '           ? MF_E_NOT_FOUND\n'
+             '           : activate[pick]->ActivateObject(IID_PPV_ARGS(&encoder_));\n')
+replace_once(h265_encoder,
+             '  if (!initialized_ || !callback_) {\n'
+             '    return WEBRTC_VIDEO_CODEC_UNINITIALIZED;\n'
+             '  }\n',
+             '  // Destinova: no encoder could be started (its name says why); nothing goes out.\n'
+             '  if (dead_) return WEBRTC_VIDEO_CODEC_OK;\n'
+             '  if (!initialized_ || !callback_) {\n'
+             '    return WEBRTC_VIDEO_CODEC_UNINITIALIZED;\n'
+             '  }\n')
+# The factory asked Windows for its H.265 encoders once more before making each encoder and made none when that
+# failed: WebRTC answers that, too, by sending VP8. The encoder itself now says what's wrong (above).
+replace_once(os.path.join(lib, 'src', 'win', 'wmf_h265_factory.cc'),
+             '      auto encoder = WmfH265Encoder::Create(codec);\n',
+             '      // Destinova: see apply.py.\n'
+             '      std::unique_ptr<VideoEncoder> encoder =\n'
+             '          std::make_unique<WmfH265Encoder>(codec);\n')
 
 # Microphone clean-up in WebRTC's own code, never Windows' (the Voice Capture DSP). With these on and left to
 # "automatic", WebRTC hands echo cancelling to Windows' DSP, which opens the microphone and speakers itself as a phone
