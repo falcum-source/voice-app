@@ -358,95 +358,108 @@ class _ProfileCardState extends State<_ProfileCard> {
   Widget _statusPicker() {
     final status = state.user?.status ?? 'online';
     final custom = state.user == null ? null : state.customStatusOf(state.user!);
-    return _box([
-      const Text('STATUS', style: _section),
-      const SizedBox(height: 4),
-      // Your custom status: tap to set or change it, the cross clears it.
-      Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: () => editCustomStatus(context, state),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-            child: Row(
-              children: [
-                const Icon(Icons.edit_outlined, size: 16, color: mutedText),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    custom?.label ?? 'Set a custom status',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontWeight: FontWeight.w600, color: custom == null ? mutedText : null),
-                  ),
-                ),
-                if (custom != null)
-                  IconButton(
-                    tooltip: 'Clear custom status',
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.close, size: 16),
-                    onPressed: () async {
-                      try {
-                        await state.setCustomStatus();
-                      } catch (e) {
-                        if (mounted) showError(context, e);
-                      }
-                    },
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-      const Divider(height: 8),
-      for (final (value, hint) in const [
-        ('online', 'Shows as idle by itself when you’re away for a while'),
-        ('idle', 'People see you’re away'),
-        ('dnd', 'People see you’re busy'),
-        ('offline', 'You look offline to everyone else'),
-      ])
+    Widget row({required Widget leading, required Widget label, Widget? trailing, bool selected = false, VoidCallback? onTap}) =>
         Material(
           type: MaterialType.transparency,
           child: InkWell(
             borderRadius: BorderRadius.circular(8),
-            onTap: value == status
-                ? null
-                : () async {
-                    try {
-                      await state.setStatus(value);
-                    } catch (e) {
-                      if (mounted) showError(context, e);
-                    }
-                  },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            onTap: onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              height: 34,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
               decoration: BoxDecoration(
-                color: value == status ? Colors.white10 : null,
+                color: selected ? Colors.white.withValues(alpha: .07) : null,
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Row(
                 children: [
-                  StatusDot(value, size: 12),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(statusLook(value).$2, style: const TextStyle(fontWeight: FontWeight.w600)),
-                        Text(hint, style: const TextStyle(fontSize: 12, color: mutedText)),
-                      ],
-                    ),
-                  ),
-                  // Its own space to the right, so the hint wraps before it instead of running up against it.
-                  const SizedBox(width: 12),
-                  SizedBox(width: 18, child: value == status ? Icon(Icons.check, size: 18, color: accent) : null),
+                  SizedBox(width: 16, child: Center(child: leading)),
+                  const SizedBox(width: 10),
+                  Expanded(child: label),
+                  if (trailing != null) trailing,
                 ],
               ),
             ),
           ),
-        ),
-    ]);
+        );
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(6),
+      decoration: BoxDecoration(color: _boxColor, borderRadius: BorderRadius.circular(12)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Your custom status: tap to set or change it, the cross clears it.
+          Container(
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: .04),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Colors.white.withValues(alpha: .06)),
+            ),
+            child: row(
+              onTap: () => editCustomStatus(context, state),
+              leading: Icon(custom == null ? Icons.add_reaction_outlined : Icons.edit_outlined, size: 15, color: mutedText),
+              label: Text(
+                custom?.label ?? 'Set a custom status',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 13, color: custom == null ? mutedText : null),
+              ),
+              trailing: custom == null
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear custom status',
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(width: 24, height: 24),
+                      icon: const Icon(Icons.close, size: 14),
+                      onPressed: () async {
+                        try {
+                          await state.setCustomStatus();
+                        } catch (e) {
+                          if (mounted) showError(context, e);
+                        }
+                      },
+                    ),
+            ),
+          ),
+          const SizedBox(height: 4),
+          for (final (value, hint) in const [
+            ('online', 'Shows as idle by itself when you’re away for a while'),
+            ('idle', 'People see you’re away'),
+            ('dnd', 'People see you’re busy'),
+            ('offline', 'You look offline to everyone else'),
+          ])
+            Tooltip(
+              message: hint,
+              waitDuration: const Duration(milliseconds: 600),
+              child: row(
+                selected: value == status,
+                onTap: value == status
+                    ? null
+                    : () async {
+                        try {
+                          await state.setStatus(value);
+                        } catch (e) {
+                          if (mounted) showError(context, e);
+                        }
+                      },
+                leading: StatusDot(value, size: 10),
+                label: Text(
+                  statusLook(value).$2,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: value == status ? FontWeight.w600 : FontWeight.w500,
+                    color: value == status ? null : mutedText,
+                  ),
+                ),
+                trailing: value == status ? Icon(Icons.check_rounded, size: 16, color: accent) : null,
+              ),
+            ),
+        ],
+      ),
+    );
   }
 
   // The custom status to show under the name: yours as you set it; someone else's from their card once it has loaded.
