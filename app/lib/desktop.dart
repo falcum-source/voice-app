@@ -127,6 +127,15 @@ class Desktop {
     required String detail,
   }) => _call('perfGraphUpdate', {'readings': readings, 'hasGpu': hasGpu, 'status': status, 'detail': detail});
 
+  /// What the in-game overlay shows (windows/runner/overlay.cpp, see lib/ui/game_overlay.dart): on, corner (0 top
+  /// left, 1 top right, 2 bottom left, 3 bottom right), size, opacity, onlyTalking, onlyFullScreen, title and members
+  /// (each name, picture, color, speaking, muted, deafened, you).
+  static Future<void> updateOverlay(Map<String, Object?> args) => _call('overlayUpdate', args);
+
+  /// A picture for the overlay, under [key]: [rgba] is [width] x [height], red green blue alpha, top row first.
+  static Future<void> overlayPicture(String key, int width, int height, Uint8List rgba) =>
+      _call('overlayPicture', {'key': key, 'width': width, 'height': height, 'pixels': rgba});
+
   /// Waits for the next key or mouse button pressed (Escape cancels): its code, the modifiers held with it (Ctrl 1,
   /// Shift 2, Alt 4) and its name. With [combo], Ctrl, Shift and Alt alone don't count: they're held with a key.
   static Future<(int, int, String)?> captureKey({bool combo = false}) async {

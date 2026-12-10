@@ -28,6 +28,7 @@ import 'ui/auth_screen.dart';
 import 'ui/call_banner.dart';
 import 'ui/screen_share.dart' show FullScreenControls;
 import 'ui/download_screen.dart';
+import 'ui/game_overlay.dart';
 import 'ui/home_screen.dart';
 import 'ui/middle_click_scroll.dart';
 import 'ui/mini_player.dart';
@@ -98,6 +99,8 @@ void launch(AppState state) {
   refreshStartWithWindows();
   // Windows: "Check for updates" in the tray icon's menu.
   if (hasCustomTitleBar) CloseToTray.setCheckUpdates(app.checkForUpdates);
+  // Windows: who's in your call, over the game you're playing.
+  GameOverlay.instance.start(state.prefs, state.voice);
   // Alone in voice for 5 minutes: "Still there?" a minute before, and why you left afterwards.
   state.voice
     ..onAloneWarning = app.askStillThere

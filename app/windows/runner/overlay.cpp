@@ -1,0 +1,397 @@
+#include "overlay.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cwchar>
+#include <map>
+#include <memory>
+
+// GDI+'s headers use min and max, which NOMINMAX takes away.
+namespace Gdiplus {
+using std::max;
+using std::min;
+}  // namespace Gdiplus
+#include <gdiplus.h>
+
+namespace overlay {
+namespace {
+
+constexpr wchar_t kClassName[] = L"DestinovaOverlay";
+constexpr UINT_PTR kTimer = 1;
+constexpr UINT kTimerMs = 500;  // how often it checks which window is in front, and stays above it
+constexpr size_t kMostRows = 10;  // more people than this: the rest as "+3 more"
+constexpr size_t kMostPictures = 150;
+
+// The app's colours (lib/ui/theme.dart): the speaking ring's green, the text, a dark backing so it reads over a game.
+const Gdiplus::Color kGreen(255, 0xC9, 0xF5, 0x69);
+const Gdiplus::Color kInk(255, 0xF4, 0xF4, 0xF5);
+const Gdiplus::Color kMuted(225, 0xC4, 0xC4, 0xCC);
+const Gdiplus::Color kBacking(165, 0x10, 0x10, 0x14);
+const Gdiplus::Color kBackingSpeaking(200, 0x10, 0x10, 0x14);
+const Gdiplus::Color kRed(255, 0xEF, 0x44, 0x44);
+
+HWND window = nullptr;
+ULONG_PTR gdiplus_token = 0;
+Settings settings;
+std::wstring room_title;
+std::vector<Member> members;
+std::map<std::string, std::unique_ptr<Gdiplus::Bitmap>> pictures;
+
+bool StartGdiplus() {
+  if (gdiplus_token) return true;
+  Gdiplus::GdiplusStartupInput input;
+  if (Gdiplus::GdiplusStartup(&gdiplus_token, &input, nullptr) != Gdiplus::Ok) {
+    gdiplus_token = 0;
+    return false;
+  }
+  return true;
+}
+
+UINT DpiOf(HMONITOR monitor) {
+  using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+  static const auto get_dpi = [] {
+    HMODULE shcore = LoadLibraryW(L"shcore.dll");
+    return shcore ? reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor")) : nullptr;
+  }();
+  UINT x = 96, y = 96;
+  if (get_dpi && SUCCEEDED(get_dpi(monitor, 0 /* MDT_EFFECTIVE_DPI */, &x, &y)) && x > 0) return x;
+  return 96;
+}
+
+// Whether [front] is one of this app's own windows (the overlay hides then: the call is on screen already).
+bool IsOurs(HWND front) {
+  DWORD process = 0;
+  GetWindowThreadProcessId(front, &process);
+  return process == GetCurrentProcessId();
+}
+
+// Whether [front] covers its whole screen: a game in borderless or exclusive full screen, a video full screen. Not
+// the desktop itself, which covers it too.
+bool CoversScreen(HWND front) {
+  wchar_t type[64] = L"";
+  GetClassNameW(front, type, 64);
+  if (wcscmp(type, L"Progman") == 0 || wcscmp(type, L"WorkerW") == 0 || wcscmp(type, L"Shell_TrayWnd") == 0) {
+    return false;
+  }
+  RECT box;
+  if (!GetWindowRect(front, &box)) return false;
+  MONITORINFO screen = {sizeof(screen)};
+  if (!GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST), &screen)) return false;
+  return box.left <= screen.rcMonitor.left && box.top <= screen.rcMonitor.top && box.right >= screen.rcMonitor.right &&
+         box.bottom >= screen.rcMonitor.bottom;
+}
+
+void RoundedRect(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float r) {
+  r = (std::min)(r, (std::min)(w, h) / 2);
+  const float d = r * 2;
+  path.AddArc(x, y, d, d, 180, 90);
+  path.AddArc(x + w - d, y, d, d, 270, 90);
+  path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+  path.AddArc(x, y + h - d, d, d, 90, 90);
+  path.CloseFigure();
+}
+
+// A small icon from Windows' own icon font (the microphone, the headphones), crossed out in red.
+void CrossedIcon(Gdiplus::Graphics& g, float s, float x, float y, float size, wchar_t glyph) {
+  static Gdiplus::FontFamily icons(L"Segoe MDL2 Assets");
+  if (icons.IsAvailable()) {
+    Gdiplus::Font font(&icons, size * 0.78f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::SolidBrush brush(kMuted);
+    Gdiplus::StringFormat centre;
+    centre.SetAlignment(Gdiplus::StringAlignmentCenter);
+    centre.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    const wchar_t text[2] = {glyph, 0};
+    g.DrawString(text, 1, &font, Gdiplus::RectF(x, y, size, size), &centre, &brush);
+  }
+  Gdiplus::Pen pen(kRed, 2 * s);
+  pen.SetStartCap(Gdiplus::LineCapRound);
+  pen.SetEndCap(Gdiplus::LineCapRound);
+  const float in = size * 0.18f;
+  g.DrawLine(&pen, x + in, y + in, x + size - in, y + size - in);
+}
+
+void Avatar(Gdiplus::Graphics& g, float s, float x, float y, float d, const Member& m) {
+  Gdiplus::GraphicsPath circle;
+  circle.AddEllipse(x, y, d, d);
+  const auto found = m.picture.empty() ? pictures.end() : pictures.find(m.picture);
+  if (found != pictures.end()) {
+    g.SetClip(&circle);
+    g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+    g.DrawImage(found->second.get(), Gdiplus::RectF(x, y, d, d));
+    g.ResetClip();
+  } else {
+    Gdiplus::SolidBrush fill(Gdiplus::Color(m.color ? m.color : 0xFF8B5CF6));
+    g.FillPath(&fill, &circle);
+    std::wstring initial = m.name.empty() ? L"?" : m.name.substr(0, 1);
+    // A letter and the second half of a pair (an emoji, some scripts) stay together.
+    if (m.name.size() > 1 && IS_HIGH_SURROGATE(m.name[0])) initial = m.name.substr(0, 2);
+    CharUpperBuffW(initial.data(), static_cast<DWORD>(initial.size()));
+    Gdiplus::FontFamily family(L"Segoe UI");
+    Gdiplus::Font font(&family, d * 0.46f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
+    Gdiplus::StringFormat centre;
+    centre.SetAlignment(Gdiplus::StringAlignmentCenter);
+    centre.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    g.DrawString(initial.c_str(), -1, &font, Gdiplus::RectF(x, y + d * 0.03f, d, d), &centre, &white);
+  }
+  if (m.speaking) {
+    Gdiplus::Pen ring(kGreen, 2.5f * s);
+    g.DrawEllipse(&ring, x - 1.5f * s, y - 1.5f * s, d + 3 * s, d + 3 * s);
+  }
+}
+
+// Draws it where it belongs, or hides it. Called on every change and every [kTimerMs] (games move it out of the way:
+// it's put back on top).
+void Render() {
+  if (!window) return;
+  std::vector<const Member*> shown;
+  for (const auto& m : members) {
+    if (!settings.only_talking || m.speaking) shown.push_back(&m);
+  }
+  HWND front = GetForegroundWindow();
+  const bool visible = settings.on && !shown.empty() && front && front != window && !IsOurs(front) &&
+                       (!settings.only_full_screen || CoversScreen(front));
+  if (!visible) {
+    if (IsWindowVisible(window)) ShowWindow(window, SW_HIDE);
+    return;
+  }
+
+  HMONITOR monitor = MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO screen = {sizeof(screen)};
+  if (!GetMonitorInfoW(monitor, &screen)) return;
+  const float s = DpiOf(monitor) / 96.0f * static_cast<float>(std::clamp(settings.size, 0.5, 2.0));
+
+  const float pad = 4 * s, d = 26 * s, row = d + 2 * pad, gap = 4 * s, icon = 18 * s, most_name = 190 * s;
+  const bool header = !settings.only_talking && !room_title.empty();
+  const float header_h = header ? 20 * s : 0;
+  const size_t rows = shown.size() > kMostRows ? kMostRows - 1 : shown.size();
+  const size_t more = shown.size() - rows;
+
+  Gdiplus::FontFamily family(L"Segoe UI");
+  Gdiplus::Font name_font(&family, 13.5f * s, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+  Gdiplus::Font bold_font(&family, 13.5f * s, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+  Gdiplus::Font small_font(&family, 11.5f * s, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+  Gdiplus::StringFormat line;
+  line.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+  line.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+  line.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+
+  // Each row's width, from its name (measured in bold on a scratch surface: a row doesn't grow when they talk).
+  std::vector<float> widths;
+  float widest = 0;
+  std::wstring more_text;
+  if (more) more_text = L"+" + std::to_wstring(more) + L" more";
+  HDC scratch_dc = CreateCompatibleDC(nullptr);
+  {
+    Gdiplus::Graphics measure(scratch_dc);
+    measure.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+    auto text_width = [&](const std::wstring& text, const Gdiplus::Font& font) {
+      Gdiplus::RectF box;
+      measure.MeasureString(text.c_str(), -1, &font, Gdiplus::PointF(0, 0), &box);
+      return (std::min)(box.Width, most_name);
+    };
+    for (size_t i = 0; i < rows; i++) {
+      const Member& m = *shown[i];
+      const int icons = (m.deafened ? 1 : 0) + (m.muted ? 1 : 0);
+      const float w = pad + d + 8 * s + text_width(m.name, bold_font) + 4 * s +
+                      static_cast<float>(icons) * (icon + 2 * s) + 10 * s;
+      widths.push_back(w);
+      widest = (std::max)(widest, w);
+    }
+    if (more) widest = (std::max)(widest, text_width(more_text, small_font) + 24 * s);
+    if (header) widest = (std::max)(widest, text_width(room_title, small_font) + 8 * s);
+  }
+  DeleteDC(scratch_dc);
+  const float rows_h = static_cast<float>(rows) * row + (rows ? static_cast<float>(rows - 1) * gap : 0) +
+                       (more ? gap + 22 * s : 0);
+  const int width = static_cast<int>(std::ceil(widest + 4 * s));
+  const int height = static_cast<int>(std::ceil(header_h + rows_h + 4 * s));
+  const bool right = settings.corner == 1 || settings.corner == 3;
+  const bool bottom = settings.corner == 2 || settings.corner == 3;
+  const int margin = static_cast<int>(16 * s);
+  const RECT& area = screen.rcMonitor;
+  POINT at = {right ? area.right - margin - width : area.left + margin,
+              bottom ? area.bottom - margin - height : area.top + margin};
+
+  // Drawn into a see-through bitmap, given to Windows with its transparency (a layered window).
+  BITMAPINFO info = {};
+  info.bmiHeader.biSize = sizeof(info.bmiHeader);
+  info.bmiHeader.biWidth = width;
+  info.bmiHeader.biHeight = -height;  // top row first
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  info.bmiHeader.biCompression = BI_RGB;
+  void* bits = nullptr;
+  HDC screen_dc = GetDC(nullptr);
+  HDC memory = CreateCompatibleDC(screen_dc);
+  HBITMAP bitmap = CreateDIBSection(screen_dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+  if (!bitmap || !bits) {
+    DeleteDC(memory);
+    ReleaseDC(nullptr, screen_dc);
+    return;
+  }
+  HGDIOBJ old = SelectObject(memory, bitmap);
+  {
+    Gdiplus::Bitmap canvas(width, height, width * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(bits));
+    Gdiplus::Graphics g(&canvas);
+    g.Clear(Gdiplus::Color(0, 0, 0, 0));
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+    const float left = 2 * s;
+    float y = 2 * s;
+
+    if (header) {
+      // The room's name, with a soft shadow so it reads on a bright game.
+      Gdiplus::SolidBrush shadow(Gdiplus::Color(170, 0, 0, 0)), ink(kInk);
+      Gdiplus::StringFormat side(&line);
+      side.SetAlignment(right ? Gdiplus::StringAlignmentFar : Gdiplus::StringAlignmentNear);
+      Gdiplus::RectF box(left + 4 * s, y, widest - 8 * s, header_h - 2 * s);
+      Gdiplus::RectF moved = box;
+      moved.Offset(1 * s, 1 * s);
+      g.DrawString(room_title.c_str(), -1, &small_font, moved, &side, &shadow);
+      g.DrawString(room_title.c_str(), -1, &small_font, box, &side, &ink);
+      y += header_h;
+    }
+
+    for (size_t i = 0; i < rows; i++) {
+      const Member& m = *shown[i];
+      const float w = widths[i];
+      const float x = right ? left + widest - w : left;
+      Gdiplus::GraphicsPath pill;
+      RoundedRect(pill, x, y, w, row, row / 2);
+      Gdiplus::SolidBrush backing(m.speaking ? kBackingSpeaking : kBacking);
+      g.FillPath(&backing, &pill);
+      Avatar(g, s, x + pad, y + pad, d, m);
+      float tx = x + pad + d + 8 * s;
+      const float icons_w = static_cast<float>((m.deafened ? 1 : 0) + (m.muted ? 1 : 0)) * (icon + 2 * s);
+      const float name_w = w - (tx - x) - 10 * s - icons_w - 4 * s;
+      Gdiplus::SolidBrush ink(m.speaking ? kInk : kMuted);
+      g.DrawString(m.name.c_str(), -1, m.speaking ? &bold_font : &name_font, Gdiplus::RectF(tx, y, name_w + 2 * s, row),
+                   &line, &ink);
+      tx += name_w + 4 * s;
+      if (m.muted) {
+        CrossedIcon(g, s, tx, y + (row - icon) / 2, icon, 0xE720);  // the microphone
+        tx += icon + 2 * s;
+      }
+      if (m.deafened) CrossedIcon(g, s, tx, y + (row - icon) / 2, icon, 0xE7F6);  // the headphones
+      y += row + gap;
+    }
+
+    if (more) {
+      Gdiplus::RectF measured;
+      g.MeasureString(more_text.c_str(), -1, &small_font, Gdiplus::PointF(0, 0), &measured);
+      const float w = measured.Width + 20 * s, h = 22 * s;
+      const float x = right ? left + widest - w : left;
+      Gdiplus::GraphicsPath pill;
+      RoundedRect(pill, x, y, w, h, h / 2);
+      Gdiplus::SolidBrush backing(kBacking), ink(kMuted);
+      g.FillPath(&backing, &pill);
+      Gdiplus::StringFormat centre(&line);
+      centre.SetAlignment(Gdiplus::StringAlignmentCenter);
+      g.DrawString(more_text.c_str(), -1, &small_font, Gdiplus::RectF(x, y, w, h), &centre, &ink);
+    }
+  }
+
+  SIZE size = {width, height};
+  POINT origin = {0, 0};
+  BLENDFUNCTION blend = {AC_SRC_OVER, 0,
+                         static_cast<BYTE>(std::lround(std::clamp(settings.opacity, 0.2, 1.0) * 255)), AC_SRC_ALPHA};
+  UpdateLayeredWindow(window, screen_dc, &at, &size, memory, &origin, 0, &blend, ULW_ALPHA);
+  SelectObject(memory, old);
+  DeleteObject(bitmap);
+  DeleteDC(memory);
+  ReleaseDC(nullptr, screen_dc);
+  // Above the game (which may have put itself on top since), without taking the keyboard from it.
+  SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+  switch (message) {
+    case WM_TIMER:
+      if (wparam == kTimer) Render();
+      return 0;
+    case WM_NCHITTEST:
+      return HTTRANSPARENT;  // clicks go to the game under it
+    case WM_MOUSEACTIVATE:
+      return MA_NOACTIVATE;
+    case WM_DESTROY:
+      KillTimer(hwnd, kTimer);
+      if (window == hwnd) window = nullptr;
+      return 0;
+  }
+  return DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
+void Create() {
+  if (window || !StartGdiplus()) return;
+  static bool registered = false;
+  HINSTANCE instance = GetModuleHandleW(nullptr);
+  if (!registered) {
+    WNDCLASSEXW type = {};
+    type.cbSize = sizeof(type);
+    type.lpfnWndProc = WndProc;
+    type.hInstance = instance;
+    type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    type.lpszClassName = kClassName;
+    if (!RegisterClassExW(&type)) return;
+    registered = true;
+  }
+  // See-through and clicked through, above other windows, never taking the keyboard, not on the taskbar or in
+  // Alt+Tab.
+  window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                           kClassName, L"Destinova overlay", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, instance, nullptr);
+  if (!window) return;
+  // Kept out of screenshots, recordings and shared screens (Windows 10 2004 and later; older ones show it in them).
+  using SetAffinityFn = BOOL(WINAPI*)(HWND, DWORD);
+  static const auto set_affinity = reinterpret_cast<SetAffinityFn>(
+      GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowDisplayAffinity"));
+  if (set_affinity) set_affinity(window, 0x11 /* WDA_EXCLUDEFROMCAPTURE */);
+  SetTimer(window, kTimer, kTimerMs, nullptr);
+}
+
+}  // namespace
+
+void SetPicture(const std::string& key, int width, int height, const std::vector<uint8_t>& rgba) {
+  if (key.empty() || width <= 0 || height <= 0 || rgba.size() < static_cast<size_t>(width) * height * 4) return;
+  if (!StartGdiplus()) return;
+  if (pictures.size() >= kMostPictures && pictures.find(key) == pictures.end()) pictures.clear();
+  auto picture = std::make_unique<Gdiplus::Bitmap>(width, height, PixelFormat32bppARGB);
+  Gdiplus::BitmapData data;
+  Gdiplus::Rect all(0, 0, width, height);
+  if (picture->LockBits(&all, Gdiplus::ImageLockModeWrite, PixelFormat32bppARGB, &data) != Gdiplus::Ok) return;
+  for (int y = 0; y < height; y++) {
+    auto* out = static_cast<uint8_t*>(data.Scan0) + static_cast<ptrdiff_t>(y) * data.Stride;
+    const uint8_t* in = rgba.data() + static_cast<size_t>(y) * width * 4;
+    for (int x = 0; x < width; x++, in += 4, out += 4) {
+      out[0] = in[2];  // blue
+      out[1] = in[1];
+      out[2] = in[0];  // red
+      out[3] = in[3];
+    }
+  }
+  picture->UnlockBits(&data);
+  pictures[key] = std::move(picture);
+  Render();
+}
+
+void Update(const Settings& given, const std::wstring& title, const std::vector<Member>& list) {
+  settings = given;
+  room_title = title;
+  members = list;
+  if (settings.on) Create();
+  if (!settings.on && window) {
+    DestroyWindow(window);
+    window = nullptr;
+    return;
+  }
+  Render();
+}
+
+void Close() {
+  if (window) DestroyWindow(window);
+  window = nullptr;
+  pictures.clear();
+}
+
+}  // namespace overlay

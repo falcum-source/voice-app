@@ -41,6 +41,7 @@ import 'profile_card.dart' show adminBadgeColor, testerBadgeColor;
 import 'server_settings.dart' show GradientEnd, GradientSwatch;
 import 'stats_view.dart';
 import 'dialogs.dart';
+import 'game_overlay.dart';
 import 'font_choices.dart';
 import 'glass_window.dart';
 import 'message_search.dart' show SearchResults;
@@ -133,6 +134,80 @@ class _StartWithWindowsTileState extends State<_StartWithWindowsTile> {
       }
     },
   );
+}
+
+/// The in-game overlay's settings (Windows app; game_overlay.dart).
+class _GameOverlaySection extends StatelessWidget {
+  const _GameOverlaySection();
+
+  @override
+  Widget build(BuildContext context) {
+    final overlay = GameOverlay.instance;
+    return ListenableBuilder(
+      listenable: overlay,
+      builder: (context, _) => SettingsSection('In-game overlay', [
+        AppSwitchTile(
+          value: overlay.on,
+          onChanged: overlay.setOn,
+          secondary: const Icon(Icons.layers_outlined),
+          title: const Text('Show who’s in the call over games'),
+          subtitle: const Text(
+            'In a corner of the screen, with who’s talking. Works with games in borderless or windowed mode, not '
+            'exclusive full screen. It doesn’t show in your shared screen.',
+          ),
+          isThreeLine: true,
+        ),
+        if (overlay.on) ...[
+          ListTile(
+            leading: const Icon(Icons.picture_in_picture_alt_outlined),
+            title: const Text('Corner'),
+            trailing: DropdownButton<OverlayCorner>(
+              borderRadius: BorderRadius.circular(10),
+              dropdownColor: dialogColor.withValues(alpha: 1),
+              value: overlay.corner,
+              underline: const SizedBox.shrink(),
+              items: [for (final c in OverlayCorner.values) DropdownMenuItem(value: c, child: Text(c.label))],
+              onChanged: (c) => c == null ? null : overlay.setCorner(c),
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.format_size_rounded),
+            title: const Text('Size'),
+            trailing: SegmentedButton<OverlaySize>(
+              showSelectedIcon: false,
+              segments: [for (final z in OverlaySize.values) ButtonSegment(value: z, label: Text(z.label))],
+              selected: {overlay.size},
+              onSelectionChanged: (picked) => overlay.setSize(picked.first),
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.opacity_rounded),
+            title: const Text('Opacity'),
+            subtitle: Slider(
+              value: overlay.opacity.clamp(.3, 1),
+              min: .3,
+              label: '${(overlay.opacity * 100).round()}%',
+              divisions: 7,
+              onChanged: overlay.setOpacity,
+            ),
+          ),
+          AppSwitchTile(
+            value: overlay.onlyTalking,
+            onChanged: overlay.setOnlyTalking,
+            secondary: const Icon(Icons.record_voice_over_outlined),
+            title: const Text('Only show who’s talking'),
+          ),
+          AppSwitchTile(
+            value: overlay.onlyFullScreen,
+            onChanged: overlay.setOnlyFullScreen,
+            secondary: const Icon(Icons.fullscreen_rounded),
+            title: const Text('Only over full screen games'),
+            subtitle: const Text('Off: over any other app too, while you’re in a call.'),
+          ),
+        ],
+      ]),
+    );
+  }
 }
 
 /// The close button hides the app in the system tray instead of quitting (window_frame.dart). On unless turned off.
@@ -307,6 +382,8 @@ class VoiceSettings extends StatelessWidget {
           ]),
         // Windows turns other apps' sound down in calls; the PC app can stop it (WindowsDuckingTile).
         if (Desktop.available) const SettingsSection('Other sounds', [WindowsDuckingTile()]),
+        // Who's in the call, over the game (game_overlay.dart).
+        if (GameOverlay.available) const _GameOverlaySection(),
         // The phone apps choose the speaker, earpiece, headset and microphone their own way (phone_audio.dart).
         if (isPhone) const SettingsSection('Devices', [PhoneAudioTiles()]),
         // PCs and PC browsers choose devices by name. (A phone's browser lists none to choose from.)
