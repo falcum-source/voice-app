@@ -1075,6 +1075,7 @@ class _FullScreen extends StatelessWidget {
                 onSecondaryTapUp: stream == null ? null : (d) => showStreamMenu(context, voice, stream!, d.globalPosition),
                 onLongPressStart: stream == null ? null : (d) => showStreamMenu(context, voice, stream!, d.globalPosition),
                 child: InteractiveViewer(
+                  minScale: 1,
                   maxScale: 5,
                   child: VideoTrackRenderer(
                     track,

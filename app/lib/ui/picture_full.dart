@@ -244,10 +244,45 @@ class _ZoomablePictureState extends State<_ZoomablePicture> with SingleTickerPro
   late final CurvedAnimation _curve = CurvedAnimation(parent: _animation, curve: Curves.easeOutCubic);
   Matrix4Tween _tween = Matrix4Tween();
 
+  final _image = GlobalKey();
+
   bool get _zoomed => widget.controller.value.getMaxScaleOnAxis() > 1.01;
 
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_keepInView);
+  }
+
+  // Whatever moved it (scroll, pinch, drag, a click): the picture never leaves the screen. Along a side where it's
+  // smaller than the screen it stays centred; where it's bigger, its edges can't come inside the screen's edges.
+  void _keepInView() {
+    final fixed = _inView(widget.controller.value);
+    if (fixed != null) widget.controller.value = fixed;
+  }
+
+  /// [m] moved so the picture stays on screen, or null if it already does (or isn't laid out yet).
+  Matrix4? _inView(Matrix4 m) {
+    final viewer = _viewer.currentContext?.findRenderObject() as RenderBox?;
+    final image = _image.currentContext?.findRenderObject() as RenderBox?;
+    if (viewer == null || image == null || !viewer.hasSize || !image.hasSize) return null;
+    final view = viewer.size, size = image.size;
+    if (size.isEmpty) return null;
+    final scale = m.getMaxScaleOnAxis();
+    final t = m.getTranslation();
+    double fit(double translation, double screen, double picture) {
+      final start = (screen - picture) / 2 * scale, length = picture * scale; // the picture's edge and size, zoomed
+      if (length <= screen) return (screen - length) / 2 - start;
+      return translation.clamp(screen - length - start, -start).toDouble();
+    }
+
+    final x = fit(t.x, view.width, size.width), y = fit(t.y, view.height, size.height);
+    if ((x - t.x).abs() < .01 && (y - t.y).abs() < .01) return null;
+    return m.clone()..setTranslationRaw(x, y, t.z);
+  }
+
   void _animateTo(Matrix4 to) {
-    _tween = Matrix4Tween(begin: widget.controller.value.clone(), end: to);
+    _tween = Matrix4Tween(begin: widget.controller.value.clone(), end: _inView(to) ?? to);
     _animation.forward(from: 0);
   }
 
@@ -264,6 +299,7 @@ class _ZoomablePictureState extends State<_ZoomablePicture> with SingleTickerPro
 
   @override
   void dispose() {
+    widget.controller.removeListener(_keepInView);
     _curve.dispose();
     _animation.dispose();
     super.dispose();
@@ -279,6 +315,7 @@ class _ZoomablePictureState extends State<_ZoomablePicture> with SingleTickerPro
       child: InteractiveViewer(
         key: _viewer,
         transformationController: widget.controller,
+        minScale: 1,
         maxScale: 5,
         child: Center(
           child: GestureDetector(
@@ -298,6 +335,7 @@ class _ZoomablePictureState extends State<_ZoomablePicture> with SingleTickerPro
                 child: child,
               ),
               child: Image(
+                key: _image,
                 // At most twice the screen's size (sharp when zoomed in a little), not a big photo's full size.
                 image: ResizeImage(
                   MemoryImage(widget.bytes),
