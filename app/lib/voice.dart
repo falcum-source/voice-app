@@ -670,7 +670,8 @@ class VoiceController extends ChangeNotifier {
       final kbps = prefs.getInt('screenKbps');
       screenKbps = screenBitrates.contains(kbps) ? kbps : null;
       shareScreenSound = prefs.getBool('screenSound') ?? true;
-      pushToTalk = prefs.getBool('pttOn') ?? false;
+      // The phone apps have no input mode setting for now (phoneInputMode): always voice activity.
+      pushToTalk = (phoneInputMode || !isPhone) && (prefs.getBool('pttOn') ?? false);
       talkReleaseDelay = prefs.getBool('pttDelay') ?? true;
       final code = prefs.getInt('pttKey');
       talkKey = code == null || code == 0 ? null : TalkKey(code, prefs.getString('pttKeyName') ?? 'Key $code');

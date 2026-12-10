@@ -19,6 +19,20 @@ bool get isAndroid => !kIsWeb && defaultTargetPlatform == TargetPlatform.android
 bool get isIOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 bool get isPhone => isAndroid || isIOS;
 
+/// For now the phone apps have no choice of noise suppression: always Normal (strength 2), and on the iPhone always
+/// the Test noise removal (engine 2: DeepFilterNet's low-latency model, then RNNoise). Saved choices are left alone
+/// (not used), so they come back if this is turned off.
+bool get phoneNoiseLocked => true;
+const lockedNoiseStrength = 2;
+const lockedIphoneNoiseEngine = 2;
+bool get noiseLocked => phoneNoiseLocked && isPhone;
+
+/// For now the phone apps have no input mode setting (push to talk): always voice activity.
+bool get phoneInputMode => false;
+
+/// For now the iPhone sound fixes (testing) are hidden in Settings and none of them is used; the saved ones are kept.
+bool get showIphoneFixes => false;
+
 /// A phone, in the app or in a phone's browser: the phone picks the microphone and speaker itself (headphones,
 /// Bluetooth), and a phone browser lists no devices to choose from.
 bool get onPhone =>

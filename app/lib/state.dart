@@ -123,7 +123,8 @@ class AppState extends ChangeNotifier {
     unawaited(state.alerts.start());
     ChatCache.prefs = prefs;
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
-    iphoneFixesOn = (prefs.getStringList('iphoneFixes') ?? const []).toSet();
+    // Hidden for now (showIphoneFixes): none is used, and the saved ones stay saved.
+    iphoneFixesOn = showIphoneFixes ? (prefs.getStringList('iphoneFixes') ?? const []).toSet() : <String>{};
     state.askBeforeJoining = prefs.getBool('askBeforeJoining') ?? true;
     state.emojiHistory = prefs.getStringList('emojiHistory') ?? [];
     state.favoriteEmojis = prefs.getStringList('favoriteEmojis') ?? [];
@@ -133,8 +134,11 @@ class AppState extends ChangeNotifier {
     state.voice.windowsEcho = prefs.getBool('windowsEcho') ?? true;
     state.voice.processing = MicProcessing(
       // Before there were strengths, noise suppression was only on or off.
-      noiseStrength: prefs.getInt('noiseStrength') ?? ((prefs.getBool('noiseSuppression') ?? true) ? 2 : 0),
-      noiseEngine: (prefs.getInt('noiseEngine') ?? 0).clamp(0, 2),
+      // The phone apps' are fixed for now (noiseLocked).
+      noiseStrength: noiseLocked
+          ? lockedNoiseStrength
+          : prefs.getInt('noiseStrength') ?? ((prefs.getBool('noiseSuppression') ?? true) ? 2 : 0),
+      noiseEngine: noiseLocked && isIOS ? lockedIphoneNoiseEngine : (prefs.getInt('noiseEngine') ?? 0).clamp(0, 2),
       // Off with headphones, on without (VoiceController.checkHeadphones); in the Windows app a setting.
       echoCancellation: Desktop.available ? state.voice.windowsEcho : !state.voice.headphones,
       // Automatic mic volume used to be on for everyone; now it starts off (it made microphones hiss).
@@ -870,9 +874,12 @@ class AppState extends ChangeNotifier {
     // The switch moves at once; reopening the microphone with the new settings (in a call) can take a while, or hang.
     final applying = voice.setProcessing(next);
     notifyListeners();
-    await _prefs.setInt('noiseStrength', next.noiseStrength);
-    await _prefs.setInt('noiseEngine', next.noiseEngine);
-    await _prefs.setBool('noiseSuppression', next.noiseSuppression);
+    // Fixed on phones for now: keep the person's own choice saved for when it's a setting again.
+    if (!noiseLocked) {
+      await _prefs.setInt('noiseStrength', next.noiseStrength);
+      await _prefs.setInt('noiseEngine', next.noiseEngine);
+      await _prefs.setBool('noiseSuppression', next.noiseSuppression);
+    }
     await _prefs.setBool('autoGain.v2', next.autoGain);
     await _prefs.setDouble('micVolume', next.inputVolume);
     await _prefs.setDouble('micLevelTarget', next.levelTarget);
