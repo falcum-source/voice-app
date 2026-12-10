@@ -35,6 +35,20 @@ Copy-Item $dll.FullName (Join-Path $dest 'libwebrtc.dll')
 $notes = gh release view $tag -R $env:GITHUB_REPOSITORY --json body --jq .body
 $commit = if ($notes -match 'built from ([0-9a-f]{7,})') { " (built from $($Matches[1]))" } else { '' }
 Set-Content (Join-Path $dest 'name.txt') "$tag$commit" -NoNewline
+# What each library should fix, shown under its choice: the trial's in test.txt, the usual one's (build.yml's "webrtc"
+# input, else webrtc-win-h264) in usual-test.txt. From .github/webrtc-libraries.json, else "To test:" in the release's
+# notes (libwebrtc.yml's "test" input).
+$tests = Get-Content (Join-Path $PSScriptRoot 'webrtc-libraries.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+function Get-TestNote($releaseTag) {
+  if ($tests -and $tests.$releaseTag) { return [string]$tests.$releaseTag }
+  $body = gh release view $releaseTag -R $env:GITHUB_REPOSITORY --json body --jq .body 2>$null
+  $global:LASTEXITCODE = 0
+  if ($body -and (($body -join "`n") -match '(?m)^To test: (.+)$')) { return $Matches[1].Trim() }
+  return ''
+}
+$usualTag = if ($env:WEBRTC_TAG) { $env:WEBRTC_TAG } else { 'webrtc-win-h264' }
+Set-Content (Join-Path $dest 'test.txt') (Get-TestNote $tag) -NoNewline
+Set-Content (Join-Path $dest 'usual-test.txt') (Get-TestNote $usualTag) -NoNewline
 if ((Get-FileHash $dll.FullName).Hash -eq (Get-FileHash (Join-Path $release 'libwebrtc.dll')).Hash) {
   Write-Host "::warning::$tag's library is the same file as the usual one."
 }

@@ -596,6 +596,7 @@ jobs:
         env:
           GH_TOKEN: '${{ github.token }}'
           WEBRTC_TRIAL_TAG: "${{ github.event_name == 'workflow_dispatch' && inputs.webrtc_trial || 'webrtc-win-h264-next' }}"
+          WEBRTC_TAG: "${{ !inputs.release && inputs.webrtc || '' }}"
         run: ../.github/add-webrtc-trial.ps1
       # Signs the app's own files (destinova.exe, libwebrtc.dll, the plugins' and FFmpeg's DLLs): every .exe/.dll that
       # isn't already validly signed, so Microsoft's C++ runtime keeps Microsoft's signature.
