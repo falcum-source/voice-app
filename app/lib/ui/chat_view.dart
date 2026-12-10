@@ -3717,10 +3717,6 @@ class _MessageRow extends StatefulWidget {
 }
 
 class _MessageRowState extends State<_MessageRow> {
-  static bool get _onPc =>
-      defaultTargetPlatform == TargetPlatform.windows ||
-      defaultTargetPlatform == TargetPlatform.macOS ||
-      defaultTargetPlatform == TargetPlatform.linux;
 
   final bubbleKey = GlobalKey();
   bool hovering = false;
@@ -3805,8 +3801,8 @@ class _MessageRowState extends State<_MessageRow> {
           : null,
       onLongPressEnd: (_) => _press(false),
       onSecondaryTapUp: canHold ? (_) => widget.onHold(m, bubbleKey) : null,
-      // On PC, double-clicking a message replies to it.
-      onDoubleTap: canHold && !m.deleted && _onPc ? widget.onReply : null,
+      // Double-clicking (PC) or double-tapping (phone) a message replies to it.
+      onDoubleTap: canHold && !m.deleted ? widget.onReply : null,
       onTap: m.failed ? () => _failedMenu(context) : null,
       // Lifting the finger or mouse always ends the squeeze. When a double click wins, the long press is dropped
       // without its cancel callback, so without this the bubble stayed shrunk after replying.
@@ -3965,9 +3961,9 @@ class _MessageRowState extends State<_MessageRow> {
                 ),
               Stack(
                 children: [
-                  // On PC, double-clicking anywhere along the message's line (the empty space beside it too)
-                  // replies to it. Behind the row, so clicks on the bubble and picture stay theirs, undelayed.
-                  if (!m.pending && !m.failed && !m.deleted && _onPc)
+                  // Double-clicking or double-tapping anywhere along the message's line (the empty space beside it
+                  // too) replies to it. Behind the row, so clicks on the bubble and picture stay theirs, undelayed.
+                  if (!m.pending && !m.failed && !m.deleted)
                     Positioned.fill(
                       child: GestureDetector(behavior: HitTestBehavior.opaque, onDoubleTap: widget.onReply),
                     ),
