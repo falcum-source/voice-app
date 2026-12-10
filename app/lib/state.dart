@@ -128,6 +128,7 @@ class AppState extends ChangeNotifier {
     // Hidden for now (showIphoneFixes): none is used, and the saved ones stay saved.
     iphoneFixesOn = showIphoneFixes ? (prefs.getStringList('iphoneFixes') ?? const []).toSet() : <String>{};
     state.askBeforeJoining = prefs.getBool('askBeforeJoining') ?? true;
+    state.shareActivity = prefs.getBool('shareActivity') ?? true;
     state.emojiHistory = prefs.getStringList('emojiHistory') ?? [];
     state.favoriteEmojis = prefs.getStringList('favoriteEmojis') ?? [];
     state.pinnedDms = prefs.getStringList('pinnedDms') ?? [];
@@ -972,6 +973,24 @@ class AppState extends ChangeNotifier {
     await _prefs.setStringList('iphoneFixes', iphoneFixesOn.toList()..sort());
     voice.iphoneFixesChanged();
     await sendIphoneFixes();
+    notifyListeners();
+  }
+
+  /// Windows app: whether others see what you're playing (activity.dart).
+  bool shareActivity = true;
+
+  Future<void> setShareActivity(bool on) async {
+    shareActivity = on;
+    await _prefs.setBool('shareActivity', on);
+    notifyListeners();
+  }
+
+  /// What you're playing now, as activity.dart found it (null: nothing, or not shared).
+  Activity? myActivity;
+
+  void setMyActivity(Activity? activity) {
+    if (activity?.name == myActivity?.name) return;
+    myActivity = activity;
     notifyListeners();
   }
 

@@ -133,6 +133,16 @@ void SavePlacementNow();
 // kind of video, or it can't be read).
 bool VideoFrame(const std::wstring& path, int size, int* width, int* height, std::vector<uint8_t>* pixels);
 
+// The other apps with a window open (games.cpp), one entry each: the program's full path, its window's title, and
+// whether one of its windows is in front or covers its whole screen. For "what you're playing" (lib/activity.dart).
+struct RunningApp {
+  std::wstring path;
+  std::wstring title;
+  bool foreground = false;
+  bool fullscreen = false;
+};
+std::vector<RunningApp> RunningApps();
+
 }  // namespace desktop
 
 #endif  // RUNNER_DESKTOP_H_

@@ -1085,6 +1085,17 @@ class SafetySettings extends StatelessWidget {
       // A builder, so the list changes as soon as someone is unblocked.
       builder: () => [
         const SettingsSection('Who can message you', [_DmMode()]),
+        // Only the Windows app can see which game is running (activity.dart).
+        if (Desktop.available)
+          SettingsSection('Activity', [
+            AppSwitchTile(
+              value: state.shareActivity,
+              onChanged: state.setShareActivity,
+              secondary: const Icon(Icons.sports_esports_outlined),
+              title: const Text('Show what you’re playing'),
+              subtitle: const Text('Shows the game you have open on your profile card.'),
+            ),
+          ]),
         SettingsSection('Blocked people', [
           if (state.blocked.isEmpty)
             const ListTile(

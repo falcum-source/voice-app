@@ -171,3 +171,38 @@ test('a custom status can\'t have swearing or slurs; one set before loses its te
   assert.equal(db.prepare('SELECT custom_status FROM users WHERE id = ?').get(hal.id).custom_status, null);
   second.closeAllConnections(); second.close();
 });
+
+test('what you’re playing shows to others while you play, and not while you show as offline', async () => {
+  const [gamer, player] = [await person('gamer'), await person('player')];
+  const group = (await api('POST', '/api/groups', { token: gamer.token, body: { name: 'Games' } })).body.group;
+  await api('POST', '/api/groups/join', { token: player.token, body: { code: group.inviteCode } });
+  const playerInServer = async () =>
+    (await api('GET', `/api/groups/${group.id}`, { token: gamer.token })).body.group.members.find(m => m.id === player.id).activity;
+  const playerCard = async () => (await api('GET', `/api/users/${player.id}`, { token: gamer.token })).body.user.activity;
+  assert.equal(await playerCard(), undefined);
+
+  const started = Date.now() - 60e3;
+  const set = await api('PUT', '/api/me/activity', { token: player.token, body: { name: '  Hollow   Knight ', since: started } });
+  assert.equal(set.status, 200);
+  assert.deepEqual(set.body.activity, { kind: 'playing', name: 'Hollow Knight', since: started });
+  assert.deepEqual(await playerCard(), { kind: 'playing', name: 'Hollow Knight', since: started });
+  assert.equal((await playerInServer()).name, 'Hollow Knight');
+  assert.equal((await api('GET', '/api/me', { token: player.token })).body.user.activity.name, 'Hollow Knight');
+  // Said again: the same start, whatever the app sends.
+  await api('PUT', '/api/me/activity', { token: player.token, body: { name: 'Hollow Knight', since: Date.now() } });
+  assert.equal((await playerCard()).since, started);
+  // A start in the future or long ago is taken as now.
+  await api('PUT', '/api/me/activity', { token: player.token, body: { name: 'Celeste', since: Date.now() + 864e5 } });
+  assert.ok(Math.abs((await playerCard()).since - Date.now()) < 5e3);
+
+  // Hidden while she shows as offline.
+  await api('PUT', '/api/me/status', { token: player.token, body: { status: 'offline' } });
+  assert.equal(await playerCard(), undefined);
+  assert.equal(await playerInServer(), undefined);
+  await api('PUT', '/api/me/status', { token: player.token, body: { status: 'online' } });
+  assert.equal((await playerCard()).name, 'Celeste');
+
+  assert.equal((await api('PUT', '/api/me/activity', { token: player.token, body: { name: 'x'.repeat(65) } })).status, 400);
+  assert.deepEqual((await api('PUT', '/api/me/activity', { token: player.token, body: { name: null } })).body, { activity: null });
+  assert.equal(await playerCard(), undefined);
+});
