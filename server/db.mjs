@@ -497,6 +497,9 @@ export function openDatabase(dataDir) {
   for (const table of ['rooms', 'categories']) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === 'view_roles')) db.exec(`ALTER TABLE ${table} ADD COLUMN view_roles TEXT`);
   }
+  // Who can join a voice room, apart from who can see it (like send_roles for a text channel): role ids,
+  // comma-separated; NULL is everyone who sees it (see joinsRoom in chat.mjs).
+  if (!db.prepare('PRAGMA table_info(rooms)').all().some(c => c.name === 'join_roles')) db.exec('ALTER TABLE rooms ADD COLUMN join_roles TEXT');
   // A message sent on with "Forward": shown as forwarded, so it isn't taken for the sender's own words.
   if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'forwarded')) {
     db.exec('ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0');

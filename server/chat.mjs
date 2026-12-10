@@ -603,6 +603,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const mine = new Set(q.myRoles.all(group.id, userId).map(r => r.role_id));
     return [own, category].every(list => !list || list.some(id => mine.has(id)));
   }
+  /// Whether someone can join a server's voice room: they see it, and it's open to everyone who sees it (join_roles
+  /// null) or they have one of its join roles. The owner, admins and whoever can manage channels always can.
+  function joinsRoom(room, group, userId) {
+    if (!seesPlace(room, group, userId)) return false;
+    if (!room || group.kind !== 'server' || can(group, userId, 'manage_channels')) return true;
+    const join = roleList(room.join_roles);
+    if (!join) return true;
+    const mine = new Set(q.myRoles.all(group.id, userId).map(r => r.role_id));
+    return join.some(id => mine.has(id));
+  }
   /// Role ids for a place's view_roles from a request's value: null (everyone) or a list of the server's roles
   /// (others dropped; an empty list leaves only those who can manage channels).
   function viewRolesIn(groupId, value) {
@@ -612,8 +622,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return [...new Set(value.map(String).filter(id => roles.has(id)))].join(',');
   }
   /// For those who can manage channels: the roles a place is private to (only ones that still exist), or null.
-  function viewRolesOf(place, groupId) {
-    const list = roleList(place.view_roles);
+  function viewRolesOf(place, groupId, column = 'view_roles') {
+    const list = roleList(place[column]);
     if (!list) return null;
     const roles = new Set(q.roleIds.all(groupId).map(r => r.id));
     return list.filter(id => roles.has(id));
@@ -2047,5 +2057,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const group = q.group.get(groupId);
     return Boolean(channel && group && channel.group_id === group.id && access(channel, group, userId).view);
   }
-  return { routes, canView, seesPlace, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, readAllIn, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis, setTicketStatus };
+  return { routes, canView, seesPlace, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, readAllIn, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis, setTicketStatus };
 }
