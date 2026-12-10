@@ -286,6 +286,28 @@ std::shared_ptr<ApplicationLoopbackCapturer::Source> StartSource(DWORD pid, PROC
   return source;
 }
 
+// What the shared screen's sound is taking now, for the app's performance report (flutter_window.cpp,
+// "screenSoundStatus"; same process). Empty: not sharing sound.
+void SetStatus(const std::wstring& status) {
+  SetEnvironmentVariableW(L"DESTINOVA_SCREEN_SOUND_STATUS", status.empty() ? nullptr : status.c_str());
+}
+
+std::wstring ExeOf(DWORD pid) {
+  std::wstring name;
+  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot != INVALID_HANDLE_VALUE) {
+    PROCESSENTRY32W entry = {};
+    entry.dwSize = sizeof(entry);
+    if (Process32FirstW(snapshot, &entry)) {
+      do {
+        if (entry.th32ProcessID == pid) name = entry.szExeFile;
+      } while (name.empty() && Process32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+  }
+  return name;
+}
+
 }  // namespace
 
 ApplicationLoopbackCapturer::ApplicationLoopbackCapturer() = default;
@@ -299,10 +321,12 @@ bool ApplicationLoopbackCapturer::Start(scoped_refptr<RTCAudioSource> source) {
     // A window: only its app's sound.
     auto one = StartSource(target_pid_, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE);
     if (!one) {
+      SetStatus(L"the window's app (" + ExeOf(target_pid_) + L"): couldn't be captured");
       source_ = nullptr;
       return false;
     }
     sources_.push_back(one);
+    SetStatus(L"the window's app: " + ExeOf(target_pid_));
   }
   stop_event_ = CreateEvent(nullptr, TRUE, FALSE, nullptr);
   running_ = true;
@@ -329,6 +353,7 @@ void ApplicationLoopbackCapturer::Stop() {
     stop_event_ = nullptr;
   }
   source_ = nullptr;
+  SetStatus(L"");
 }
 
 // ---------------------------------------------------------------------------
@@ -336,9 +361,29 @@ void ApplicationLoopbackCapturer::Stop() {
 // ---------------------------------------------------------------------------
 namespace {
 
+// The program file name (lower case, e.g. "spotify.exe") in a session's instance identifier, which holds its path
+// ("...|\Device\HarddiskVolume3\...\Spotify.exe%b{...}|..."); empty if there's none.
+std::wstring SessionExe(IAudioSessionControl2* session) {
+  LPWSTR id = nullptr;
+  std::wstring exe;
+  if (SUCCEEDED(session->GetSessionInstanceIdentifier(&id)) && id) {
+    std::wstring s(id);
+    CoTaskMemFree(id);
+    std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+    const size_t end = s.find(L".exe%b");
+    if (end != std::wstring::npos) {
+      const size_t slash = s.rfind(L'\\', end);
+      exe = s.substr(slash == std::wstring::npos ? 0 : slash + 1, end + 4 - (slash == std::wstring::npos ? 0 : slash + 1));
+    }
+  }
+  return exe;
+}
+
 // Adds the processes with sound on one output device (not Windows' system sounds) to *playing; false if its sessions
-// can't be read.
-bool SessionsOn(IMMDevice* device, std::set<DWORD>* playing) {
+// can't be read. A session shared by several processes (browsers, Spotify and other Chromium-based apps; Windows
+// gives it no single process) is added by its program's file name to *shared, if given: before, such apps' sound
+// was never captured while a mixer played.
+bool SessionsOn(IMMDevice* device, std::set<DWORD>* playing, std::set<std::wstring>* shared = nullptr) {
   IAudioSessionManager2* manager = nullptr;
   IAudioSessionEnumerator* sessions = nullptr;
   bool listed = false;
@@ -355,8 +400,14 @@ bool SessionsOn(IMMDevice* device, std::set<DWORD>* playing) {
         DWORD pid = 0;
         if (SUCCEEDED(sessions->GetSession(i, &session)) && SUCCEEDED(session->QueryInterface(IID_PPV_ARGS(&session2))) &&
             session2->IsSystemSoundsSession() != S_OK && SUCCEEDED(session2->GetState(&state)) &&
-            state != AudioSessionStateExpired && session2->GetProcessId(&pid) == S_OK && pid != 0) {
-          playing->insert(pid);
+            state != AudioSessionStateExpired) {
+          const HRESULT got = session2->GetProcessId(&pid);
+          if (got == S_OK && pid != 0) {
+            playing->insert(pid);
+          } else if (shared) {
+            const std::wstring exe = SessionExe(session2);
+            if (!exe.empty()) shared->insert(exe);
+          }
         }
         Release(session2);
         Release(session);
@@ -410,13 +461,18 @@ bool MixerPlaying() {
 
 }  // namespace
 
-bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_id, std::vector<DWORD>* result) {
+bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_id, const std::set<DWORD>& failed,
+                                                    std::vector<DWORD>* result, std::map<DWORD, std::wstring>* names,
+                                                    std::map<DWORD, DWORD>* inside) {
   // Only used while a mixer plays (see WatchThread). The apps on every output device are taken, not only the call's:
   // with Destinova on a mixer channel of its own (Wave Link's), nothing else plays on the call's device, and the
   // screen sent no sound at all. device_id is no longer needed for that.
   (void)device_id;
   result->clear();
+  names->clear();
+  inside->clear();
   std::set<DWORD> playing;
+  std::set<std::wstring> shared;
   IMMDeviceEnumerator* devices = nullptr;
   IMMDeviceCollection* all = nullptr;
   UINT count = 0;
@@ -425,7 +481,7 @@ bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_i
       SUCCEEDED(devices->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &all)) && SUCCEEDED(all->GetCount(&count))) {
     for (UINT i = 0; i < count; i++) {
       IMMDevice* device = nullptr;
-      if (SUCCEEDED(all->Item(i, &device)) && SessionsOn(device, &playing)) listed = true;
+      if (SUCCEEDED(all->Item(i, &device)) && SessionsOn(device, &playing, &shared)) listed = true;
       Release(device);
     }
   }
@@ -445,6 +501,11 @@ bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_i
       do {
         parent[entry.th32ProcessID] = entry.th32ParentProcessID;
         exe[entry.th32ProcessID] = entry.szExeFile;
+        std::wstring lower = entry.szExeFile;
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+        // A program whose sound is shared by its processes: all of them (the top one covers the rest below).
+        if (shared.count(lower)) playing.insert(entry.th32ProcessID);
       } while (Process32NextW(snapshot, &entry));
     }
     CloseHandle(snapshot);
@@ -470,11 +531,18 @@ bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_i
   mine.insert(self);
   for (DWORD pid : playing) {
     if (mine.count(pid)) continue;
-    bool covered = false;
+    // Covered by a process above it that's captured with its children (not one that couldn't be captured).
+    DWORD covered = 0;
     for (DWORD up : ancestors(pid)) {
-      if (playing.count(up) && !mine.count(up)) covered = true;
+      if (playing.count(up) && !mine.count(up) && !failed.count(up)) covered = up;
     }
-    if (!covered) result->push_back(pid);
+    (*names)[pid] = exe[pid];
+    if (covered) {
+      (*inside)[pid] = covered;
+      (*names)[covered] = exe[covered];
+    } else {
+      result->push_back(pid);
+    }
   }
   return true;
 }
@@ -485,9 +553,12 @@ bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_i
 // ---------------------------------------------------------------------------
 void ApplicationLoopbackCapturer::WatchThread() {
   const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-  std::set<DWORD> failed;  // couldn't be captured: not tried again while they're still there
+  std::set<DWORD> failed;  // couldn't be captured: tried again every 10 seconds while they're still there
   bool whole_system = false;
+  int turn = 0;
+  std::wstring reported;
   do {
+    if (++turn % 10 == 0) failed.clear();
     wchar_t buffer[512] = {};
     const DWORD length = GetEnvironmentVariableW(kDeviceVariable, buffer, 512);
     const std::wstring device_id = (length > 0 && length < 512) ? std::wstring(buffer, length) : std::wstring();
@@ -496,7 +567,9 @@ void ApplicationLoopbackCapturer::WatchThread() {
     // again. Without one, taking apps one by one lost the sound for some (v0.1.14): apps on another output device
     // than the call's, and apps that can't be captured on their own (games run as administrator, say).
     std::vector<DWORD> wanted;
-    const bool by_app = MixerPlaying() && ProcessesOnDevice(device_id, &wanted);
+    std::map<DWORD, std::wstring> names;
+    std::map<DWORD, DWORD> inside;
+    const bool by_app = MixerPlaying() && ProcessesOnDevice(device_id, failed, &wanted, &names, &inside);
 
     std::vector<std::shared_ptr<Source>> ending;
     if (!by_app) {
@@ -515,6 +588,9 @@ void ApplicationLoopbackCapturer::WatchThread() {
           whole_system = true;
         }
       }
+      const std::wstring status = whole_system ? L"every app's sound but Destinova's"
+                                               : L"every app's sound but Destinova's: couldn't be started";
+      if (status != reported) SetStatus(reported = status);
       continue;
     }
     if (whole_system) {
@@ -549,6 +625,32 @@ void ApplicationLoopbackCapturer::WatchThread() {
         failed.insert(pid);
       }
     }
+
+    // What the performance report shows (see SetStatus).
+    std::set<DWORD> taken;
+    {
+      std::lock_guard<std::mutex> lock(sources_mutex_);
+      for (auto& s : sources_) taken.insert(s->pid);
+    }
+    std::wstring status = L"app by app (mixer playing): ";
+    std::wstring missing;
+    bool any = false;
+    for (DWORD pid : wanted) {
+      if (!taken.count(pid)) {
+        missing += (missing.empty() ? L"" : L", ") + names[pid];
+        continue;
+      }
+      status += (any ? L", " : L"") + names[pid];
+      any = true;
+      std::wstring within;
+      for (auto& [child, up] : inside) {
+        if (up == pid && names[child] != names[pid]) within += (within.empty() ? L"" : L", ") + names[child];
+      }
+      if (!within.empty()) status += L" (with " + within + L")";
+    }
+    if (!any) status += L"nothing";
+    if (!missing.empty()) status += L"; couldn't capture " + missing;
+    if (status != reported) SetStatus(reported = status);
   } while (running_ && WaitForSingleObject(stop_event_, 1000) == WAIT_TIMEOUT);
   if (SUCCEEDED(com)) CoUninitialize();
 }
