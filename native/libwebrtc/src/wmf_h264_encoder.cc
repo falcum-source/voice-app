@@ -41,6 +41,14 @@ std::string HrStr(HRESULT hr) {
 }
 
 constexpr int kMaxEventsPerEncode = 256;
+// How long Encode may wait for its frame to come out of an asynchronous encoder: a third of a frame, at most this.
+constexpr int64_t kMaxOutputWaitUs = 6000;
+// An encoder whose frames don't come out within that this many times in a row keeps frames back (it needs the next
+// before giving out the last): waiting is turned off for it, and its frames go out on the next call as before.
+constexpr int kMaxLateOutputs = 5;
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
 constexpr size_t kMaxPendingFrameTimings = 64;
 // NVIDIA's PCI vendor id, as Media Foundation reports it for a hardware encoder.
 constexpr wchar_t kNvidiaVendor[] = L"VEN_10DE";
@@ -130,6 +138,7 @@ WmfH264Encoder::WmfH264Encoder() = default;
 
 WmfH264Encoder::~WmfH264Encoder() {
   Release();
+  if (wait_timer_) CloseHandle(wait_timer_);
 }
 
 bool WmfH264Encoder::IsSupported(std::string* name) {
@@ -325,6 +334,8 @@ int WmfH264Encoder::InitEncode(const VideoCodec* codec_settings,
   ConfigureCodecApi();
 
   pending_input_requests_ = 0;
+  wait_for_output_ = true;
+  late_outputs_ = 0;
   frame_timing_.clear();
   last_timing_ = FrameTiming();
   sps_.clear();
@@ -566,7 +577,61 @@ HRESULT WmfH264Encoder::EncodeAsync(const VideoFrame& frame) {
     if (hr == MF_E_NO_EVENTS_AVAILABLE) break;
     if (FAILED(hr)) return hr;
   }
+  if (wait_for_output_) return WaitForOutput(frame.timestamp_us() * 10);
   return S_OK;
+}
+
+// The graphics card has the frame encoded within a millisecond or two, but tells us so only after ProcessInput has
+// returned. Without waiting for it, each frame came out on the next Encode call: a whole frame later (the reports
+// showed 16.8 ms per frame at 60 fps even for the 360p copy), which every viewer saw as that much more delay.
+HRESULT WmfH264Encoder::WaitForOutput(LONGLONG sample_time) {
+  const int64_t budget_us = std::min<int64_t>(
+      kMaxOutputWaitUs, 1000000 / std::max<uint32_t>(frame_rate_, 1) / 3);
+  LARGE_INTEGER frequency, start, now;
+  QueryPerformanceFrequency(&frequency);
+  QueryPerformanceCounter(&start);
+  int serviced = 0;
+  while (frame_timing_.count(sample_time) != 0) {
+    HRESULT hr = PumpEvent(/*wait=*/false);
+    if (hr == MF_E_NO_EVENTS_AVAILABLE) {
+      QueryPerformanceCounter(&now);
+      const int64_t waited_us =
+          (now.QuadPart - start.QuadPart) * 1000000 / frequency.QuadPart;
+      if (waited_us >= budget_us) {
+        if (++late_outputs_ >= kMaxLateOutputs) {
+          wait_for_output_ = false;
+          RTC_LOG(LS_INFO) << name_
+                           << ": keeps frames back; not waiting for them";
+        }
+        return S_OK;  // it comes out on the next call
+      }
+      ShortWait();
+      continue;
+    }
+    if (FAILED(hr)) return hr;
+    if (++serviced > kMaxEventsPerEncode) return S_OK;
+  }
+  late_outputs_ = 0;
+  return S_OK;
+}
+
+// About a quarter of a millisecond; a plain Sleep(0)-like yield where there's no high-resolution timer.
+void WmfH264Encoder::ShortWait() {
+  if (!wait_timer_tried_) {
+    wait_timer_tried_ = true;
+    wait_timer_ = CreateWaitableTimerExW(
+        nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        TIMER_ALL_ACCESS);
+  }
+  if (wait_timer_) {
+    LARGE_INTEGER due;
+    due.QuadPart = -2500;  // 0.25 ms, in 100 ns units (negative: from now)
+    if (SetWaitableTimer(wait_timer_, &due, 0, nullptr, nullptr, FALSE)) {
+      WaitForSingleObject(wait_timer_, 5);
+      return;
+    }
+  }
+  SwitchToThread();
 }
 
 int WmfH264Encoder::Encode(const VideoFrame& input_image,
