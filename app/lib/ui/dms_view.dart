@@ -94,9 +94,11 @@ class HomeSidebar extends StatelessWidget {
 
 /// "Direct messages" with a + for a new one, then each conversation.
 class DmList extends StatelessWidget {
-  const DmList(this.state, {super.key, this.showHeader = true});
+  const DmList(this.state, {super.key, this.showHeader = true, this.onOpen});
   final AppState state;
   final bool showHeader;
+  /// Tapping a conversation (none: [openDm]); the chat panel on a stream watched full screen opens it in itself.
+  final void Function(DmChat dm)? onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -137,18 +139,18 @@ class DmList extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(8, 6, 0, 4),
               child: Text('MESSAGE REQUESTS — ${state.dmRequests.length}', style: _section),
             ),
-            for (final dm in state.dmRequests) DmTile(state, dm),
+            for (final dm in state.dmRequests) DmTile(state, dm, onOpen: onOpen),
             if (pinned.isEmpty)
               const Padding(padding: EdgeInsets.fromLTRB(8, 6, 0, 4), child: Text('MESSAGES', style: _section)),
           ],
           // Pinned chats stay at the top (hold or right-click one to pin it).
           if (pinned.isNotEmpty) ...[
             const Padding(padding: EdgeInsets.fromLTRB(8, 6, 0, 4), child: Text('PINNED', style: _section)),
-            for (final dm in pinned) DmTile(state, dm),
+            for (final dm in pinned) DmTile(state, dm, onOpen: onOpen),
             if (rest.isNotEmpty)
               const Padding(padding: EdgeInsets.fromLTRB(8, 6, 0, 4), child: Text('MESSAGES', style: _section)),
           ],
-          for (final dm in rest) DmTile(state, dm),
+          for (final dm in rest) DmTile(state, dm, onOpen: onOpen),
         ],
       ),
     );
@@ -234,9 +236,11 @@ const _attachmentSigns = {
 
 /// A conversation in the list: their picture (or the group's), its name, the newest message and how many are unread.
 class DmTile extends StatelessWidget {
-  const DmTile(this.state, this.dm, {super.key});
+  const DmTile(this.state, this.dm, {super.key, this.onOpen});
   final AppState state;
   final DmChat dm;
+  /// Tapping it (none: [openDm]).
+  final void Function(DmChat dm)? onOpen;
 
   /// Hold or right-click: a group chat's options, or Pin/Unpin for a DM. Message requests have none.
   void _tileMenu(BuildContext context) {
@@ -305,7 +309,7 @@ class DmTile extends StatelessWidget {
         borderRadius: BorderRadius.circular(8),
         child: InkWell(
           borderRadius: BorderRadius.circular(8),
-          onTap: () => openDm(context, state, dm),
+          onTap: () => onOpen != null ? onOpen!(dm) : openDm(context, state, dm),
           onSecondaryTap: () => _tileMenu(context),
           onLongPress: () => _tileMenu(context),
           child: Padding(
