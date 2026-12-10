@@ -742,8 +742,10 @@ class _ProfileCardState extends State<_ProfileCard> {
                     if (p.mutualServers.isNotEmpty) ...[
                       const SizedBox(height: 12),
                       _box([
-                        Text('MUTUAL SERVERS — ${p.mutualServers.length}', style: _section),
-                        const SizedBox(height: 4),
+                        _dropHeader('MUTUAL SERVERS — ${p.mutualServers.length}', _serversOpen,
+                            () => setState(() => _serversOpen = !_serversOpen)),
+                        if (_serversOpen) const SizedBox(height: 4),
+                        if (_serversOpen)
                         for (final s in p.mutualServers)
                           ListTile(
                             dense: true,
@@ -757,8 +759,10 @@ class _ProfileCardState extends State<_ProfileCard> {
                     if (p.mutualFriends.isNotEmpty) ...[
                       const SizedBox(height: 12),
                       _box([
-                        Text('MUTUAL FRIENDS — ${p.mutualFriends.length}', style: _section),
-                        const SizedBox(height: 4),
+                        _dropHeader('MUTUAL FRIENDS — ${p.mutualFriends.length}', _friendsOpen,
+                            () => setState(() => _friendsOpen = !_friendsOpen)),
+                        if (_friendsOpen) const SizedBox(height: 4),
+                        if (_friendsOpen)
                         for (final f in p.mutualFriends)
                           ListTile(
                             dense: true,
@@ -833,6 +837,25 @@ class _ProfileCardState extends State<_ProfileCard> {
 
   /// The boxes' colour in the card's style.
   Color _boxColor = railColor;
+
+  // Mutual servers / friends start closed; tapping the header opens the list.
+  bool _serversOpen = false;
+  bool _friendsOpen = false;
+
+  Widget _dropHeader(String title, bool open, VoidCallback onTap) => InkWell(
+    onTap: onTap,
+    borderRadius: BorderRadius.circular(6),
+    child: Row(
+      children: [
+        Expanded(child: Text(title, style: _section)),
+        AnimatedRotation(
+          turns: open ? 0.5 : 0,
+          duration: const Duration(milliseconds: 150),
+          child: const Icon(Icons.expand_more, size: 20, color: mutedText),
+        ),
+      ],
+    ),
+  );
 
   Widget _box(List<Widget> children) => Container(
     width: double.infinity,
