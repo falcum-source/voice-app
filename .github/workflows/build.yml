@@ -71,7 +71,7 @@ on:
       webrtc_trial:
         description: 'Test Windows apps: trial WebRTC libraries to compare with the usual one (Settings → Performance picks one; from the next start). The releases they come from, space separated; empty for none. One that doesn''t exist is skipped. What each should fix: .github/webrtc-libraries.json'
         type: string
-        default: webrtc-win-h264-next webrtc-win-h264-keyframes
+        default: webrtc-win-h264-next webrtc-win-h264-keyframes webrtc-win-h265-copies
       intel_mac:
         description: Build the iPhone app on GitHub's Intel Macs instead of the Apple Silicon ones (both Xcode 26), if those are too busy to start
         type: boolean
@@ -595,7 +595,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: '${{ github.token }}'
-          WEBRTC_TRIAL_TAG: "${{ github.event_name == 'workflow_dispatch' && inputs.webrtc_trial || 'webrtc-win-h264-next webrtc-win-h264-keyframes' }}"
+          WEBRTC_TRIAL_TAG: "${{ github.event_name == 'workflow_dispatch' && inputs.webrtc_trial || 'webrtc-win-h264-next webrtc-win-h264-keyframes webrtc-win-h265-copies' }}"
           WEBRTC_TAG: "${{ !inputs.release && inputs.webrtc || '' }}"
         run: ../.github/add-webrtc-trial.ps1
       # Signs the app's own files (destinova.exe, libwebrtc.dll, the plugins' and FFmpeg's DLLs): every .exe/.dll that

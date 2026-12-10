@@ -2032,6 +2032,14 @@ class VoiceController extends ChangeNotifier {
     ScreenCodec.h264 => const [],
   };
 
+  /// Whether the WebRTC library this start uses sends an H.265 share's 720p and 360p copies too (one hardware encoder
+  /// per copy). Only the trial library webrtc-win-h265-copies so far; the usual one makes a single H.265 copy, and
+  /// asked for more it sent nothing.
+  static bool get _h265MakesCopies {
+    final now = WebRtcLibrary.inUse;
+    return WebRtcLibrary.trials.any((t) => t.id == now && t.name.startsWith('webrtc-win-h265-copies'));
+  }
+
   static String _codecName(String codec) => switch (codec) {
     'av1' => 'AV1',
     'h265' => 'H.265',
@@ -2897,7 +2905,9 @@ class VoiceController extends ChangeNotifier {
             // shared in a codec they play instead (H.264 with its smaller copies).
             // Android also sends one copy, as the iPhone does: its hardware encoder made the full, 720p and 360p
             // copies one after another for every frame and fell behind, so the stream lagged for everyone.
-            simulcast: better == null && !isAndroid,
+            // A library whose H.265 encoder makes one copy per size (webrtc-win-h265-copies, on trial) sends the
+            // smaller copies in H.265 too.
+            simulcast: (better == null || (better == 'h265' && _h265MakesCopies)) && !isAndroid,
             // No second codec beside a better one: the whole stream changes instead (see _checkScreenCodec).
             backupVideoCodec: better != null ? const BackupVideoCodec(enabled: false) : VideoPublishOptions.defualtBackupVideoCodec,
             screenShareEncoding: isAndroid
@@ -3987,16 +3997,14 @@ class VoiceController extends ChangeNotifier {
     final person = _room?.remoteParticipants.values.where((p) => p.identity == userId).firstOrNull;
     final pub = person?.videoTrackPublications.where((p) => p.source == TrackSource.screenShareVideo).firstOrNull;
     if (pub == null) return null;
+    if (pub.simulcasted) return null;
     final track = pub.track;
     if (track != null) {
       final arrival = await streamArrival(track);
       final h265 = arrival?.codec == 'H265' && (arrival?.plays?.any((c) => c.toUpperCase() == 'H265') ?? false);
       if (h265) return 'Shared in H.265, which comes as one copy: 720p and 360p look the same as Full';
     }
-    if (!pub.simulcasted) {
-      return 'Shared as one copy only: 720p and 360p look the same as Full';
-    }
-    return null;
+    return 'Shared as one copy only: 720p and 360p look the same as Full';
   }
 
   void setStreamView(String userId, StreamView view) {
