@@ -8,6 +8,7 @@ import '../markdown.dart';
 import '../state.dart';
 import 'chat_view.dart';
 import 'custom_status.dart';
+import 'font_choices.dart' show nameStyleOf;
 import 'dialogs.dart';
 import 'home_screen.dart' show openFriendsScreen;
 import 'inbox_view.dart';
@@ -321,13 +322,17 @@ class DmTile extends StatelessWidget {
                       Row(
                         children: [
                           Flexible(
+                            // (a person's name in the font they picked for it)
                             child: Text(
                               dm.title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontWeight: unread > 0 ? FontWeight.w800 : FontWeight.w600,
-                                color: open || unread > 0 ? Colors.white : Colors.white70,
+                              style: nameStyleOf(
+                                dm.isGroup ? '' : dm.other(me)?.username ?? '',
+                                TextStyle(
+                                  fontWeight: unread > 0 ? FontWeight.w800 : FontWeight.w600,
+                                  color: open || unread > 0 ? Colors.white : Colors.white70,
+                                ),
                               ),
                             ),
                           ),

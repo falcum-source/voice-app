@@ -990,7 +990,7 @@ class _Preview extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(shownName(name), style: TextStyle(fontWeight: FontWeight.w700, color: accent)),
+                    Text(shownName(name), style: nameStyleOf(name, TextStyle(fontWeight: FontWeight.w700, color: accent))),
                     const SizedBox(height: 2),
                     const Text('Anyone up for a game tonight? Jump in voice when you’re on!'),
                   ],
@@ -2001,7 +2001,7 @@ class _ProfileState extends State<_Profile> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(shownName(name), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+                Text(shownName(name), style: nameStyleOf(name, const TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
                 // Always here, so the page doesn't jump as you start typing (the real card leaves it out when empty).
                 ...[
                   const SizedBox(height: 12),
