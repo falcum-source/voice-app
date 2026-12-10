@@ -578,13 +578,13 @@ class _Lifecycle extends WidgetsBindingObserver {
 String sentText(String text) {
   final t = text.trim();
   if (t.isEmpty) return 'New message';
-  if (isLoneGifLink(t)) return '🎞️ Sent a GIF';
+  if (isLoneGifLink(t)) return '📷 Sent a GIF';
   final photos = RegExp(r'^📷 (\d+) photos$').firstMatch(t);
   if (photos != null) return '📷 Sent ${photos[1]} images';
   return const {
         '📷 Photo': '📷 Sent an image',
         '🎬 Video': '🎬 Sent a video',
-        '🎞️ GIF': '🎞️ Sent a GIF',
+        '📷 GIF': '📷 Sent a GIF',
         '📎 File': '📎 Sent a file',
         '🎤 Voice message': '🎤 Sent a voice message',
       }[t] ??

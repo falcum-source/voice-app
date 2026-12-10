@@ -110,7 +110,7 @@ class NotificationService: UNNotificationServiceExtension {
       guard let text = String(data: opened, encoding: .utf8) else { return nil }
       let plain = tidy(text)
       if plain.isEmpty { return nil }  // only a picture or video: the server's "📷 Sent an image" stays
-      return isGifLink(plain) ? "🎞️ Sent a GIF" : plain
+      return isGifLink(plain) ? "📷 Sent a GIF" : plain
     } catch {
       return nil
     }

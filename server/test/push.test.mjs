@@ -278,9 +278,9 @@ test('a picture, video or GIF without words says what was sent', async () => {
     return sent[0].payload.aps.alert.body;
   };
   assert.equal(await bodyOf({ pictureId: (await upload(png)).id }), '📷 Sent an image');
-  assert.equal(await bodyOf({ pictureId: (await upload(gif)).id }), '🎞️ Sent a GIF');
+  assert.equal(await bodyOf({ pictureId: (await upload(gif)).id }), '📷 Sent a GIF');
   assert.equal(await bodyOf({ pictureId: (await upload(png)).id, morePictureIds: [(await upload(png)).id] }), '📷 Sent 2 images');
-  assert.equal(await bodyOf({ text: 'https://media2.giphy.com/media/abc123/giphy.gif' }), '🎞️ Sent a GIF');
+  assert.equal(await bodyOf({ text: 'https://media2.giphy.com/media/abc123/giphy.gif' }), '📷 Sent a GIF');
   // With words, the words show.
   assert.equal(await bodyOf({ text: 'look', pictureId: (await upload(png)).id }), 'look');
 });

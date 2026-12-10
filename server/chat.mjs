@@ -431,12 +431,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   const preview = row => row.text || (row.picture_id
     ? (morePictures(row).length ? `📷 ${morePictures(row).length + 1} photos`
       : kindPreview[attachmentKind(row.picture_id)]
-        ?? (isVideo(row.picture_id) ? '🎬 Video' : isGif(row.picture_id) ? '🎞️ GIF' : '📷 Photo')) : '');
+        ?? (isVideo(row.picture_id) ? '🎬 Video' : isGif(row.picture_id) ? '📷 GIF' : '📷 Photo')) : '');
   // What a new message sends, for its notification when it has no words to show (or they're encrypted): "📷 Sent an
-  // image", "🎬 Sent a video", "🎞️ Sent a GIF" (an uploaded GIF, or only a GIF's link), "📷 Sent 3 images", a file or a
+  // image", "🎬 Sent a video", "📷 Sent a GIF" (an uploaded GIF, or only a GIF's link), "📷 Sent 3 images", a file or a
   // voice message; null for one that's only words.
   const sentNote = (picture, more, words, enc) => {
-    if (!picture) return !enc && isLoneGifLink(words) ? '🎞️ Sent a GIF' : null;
+    if (!picture) return !enc && isLoneGifLink(words) ? '📷 Sent a GIF' : null;
     const kind = attachmentKind(picture.id);
     if (kind === 'voice') return '🎤 Sent a voice message';
     if (kind === 'file') return '📎 Sent a file';
@@ -447,7 +447,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         : videos ? `📷 Sent ${all.length} images and videos` : `📷 Sent ${all.length} images`;
     }
     if (picture.video) return '🎬 Sent a video';
-    return !picture.enc && isGif(picture.id) ? '🎞️ Sent a GIF' : '📷 Sent an image';
+    return !picture.enc && isGif(picture.id) ? '📷 Sent a GIF' : '📷 Sent an image';
   };
   // What apps from before files and voice messages show for one sent without words (they can't show the file).
   const durationText = ms => `${Math.floor(ms / 60e3)}:${String(Math.floor(ms / 1e3) % 60).padStart(2, '0')}`;
