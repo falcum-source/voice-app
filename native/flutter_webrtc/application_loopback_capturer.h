@@ -47,7 +47,8 @@ class ApplicationLoopbackCapturer : public LoopbackCapturer {
   void FeederThread();
   // Which processes play on any output device now (not this app, nor one that started it, nor a mixer); false if no
   // device's sessions can be read.
-  // Leaves out none below one in `failed` (it couldn't be captured, so they're taken on their own). *names: each
+  // A process below another of the same program is taken with it; a different program below a launcher is taken on
+  // its own and the launcher left out, unless it's in `failed` (couldn't be captured). *names: each
   // process's program; *inside: those captured with a process above them, and which.
   bool ProcessesOnDevice(const std::wstring& device_id, const std::set<DWORD>& failed, std::vector<DWORD>* result,
                          std::map<DWORD, std::wstring>* names, std::map<DWORD, DWORD>* inside);
