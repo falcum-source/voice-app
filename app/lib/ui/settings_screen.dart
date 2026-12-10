@@ -879,7 +879,7 @@ class SafetySettings extends StatelessWidget {
       title: 'Privacy & safety',
       // A builder, so the list changes as soon as someone is unblocked.
       builder: () => [
-        const SettingsSection('Who can message you', [_FriendsOnlyDms()]),
+        const SettingsSection('Who can message you', [_DmMode()]),
         SettingsSection('Blocked people', [
           if (state.blocked.isEmpty)
             const ListTile(
@@ -937,15 +937,20 @@ class SafetySettings extends StatelessWidget {
   }
 }
 
-/// The switch for letting only friends message you (kept on the server, which turns the others away).
-class _FriendsOnlyDms extends StatefulWidget {
-  const _FriendsOnlyDms();
+/// Who can message you: open, message requests or friends only (kept on the server, which turns the others away).
+class _DmMode extends StatefulWidget {
+  const _DmMode();
   @override
-  State<_FriendsOnlyDms> createState() => _FriendsOnlyDmsState();
+  State<_DmMode> createState() => _DmModeState();
 }
 
-class _FriendsOnlyDmsState extends State<_FriendsOnlyDms> {
-  bool? on;
+class _DmModeState extends State<_DmMode> {
+  static const modes = [
+    ('open', 'Open', 'Anyone you share a server with can DM and call you.'),
+    ('requests', 'Requests', 'DMs from people who aren’t your friends go to Message requests until you accept them.'),
+    ('friends', 'Friends only', 'People who aren’t your friends can’t DM or call you, even if you share a server.'),
+  ];
+  String? mode;
   bool saving = false;
   Api? api;
 
@@ -954,22 +959,23 @@ class _FriendsOnlyDmsState extends State<_FriendsOnlyDms> {
     super.didChangeDependencies();
     if (api != null) return;
     api = AppScope.of(context).api;
-    api!.dmsFriendsOnly().then((value) {
-      if (mounted) setState(() => on = value);
+    api!.dmMode().then((value) {
+      if (mounted) setState(() => mode = value);
     }, onError: (Object _) {});
   }
 
-  Future<void> _set(bool value) async {
+  Future<void> _set(String value) async {
+    final was = mode;
     setState(() {
-      on = value;
+      mode = value;
       saving = true;
     });
     try {
-      final saved = await api!.setDmsFriendsOnly(value);
-      if (mounted) setState(() => on = saved);
+      final saved = await api!.setDmMode(value);
+      if (mounted) setState(() => mode = saved);
     } catch (e) {
       if (!mounted) return;
-      setState(() => on = !value);
+      setState(() => mode = was);
       showError(context, e);
     } finally {
       if (mounted) setState(() => saving = false);
@@ -977,12 +983,25 @@ class _FriendsOnlyDmsState extends State<_FriendsOnlyDms> {
   }
 
   @override
-  Widget build(BuildContext context) => SwitchListTile(
-    secondary: const Icon(Icons.mark_chat_read_outlined),
-    title: const Text('Only friends can message me'),
-    subtitle: const Text('People who aren’t your friends can’t DM or call you, even if you share a server.'),
-    value: on ?? false,
-    onChanged: on == null || saving ? null : _set,
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SegmentedButton<String>(
+          segments: [for (final (id, name, _) in modes) ButtonSegment(value: id, label: Text(name))],
+          selected: {?mode},
+          emptySelectionAllowed: mode == null,
+          showSelectedIcon: false,
+          onSelectionChanged: mode == null || saving ? null : (chosen) => _set(chosen.first),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          mode == null ? 'Loading…' : modes.firstWhere((m) => m.$1 == mode, orElse: () => modes.first).$3,
+          style: const TextStyle(fontSize: 13, color: mutedText),
+        ),
+      ],
+    ),
   );
 }
 
