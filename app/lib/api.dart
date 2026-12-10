@@ -1715,10 +1715,16 @@ class Api {
       ..headers.addAll({if (token != null) 'authorization': 'Bearer $token'});
     if (body != null) request.body = jsonEncode(body);
     late http.Response response;
+    // A client of its own unless one is given, closed when the request ends, also when it timed out: a request that
+    // timed out (after sleep, or a network blip) otherwise kept its connection open for as long as the app was.
+    final own = client == null ? http.Client() : null;
     try {
-      response = await http.Response.fromStream(await (client?.send(request) ?? request.send()).timeout(timeout));
+      final sending = (client ?? own!).send(request);
+      response = await (() async => http.Response.fromStream(await sending))().timeout(timeout);
     } catch (_) {
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
+    } finally {
+      own?.close();
     }
     Map<String, dynamic> json = {};
     try {
