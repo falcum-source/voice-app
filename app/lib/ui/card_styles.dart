@@ -10,7 +10,8 @@ import 'window_active.dart';
 
 /// Something drawn over a card, moving: snow falling, a string of lights twinkling along the top, lightning striking,
 /// smoke drifting up, flames along the bottom, waves along the bottom, a die that rolls each time the card opens, a slot
-/// machine that spins, a royal flush dealt, a roulette wheel spun, or bullets shot across the card.
+/// machine that spins, a royal flush dealt, a roulette wheel spun, bullets shot across the card, or a pixel-art scene
+/// (a blocky border, twinkling stars, drifting clouds and a spinning coin).
 enum CardDecor {
   none,
   snow,
@@ -23,7 +24,8 @@ enum CardDecor {
   slots,
   cards,
   roulette,
-  bullets;
+  bullets,
+  pixels;
 
   /// Played once each time the card opens (a roll, a spin, a deal), and how long it takes.
   Duration? get opening => switch (this) {
@@ -48,6 +50,7 @@ enum CardDecor {
     cards => 'Royal flush',
     roulette => 'Roulette',
     bullets => 'Shootout',
+    pixels => 'Pixels',
   };
 }
 
@@ -259,6 +262,8 @@ const cardStyles = [
     decor: CardDecor.roulette,
   ),
   CardStyle('shootout', 'Shootout', 'Games', colors: [Color(0xFF4A3420), Color(0xFF150D06)], decor: CardDecor.bullets),
+  // Its blocky border is part of the effect, so it has no smooth frame.
+  CardStyle('pixel', 'Pixel', 'Games', colors: [Color(0xFF2E1F66), Color(0xFF0D0A26)], decor: CardDecor.pixels),
 ];
 
 const _roulette = [Color(0xFFC8202F), Color(0xFFC8202F), Color(0xFF16161A), Color(0xFF16161A)];
@@ -603,6 +608,8 @@ class _Frame extends CustomPainter {
         _roulette(canvas, size);
       case CardDecor.bullets:
         _bullets(canvas, size);
+      case CardDecor.pixels:
+        _pixels(canvas, size);
       case CardDecor.none:
         break;
     }
@@ -1176,6 +1183,111 @@ class _Frame extends CustomPainter {
           ..strokeWidth = .8 * scale,
       );
       _glyph(canvas, '$number', Colors.white.withValues(alpha: alpha), 8 * scale, label.center);
+    }
+  }
+
+  /// A pixel-art scene, all in square blocks: clouds drifting across, stars twinkling, a coin spinning and bouncing
+  /// along the bottom, and a stepped border round the edge (its corners follow the card's in steps).
+  void _pixels(Canvas canvas, Size size) {
+    final p = max(2.0, (4 * _scale(size)).roundToDouble()); // one pixel of the art
+    final paint = Paint()..isAntiAlias = false;
+    void sprite(List<String> rows, Offset at, Map<String, Color> colours, {double alpha = 1, double squeeze = 1}) {
+      final width = rows.first.length;
+      for (var y = 0; y < rows.length; y++) {
+        for (var x = 0; x < width; x++) {
+          final c = colours[rows[y][x]];
+          if (c == null) continue;
+          paint.color = c.withValues(alpha: c.a * alpha);
+          final left = at.dx + ((x - width / 2) * squeeze + width / 2) * p;
+          canvas.drawRect(Rect.fromLTWH(left.floorToDouble(), at.dy + y * p, max(1.0, p * squeeze).ceilToDouble(), p), paint);
+        }
+      }
+    }
+
+    // Clouds, slowly crossing; each comes round again where it left, so the loop doesn't jump.
+    const cloud = [
+      '....wwww....',
+      '..wwwwwwww..',
+      '.wwwwwwwwwww',
+      'wwwwwwwwwwww',
+      '.ssssssssss.',
+    ];
+    final cloudColours = {'w': const Color(0x33FFFFFF), 's': const Color(0x1FB9C8FF)};
+    final clouds = Random(5);
+    for (var i = 0; i < 3; i++) {
+      final y = size.height * (.12 + clouds.nextDouble() * .6);
+      final x0 = clouds.nextDouble();
+      final span = size.width + 14 * p;
+      final x = ((x0 + time * (i.isEven ? 1 : 2)) % 1) * span - 13 * p;
+      sprite(cloud, Offset(x.roundToDouble(), y.roundToDouble()), cloudColours);
+    }
+
+    // Stars: a dot, now and then growing to a cross and back.
+    final stars = Random(9);
+    final count = (size.width * size.height / 5000).clamp(6, 40).round();
+    for (var i = 0; i < count; i++) {
+      final cx = ((stars.nextDouble() * size.width) / p).floorToDouble() * p;
+      final cy = ((stars.nextDouble() * size.height * .85) / p).floorToDouble() * p;
+      final phase = stars.nextDouble();
+      final tint = [const Color(0xFFFFFFFF), const Color(0xFFFFE066), const Color(0xFF7CE3FF)][stars.nextInt(3)];
+      final glint = sin(((time * 2 + phase) % 1) * 2 * pi);
+      paint.color = tint.withValues(alpha: .45 + .35 * glint.abs());
+      canvas.drawRect(Rect.fromLTWH(cx, cy, p, p), paint);
+      if (glint > .55) {
+        paint.color = tint.withValues(alpha: .5 * glint);
+        for (final d in const [Offset(1, 0), Offset(-1, 0), Offset(0, 1), Offset(0, -1)]) {
+          canvas.drawRect(Rect.fromLTWH(cx + d.dx * p, cy + d.dy * p, p, p), paint);
+        }
+      }
+    }
+
+    // The coin: spinning (narrowing to its edge and back) and bouncing along the bottom.
+    const coin = [
+      '..yyyy..',
+      '.yYYYYy.',
+      'yYYoYYYy',
+      'yYYoYYYy',
+      'yYYoYYYy',
+      'yYYoYYYy',
+      '.yYYYYy.',
+      '..yyyy..',
+    ];
+    final coinColours = {'y': const Color(0xFFB8860B), 'Y': const Color(0xFFFFD84D), 'o': const Color(0xFFFFF4B0)};
+    final hop = (time * 4) % 1; // four bounces a loop
+    final cx = (time * size.width * 1.2 - 8 * p) % (size.width + 8 * p) - 4 * p;
+    final cy = size.height - 14 * p - sin(hop * pi) * 6 * p;
+    final squeeze = cos(time * 8 * pi).abs();
+    sprite(coin, Offset(cx.roundToDouble(), (cy / p).roundToDouble() * p), coinColours, squeeze: max(.15, squeeze));
+
+    // The border: two rows of blocks along the card's edge, stepping round its corners.
+    final rrect = RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius));
+    bool inside(double x, double y) => rrect.contains(Offset(x + p / 2, y + p / 2));
+    const outer = Color(0xFFFF4FA3), inner = Color(0xFF8A5CFF), shine = Color(0xFFFFE066);
+    final band = radius + 3 * p;
+    final cols = (size.width / p).ceil(), rows = (size.height / p).ceil();
+    for (var gy = 0; gy < rows; gy++) {
+      final y = gy * p;
+      final nearTopOrBottom = y < band || y > size.height - band;
+      for (var gx = 0; gx < cols; gx++) {
+        final x = gx * p;
+        if (!nearTopOrBottom && x > band && x < size.width - band) {
+          gx = ((size.width - band) / p).floor(); // skip the middle of the row
+          continue;
+        }
+        if (!inside(x, y)) continue;
+        bool edge(double step) =>
+            !inside(x - step, y) || !inside(x + step, y) || !inside(x, y - step) || !inside(x, y + step);
+        if (edge(p)) {
+          // A light block every few, running round the border like marquee lights.
+          final lit = ((gx + gy) - (time * 24).floor()) % 6 == 0;
+          paint.color = lit ? shine : outer;
+        } else if (edge(2 * p)) {
+          paint.color = inner.withValues(alpha: .85);
+        } else {
+          continue;
+        }
+        canvas.drawRect(Rect.fromLTWH(x, y, p, p), paint);
+      }
     }
   }
 
