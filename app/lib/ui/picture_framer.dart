@@ -172,7 +172,10 @@ class _FramerState extends State<_Framer> {
         Listener(
           onPointerSignal: (event) {
             if (event is PointerScrollEvent) {
-              setState(() => _zoomTo(zoom * (event.scrollDelta.dy > 0 ? 1 / 1.1 : 1.1), event.localPosition));
+              // 10% a wheel notch (about 60 pixels). By how far it scrolled, since the Windows app glides a notch
+              // through in many small steps.
+              final notches = (-event.scrollDelta.dy / 60).clamp(-3.0, 3.0);
+              setState(() => _zoomTo(zoom * pow(1.1, notches).toDouble(), event.localPosition));
             }
           },
           child: GestureDetector(
