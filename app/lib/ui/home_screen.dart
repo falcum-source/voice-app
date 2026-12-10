@@ -535,29 +535,30 @@ class _RailServer extends StatelessWidget {
       child: Tooltip(
         message: g.name,
         preferBelow: false,
-        child: InkWell(
-          customBorder: const CircleBorder(),
-          onTap: () => state.openGroup(g.id).catchError((Object e) {
-            if (context.mounted) showError(context, e);
-          }),
-          child: Row(
-            children: [
-              // Like Discord: a tall marker for the open group, a dot for one with unread messages.
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
-                width: 4,
-                height: state.group?.id == g.id && !state.showFriends
-                    ? 36
-                    : g.unread
-                    ? 8
-                    : 0,
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
-                ),
+        child: Row(
+          children: [
+            // Like Discord: a tall marker for the open group, a dot for one with unread messages.
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              width: 4,
+              height: state.group?.id == g.id && !state.showFriends
+                  ? 36
+                  : g.unread
+                  ? 8
+                  : 0,
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
               ),
-              const SizedBox(width: 8),
-              Stack(
+            ),
+            const SizedBox(width: 8),
+            // The hover and press show on the round icon only, not the marker beside it.
+            InkWell(
+              customBorder: const CircleBorder(),
+              onTap: () => state.openGroup(g.id).catchError((Object e) {
+                if (context.mounted) showError(context, e);
+              }),
+              child: Stack(
                 clipBehavior: Clip.none,
                 children: [
                   SnowLedge(
@@ -607,8 +608,8 @@ class _RailServer extends StatelessWidget {
                     ),
                 ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -780,14 +781,19 @@ class _FolderTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = _folderColor(folder);
-    final small = (size * .76 - 2) / 2;
+    // Round like the servers' icons; the small icons sit well inside so the circle doesn't cut them.
+    final small = (size * .68 - 2) / 2;
     final plain = Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(color: color.withValues(alpha: .3), borderRadius: BorderRadius.circular(size / 3)),
-      padding: EdgeInsets.all(size * .12),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: open ? .22 : .3),
+        shape: BoxShape.circle,
+      ),
+      padding: EdgeInsets.all(size * .16),
+      alignment: Alignment.center,
       child: open
-          ? Icon(Icons.folder_rounded, color: color, size: size * .55)
+          ? Icon(Icons.folder_open_rounded, color: color, size: size * .5)
           : Wrap(
               spacing: 2,
               runSpacing: 2,
@@ -804,7 +810,7 @@ class _FolderTile extends StatelessWidget {
     if (picture == null || open) return plain;
     return SizedBox.square(
       dimension: size,
-      child: FolderPicture(folder.id, picture, size: size, fallback: plain),
+      child: FolderPicture(folder.id, picture, size: size, round: true, fallback: plain),
     );
   }
 }
@@ -839,31 +845,31 @@ class _RailFolder extends StatelessWidget {
         child: GestureDetector(
           onSecondaryTap: () => showFolderSettings(context, state, folder),
           onLongPress: hold ? () => showFolderSettings(context, state, folder) : null,
-          child: InkWell(
-            customBorder: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            onTap: _toggle,
-            child: Row(
-              children: [
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 150),
-                  width: 4,
-                  height: folder.open
-                      ? 0
-                      : openHere
-                      ? 36
-                      : unread
-                      ? 8
-                      : 0,
-                  decoration: const BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
-                  ),
+          child: Row(
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                width: 4,
+                height: folder.open
+                    ? 0
+                    : openHere
+                    ? 36
+                    : unread
+                    ? 8
+                    : 0,
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
                 ),
-                const SizedBox(width: 8),
-                Stack(
+              ),
+              const SizedBox(width: 8),
+              InkWell(
+                customBorder: const CircleBorder(),
+                onTap: _toggle,
+                child: Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    _FolderTile(folder, servers, open: folder.open),
+                    SnowLedge(radius: 24, child: _FolderTile(folder, servers, open: folder.open)),
                     if (!folder.open && mentions > 0) Positioned(right: -4, bottom: -4, child: _MentionCount(mentions)),
                     if (!folder.open && inVoice && mentions == 0)
                       Positioned(
@@ -877,8 +883,8 @@ class _RailFolder extends StatelessWidget {
                       ),
                   ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -903,8 +909,9 @@ class _RailFolder extends StatelessWidget {
                   bottom: 8,
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: _folderColor(folder).withValues(alpha: .16),
-                      borderRadius: BorderRadius.circular(24),
+                      color: _folderColor(folder).withValues(alpha: .1),
+                      border: Border.all(color: _folderColor(folder).withValues(alpha: .25)),
+                      borderRadius: BorderRadius.circular(28),
                     ),
                   ),
                 ),
