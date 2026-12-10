@@ -164,6 +164,8 @@ class AppState extends ChangeNotifier {
     );
     state.downloadBarClosed = prefs.getBool('downloadBarClosed') ?? false;
     state.showMembers = prefs.getBool('showMembers') ?? true;
+    state.channelsWidth = prefs.getDouble('channelsWidth');
+    state.dmCallHeight = prefs.getDouble('dmCallHeight');
     state.voice.inputId = prefs.getString('micDevice');
     state.voice.cameraId = prefs.getString('cameraDevice');
     // How loud each person plays for you, by user id.
@@ -533,6 +535,32 @@ class AppState extends ChangeNotifier {
     showMembers = !showMembers;
     notifyListeners();
     await _prefs.setBool('showMembers', showMembers);
+  }
+
+  /// The width of the channels / DMs column (PC/tablet), dragged at its right edge; null for the default.
+  double? channelsWidth;
+
+  /// The height of the call panel at the top of a DM or group chat, dragged at its bottom edge; null to fit what's in
+  /// it. [resizingDmCall] is true while it's being dragged (it then follows the mouse without animating).
+  double? dmCallHeight;
+  bool resizingDmCall = false;
+
+  void setChannelsWidth(double? width) {
+    channelsWidth = width;
+    notifyListeners();
+  }
+
+  void setDmCallHeight(double? height, {bool resizing = false}) {
+    dmCallHeight = height;
+    resizingDmCall = resizing;
+    notifyListeners();
+  }
+
+  /// Keeps the dragged sizes for next time (after a drag, or a double-click back to the default).
+  Future<void> saveLayoutSizes() async {
+    final w = channelsWidth, h = dmCallHeight;
+    await (w == null ? _prefs.remove('channelsWidth') : _prefs.setDouble('channelsWidth', w));
+    await (h == null ? _prefs.remove('dmCallHeight') : _prefs.setDouble('dmCallHeight', h));
   }
 
   /// On a tablet (too narrow for the chat with the member list beside it), the member list slides over the chat
