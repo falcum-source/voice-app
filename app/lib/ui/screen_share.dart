@@ -1144,7 +1144,7 @@ class _FullScreen extends StatelessWidget {
       autofocus: true,
       child: Scaffold(
         backgroundColor: Colors.black,
-        body: _CallDock(
+        body: CallDock(
           voice,
           title: title,
           stream: stream,
@@ -1222,22 +1222,34 @@ class FullScreenControls {
   }
 }
 
-/// The call's buttons on a stream watched full screen, on the side picked in [FullScreenControls]: shown when the page
+/// The call's buttons on a stream watched full screen (and on one filling a DM's call panel), on the side picked in
+/// [FullScreenControls]: shown when the page
 /// opens, they slide away after a moment and come back while the mouse is near that edge (or on a touch), and stay
 /// while the mouse is on them. On the right they're a bar that also has who's streaming, the stream's sound and Close.
-class _CallDock extends StatefulWidget {
-  const _CallDock(this.voice, {required this.title, required this.stream, required this.child});
+class CallDock extends StatefulWidget {
+  const CallDock(
+    this.voice, {
+    super.key,
+    required this.title,
+    required this.stream,
+    required this.child,
+    this.onClose,
+    this.closeLabel = 'Close full screen',
+  });
   final VoiceController voice;
   final String title;
+  /// The bar's close button (none: it closes the page it's on).
+  final VoidCallback? onClose;
+  final String closeLabel;
   /// Someone else's shared screen (its sound in the bar); null for a camera or your own stream.
   final SharedScreen? stream;
   final Widget child;
 
   @override
-  State<_CallDock> createState() => _CallDockState();
+  State<CallDock> createState() => _CallDockState();
 }
 
-class _CallDockState extends State<_CallDock> {
+class _CallDockState extends State<CallDock> {
   static const _hideAfter = Duration(milliseconds: 2500);
   /// How near the edge (in logical pixels) the mouse brings the controls back.
   static const _edgeZone = 140.0;
@@ -1326,10 +1338,10 @@ class _CallDockState extends State<_CallDock> {
             mainAxisSize: MainAxisSize.min,
             children: [
               IconButton(
-                tooltip: 'Close full screen',
+                tooltip: widget.closeLabel,
                 style: IconButton.styleFrom(backgroundColor: const Color(0xFF22252B), fixedSize: const Size(52, 52)),
                 icon: const Icon(Icons.close_rounded, color: Colors.white),
-                onPressed: () => Navigator.maybePop(context),
+                onPressed: widget.onClose ?? () => Navigator.maybePop(context),
               ),
               const SizedBox(height: 10),
               Tooltip(

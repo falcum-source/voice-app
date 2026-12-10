@@ -1079,7 +1079,16 @@ class DmCallPanel extends StatelessWidget {
                     border: const Border(bottom: BorderSide(color: Colors.black26)),
                   ),
                   child: filled
-                      ? SharedScreens(voice, inCallPanel: true)
+                      // The call's buttons are hidden here, so they come in a bar over the stream that slides away
+                      // (as in full screen); its close button puts the panel back.
+                      ? CallDock(
+                          voice,
+                          title: 'Call',
+                          stream: voice.screens.where((s) => !s.isYou && voice.isWatching(s.id)).firstOrNull,
+                          closeLabel: 'Back to the call panel',
+                          onClose: () => screenFillsCallPanel.value = false,
+                          child: SharedScreens(voice, inCallPanel: true),
+                        )
                       : Column(
                     children: [
                       // Screens shared in this call.
