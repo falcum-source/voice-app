@@ -43,7 +43,7 @@ class _NotificationSettingsState extends State<NotificationSettings> {
           final mutedServers = state.groups.where((g) => alerts.isMuted(g.id)).toList();
           return [
           SettingsSection('On this device', [
-            SwitchListTile(
+            AppSwitchTile(
               value: alerts.notificationsOn,
               secondary: const Icon(Icons.notifications_active_outlined),
               title: Text(kIsWeb ? 'Browser notifications' : (phone ? 'Push notifications' : 'Desktop notifications')),
@@ -158,7 +158,7 @@ class _NotificationSettingsState extends State<NotificationSettings> {
             ),
           ]),
           SettingsSection('Replies', [
-            SwitchListTile(
+            AppSwitchTile(
               value: alerts.replyPing,
               secondary: const Icon(Icons.alternate_email),
               title: const Text('Ping when I reply'),
@@ -172,7 +172,7 @@ class _NotificationSettingsState extends State<NotificationSettings> {
             ),
           ]),
           SettingsSection('Voice', [
-            SwitchListTile(
+            AppSwitchTile(
               value: Sounds.instance.voiceSounds,
               secondary: const Icon(Icons.headset_mic_outlined),
               title: const Text('People joining and leaving voice'),
