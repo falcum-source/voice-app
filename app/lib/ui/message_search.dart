@@ -1,4 +1,4 @@
-// The search, like Spotlight: Ctrl+F (Settings → Shortcuts), a three-finger swipe down (phones) or the magnifier in a chat's header opens a bar near the
+// The search, like Spotlight: Ctrl+F (Settings → Shortcuts), a three-finger swipe down (Android and iPhone) or the magnifier in a chat's header opens a bar near the
 // top in the middle. What's typed is looked up at once among your people, chats, the server's channels, your servers
 // and Settings, with the best match ("Top hit") filled in grey after the words (Tab takes it) and picked by Enter;
 // the arrow keys move through the rest. With a chat open, messages are searched too as you type: by words, in this
@@ -101,7 +101,7 @@ bool isFindKey(KeyEvent event) {
   return mods == key.mods;
 }
 
-/// Three fingers swiped down together anywhere on a phone or tablet: the search, as Ctrl+F does with a keyboard.
+/// Three fingers swiped down together anywhere on Android or an iPhone/iPad: the search, as Ctrl+F does with a keyboard.
 /// It watches every touch in the app (so it works over chats, lists and pages alike) without taking any of them, so
 /// scrolling and tapping go on as before. [onSwipe] is called once per swipe.
 class ThreeFingerSwipeDown {
@@ -115,8 +115,17 @@ class ThreeFingerSwipeDown {
   final _now = <int, Offset>{};
   bool _fired = false;
 
-  void start() => GestureBinding.instance.pointerRouter.addGlobalRoute(_route);
-  void stop() => GestureBinding.instance.pointerRouter.removeGlobalRoute(_route);
+  /// Only on Android and iPhone (the apps and the website there): Windows and computers have Ctrl+F.
+  static bool get _phone =>
+      defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+
+  void start() {
+    if (_phone) GestureBinding.instance.pointerRouter.addGlobalRoute(_route);
+  }
+
+  void stop() {
+    if (_phone) GestureBinding.instance.pointerRouter.removeGlobalRoute(_route);
+  }
 
   void _route(PointerEvent event) {
     if (event.kind != PointerDeviceKind.touch) return;
