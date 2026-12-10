@@ -79,6 +79,46 @@ enum StreamView {
   final VideoQuality quality;
 }
 
+/// What was agreed for a shared screen you watch (see VoiceController.streamArrival).
+class StreamArrival {
+  const StreamArrival({this.codec, this.heldBack = false, this.muted = false, this.plays, this.turnedDown = false});
+
+  /// The codec it's shared in (e.g. "H265"), as the voice server lists it.
+  final String? codec;
+
+  /// The voice server holds it back for now (it said so: not enough download speed for it).
+  final bool heldBack;
+  final bool muted;
+
+  /// The codecs this app told the voice server it plays for this screen; null when that couldn't be read.
+  final List<String>? plays;
+
+  /// This app turned the screen's video down altogether (it plays none of the codecs offered).
+  final bool turnedDown;
+
+  /// Whether this app said it plays the codec the screen is shared in; null when that can't be told.
+  bool? get playsIt {
+    final codec = this.codec, plays = this.plays;
+    if (codec == null || plays == null) return null;
+    return plays.any((c) => c.toUpperCase() == codec);
+  }
+
+  /// In a few words, for the stream stats and the performance report.
+  List<String> get lines => [
+    'Shared in ${codec ?? '?'}${muted ? ' (paused by the sharer)' : ''}',
+    if (turnedDown)
+      'This app turned it down: it plays none of the codecs offered'
+    else if (plays != null)
+      'This app plays: ${plays!.isEmpty ? 'nothing' : plays!.join(', ')}',
+    if (heldBack)
+      'Held back by the voice server (download too slow for it)'
+    else if (playsIt == false)
+      'Waiting for the sharer’s copy in a codec this app plays'
+    else if (playsIt == true)
+      'This app plays it, but the voice server sends nothing for it',
+  ];
+}
+
 /// How your live stream is doing (see VoiceController.screenHealth), from what's sent: checked every 5 seconds.
 enum StreamLevel { waiting, good, fair, poor }
 
@@ -1883,6 +1923,59 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
+  // Shared screens the voice server said it holds back (their track ids), kept from its own notices: the package's
+  // own value starts as "paused" and only changes when the server says something.
+  final _heldBack = <String>{};
+
+  /// For a shared screen you watch that no video comes in for: what was agreed for it, to tell where it stops (the
+  /// stream stats and the performance report show it). Null when the screen isn't someone else's.
+  Future<StreamArrival?> streamArrival(VideoTrack track) async {
+    final room = _room;
+    if (room == null) return null;
+    RemoteTrackPublication? pub;
+    for (final person in room.remoteParticipants.values) {
+      for (final p in person.videoTrackPublications) {
+        if (identical(p.track, track)) pub = p;
+      }
+    }
+    if (pub == null) return null;
+    List<String>? plays;
+    var turnedDown = false;
+    try {
+      // The voice server's offer names the track in one section; this app's answer for that section lists the codecs
+      // it said it plays (none: the section was turned down).
+      // ignore: invalid_use_of_internal_member
+      final pc = room.engine.subscriber?.pc;
+      final id = track.mediaStreamTrack.id;
+      final offer = (await pc?.getRemoteDescription())?.sdp;
+      final answer = (await pc?.getLocalDescription())?.sdp;
+      if (id != null && offer != null && answer != null) {
+        List<String> sections(String sdp) => sdp.split(RegExp(r'\r?\n(?=m=)'));
+        String? mid(String section) => RegExp(r'^a=mid:(\S+)', multiLine: true).firstMatch(section)?.group(1);
+        final offered = sections(offer).where((m) => m.startsWith('m=video') && m.contains(id)).firstOrNull;
+        final wanted = offered == null ? null : mid(offered);
+        final mine = wanted == null ? null : sections(answer).where((m) => mid(m) == wanted).firstOrNull;
+        if (mine != null) {
+          turnedDown = RegExp(r'^m=video 0 ').hasMatch(mine);
+          plays = {
+            for (final m in RegExp(r'^a=rtpmap:\d+ ([\w-]+)/', multiLine: true).allMatches(mine))
+              if (!const {'rtx', 'red', 'ulpfec', 'flexfec-03'}.contains(m.group(1)!.toLowerCase())) m.group(1)!,
+          }.toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('Stream arrival: $e');
+    }
+    final mime = pub.mimeType;
+    return StreamArrival(
+      codec: mime.isEmpty ? null : mime.split('/').last.toUpperCase(),
+      heldBack: _heldBack.contains(pub.sid),
+      muted: pub.muted,
+      plays: plays,
+      turnedDown: turnedDown,
+    );
+  }
+
   /// Whether your shared screen's sound goes out with it (the Go live dialog, or Settings → Screen sharing);
   /// saved on this device. Phones apply a change at once; the Windows app and the website from the next share.
   bool shareScreenSound = true;
@@ -2693,6 +2786,13 @@ class VoiceController extends ChangeNotifier {
         })
         ..on<ActiveSpeakersChangedEvent>((_) => speakers.ping())
         ..on<TrackMutedEvent>((_) => notifyListeners())
+        ..on<TrackStreamStateUpdatedEvent>((e) {
+          if (e.streamState == StreamState.paused) {
+            _heldBack.add(e.publication.sid);
+          } else {
+            _heldBack.remove(e.publication.sid);
+          }
+        })
         // Screens shared, or no longer.
         ..on<TrackUnsubscribedEvent>((_) {
           _forgetStoppedScreens();
@@ -2876,6 +2976,7 @@ class VoiceController extends ChangeNotifier {
     _forgetLiveQuality();
     _forgetScreenLimit();
     _peerStates.clear();
+    _heldBack.clear();
     _lastLoud.clear();
     _energy.clear();
     _events?.dispose();
