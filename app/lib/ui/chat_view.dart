@@ -4245,6 +4245,32 @@ class _Bubble extends StatelessWidget {
           child: body,
         );
       }
+    } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && !m.pending && !m.noEmbeds &&
+        isLoneAppLink(m.text, chat.api)) {
+      // A message that's only an invite or friend link shows its card alone: no link above it, no bubble around it.
+      final link = appLinkOf(m.text.trim(), chat.api)!;
+      body = Column(
+        crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (m.replyTo != null) _ReplyQuote(m.replyTo!, mine: mine, group: group, chat: lifted ? null : chat),
+          AppLinkCard(state: AppScope.of(context), link: link, bare: true, key: ValueKey(m.text.trim())),
+          if (m.editedAt != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(_edited(m.editedAt!), style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
+            ),
+        ],
+      );
+      if (lifted) {
+        body = DecoratedBox(
+          decoration: const BoxDecoration(
+            borderRadius: BorderRadius.all(r),
+            boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
+          ),
+          child: body,
+        );
+      }
     } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && !m.pending && isLoneGifLink(m.text)) {
       // A message that's only a GIF's link shows the GIF bare, like a picture, without a bubble: the reply it answers
       // above it. The link (in a bubble) shows only if the GIF can't be loaded.

@@ -777,6 +777,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ON CONFLICT(group_id) DO UPDATE SET filter_punish = excluded.filter_punish`),
     saveProfanityFilter: db.prepare(`INSERT INTO server_settings (group_id, profanity_filter) VALUES (?, ?)
       ON CONFLICT(group_id) DO UPDATE SET profanity_filter = excluded.profanity_filter`),
+    saveInviteButton: db.prepare(`INSERT INTO server_settings (group_id, invite_button_color, invite_button_effect) VALUES (?, ?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET invite_button_color = excluded.invite_button_color,
+      invite_button_effect = excluded.invite_button_effect`),
   };
   // ---------- Levels ----------
   // A server can turn levels on (Server settings → Levels): each message in its channels earns XP (see levels.mjs),
@@ -874,8 +877,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       filterPunish: punishmentOf(s?.filter_punish),
       // Whether everyone here can use @everyone, @here and mention every role (off: only roles with that permission).
       everyoneMentions: Boolean(s?.everyone_mentions),
+      // How the button on this server's invite cards looks: its colour (null: the app's accent) and effect.
+      inviteButton: inviteButtonOf(s),
     };
   }
+  const INVITE_EFFECTS = ['', 'shine', 'pulse', 'glow', 'rainbow'];
+  const inviteButtonOf = s => ({ color: s?.invite_button_color ?? null,
+    effect: INVITE_EFFECTS.includes(s?.invite_button_effect) ? s.invite_button_effect : '' });
   const fill = (template, user, group) => template.replaceAll('{user}', seenName(user.username)).replaceAll('{server}', group.name);
 
   function memberJoined(group, user) {
@@ -1483,7 +1491,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!group) fail(404, 'This invite link doesn’t work anymore. Ask for a new one.');
     const iconAt = eq.iconAt.get(group.id)?.updated_at;
     const bannerAt = eq.bannerAt.get(group.id)?.updated_at;
-    return { invite: { code: group.invite_code, groupId: group.id, name: group.name, members: q.memberCount.get(group.id).n,
+    const members = q.members.all(group.id);
+    return { invite: { code: group.invite_code, groupId: group.id, name: group.name, members: members.length,
+      online: members.filter(m => statusOf(m.id, m.status) !== 'offline').length,
+      button: inviteButtonOf(rq.settings.get(group.id)),
       joined: Boolean(q.member.get(group.id, req.user.id)),
       ...(iconAt && { icon: iconAt.toString(36) }), ...(bannerAt && { banner: bannerAt.toString(36) }) } };
   }));
@@ -2769,6 +2780,18 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         if (p.mute !== current.filterPunish.mute) {
           audit(group, req, p.mute ? 'turned on muting for the word filter' : 'turned off muting for the word filter');
         } else audit(group, req, 'changed what the word filter does');
+      }
+    }
+    // The invite card's button ({ inviteButton: { color, effect } }): color 0xRRGGBB or null for the app's accent.
+    if ('inviteButton' in req.body) {
+      const b = req.body.inviteButton ?? {};
+      const color = b.color == null ? null : Number(b.color);
+      if (color != null && !(Number.isInteger(color) && color >= 0 && color <= 0xFFFFFF)) fail(400, 'Choose a colour.');
+      const effect = String(b.effect ?? '');
+      if (!INVITE_EFFECTS.includes(effect)) fail(400, 'Choose an effect.');
+      if (color !== current.inviteButton.color || effect !== current.inviteButton.effect) {
+        rq.saveInviteButton.run(group.id, color, effect);
+        audit(group, req, 'changed the invite button');
       }
     }
     // The profanity filter: on or off ({ profanityFilter }).
