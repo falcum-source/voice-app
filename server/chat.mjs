@@ -250,7 +250,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     pingsOf: db.prepare('SELECT message_id FROM message_pings WHERE user_id = ? AND message_id IN (SELECT value FROM json_each(?))'),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
     firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
-    last: db.prepare(`SELECT m.text, m.enc, m.deleted, m.picture_id, m.created_at, m.user_id, u.username FROM messages m JOIN users u ON u.id = m.user_id
+    last: db.prepare(`SELECT m.text, m.enc, m.deleted, m.picture_id, m.created_at, m.user_id, m.kind, u.username FROM messages m JOIN users u ON u.id = m.user_id
       WHERE m.channel_id = ? AND m.deleted = 0 AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
         AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build))
@@ -857,12 +857,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return String(value);
   };
   const firstChannel = groupId => q.firstChannel.get(groupId)?.id ?? null;
-  // The newest message in a channel, for the DM list.
+  // The newest message in a channel, for the DM list. `kind`: it's a line the server wrote (a call's), which the app
+  // shows in its own words.
   function lastMessage(channelId, viewerId, encrypted = false) {
     const row = channelId && q.last.get(channelId, viewerId, viewerId);
     if (!row) return null;
     return { ...(row.deleted ? { text: '' } : words(row, encrypted, 120)), deleted: Boolean(row.deleted), at: row.created_at,
-      username: row.username, mine: row.user_id === viewerId };
+      username: row.username, mine: row.user_id === viewerId, ...(row.kind && { kind: row.kind }) };
   }
 
   // ---------- Searching messages ----------

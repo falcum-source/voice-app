@@ -211,6 +211,8 @@ test('calling someone in a DM rings them until they answer, decline or the calle
   assert.equal(notes.length, 2);
   assert.equal(shownName(notes[0].username), 'callera');
   assert.equal(notes.at(-1).text, 'started a call that nobody answered');
+  // The list of conversations says its newest line is a call's, so the app can show it as one.
+  assert.equal((await api('GET', '/api/dms', { token: b.token })).body.dms[0].last.kind, 'call');
 });
 
 test('server roles, automatic roles, and join and leave messages', async () => {
