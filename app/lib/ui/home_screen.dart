@@ -27,7 +27,7 @@ import 'friends_view.dart';
 import 'inbox_view.dart';
 import 'levels_view.dart';
 import 'loading.dart';
-import 'message_search.dart' show showMessageSearch, isFindKey, SearchShortcut, ThreeFingerSwipeDown;
+import 'message_search.dart' show showMessageSearch, isFindKey, SearchShortcut, TwoThumbSwipeDown;
 import 'privacy_dialog.dart';
 import 'profile_card.dart' show canMoveIn, changeNickname, moveToRoom;
 import 'role_name.dart';
@@ -47,7 +47,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  late final _swipe = ThreeFingerSwipeDown(_swipedDown);
+  late final _swipe = TwoThumbSwipeDown(_swipedDown);
 
   @override
   void initState() {
@@ -118,7 +118,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return true;
   }
 
-  /// Three fingers swiped down (phones and tablets): the search, as Ctrl+F. The newest chat on screen takes it, to
+  /// Two thumbs dragged down on both sides of the screen (phones and tablets): the search, as Ctrl+F. The newest chat on screen takes it, to
   /// search its messages too; with none, it opens here, as [_find].
   void _swipedDown() {
     if (!mounted || ChatView.openSearch()) return;
