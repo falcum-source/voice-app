@@ -317,6 +317,21 @@ bool FlutterWindow::OnCreate() {
           } else {
             result->Success();
           }
+        } else if (method == "windowSize") {
+          // The size in pixels of a window that can be shared (its source id is its handle), so the Go live dialog
+          // offers no quality bigger than it. Only reads; nothing about any window changes.
+          HWND window = reinterpret_cast<HWND>(static_cast<intptr_t>(IntArgument(args, "id")));
+          RECT bounds{};
+          if (window && IsWindow(window) &&
+              SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) &&
+              bounds.right > bounds.left && bounds.bottom > bounds.top) {
+            result->Success(flutter::EncodableValue(flutter::EncodableList{
+                flutter::EncodableValue(static_cast<int>(bounds.right - bounds.left)),
+                flutter::EncodableValue(static_cast<int>(bounds.bottom - bounds.top)),
+            }));
+          } else {
+            result->Success();
+          }
         } else if (method == "machine") {
           flutter::EncodableList cards;
           for (const std::string& card : desktop::GraphicsCards()) cards.push_back(flutter::EncodableValue(card));

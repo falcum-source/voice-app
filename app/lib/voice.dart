@@ -2161,8 +2161,11 @@ class VoiceController extends ChangeNotifier {
     return most;
   }
 
-  /// Whether [q] is bigger than a picture [short] pixels tall (null: not known, so it fits).
-  static bool tallerThan(ScreenQuality q, double? short) => short != null && q.height > short + 8;
+  /// Whether [q] is more than a picture [short] pixels tall needs (null: not known, so it fits): a lower quality at
+  /// the same frame rate already covers it (a 1080p screen or window can't go out at 1440p). What's picked still goes
+  /// out at most at the picture's own size (see [_sentAt]).
+  static bool tallerThan(ScreenQuality q, double? short) =>
+      short != null && ScreenQuality.values.any((v) => v.index < q.index && v.fps == q.fps && v.height + 8 >= short);
 
   /// [q], or the best quality below it that fits a picture [short] pixels tall.
   static ScreenQuality fitting(ScreenQuality q, double? short) => !tallerThan(q, short)
