@@ -22,6 +22,7 @@ import 'state.dart';
 import 'updater.dart';
 import 'web_address.dart';
 import 'webrtc_library.dart';
+import 'ui/alone_popup.dart';
 import 'ui/app_links.dart' show OpenInAppBar, offerStartLinkInApp;
 import 'ui/auth_screen.dart';
 import 'ui/call_banner.dart';
@@ -97,6 +98,10 @@ void launch(AppState state) {
   refreshStartWithWindows();
   // Windows: "Check for updates" in the tray icon's menu.
   if (hasCustomTitleBar) CloseToTray.setCheckUpdates(app.checkForUpdates);
+  // Alone in voice for 5 minutes: "Still there?" a minute before, and why you left afterwards.
+  state.voice
+    ..onAloneWarning = app.askStillThere
+    ..onLeftAlone = app.tellLeftAlone;
   // Android: says so when voice stopped in the background because Android limits the app there.
   watchBackgroundLimits(state, app.showBackgroundLimitWarning);
   // Android: if the app closed unexpectedly last time, says so, with the report to copy (and sends it to us).
@@ -268,6 +273,16 @@ class DestinovaApp extends StatelessWidget {
 
   static bool _checkingUpdates = false;
 
+  void askStillThere() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    final context = _navigator.currentState?.overlay?.context;
+    if (context != null) unawaited(showStillThere(context, state.voice));
+  });
+
+  void tellLeftAlone() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    final context = _navigator.currentState?.overlay?.context;
+    if (context != null) unawaited(showLeftAlone(context));
+  });
+
   void showBackgroundLimitWarning() => WidgetsBinding.instance.addPostFrameCallback((_) {
     final context = _navigator.currentState?.overlay?.context;
     if (context != null) unawaited(askToLiftBackgroundLimit(context));
@@ -412,4 +427,12 @@ void hangUpOnExit(AppState state) {
     },
     onDetach: () => unawaited(state.leaveVoiceBeforeExit()),
   );
+  // iPhone and iPad: the app's window was closed (swiped away, or iPadOS closed it); the app quits once this answers
+  // (ios/Runner/SceneDelegate.swift).
+  if (isIOS) {
+    const MethodChannel('destinova/closing').setMethodCallHandler((call) async {
+      if (call.method == 'closing') await state.leaveVoiceBeforeExit();
+      return true;
+    });
+  }
 }

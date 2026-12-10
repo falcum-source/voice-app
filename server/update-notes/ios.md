@@ -1,18 +1,27 @@
-<!-- id: 2026-12-10-search -->
+<!-- id: 2026-12-10-release -->
 ## Added
-- Double-tap a message to reply to it.
-- Swipe your own message further left to edit it.
-- Choose how many search results to show (3, 4 or 5) in Settings, Appearance.
+- Pin DMs and group chats to the top of Home (hold a chat).
+- Custom fonts: pick the app's font, and a font for your name that everyone sees.
+- Mark as read: hold the Home icon to clear servers, DMs or everything.
+- Welcome tour and community guidelines for new accounts.
+- Ringtone when someone calls you in a DM or group chat.
+- Type # to link a channel, and @ to mention people in one-to-one DMs.
+- Drop-downs in messages: a line starting with >>> folds the lines under it.
+- Voice rooms can set who can join apart from who can see them.
+- You leave voice after 5 minutes alone, with a "Still there?" popup first.
+- Stream sounds, and full screen streams are true full screen.
+- Invite cards show the server's icon and online and member counts.
+- Animated server icons up to 5 MB.
 
 ## Fixed
-- Search sits above the keyboard and stays small: just the bar until you type.
-- No autocorrect in the search.
-- Search closes when you leave the app, so coming back no longer shows a grey screen.
-- Notification sounds are clearer, with less bass and no hiss at the end.
-- New-message notifications no longer arrive late.
-- Mutual servers and friends on profile cards are drop-downs.
+- A watched stream's sound now plays.
+- A shared screen's sound stays in step with its picture.
+- Undeafening keeps your mic muted if it was.
+- Smoother volume sliders, in 1% steps.
+- Sending a message always brings the chat down to the newest messages.
+- Smaller fixes to pins, mentions, zoomed pictures and /search.
 
 ## To test
-- Double-tap to reply and swipe to edit.
-- Searching with the keyboard up, and changing the number of results.
-- The new notification sounds.
+- Fonts, pinning chats and Mark as read.
+- Watching a stream with sound.
+- Ringtone and the "Still there?" popup.

@@ -429,8 +429,9 @@ class GroupRail extends StatelessWidget {
           // Home: Friends and DMs. Its number: friend requests only (unread DMs show as their own pictures below).
           _RailItem(
             selected: state.showFriends,
-            tooltip: 'Home: friends and direct messages',
+            tooltip: 'Home: friends and direct messages (right-click to mark as read)',
             onTap: state.openHome,
+            onMenu: (at) => showMarkReadMenu(context, state, at),
             child: _WithCount(
               state.friends.incoming.length,
               child: SnowLedge(
@@ -446,7 +447,6 @@ class GroupRail extends StatelessWidget {
           // Unread DMs and group chats, like Discord: their picture under Home; a tap opens the conversation, and
           // once it's open (so read) it leaves this list.
           _UnreadDms(state),
-          if (state.anyUnread) _MarkAllRead(state),
           const Padding(padding: EdgeInsets.fromLTRB(20, 0, 20, 8), child: Divider(height: 1)),
           if (state.starting && state.groups.isEmpty) const LoadingServers(),
           for (final e in rail)
@@ -490,36 +490,44 @@ class GroupRail extends StatelessWidget {
   }
 }
 
-/// Marks everything read (all servers, DMs and group chats) and says so.
-Future<void> _markAllRead(BuildContext context, AppState state) async {
+/// The menu on the Home (friends) icon, opened with a right-click or a long press: mark the servers, the DMs and
+/// group chats, or everything read. Each is greyed out while nothing there is unread.
+Future<void> showMarkReadMenu(BuildContext context, AppState state, Offset at) async {
+  final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+  PopupMenuItem<String> item(String value, IconData icon, String label, bool enabled) => PopupMenuItem(
+    value: value,
+    enabled: enabled,
+    child: Row(
+      children: [
+        Icon(icon, size: 20, color: enabled ? accent : mutedText),
+        const SizedBox(width: 12),
+        Text(label),
+      ],
+    ),
+  );
+  final picked = await showMenu<String>(
+    context: context,
+    position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
+    items: [
+      item('servers', Icons.dns_rounded, 'Mark servers as read', state.anyServerUnread),
+      item('dms', Icons.chat_bubble_rounded, 'Mark DMs as read', state.anyDmUnread),
+      item('all', Icons.done_all_rounded, 'Mark all as read', state.anyUnread),
+    ],
+  );
+  if (picked == null || !context.mounted) return;
+  final only = picked == 'all' ? null : picked;
   try {
-    await state.markAllRead();
-    if (context.mounted) showMessage(context, 'Marked everything as read');
+    await state.markAllRead(only: only);
+    if (context.mounted) {
+      showMessage(context, switch (only) {
+        'servers' => 'Marked servers as read',
+        'dms' => 'Marked DMs as read',
+        _ => 'Marked everything as read',
+      });
+    }
   } catch (e) {
     if (context.mounted) showError(context, e);
   }
-}
-
-/// In the left bar, while anything is unread: clears every server's, DM's and group chat's unread at once.
-class _MarkAllRead extends StatelessWidget {
-  const _MarkAllRead(this.state);
-  final AppState state;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 8),
-    child: Center(
-      child: Tooltip(
-        message: 'Mark all as read (servers and DMs)',
-        child: IconButton(
-          iconSize: 20,
-          style: IconButton.styleFrom(fixedSize: const Size(36, 36), backgroundColor: cardColor),
-          onPressed: () => _markAllRead(context, state),
-          icon: Icon(Icons.done_all_rounded, color: accent),
-        ),
-      ),
-    ),
-  );
 }
 
 /// One server's icon in the left bar: the marker for the open one or unread messages, muted, mentions and voice.
@@ -535,29 +543,33 @@ class _RailServer extends StatelessWidget {
       child: Tooltip(
         message: g.name,
         preferBelow: false,
-        child: InkWell(
-          customBorder: const CircleBorder(),
-          onTap: () => state.openGroup(g.id).catchError((Object e) {
-            if (context.mounted) showError(context, e);
-          }),
-          child: Row(
-            children: [
-              // Like Discord: a tall marker for the open group, a dot for one with unread messages.
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
-                width: 4,
-                height: state.group?.id == g.id && !state.showFriends
-                    ? 36
-                    : g.unread
-                    ? 8
-                    : 0,
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
-                ),
+        // On a phone, holding a server drags it (into a folder or another place); the name's own hold would win
+        // over the drag, so it isn't shown on a hold there.
+        triggerMode: _holdToDrag ? TooltipTriggerMode.manual : null,
+        child: Row(
+          children: [
+            // Like Discord: a tall marker for the open group, a dot for one with unread messages.
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              width: 4,
+              height: state.group?.id == g.id && !state.showFriends
+                  ? 36
+                  : g.unread
+                  ? 8
+                  : 0,
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
               ),
-              const SizedBox(width: 8),
-              Stack(
+            ),
+            const SizedBox(width: 8),
+            // The hover and press show on the round icon only, not the marker beside it.
+            InkWell(
+              customBorder: const CircleBorder(),
+              onTap: () => state.openGroup(g.id).catchError((Object e) {
+                if (context.mounted) showError(context, e);
+              }),
+              child: Stack(
                 clipBehavior: Clip.none,
                 children: [
                   SnowLedge(
@@ -607,8 +619,8 @@ class _RailServer extends StatelessWidget {
                     ),
                 ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -780,14 +792,19 @@ class _FolderTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = _folderColor(folder);
-    final small = (size * .76 - 2) / 2;
+    // Round like the servers' icons; the small icons sit well inside so the circle doesn't cut them.
+    final small = (size * .68 - 2) / 2;
     final plain = Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(color: color.withValues(alpha: .3), borderRadius: BorderRadius.circular(size / 3)),
-      padding: EdgeInsets.all(size * .12),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: open ? .22 : .3),
+        shape: BoxShape.circle,
+      ),
+      padding: EdgeInsets.all(size * .16),
+      alignment: Alignment.center,
       child: open
-          ? Icon(Icons.folder_rounded, color: color, size: size * .55)
+          ? Icon(Icons.folder_open_rounded, color: color, size: size * .5)
           : Wrap(
               spacing: 2,
               runSpacing: 2,
@@ -804,7 +821,7 @@ class _FolderTile extends StatelessWidget {
     if (picture == null || open) return plain;
     return SizedBox.square(
       dimension: size,
-      child: FolderPicture(folder.id, picture, size: size, fallback: plain),
+      child: FolderPicture(folder.id, picture, size: size, round: true, fallback: plain),
     );
   }
 }
@@ -839,31 +856,31 @@ class _RailFolder extends StatelessWidget {
         child: GestureDetector(
           onSecondaryTap: () => showFolderSettings(context, state, folder),
           onLongPress: hold ? () => showFolderSettings(context, state, folder) : null,
-          child: InkWell(
-            customBorder: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            onTap: _toggle,
-            child: Row(
-              children: [
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 150),
-                  width: 4,
-                  height: folder.open
-                      ? 0
-                      : openHere
-                      ? 36
-                      : unread
-                      ? 8
-                      : 0,
-                  decoration: const BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
-                  ),
+          child: Row(
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                width: 4,
+                height: folder.open
+                    ? 0
+                    : openHere
+                    ? 36
+                    : unread
+                    ? 8
+                    : 0,
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
                 ),
-                const SizedBox(width: 8),
-                Stack(
+              ),
+              const SizedBox(width: 8),
+              InkWell(
+                customBorder: const CircleBorder(),
+                onTap: _toggle,
+                child: Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    _FolderTile(folder, servers, open: folder.open),
+                    SnowLedge(radius: 24, child: _FolderTile(folder, servers, open: folder.open)),
                     if (!folder.open && mentions > 0) Positioned(right: -4, bottom: -4, child: _MentionCount(mentions)),
                     if (!folder.open && inVoice && mentions == 0)
                       Positioned(
@@ -877,8 +894,8 @@ class _RailFolder extends StatelessWidget {
                       ),
                   ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -900,17 +917,20 @@ class _RailFolder extends StatelessWidget {
                   left: 8,
                   width: 56,
                   top: 0,
-                  bottom: 8,
+                  // As tight below the last server as above the sign (4): past its 8 of room and the inset its
+                  // icon is drawn at (initials 4.5, a picture 2).
+                  bottom: servers.isEmpty ? 4 : (servers.last.icon == null ? 8.5 : 6),
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: _folderColor(folder).withValues(alpha: .16),
-                      borderRadius: BorderRadius.circular(24),
+                      color: _folderColor(folder).withValues(alpha: .1),
+                      border: Border.all(color: _folderColor(folder).withValues(alpha: .25)),
+                      borderRadius: BorderRadius.circular(28),
                     ),
                   ),
                 ),
                 Column(
                   children: [
-                    head,
+                    Padding(padding: const EdgeInsets.only(top: 4), child: head),
                     for (final g in servers)
                       _ServerDropTarget(
                         state: state,
@@ -1191,11 +1211,20 @@ class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
 
 /// A round button in the left bar with the white marker when it's the open page.
 class _RailItem extends StatelessWidget {
-  const _RailItem({required this.selected, required this.tooltip, required this.onTap, required this.child});
+  const _RailItem({
+    required this.selected,
+    required this.tooltip,
+    required this.onTap,
+    required this.child,
+    this.onMenu,
+  });
   final bool selected;
   final String tooltip;
   final VoidCallback onTap;
   final Widget child;
+
+  /// A right-click or long press, where it was (on screen).
+  final void Function(Offset at)? onMenu;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -1203,23 +1232,27 @@ class _RailItem extends StatelessWidget {
     child: Tooltip(
       message: tooltip,
       preferBelow: false,
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: onTap,
-        child: Row(
-          children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 150),
-              width: 4,
-              height: selected ? 36 : 0,
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
+      child: GestureDetector(
+        onLongPressStart: onMenu == null ? null : (d) => onMenu!(d.globalPosition),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          onSecondaryTapUp: onMenu == null ? null : (d) => onMenu!(d.globalPosition),
+          child: Row(
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                width: 4,
+                height: selected ? 36 : 0,
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),
+                ),
               ),
-            ),
-            const SizedBox(width: 8),
-            child,
-          ],
+              const SizedBox(width: 8),
+              child,
+            ],
+          ),
         ),
       ),
     ),
@@ -1285,18 +1318,25 @@ class GroupList extends StatelessWidget {
     return ListView(
       children: [
         const SizedBox(height: 8),
-        ListTile(
-          leading: CircleAvatar(
-            radius: 20,
-            backgroundColor: cardColor,
-            child: Icon(Icons.people_alt_rounded, color: accent),
+        // Right-click or hold: mark servers, DMs or everything read.
+        GestureDetector(
+          onSecondaryTapUp: (d) => showMarkReadMenu(context, state, d.globalPosition),
+          onLongPressStart: (d) => showMarkReadMenu(context, state, d.globalPosition),
+          child: ListTile(
+            leading: CircleAvatar(
+              radius: 20,
+              backgroundColor: cardColor,
+              child: Icon(Icons.people_alt_rounded, color: accent),
+            ),
+            title: const Text('Friends'),
+            trailing: state.friends.incoming.isEmpty
+                ? null
+                : Badge(label: Text('${state.friends.incoming.length} new')),
+            onTap: () {
+              onPicked?.call();
+              openFriendsScreen(context, state);
+            },
           ),
-          title: const Text('Friends'),
-          trailing: state.friends.incoming.isEmpty ? null : Badge(label: Text('${state.friends.incoming.length} new')),
-          onTap: () {
-            onPicked?.call();
-            openFriendsScreen(context, state);
-          },
         ),
         ListTile(
           leading: CircleAvatar(
@@ -1332,17 +1372,6 @@ class GroupList extends StatelessWidget {
             unawaited(showInbox(context, state));
           },
         ),
-        if (state.anyUnread)
-          ListTile(
-            leading: CircleAvatar(
-              radius: 20,
-              backgroundColor: cardColor,
-              child: Icon(Icons.done_all_rounded, color: accent),
-            ),
-            title: const Text('Mark all as read'),
-            subtitle: const Text('Every server, DM and group chat', style: TextStyle(color: mutedText, fontSize: 12)),
-            onTap: () => _markAllRead(context, state),
-          ),
         const Padding(
           padding: EdgeInsets.fromLTRB(20, 12, 20, 8),
           child: Text(
@@ -3069,6 +3098,14 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
   ].take(20).toList();
   final sent = <String>{};
   final sending = <String>{};
+  // Where people joining with the link land: a channel everyone sees (not private, not in a private category, not
+  // the audit log), picked by those who manage the server.
+  var landing = group.settings?.inviteChannelId;
+  final public = [
+    for (final c in group.channels)
+      if (c.viewRoles == null && c.kind != 'audit' && categoryIn(group, c.categoryId)?.viewRoles == null) c,
+  ];
+  final picksLanding = group.can(ServerPermission.manageServer) && group.settings != null && public.isNotEmpty;
   await showAppDialog<void>(
     context: context,
     builder: (context) => StatefulBuilder(
@@ -3086,6 +3123,36 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
               ),
               const SizedBox(height: 16),
               CopyLinkBox(link: inviteLinkOf(state.api, code)),
+              if (picksLanding) ...[
+                const SizedBox(height: 16),
+                DropdownButtonFormField<String?>(
+                  key: ValueKey(landing), // shows the saved one again if saving fails
+                  initialValue: public.any((c) => c.id == landing) ? landing : null,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Opens in',
+                    helperText: 'The channel people see first after joining. Only channels everyone can see.',
+                    helperMaxLines: 2,
+                  ),
+                  items: [
+                    const DropdownMenuItem<String?>(child: Text('The first channel')),
+                    for (final c in public)
+                      DropdownMenuItem<String?>(value: c.id, child: Text('# ${c.name}', overflow: TextOverflow.ellipsis)),
+                  ],
+                  onChanged: (id) async {
+                    final before = landing;
+                    setLocal(() => landing = id);
+                    try {
+                      state.setGroup(await state.api.saveServerSettings(group.id, {'inviteChannelId': id}));
+                    } catch (e) {
+                      if (context.mounted) {
+                        setLocal(() => landing = before);
+                        showError(context, e);
+                      }
+                    }
+                  },
+                ),
+              ],
               if (recent.isNotEmpty) ...[
                 const SizedBox(height: 20),
                 const Text(

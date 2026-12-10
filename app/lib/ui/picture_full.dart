@@ -1,6 +1,9 @@
 // A picture (or GIF) shown big, over everything: from a chat, a GIF or picture link in a chat, or a ticket. Right-click
 // it (or press and hold on a phone) for a menu to save or copy it, and the link's address when it came from one.
+// Several pictures sent together go one to the next there (arrows, arrow keys, or a sideways swipe).
 // Left-click it to zoom in there, and again to zoom out.
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,68 +16,269 @@ import 'gif_picker.dart' show favouriteGifFrom, favouriteGifPicture, isLoneGifLi
 import 'media_download.dart';
 import 'theme.dart';
 
+/// One picture of several sent together (an album), for [showPictureFull]'s `gallery`: loaded when it's shown.
+class PictureFullItem {
+  const PictureFullItem(this.load, {this.pictureId});
+  final Future<Uint8List?> Function() load;
+
+  /// The sent picture's id (a GIF can then be favourited).
+  final String? pictureId;
+}
+
 /// The picture over everything, as big as fits; pinch or scroll to zoom, or (with a mouse) click it to zoom in there
 /// and click again to zoom out. Tap outside it, or ✕, to close; on a touch
 /// screen, swiping it away in any direction (while not zoomed in) closes it too. The buttons
 /// (and the right-click menu) save it (on a phone, into its photos) and copy it. A GIF sent in a chat ([api] and
 /// [pictureId] given) or a GIF's [link] also has a star, to favourite it (phones have no hover star); a [link] also
 /// has a button to open it.
-void showPictureFull(BuildContext context, Uint8List bytes, {Api? api, String? pictureId, String? link}) {
-  final gif = pictureType(bytes) == 'image/gif';
-  final favourite = api != null && gif && (pictureId != null || (link != null && isLoneGifLink(link)));
-
-  Future<void> copy(BuildContext context) async {
-    try {
-      await copyPicture(bytes);
-      if (context.mounted) showMessage(context, 'Copied');
-    } catch (e) {
-      if (context.mounted) showError(context, e);
-    }
-  }
-
-  void addFavourite(BuildContext context) => pictureId != null
-      ? favouriteGifPicture(context, api!, bytes, pictureId: pictureId)
-      : favouriteGifFrom(context, api!, link!);
-
-  void openLink() => launchUrl(Uri.parse(link!), mode: LaunchMode.externalApplication);
-
-  Future<void> menu(BuildContext context, Offset at) async {
-    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
-    PopupMenuItem<String> item(String value, IconData icon, String label) => PopupMenuItem<String>(
-      value: value,
-      child: Row(children: [Icon(icon, size: 20), const SizedBox(width: 12), Text(label)]),
-    );
-    final picked = await showMenu<String>(
-      context: context,
-      position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
-      items: [
-        item('save', Icons.download_rounded, '$saveMediaLabel ${gif ? 'GIF' : 'image'}'),
-        item('copy', Icons.copy_rounded, 'Copy image'),
-        if (link != null) item('copyLink', Icons.link_rounded, 'Copy link'),
-        if (link != null) item('open', Icons.open_in_new_rounded, 'Open link'),
-        if (favourite) item('favourite', Icons.star_border_rounded, 'Add to favourite GIFs'),
-      ],
-    );
-    if (!context.mounted) return;
-    switch (picked) {
-      case 'save':
-        await downloadPicture(context, bytes);
-      case 'copy':
-        await copy(context);
-      case 'copyLink':
-        await Clipboard.setData(ClipboardData(text: link!));
-        if (context.mounted) showMessage(context, 'Copied');
-      case 'open':
-        openLink();
-      case 'favourite':
-        addFavourite(context);
-    }
-  }
-
+///
+/// [gallery]: all the pictures sent with it (it's the one at [index]). Arrows at the sides, the arrow keys, or a
+/// sideways swipe on a touch screen go to the next or previous one; up or down still closes it.
+void showPictureFull(
+  BuildContext context,
+  Uint8List bytes, {
+  Api? api,
+  String? pictureId,
+  String? link,
+  List<PictureFullItem>? gallery,
+  int index = 0,
+}) {
+  final items = gallery != null && gallery.length > 1 && index >= 0 && index < gallery.length
+      ? gallery
+      : [PictureFullItem(() async => bytes, pictureId: pictureId)];
   showAppDialog<void>(
     context: context,
     barrierColor: Colors.black.withValues(alpha: .92),
-    builder: (context) => Stack(
+    builder: (context) => _PictureFull(
+      items: items,
+      start: items.length > 1 ? index : 0,
+      first: bytes,
+      api: api,
+      link: items.length > 1 ? null : link,
+    ),
+  );
+}
+
+class _PictureFull extends StatefulWidget {
+  const _PictureFull({required this.items, required this.start, required this.first, this.api, this.link});
+  final List<PictureFullItem> items;
+  final int start;
+  final Uint8List first;
+  final Api? api;
+  final String? link;
+
+  @override
+  State<_PictureFull> createState() => _PictureFullState();
+}
+
+class _PictureFullState extends State<_PictureFull> {
+  late int _index = widget.start;
+  late final Map<int, Future<Uint8List?>> _loads = {widget.start: Future.value(widget.first)};
+  late final Map<int, Uint8List> _ready = {widget.start: widget.first}; // those loaded, shown at once
+  final _focus = FocusNode();
+
+  bool get _many => widget.items.length > 1;
+
+  Future<Uint8List?> _load(int i) => _loads[i] ??= widget.items[i]
+      .load()
+      .then<Uint8List?>((b) {
+        if (b != null) _ready[i] = b;
+        return b;
+      })
+      .catchError((Object _) => null);
+
+  void _go(int step) {
+    if (!_many) return;
+    final next = _index + step;
+    if (next < 0 || next >= widget.items.length) return;
+    setState(() => _index = next);
+    // The one after it starts loading too, so going on doesn't wait.
+    if (next + step >= 0 && next + step < widget.items.length) unawaited(_load(next + step));
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (_many) {
+      if (_index + 1 < widget.items.length) unawaited(_load(_index + 1));
+      if (_index > 0) unawaited(_load(_index - 1));
+    }
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => CallbackShortcuts(
+    bindings: {
+      const SingleActivator(LogicalKeyboardKey.arrowRight): () => _go(1),
+      const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _go(-1),
+    },
+    child: Focus(
+      focusNode: _focus,
+      autofocus: true,
+      child: FutureBuilder<Uint8List?>(
+        key: ValueKey(_index),
+        future: _load(_index),
+        initialData: _ready[_index],
+        builder: (context, snapshot) {
+          final bytes = snapshot.data;
+          return Stack(
+            children: [
+              Positioned.fill(
+                child: bytes == null
+                    ? GestureDetector(
+                        onTap: () => Navigator.pop(context),
+                        child: Center(
+                          child: snapshot.connectionState == ConnectionState.done
+                              ? const Icon(Icons.broken_image_outlined, color: mutedText, size: 48)
+                              : const SizedBox.square(dimension: 32, child: CircularProgressIndicator(strokeWidth: 2)),
+                        ),
+                      )
+                    : _OnePicture(
+                        key: ValueKey(_index),
+                        bytes: bytes,
+                        api: widget.api,
+                        pictureId: widget.items[_index].pictureId,
+                        link: widget.link,
+                        onSide: _many ? _go : null,
+                      ),
+              ),
+              if (_many) ...[
+                if (_index > 0)
+                  Positioned(
+                    left: 12,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: IconButton.filledTonal(
+                        tooltip: 'Previous',
+                        onPressed: () => _go(-1),
+                        icon: const Icon(Icons.chevron_left_rounded),
+                      ),
+                    ),
+                  ),
+                if (_index < widget.items.length - 1)
+                  Positioned(
+                    right: 12,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: IconButton.filledTonal(
+                        tooltip: 'Next',
+                        onPressed: () => _go(1),
+                        icon: const Icon(Icons.chevron_right_rounded),
+                      ),
+                    ),
+                  ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 16,
+                  child: SafeArea(
+                    child: Center(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(12)),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          child: Text(
+                            '${_index + 1} / ${widget.items.length}',
+                            style: const TextStyle(color: Colors.white),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              if (bytes == null)
+                Positioned(
+                  top: 12,
+                  right: 12,
+                  child: SafeArea(
+                    child: IconButton.filledTonal(
+                      tooltip: 'Close',
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+}
+
+/// One picture, big, with its buttons and right-click menu (see [showPictureFull]). [onSide]: a sideways swipe on a
+/// touch screen goes to the next (1) or previous (-1) picture instead of closing it.
+class _OnePicture extends StatelessWidget {
+  const _OnePicture({super.key, required this.bytes, this.api, this.pictureId, this.link, this.onSide});
+  final Uint8List bytes;
+  final Api? api;
+  final String? pictureId;
+  final String? link;
+  final void Function(int step)? onSide;
+
+  @override
+  Widget build(BuildContext context) {
+    final api = this.api, link = this.link, pictureId = this.pictureId;
+    final gif = pictureType(bytes) == 'image/gif';
+    final favourite = api != null && gif && (pictureId != null || (link != null && isLoneGifLink(link)));
+
+    Future<void> copy(BuildContext context) async {
+      try {
+        await copyPicture(bytes);
+        if (context.mounted) showMessage(context, 'Copied');
+      } catch (e) {
+        if (context.mounted) showError(context, e);
+      }
+    }
+
+    void addFavourite(BuildContext context) => pictureId != null
+        ? favouriteGifPicture(context, api!, bytes, pictureId: pictureId)
+        : favouriteGifFrom(context, api!, link!);
+
+    void openLink() => launchUrl(Uri.parse(link!), mode: LaunchMode.externalApplication);
+
+    Future<void> menu(BuildContext context, Offset at) async {
+      final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+      PopupMenuItem<String> item(String value, IconData icon, String label) => PopupMenuItem<String>(
+        value: value,
+        child: Row(children: [Icon(icon, size: 20), const SizedBox(width: 12), Text(label)]),
+      );
+      final picked = await showMenu<String>(
+        context: context,
+        position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
+        items: [
+          item('save', Icons.download_rounded, '$saveMediaLabel ${gif ? 'GIF' : 'image'}'),
+          item('copy', Icons.copy_rounded, 'Copy image'),
+          if (link != null) item('copyLink', Icons.link_rounded, 'Copy link'),
+          if (link != null) item('open', Icons.open_in_new_rounded, 'Open link'),
+          if (favourite) item('favourite', Icons.star_border_rounded, 'Add to favourite GIFs'),
+        ],
+      );
+      if (!context.mounted) return;
+      switch (picked) {
+        case 'save':
+          await downloadPicture(context, bytes);
+        case 'copy':
+          await copy(context);
+        case 'copyLink':
+          await Clipboard.setData(ClipboardData(text: link!));
+          if (context.mounted) showMessage(context, 'Copied');
+        case 'open':
+          openLink();
+        case 'favourite':
+          addFavourite(context);
+      }
+    }
+
+    return Stack(
       children: [
         Positioned.fill(
           child: GestureDetector(
@@ -82,6 +286,7 @@ void showPictureFull(BuildContext context, Uint8List bytes, {Api? api, String? p
             onSecondaryTapUp: (d) => menu(context, d.globalPosition),
             onLongPressStart: (d) => menu(context, d.globalPosition),
             child: _SwipeToClose(
+              onSide: onSide,
               builder: (controller) =>
                   _ZoomablePicture(bytes: bytes, controller: controller, onClose: () => Navigator.pop(context)),
             ),
@@ -127,17 +332,19 @@ void showPictureFull(BuildContext context, Uint8List bytes, {Api? api, String? p
           ),
         ),
       ],
-    ),
-  );
+    );
+  }
 }
 
 /// Lets one finger drag the picture (only while it isn't zoomed in) and closes it when let go far enough or flung,
 /// in any direction; otherwise it springs back. Raw pointer events, so the zoom's own gestures and the taps still work;
-/// a second finger (a pinch) cancels the drag. Touch only: a mouse drag doesn't close it.
+/// a second finger (a pinch) cancels the drag. Touch only: a mouse drag doesn't close it. With [onSide], a mostly
+/// sideways swipe goes to the next (left) or previous (right) picture instead.
 class _SwipeToClose extends StatefulWidget {
-  const _SwipeToClose({required this.builder});
+  const _SwipeToClose({required this.builder, this.onSide});
 
   final Widget Function(TransformationController controller) builder;
+  final void Function(int step)? onSide;
 
   @override
   State<_SwipeToClose> createState() => _SwipeToCloseState();
@@ -200,7 +407,14 @@ class _SwipeToCloseState extends State<_SwipeToClose> with SingleTickerProviderS
     final speed = tracker.getVelocity().pixelsPerSecond.distance;
     final size = MediaQuery.sizeOf(context);
     final far = _offset.distance > size.shortestSide * .2;
+    final onSide = widget.onSide;
     if (e is PointerUpEvent && (far || (speed > 900 && _offset.distance > 24))) {
+      if (onSide != null && _offset.dx.abs() > _offset.dy.abs() * 1.5) {
+        final step = _offset.dx < 0 ? 1 : -1;
+        setState(() => _offset = Offset.zero);
+        onSide(step);
+        return;
+      }
       _closing = true;
       Navigator.pop(context);
     } else {

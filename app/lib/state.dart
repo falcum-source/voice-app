@@ -553,11 +553,14 @@ class AppState extends ChangeNotifier {
   }
 
   /// Whether anything is unread anywhere: a server, a DM or a group chat (what "Mark all as read" clears).
-  bool get anyUnread => dmUnread > 0 || groups.any((g) => g.unread || mentionsIn(g) > 0);
+  bool get anyUnread => anyDmUnread || anyServerUnread;
+  bool get anyServerUnread => groups.any((g) => g.unread || mentionsIn(g) > 0);
+  bool get anyDmUnread => dmUnread > 0;
 
-  /// Marks every server channel, DM and group chat read at once, then loads the lists again without their dots.
-  Future<void> markAllRead() async {
-    await api.readAll();
+  /// Marks every server channel, DM and group chat read at once ([only] 'servers' or 'dms' for just those), then
+  /// loads the lists again without their dots.
+  Future<void> markAllRead({String? only}) async {
+    await api.readAll(only: only);
     await Future.wait([refreshGroups(), loadDms()]);
     if (group != null) await reloadGroup(quiet: true);
   }
@@ -1603,9 +1606,17 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> joinGroup(String code) async {
-    final joined = await api.joinGroup(code);
+    final (joined, channelId) = await api.joinGroup(code);
     await refreshGroups();
+    // A server whose invite opens in a chosen channel: that one (it's public), on phones too. Else the usual one.
     await openGroup(joined.id);
+    if (channelId == null || group?.id != joined.id) return;
+    for (final c in group!.channels) {
+      if (c.id == channelId) {
+        openChannel(c);
+        break;
+      }
+    }
   }
 
   Future<void> leaveOrDeleteGroup(Group g) async {

@@ -11,6 +11,8 @@ import UserNotifications
   private var pushChannel: FlutterMethodChannel?
   private var pendingTarget: String?
   private var deviceChannel: FlutterMethodChannel?
+  /// Tells Dart the app's window was closed, so it hangs up before the app quits (SceneDelegate.swift).
+  static var closingChannel: FlutterMethodChannel?
 
   /// A video's first frame, turned the way it's shown, at most [size] on its long side, as a JPEG.
   static func videoFrame(path: String, size: Int, done: @escaping (Data?) -> Void) {
@@ -53,12 +55,17 @@ import UserNotifications
     UNUserNotificationCenter.current().delegate = self
     // Dark behind Flutter, not white: wherever the Flutter view doesn't cover the window for a moment (an iPad
     // resizing or rotating, the keyboard, under the home indicator), the app's rail colour shows instead.
+    // Only the window, never the Flutter view itself: changing that view's colour can make iOS redraw it from a
+    // snapshot, and when Flutter has none ready the whole app showed only this dark colour until something moved.
     NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main) { note in
       guard let scene = note.object as? UIWindowScene else { return }
       let dark = UIColor(red: 0x11 / 255.0, green: 0x12 / 255.0, blue: 0x15 / 255.0, alpha: 1)
-      for window in scene.windows {
+      // Only the app's own window (the one Flutter draws in): scene.windows also holds iOS's keyboard windows, and one
+      // of them (UITextEffectsWindow) covers the whole screen; coloured, it hid the app behind dark with only the
+      // keyboard showing.
+      for window in scene.windows
+      where window.rootViewController is FlutterViewController && window.backgroundColor != dark {
         window.backgroundColor = dark
-        window.rootViewController?.view.backgroundColor = dark
       }
     }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
@@ -97,6 +104,15 @@ import UserNotifications
         }
       }
       deviceChannel = channel
+      AppDelegate.closingChannel = FlutterMethodChannel(name: "destinova/closing", binaryMessenger: registrar.messenger())
+      // Coming back to the app, or a screenshot (iOS takes its own picture of the app for both), could leave the
+      // screen showing only the dark background until something on it changed: Dart draws a fresh frame then
+      // (lib/device_heat.dart).
+      for name in [UIApplication.didBecomeActiveNotification, UIApplication.userDidTakeScreenshotNotification] {
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+          self?.deviceChannel?.invokeMethod("redraw", arguments: nil)
+        }
+      }
       NotificationCenter.default.addObserver(
         forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
       ) { [weak self] _ in

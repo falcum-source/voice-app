@@ -260,12 +260,20 @@ class ServerAvatar extends StatelessWidget {
 }
 
 /// The picture you chose for one of your server folders (see server_folders.dart), [size] square with rounded
-/// corners; [fallback] while it loads or if it can't.
+/// corners (or [round]); [fallback] while it loads or if it can't.
 class FolderPicture extends StatelessWidget {
-  const FolderPicture(this.folderId, this.version, {super.key, this.size = 48, required this.fallback});
+  const FolderPicture(
+    this.folderId,
+    this.version, {
+    super.key,
+    this.size = 48,
+    this.round = false,
+    required this.fallback,
+  });
   final String folderId;
   final String version;
   final double size;
+  final bool round;
   final Widget fallback;
 
   @override
@@ -276,7 +284,7 @@ class FolderPicture extends StatelessWidget {
       builder: (context, got) => got.data == null
           ? fallback
           : ClipRRect(
-              borderRadius: BorderRadius.circular(size / 3),
+              borderRadius: BorderRadius.circular(round ? size / 2 : size / 3),
               child: WhileActive(
                 child: Image.memory(
                   got.data!,

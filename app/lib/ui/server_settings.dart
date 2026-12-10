@@ -129,8 +129,8 @@ class _ManagePage extends StatelessWidget {
 }
 
 /// Picks a picture for the server (its icon, or an emoji): a GIF as it is (it stays animated), anything else made a
-/// [size] square PNG. Null if none was picked, or it can't be used (said why).
-Future<(Uint8List, String, String)?> pickServerPicture(BuildContext context, {required int size}) async {
+/// [size] square PNG, up to [maxMb] MB. Null if none was picked, or it can't be used (said why).
+Future<(Uint8List, String, String)?> pickServerPicture(BuildContext context, {required int size, int maxMb = 1}) async {
   XFile? file;
   try {
     file = await ImagePicker().pickImage(source: ImageSource.gallery);
@@ -142,7 +142,7 @@ Future<(Uint8List, String, String)?> pickServerPicture(BuildContext context, {re
   final bytes = await file.readAsBytes();
   try {
     final (Uint8List out, String type) = isGif(bytes) ? (bytes, 'image/gif') : (await squarePicture(bytes, size: size), 'image/png');
-    if (out.length > 1024 * 1024) throw 'That GIF is too big. It can be up to 1 MB.';
+    if (out.length > maxMb * 1024 * 1024) throw 'That GIF is too big. It can be up to $maxMb MB.';
     return (out, type, file.name);
   } catch (e) {
     if (context.mounted) showError(context, e is String ? e : 'That file isn’t a picture the app can read. Try a PNG, JPEG or GIF.');
@@ -193,7 +193,7 @@ class _OverviewSettings extends StatelessWidget {
   );
 
   Future<void> _uploadIcon(BuildContext context, AppState state, Group group) async {
-    final picked = await pickServerPicture(context, size: 256);
+    final picked = await pickServerPicture(context, size: 256, maxMb: 5);
     if (picked == null) return;
     try {
       state.setGroup(await state.api.setGroupIcon(group.id, picked.$1, picked.$2));

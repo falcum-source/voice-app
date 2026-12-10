@@ -5889,14 +5889,8 @@ class _EmojiButtonState extends State<_EmojiButton> {
           padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
         ),
         menuChildren: [_QuickEmojis(group: widget.group, onPick: widget.onPick, onMore: _more)],
-        builder: (context, controller, _) => OutlinedButton(
+        builder: (context, controller, _) => _SmoothCircleButton(
           onPressed: () => controller.isOpen ? controller.close() : controller.open(),
-          style: OutlinedButton.styleFrom(
-            padding: EdgeInsets.zero,
-            shape: const CircleBorder(),
-            side: const BorderSide(color: _theirBorder),
-            foregroundColor: accent,
-          ),
           child: const Icon(Icons.sentiment_satisfied_alt_outlined, size: 22),
         ),
       ),
@@ -6108,9 +6102,12 @@ bool _mentions(String text, String username) => RegExp(
 
 /// A picture in a message, sized from its width and height so the chat doesn't jump while it loads. Tap to see it big.
 class _PictureView extends StatefulWidget {
-  const _PictureView(this.message, {super.key, required this.api, this.tile});
+  const _PictureView(this.message, {super.key, required this.api, this.tile, this.album = const []});
   final ChatMessage message;
   final Api api;
+
+  /// In an album: its pictures (this one among them), to go from one to the next when it's shown big.
+  final List<ChatMessage> album;
 
   /// In an album: the tile it fills (cropped to fit), instead of its own shape.
   final Size? tile;
@@ -6165,7 +6162,17 @@ class _PictureViewState extends State<_PictureView> {
                   );
                 }
                 final view = GestureDetector(
-                  onTap: () => showPictureFull(context, bytes, api: widget.api, pictureId: m.picture?.id),
+                  onTap: () => showPictureFull(
+                    context,
+                    bytes,
+                    api: widget.api,
+                    pictureId: m.picture?.id,
+                    gallery: [
+                      for (final part in widget.album)
+                        PictureFullItem(() => _loadPicture(widget.api, part), pictureId: part.picture?.id),
+                    ],
+                    index: widget.album.indexOf(m),
+                  ),
                   child: MouseRegion(
                     cursor: SystemMouseCursors.zoomIn,
                     // Decoded only as big as it's shown (it fills [size]), not at the picture's full size: a
@@ -6200,6 +6207,14 @@ class _PictureViewState extends State<_PictureView> {
   }
 }
 
+/// A picture message's bytes: the one being sent, or the sent one (from the cache or the server).
+Future<Uint8List?> _loadPicture(Api api, ChatMessage m) {
+  final outgoing = m.outgoing;
+  if (outgoing != null) return Future.value(outgoing.bytes);
+  final picture = m.picture;
+  return picture == null ? Future.value() : Pictures.instance.load(api, picture);
+}
+
 /// Several pictures and videos sent in one message, in a grid of squares (each cropped to fill its square). Each opens big (or plays) as it does on its own.
 class _Album extends StatelessWidget {
   const _Album(this.message, {required this.api});
@@ -6231,7 +6246,16 @@ class _Album extends StatelessWidget {
 
   Widget _tile(ChatMessage part, Size size) => part.hasVideo
       ? ChatVideo(part, api: api, tile: size, key: ValueKey('video:${part.picture?.id ?? part.id}'))
-      : _PictureView(part, api: api, tile: size, key: ValueKey('picture:${part.picture?.id ?? part.id}'));
+      : _PictureView(
+          part,
+          api: api,
+          tile: size,
+          album: [
+            for (final p in [message, ...message.more])
+              if (!p.hasVideo) p,
+          ],
+          key: ValueKey('picture:${part.picture?.id ?? part.id}'),
+        );
 }
 
 /// A round outlined button beside the message box.
@@ -6244,24 +6268,98 @@ class _RoundButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) => SnowLedge(
     radius: 21,
-    child: SizedBox(
-    width: 42,
-    height: 42,
     child: Tooltip(
       message: tooltip,
-      child: OutlinedButton(
-        onPressed: onPressed,
-        style: OutlinedButton.styleFrom(
-          padding: EdgeInsets.zero,
-          shape: const CircleBorder(),
-          side: const BorderSide(color: _theirBorder),
-          foregroundColor: accent,
-        ),
-        child: Icon(icon, size: 22),
-      ),
-    ),
+      child: _SmoothCircleButton(onPressed: onPressed, child: Icon(icon, size: 22)),
     ),
   );
+}
+
+/// A 42-pixel round button (the composer's +, GIF and emoji buttons) whose fill and ring are painted with a soft
+/// one-pixel edge, so the circle looks smooth even where the renderer draws round shapes without antialiasing
+/// (they came out jagged on Windows).
+class _SmoothCircleButton extends StatefulWidget {
+  const _SmoothCircleButton({required this.onPressed, required this.child});
+  final VoidCallback? onPressed;
+  final Widget child;
+
+  @override
+  State<_SmoothCircleButton> createState() => _SmoothCircleButtonState();
+}
+
+class _SmoothCircleButtonState extends State<_SmoothCircleButton> {
+  final states = WidgetStatesController();
+
+  @override
+  void dispose() {
+    states.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 42,
+    height: 42,
+    child: ValueListenableBuilder<Set<WidgetState>>(
+      valueListenable: states,
+      builder: (context, s, child) {
+        final disabled = widget.onPressed == null;
+        // The same shades the app's outlined buttons use, with their hover and press tints folded in.
+        var fill = Colors.white.withValues(alpha: disabled ? .05 : .11);
+        if (!disabled && s.contains(WidgetState.pressed)) {
+          fill = Color.alphaBlend(Colors.black.withValues(alpha: .14), fill);
+        } else if (!disabled && (s.contains(WidgetState.hovered) || s.contains(WidgetState.focused))) {
+          fill = Colors.white.withValues(alpha: .18);
+        }
+        return CustomPaint(
+          painter: _SmoothCirclePainter(fill: fill, ring: _theirBorder, ratio: MediaQuery.devicePixelRatioOf(context)),
+          child: child,
+        );
+      },
+      child: OutlinedButton(
+        onPressed: widget.onPressed,
+        statesController: states,
+        style: OutlinedButton.styleFrom(
+          padding: EdgeInsets.zero,
+          minimumSize: const Size(42, 42),
+          shape: const CircleBorder(),
+          side: BorderSide.none,
+          backgroundColor: Colors.transparent,
+          disabledBackgroundColor: Colors.transparent,
+          overlayColor: Colors.transparent,
+          foregroundColor: accent,
+        ),
+        child: widget.child,
+      ),
+    ),
+  );
+}
+
+class _SmoothCirclePainter extends CustomPainter {
+  const _SmoothCirclePainter({required this.fill, required this.ring, required this.ratio});
+  final Color fill, ring;
+  final double ratio; // device pixels per logical pixel
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final r = size.shortestSide / 2;
+    final px = 1 / ratio; // one device pixel
+    final outer = r + px; // the gradient reaches a pixel past the edge, so the edge fades over one pixel
+    double at(double d) => (d / outer).clamp(0.0, 1.0);
+    const ringWidth = 1.0;
+    final clear = ring.withValues(alpha: 0);
+    // A square painted with a radial gradient: squares need no antialiasing, and the gradient's steps make the
+    // circle's edge (and the ring's inner edge) one smooth pixel wide.
+    final shader = RadialGradient(
+      colors: [fill, fill, ring, ring, clear],
+      stops: [0, at(r - ringWidth - px / 2), at(r - ringWidth + px / 2), at(r - px / 2), at(r + px / 2)],
+    ).createShader(Rect.fromCircle(center: center, radius: outer));
+    canvas.drawRect(Rect.fromCircle(center: center, radius: outer), Paint()..shader = shader);
+  }
+
+  @override
+  bool shouldRepaint(_SmoothCirclePainter old) => old.fill != fill || old.ring != ring || old.ratio != ratio;
 }
 
 /// Where to forward a message: your DMs and group chats, then the channels of each of your servers (those you can

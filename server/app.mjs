@@ -788,13 +788,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     saveSettings: db.prepare(`INSERT INTO server_settings (group_id, welcome_channel_id, welcome_text, goodbye_channel_id, goodbye_text)
       VALUES (?, ?, ?, ?, ?) ON CONFLICT(group_id) DO UPDATE SET welcome_channel_id = excluded.welcome_channel_id,
       welcome_text = excluded.welcome_text, goodbye_channel_id = excluded.goodbye_channel_id, goodbye_text = excluded.goodbye_text`),
-    channelOf: db.prepare('SELECT id FROM channels WHERE id = ? AND group_id = ?'),
+    channelOf: db.prepare('SELECT id, name FROM channels WHERE id = ? AND group_id = ?'),
     saveBlockedWords: db.prepare(`INSERT INTO server_settings (group_id, blocked_words) VALUES (?, ?)
       ON CONFLICT(group_id) DO UPDATE SET blocked_words = excluded.blocked_words`),
     saveFilterPunish: db.prepare(`INSERT INTO server_settings (group_id, filter_punish) VALUES (?, ?)
       ON CONFLICT(group_id) DO UPDATE SET filter_punish = excluded.filter_punish`),
     saveProfanityFilter: db.prepare(`INSERT INTO server_settings (group_id, profanity_filter) VALUES (?, ?)
       ON CONFLICT(group_id) DO UPDATE SET profanity_filter = excluded.profanity_filter`),
+    saveInviteChannel: db.prepare(`INSERT INTO server_settings (group_id, invite_channel_id) VALUES (?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET invite_channel_id = excluded.invite_channel_id`),
     saveInviteButton: db.prepare(`INSERT INTO server_settings (group_id, invite_button_color, invite_button_effect) VALUES (?, ?, ?)
       ON CONFLICT(group_id) DO UPDATE SET invite_button_color = excluded.invite_button_color,
       invite_button_effect = excluded.invite_button_effect`),
@@ -897,8 +899,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       everyoneMentions: Boolean(s?.everyone_mentions),
       // How the button on this server's invite cards looks: its colour (null: the app's accent) and effect.
       inviteButton: inviteButtonOf(s),
+      // The channel people joining with the invite open in (null: the usual one); only while it's public.
+      inviteChannelId: inviteChannelOf(groupId, s),
     };
   }
+  const inviteChannelOf = (groupId, s = rq.settings.get(groupId)) =>
+    (s?.invite_channel_id && chat.isPublic(s.invite_channel_id, groupId) ? s.invite_channel_id : null);
   const INVITE_EFFECTS = ['', 'shine', 'pulse', 'glow', 'rainbow'];
   const inviteButtonOf = s => ({ color: s?.invite_button_color ?? null,
     effect: INVITE_EFFECTS.includes(s?.invite_button_effect) ? s.invite_button_effect : '' });
@@ -1455,12 +1461,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     };
   }));
 
-  // Mark everything read: every channel you can see in all your servers, DMs and group chats.
+  // Mark everything read: every channel you can see in all your servers, DMs and group chats. { only: 'servers' }
+  // or { only: 'dms' } (DMs and group chats) marks just those; without it (as older apps send), everything.
   app.post('/api/read-all', auth, route(req => {
+    const only = req.body?.only;
+    if (only !== undefined && only !== 'servers' && only !== 'dms') fail(400, 'Mark servers, dms or everything read.');
     let channels = 0;
-    for (const g of q.groupsOf.all(req.user.id)) channels += chat.readAllIn(g.id, req.user.id);
+    if (only !== 'dms') for (const g of q.groupsOf.all(req.user.id)) channels += chat.readAllIn(g.id, req.user.id);
     let chats = 0;
-    for (const g of q.chatsOf.all(req.user.id)) chats += chat.readAllIn(g.id, req.user.id) > 0 ? 1 : 0;
+    if (only !== 'servers') for (const g of q.chatsOf.all(req.user.id)) chats += chat.readAllIn(g.id, req.user.id) > 0 ? 1 : 0;
     if (chats) dmsChanged(null, req.user.id); // gone from your other devices' DM lists too
     return { channels, chats };
   }));
@@ -1541,7 +1550,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       audit(group, req, `joined with the invite code ${code}`);
     }
     groupChanged(group.id);
-    return { group: await groupDetail(group, req.user.id) };
+    // The channel to open: the one the invite is set to (public, so everyone who joins sees it), else the app's usual.
+    const channelId = inviteChannelOf(group.id);
+    return { group: await groupDetail(group, req.user.id), ...(channelId && { channelId }) };
   }));
 
   // What an invite link leads to, to ask "Join … ?" before joining.
@@ -2509,8 +2520,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return myEmojis(req.user.id);
   }));
 
-  // The server's icon, shown in the server list instead of its initials.
-  app.put('/api/groups/:groupId/icon', auth, limiter(30, 3600e3, req => req.user.id), readServerPicture, route(async req => {
+  // The server's icon, shown in the server list instead of its initials. Up to 5 MB, so moving GIFs fit (they go up as
+  // they are; still pictures are made small by the app).
+  const MAX_SERVER_ICON_BYTES = 5 * 1024 * 1024;
+  const serverIconBody = express.raw({ type: () => true, limit: MAX_SERVER_ICON_BYTES });
+  const readServerIcon = (req, res, next) => serverIconBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Server icons can be up to 5 MB.') : error));
+  app.put('/api/groups/:groupId/icon', auth, limiter(30, 3600e3, req => req.user.id), readServerIcon, route(async req => {
     const group = allowedGroup(req, 'manage_server');
     const { bytes, type } = pictureIn(req);
     await moderation.checkPicture(bytes, type, req.user, { where: 'a server icon', groupId: group.id });
@@ -2854,6 +2870,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (color !== current.inviteButton.color || effect !== current.inviteButton.effect) {
         rq.saveInviteButton.run(group.id, color, effect);
         audit(group, req, 'changed the invite button');
+      }
+    }
+    // The channel people joining with the invite open in ({ inviteChannelId }: a public text channel, or null).
+    if ('inviteChannelId' in req.body) {
+      const id = req.body.inviteChannelId == null || req.body.inviteChannelId === '' ? null : String(req.body.inviteChannelId);
+      const picked = id && rq.channelOf.get(id, group.id);
+      if (id && !picked) fail(404, 'That text channel was not found.');
+      if (id && !chat.isPublic(id, group.id)) fail(400, 'Pick a channel everyone can see: new people can’t open a private one.');
+      if (id !== current.inviteChannelId) {
+        rq.saveInviteChannel.run(group.id, id);
+        audit(group, req, id ? `made the invite open #${picked.name}` : 'made the invite open the first channel');
       }
     }
     // The profanity filter: on or off ({ profanityFilter }).

@@ -500,13 +500,15 @@ class LiveBadge extends StatelessWidget {
 /// The screens you watch, side by side (one fills the space), under who else is sharing (to watch too). While you're
 /// live, a bar says what you share, with Watch (your own stream as a tile), Change (what and how) and Stop.
 class SharedScreens extends StatelessWidget {
-  const SharedScreens(this.voice, {super.key, this.inCallPanel = false, this.docked});
+  const SharedScreens(this.voice, {super.key, this.inCallPanel = false, this.docked, this.closeInRow = false});
   final VoiceController voice;
   /// In a DM's call panel: each screen also gets a button to fill the panel with it ([screenFillsCallPanel]).
   final bool inCallPanel;
-  /// The screen whose sound, full screen and "back to the call panel" buttons are in the sliding bar ([CallDock]),
-  /// so its tile doesn't show them a second time.
+  /// The screen whose sound, full screen and fill / "back to the call panel" buttons aren't on its tile: in a DM's
+  /// call panel they're in the sliding bar ([CallDock]) or the call's row of buttons, not on the stream as well.
   final SharedScreen? docked;
+  /// The docked screen's close (stop watching) button is in the call's row of buttons too, so not on its tile.
+  final bool closeInRow;
 
   @override
   Widget build(BuildContext context) => ScreensOnView(child: _build(context));
@@ -586,6 +588,7 @@ class SharedScreens extends StatelessWidget {
                       s,
                       inCallPanel: inCallPanel,
                       docked: docked != null && docked!.id == s.id && docked!.isYou == s.isYou,
+                      closeInRow: closeInRow,
                     ),
                   ),
                 ],
@@ -672,12 +675,13 @@ String _screenTitle(SharedScreen screen) => screen.isYou ? 'Your stream' : '${sh
 final screenFillsCallPanel = ValueNotifier(false);
 
 class _ScreenTile extends StatelessWidget {
-  const _ScreenTile(this.voice, this.screen, {this.inCallPanel = false, this.docked = false});
+  const _ScreenTile(this.voice, this.screen, {this.inCallPanel = false, this.docked = false, this.closeInRow = false});
   final VoiceController voice;
   final SharedScreen screen;
   final bool inCallPanel;
   /// Its sound, full screen and "back to the call panel" buttons are in the sliding bar instead (see [SharedScreens]).
   final bool docked;
+  final bool closeInRow;
 
   @override
   // The tile takes the video's own shape (centred in its space), so there are no black bars beside or above it:
@@ -725,7 +729,7 @@ class _ScreenTile extends StatelessWidget {
             Positioned(left: 60, right: 60, top: 10, child: _HevcHint(voice, screen.id)),
           if (!screen.isYou) Positioned(left: 10, top: 60, child: StreamStatsBox(voice, screen.track)),
           // Stop watching: the screen goes back to a Watch bar.
-          Positioned(
+          if (!(docked && closeInRow)) Positioned(
             right: 6,
             top: 6,
             child: IconButton(
@@ -827,10 +831,9 @@ class _StreamVolumeButtonState extends State<StreamVolumeButton> {
                                   thumbColor: accent,
                                   inactiveTrackColor: Colors.white.withValues(alpha: .2),
                                 ),
-                                child: Slider(
+                                child: SmoothVolumeSlider(
                                   value: muted ? 0 : volume,
                                   max: maxPersonVolume,
-                                  divisions: (maxPersonVolume * 100).round(),
                                   onChanged: (v) => voice.setStreamVolume(id, v),
                                 ),
                               ),
@@ -988,10 +991,9 @@ Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedS
                         color: mutedText,
                       ),
                       Expanded(
-                        child: Slider(
+                        child: SmoothVolumeSlider(
                           value: muted ? 0 : volume,
                           max: maxPersonVolume,
-                          divisions: (maxPersonVolume * 100).round(),
                           onChanged: (v) => voice.setStreamVolume(id, v),
                         ),
                       ),
@@ -1286,7 +1288,7 @@ class CallDock extends StatefulWidget {
 }
 
 class _CallDockState extends State<CallDock> {
-  static const _hideAfter = Duration(milliseconds: 2500);
+  static const _hideAfter = Duration(seconds: 1);
   /// How near the edge (in logical pixels) the mouse brings the controls back.
   static const _edgeZone = 140.0;
 
@@ -1324,11 +1326,11 @@ class _CallDockState extends State<CallDock> {
     ignoring: !_shown,
     child: AnimatedSlide(
       offset: _shown ? Offset.zero : away,
-      duration: const Duration(milliseconds: 220),
+      duration: const Duration(milliseconds: 160),
       curve: Curves.easeOutCubic,
       child: AnimatedOpacity(
         opacity: _shown ? 1 : 0,
-        duration: const Duration(milliseconds: 220),
+        duration: const Duration(milliseconds: 160),
         child: MouseRegion(
           onEnter: (_) {
             _onDock = true;
@@ -1418,10 +1420,9 @@ class _CallDockState extends State<CallDock> {
   Widget _volumeText(bool muted, double volume) =>
       Text(muted ? 'Muted' : '${(volume * 100).round()}%', style: const TextStyle(fontSize: 11, color: mutedText));
 
-  Widget _volumeSlider(SharedScreen stream, bool muted, double volume) => Slider(
+  Widget _volumeSlider(SharedScreen stream, bool muted, double volume) => SmoothVolumeSlider(
     value: muted ? 0 : volume,
     max: maxPersonVolume,
-    divisions: (maxPersonVolume * 100).round(),
     onChanged: (v) {
       if (muted && v > 0) widget.voice.setStreamMuted(stream.id, false);
       widget.voice.setStreamVolume(stream.id, v);
@@ -1540,35 +1541,38 @@ class _CallDockState extends State<CallDock> {
           onPointerDown: (e) {
             if (e.kind == PointerDeviceKind.touch) _show();
           },
-          child: Stack(
-            children: [
-              Positioned.fill(child: widget.child),
-              if (side == FullScreenControlsSide.right)
-                Positioned(
-                  right: 20,
-                  top: 0,
-                  bottom: 0,
-                  child: SafeArea(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      child: Center(
-                        // Smaller in a short window rather than running off it.
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: _sliding(const Offset(1.4, 0), _rightBar(context)),
+          // Clipped, so the controls sliding away stay inside the call's border (they slid over the message box).
+          child: ClipRect(
+            child: Stack(
+              children: [
+                Positioned.fill(child: widget.child),
+                if (side == FullScreenControlsSide.right)
+                  Positioned(
+                    right: 20,
+                    top: 0,
+                    bottom: 0,
+                    child: SafeArea(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        child: Center(
+                          // Smaller in a short window rather than running off it.
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: _sliding(const Offset(1.4, 0), _rightBar(context)),
+                          ),
                         ),
                       ),
                     ),
+                  )
+                else
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: SafeArea(child: Center(child: _sliding(const Offset(0, 1.6), _bottomDock(context)))),
                   ),
-                )
-              else
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: SafeArea(child: Center(child: _sliding(const Offset(0, 1.6), _bottomDock(context)))),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -1638,4 +1642,58 @@ class _ScreensOnViewState extends State<ScreensOnView> {
 
 class _Hidden extends InheritedNotifier<ValueNotifier<bool>> {
   const _Hidden({required super.notifier, required super.child});
+}
+
+/// A volume slider that follows the mouse smoothly: the thumb moves at once, while the new volume goes to the call at
+/// most every [_every] (each change re-applies the audio and rebuilds the call), and once more when let go.
+class SmoothVolumeSlider extends StatefulWidget {
+  const SmoothVolumeSlider({super.key, required this.value, required this.max, required this.onChanged});
+  final double value;
+  final double max;
+  final ValueChanged<double> onChanged;
+
+  @override
+  State<SmoothVolumeSlider> createState() => _SmoothVolumeSliderState();
+}
+
+class _SmoothVolumeSliderState extends State<SmoothVolumeSlider> {
+  static const _every = Duration(milliseconds: 40);
+  double? _dragging;
+  double? _pending;
+  Timer? _send;
+
+  @override
+  void dispose() {
+    _send?.cancel();
+    super.dispose();
+  }
+
+  void _flush() {
+    final v = _pending;
+    _pending = null;
+    if (v != null) widget.onChanged(v);
+  }
+
+  void _changed(double v) {
+    setState(() => _dragging = v);
+    _pending = v;
+    if (_send?.isActive ?? false) return;
+    _flush();
+    _send = Timer(_every, _flush);
+  }
+
+  void _ended(double v) {
+    _send?.cancel();
+    _pending = v;
+    _flush();
+    setState(() => _dragging = null);
+  }
+
+  @override
+  Widget build(BuildContext context) => Slider(
+    value: (_dragging ?? widget.value).clamp(0, widget.max).toDouble(),
+    max: widget.max,
+    onChanged: _changed,
+    onChangeEnd: _ended,
+  );
 }

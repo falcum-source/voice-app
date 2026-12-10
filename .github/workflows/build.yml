@@ -882,6 +882,9 @@ jobs:
       - name: Use CocoaPods for the add-ons
         if: ${{ !inputs.swift_packages }}
         run: flutter config --no-enable-swift-package-manager
+      # A crash in flutter_webrtc when the app's screen is closed after a call (see the script).
+      - name: Fix flutter_webrtc closing crash
+        run: flutter pub get && ../.github/ios-webrtc-detach-fix.sh
       - name: Check that it compiles (no Apple keys yet)
         if: ${{ env.ASC_KEY_ID == '' }}
         run: flutter build ios --release --no-codesign --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}

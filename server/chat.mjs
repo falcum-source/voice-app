@@ -2057,5 +2057,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const group = q.group.get(groupId);
     return Boolean(channel && group && channel.group_id === group.id && access(channel, group, userId).view);
   }
-  return { routes, canView, seesPlace, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, readAllIn, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis, setTicketStatus };
+  /// Whether everyone in the server [groupId] sees the channel [channelId]: it isn't private to some roles, isn't in a
+  /// private category and isn't an audit log (where new people can be sent when they join with the invite).
+  function isPublic(channelId, groupId) {
+    const channel = channelId && q.channel.get(channelId);
+    if (!channel || channel.group_id !== groupId || kindOf(channel) === 'audit' || roleList(channel.view_roles)) return false;
+    return !(channel.category_id && roleList(q.categoryRoles.get(channel.category_id)?.view_roles));
+  }
+  return { routes, canView, isPublic, seesPlace, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, readAllIn, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis, setTicketStatus };
 }

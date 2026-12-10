@@ -1071,6 +1071,55 @@ class VoiceController extends ChangeNotifier {
   /// Called once you're connected to a room (the app tells the server, so others see you there at once).
   void Function(String roomId)? onJoined;
 
+  /// Alone in a voice room (nobody else in it) for [aloneLimit], you're taken out of voice. [aloneWarning] before
+  /// that, a popup asks whether you're still there ("Stay" starts the time again). Not in calls (they ring instead).
+  static const aloneLimit = Duration(minutes: 5);
+  static const aloneWarning = Duration(minutes: 1);
+
+  /// When you'll be taken out of voice for being alone, while the "Still there?" popup is up; null otherwise.
+  final aloneLeaveAt = ValueNotifier<DateTime?>(null);
+
+  /// Shows the "Still there?" popup (the app's screen does it; it closes itself when [aloneLeaveAt] goes null).
+  void Function()? onAloneWarning;
+
+  /// Shows that you were taken out of voice because nobody else was in it.
+  void Function()? onLeftAlone;
+  Timer? _aloneTimer;
+
+  void _checkAlone() {
+    final room = _room;
+    if (room == null || dmCall || room.remoteParticipants.isNotEmpty) {
+      _stopAloneTimer();
+    } else {
+      _aloneTimer ??= Timer(aloneLimit - aloneWarning, _warnAlone);
+    }
+  }
+
+  void _warnAlone() {
+    _aloneTimer = Timer(aloneWarning, () => unawaited(_leaveAlone()));
+    aloneLeaveAt.value = DateTime.now().add(aloneWarning);
+    onAloneWarning?.call();
+  }
+
+  Future<void> _leaveAlone() async {
+    _stopAloneTimer();
+    if (_room == null) return;
+    await leave();
+    onLeftAlone?.call();
+  }
+
+  /// "Stay" in the "Still there?" popup: the time alone starts again.
+  void stayAlone() {
+    _stopAloneTimer();
+    _checkAlone();
+  }
+
+  void _stopAloneTimer() {
+    _aloneTimer?.cancel();
+    _aloneTimer = null;
+    aloneLeaveAt.value = null;
+  }
+
   // The room you just left and when: your name is hidden there at once, before the server catches up.
   String? _leftRoom;
   DateTime? _leftAt;
@@ -1105,12 +1154,41 @@ class VoiceController extends ChangeNotifier {
   bool get connected => _room != null;
 
   /// How long a message takes to the voice server and back, in milliseconds; null until it's been measured.
+  ///
+  /// Taken from the call's own connection (WebRTC times it natively, see [_measureLoss]). LiveKit's signal ping is only
+  /// the fallback: it's timed in the app, so whenever the app was busy for a moment (a picture being sent, a long
+  /// session on a slow tablet) the wait showed as ping, and one bad sample stayed up until the next (1.5 s spikes).
   int? get ping {
+    final media = _mediaPing;
+    if (media != null) return media;
     // LiveKit measures it (a ping to its server every few seconds) but only offers it internally; the package's
     // version is pinned, so a change there shows up when it's upgraded.
     // ignore: invalid_use_of_internal_member
     final rtt = _room?.engine.signalClient.rtt ?? 0;
     return rtt > 0 ? rtt : null;
+  }
+
+  int? _mediaPing; // ms, the call connection's round trip, from WebRTC's stats every [_lossEvery]; null if not known
+
+  /// The round trip of the call's connection in use, in ms: the best of its connections (yours out, the others' in).
+  static int? _connectionRoundTrip(List<rtc.StatsReport> reports) {
+    final selected = {
+      for (final r in reports)
+        if (r.type == 'transport' && r.values['selectedCandidatePairId'] is String) r.values['selectedCandidatePairId'],
+    };
+    num? best;
+    for (final r in reports) {
+      if (r.type != 'candidate-pair') continue;
+      final v = r.values;
+      final inUse = selected.isNotEmpty
+          ? selected.contains(r.id)
+          : v['state'] == 'succeeded' && (v['nominated'] == true || v['selected'] == true);
+      if (!inUse) continue;
+      final seconds = v['currentRoundTripTime'];
+      if (seconds is! num || seconds <= 0) continue;
+      if (best == null || seconds < best) best = seconds;
+    }
+    return best == null ? null : max(1, (best * 1000).round());
   }
 
   /// How good your connection is, 0 (lost) to 3 (great), measured on this device: the worse of the ping and how much
@@ -1172,6 +1250,7 @@ class VoiceController extends ChangeNotifier {
       }
     }
     _checkMicGoesOut(room, reports);
+    _mediaPing = _connectionRoundTrip(reports);
     final before = _lossTotals;
     _lossTotals = (sent: sent, sentLost: sentLost, received: received);
     if (before == null) return;
@@ -2791,12 +2870,14 @@ class VoiceController extends ChangeNotifier {
           // Someone new: tell them whether you're muted or deafened.
           final local = room.localParticipant;
           if (_room == room && local != null) _announce(local, again: true);
+          if (_room == room) _checkAlone();
           notifyListeners();
         })
         ..on<ParticipantDisconnectedEvent>((e) {
           _peerStates.remove(e.participant.identity);
           _checkStreams(room);
           if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherLeft();
+          if (_room == room) _checkAlone();
           notifyListeners();
           unawaited(_applyScreenLimit());
         })
@@ -2871,6 +2952,7 @@ class VoiceController extends ChangeNotifier {
       }
       _room = room;
       since = DateTime.now();
+      _checkAlone();
       Sounds.instance.joined();
       _live = _liveNow(room); // streams already on make no sound
       // You're in: show it now, and finish the rest without making you wait.
@@ -2964,6 +3046,7 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp() {
+    _stopAloneTimer();
     _headphonesPoll?.cancel();
     _headphonesPoll = null;
     _h265Check?.cancel();
@@ -2983,6 +3066,7 @@ class VoiceController extends ChangeNotifier {
     _lossTotals = null;
     _sendLoss = null;
     _receiveLoss = null;
+    _mediaPing = null;
     _talking = {};
     _micStopped = false;
     serverMuted = false;
