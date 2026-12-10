@@ -990,7 +990,7 @@ class _Preview extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(shownName(name), style: TextStyle(fontWeight: FontWeight.w700, color: accent)),
+                    Text(shownName(name), style: nameStyleOf(name, TextStyle(fontWeight: FontWeight.w700, color: accent))),
                     const SizedBox(height: 2),
                     const Text('Anyone up for a game tonight? Jump in voice when you’re on!'),
                   ],

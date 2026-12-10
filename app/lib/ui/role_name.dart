@@ -174,8 +174,12 @@ class MemberName extends StatelessWidget {
     this.overflow,
     this.fallback,
     this.suffix = '',
+    this.fontOf,
   });
   final String name;
+
+  /// Whose name font it's in when [name] isn't their username (as "You" for yourself).
+  final String? fontOf;
 
   /// After the name, as " (you)".
   final String suffix;
@@ -193,7 +197,7 @@ class MemberName extends StatelessWidget {
     final iconRole = group?.iconRoleOf(userId);
     // In a server, the nickname they go by there (if they set one) instead of their display name.
     final shown = group?.nameOf(name) ?? shownName(name);
-    final style = nameStyleOf(name, this.style); // in the font they picked for their name, if they did
+    final style = nameStyleOf(fontOf ?? name, this.style); // in the font they picked for their name, if they did
     final text = role == null
         ? Text(shown + suffix, overflow: overflow, style: fallback == null ? style : (style ?? const TextStyle()).copyWith(color: fallback))
         : RoleName.of(shown + suffix, role, style: style, overflow: overflow);
