@@ -1019,9 +1019,18 @@ class DmCallPanel extends StatelessWidget {
       // Dragged taller or shorter at its bottom edge (double-click: back to fitting what's in it). With a height set,
       // the shared screens (or, without them, the people and their cameras) take the room.
       final screenHeight = MediaQuery.sizeOf(context).height;
-      final minHeight = inIt && voice.screens.isNotEmpty ? 260.0 : 170.0;
+      final screens = inIt && voice.screens.isNotEmpty;
+      // A screen you watch (yours too) gets at least the room it has without a height set, on top of the people and
+      // the buttons (about 260): a height saved while nobody was live would leave it a thin strip.
+      final watching = screens && voice.screens.any((s) => s.isYou ? voice.watchingOwnScreen : voice.isWatching(s.id));
+      final minHeight = watching
+          ? (screenHeight * .45).clamp(180.0, 520.0) + 260
+          : screens
+          ? 260.0
+          : 170.0;
       final height = state.dmCallHeight?.clamp(minHeight, (screenHeight * .8).clamp(minHeight, double.infinity));
-      final cameraHeight = height == null ? 120.0 : (height - 150).clamp(90.0, 480.0);
+      // With screens shown they take the room, not the cameras.
+      final cameraHeight = height == null || screens ? 120.0 : (height - 150).clamp(90.0, 480.0);
       final people0 = Wrap(
         alignment: WrapAlignment.center,
         spacing: 18,
