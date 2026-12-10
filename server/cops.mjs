@@ -1,7 +1,9 @@
 // /search in the chat: looks up a Critical Ops player through the game's public API
 // (https://criticalopsgame.com/api/). The token stays on the server (COPS_API_KEY), as the API's terms ask; without
-// one /search says it isn't set up. A token allows 60 calls a minute, so answers are kept for 5 minutes and shared.
+// one the old token-free API is tried (it may be switched off: then /search can't reach Critical Ops). A token allows 60 calls a minute, so answers are kept for 5 minutes and shared.
 const API = 'https://default.prod.copsapi.criticalforce.fi/api/public/v2';
+// The old API, without a token: used only while no token is set, for as long as Critical Ops keeps it on.
+const OLD_API = 'https://default.prod.copsapi.criticalforce.fi/api/public';
 const CACHE_MS = 5 * 60e3;
 // The API gives an account's age as the most it can be ('1y' is under a year), so it's said that way.
 const AGES = { '1w': 'under a week', '1m': 'under a month', '3m': 'under 3 months', '1y': 'under a year',
@@ -51,8 +53,8 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
     const key = username.toLowerCase();
     const kept = cache.get(key);
     if (kept && now() - kept.at < CACHE_MS) return kept.answer;
-    const res = await fetchImpl(`${API}/profile?usernames=${encodeURIComponent(username)}`,
-      { headers: { authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(8000) });
+    const res = await fetchImpl(`${apiKey ? API : OLD_API}/profile?usernames=${encodeURIComponent(username)}`,
+      { headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {}, signal: AbortSignal.timeout(8000) });
     let answer;
     if (res.status === 404) answer = null;
     else if (res.status === 429) throw Object.assign(new Error('Critical Ops limit'), { busy: true });
@@ -69,7 +71,6 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
   function routes(app, { auth, route, fail, limit }) {
     // A Critical Ops player by username (?name=): { player }.
     app.get('/api/cops/player', auth, limit, route(async req => {
-      if (!apiKey) fail(503, 'Critical Ops search isn’t set up on this server yet.');
       const name = String(req.query.name ?? '').trim().replace(/^@/, '');
       if (!name || name.length > 40 || /[,\s]/.test(name)) fail(400, 'Say a Critical Ops name: /search name');
       let player;
@@ -84,5 +85,5 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
     }));
   }
 
-  return { routes, ready: Boolean(apiKey) };
+  return { routes, ready: true };
 }
