@@ -437,7 +437,9 @@ class _ProfileCardState extends State<_ProfileCard> {
                       ],
                     ),
                   ),
-                  if (value == status) Icon(Icons.check, size: 18, color: accent),
+                  // Its own space to the right, so the hint wraps before it instead of running up against it.
+                  const SizedBox(width: 12),
+                  SizedBox(width: 18, child: value == status ? Icon(Icons.check, size: 18, color: accent) : null),
                 ],
               ),
             ),
