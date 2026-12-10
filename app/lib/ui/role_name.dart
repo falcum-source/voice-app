@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../main.dart' show AppScope;
+import 'font_choices.dart' show nameStyleOf;
 import 'window_active.dart';
 import 'settled.dart';
 
@@ -162,7 +163,7 @@ class RoleIcon extends StatelessWidget {
 }
 
 /// Someone's name in a server: in their highest role's colours, with the icon of their highest role that has one.
-/// Outside a server ([group] null) it's plain, in [fallback]'s colour.
+/// Outside a server ([group] null) it's plain, in [fallback]'s colour. Either way in the font they picked for it.
 class MemberName extends StatelessWidget {
   const MemberName(
     this.name, {
@@ -192,6 +193,7 @@ class MemberName extends StatelessWidget {
     final iconRole = group?.iconRoleOf(userId);
     // In a server, the nickname they go by there (if they set one) instead of their display name.
     final shown = group?.nameOf(name) ?? shownName(name);
+    final style = nameStyleOf(name, this.style); // in the font they picked for their name, if they did
     final text = role == null
         ? Text(shown + suffix, overflow: overflow, style: fallback == null ? style : (style ?? const TextStyle()).copyWith(color: fallback))
         : RoleName.of(shown + suffix, role, style: style, overflow: overflow);

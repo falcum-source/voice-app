@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:file_selector/file_selector.dart' as files;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:image_picker/image_picker.dart';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
@@ -12,6 +13,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api.dart';
 import '../audio_mode.dart';
 import '../desktop.dart';
+import '../font_file.dart' show maxOwnFontBytes;
 import '../voice.dart' show ScreenQuality, VoiceController;
 import '../avatars.dart';
 import '../crash_reports.dart';
@@ -37,6 +39,7 @@ import 'role_name.dart' show rolePresets;
 import 'server_settings.dart' show GradientEnd, GradientSwatch;
 import 'stats_view.dart';
 import 'dialogs.dart';
+import 'font_choices.dart';
 import 'glass_window.dart';
 import 'message_search.dart' show SearchResults;
 import 'theme.dart';
@@ -638,6 +641,7 @@ class AppearanceSettings extends StatelessWidget {
             ),
           ),
         ]),
+        const SettingsSection('Font', [_AppFontSettings()]),
         SettingsSection('Effects', [
           if (canSeeThrough)
             AppSwitchTile(
@@ -2044,6 +2048,8 @@ class _NameEditorState extends State<_NameEditor> {
           style: TextStyle(color: mutedText, fontSize: 12),
         ),
         const SizedBox(height: 18),
+        const _NameFontPicker(),
+        const SizedBox(height: 18),
         // Your username (your ID): name#1234, what friends add you with and @mentions use.
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2090,6 +2096,232 @@ class _NameEditorState extends State<_NameEditor> {
 }
 
 const _label = TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8);
+
+const _fontFiles = files.XTypeGroup(
+  label: 'Fonts',
+  extensions: ['ttf', 'otf'],
+  mimeTypes: ['font/ttf', 'font/otf', 'font/sfnt', 'application/x-font-ttf', 'application/x-font-otf'],
+  uniformTypeIdentifiers: ['public.truetype-ttf-font', 'public.opentype-font', 'public.font'],
+);
+
+/// The font the whole app is in, on this device: Inter, the system's, one installed on this computer, or your own file.
+class _AppFontSettings extends StatefulWidget {
+  const _AppFontSettings();
+
+  @override
+  State<_AppFontSettings> createState() => _AppFontSettingsState();
+}
+
+class _AppFontSettingsState extends State<_AppFontSettings> {
+  final look = Appearance.instance;
+  late final installed = TextEditingController(text: look.appFontName);
+  late String choice = look.appFont; // what the dropdown shows: may be one still waiting for a name or a file
+  bool picking = false;
+
+  @override
+  void dispose() {
+    installed.dispose();
+    super.dispose();
+  }
+
+  void _choose(String? id) {
+    if (id == null) return;
+    setState(() => choice = id);
+    switch (id) {
+      case 'installed':
+        if (look.appFontName.isNotEmpty) look.setAppFont(id);
+      case 'file':
+        if (look.ownFontName.isNotEmpty) {
+          look.setAppFont(id);
+        } else {
+          unawaited(_pickFile());
+        }
+      default:
+        look.setAppFont(id);
+    }
+  }
+
+  Future<void> _pickFile() async {
+    if (picking) return;
+    setState(() => picking = true);
+    try {
+      final file = await files.openFile(acceptedTypeGroups: const [_fontFiles]);
+      if (file == null || !mounted) return;
+      if (await file.length() > maxOwnFontBytes) {
+        if (mounted) showError(context, 'That file is too big. Fonts can be up to ${maxOwnFontBytes >> 20} MB.');
+        return;
+      }
+      final problem = await look.setOwnFont(await file.readAsBytes(), file.name);
+      if (!mounted) return;
+      if (problem != null) {
+        showError(context, problem);
+      } else {
+        showMessage(context, 'The app is now in ${file.name}.');
+      }
+    } catch (e) {
+      if (mounted) showError(context, 'Couldn’t open the font: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          picking = false;
+          choice = look.appFont == 'file' || look.ownFontName.isNotEmpty ? choice : look.appFont;
+        });
+      }
+    }
+  }
+
+  void _useInstalled() {
+    final name = installed.text.trim();
+    if (name.isEmpty) return;
+    look.setInstalledFont(name);
+    showMessage(context, 'The app is now in $name. If nothing changed, that font isn’t on this computer under that name.');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final choices = appFontChoices;
+    if (!choices.any((c) => c.$1 == choice)) choice = 'inter';
+    final about = choices.firstWhere((c) => c.$1 == choice).$3;
+    return ListenableBuilder(
+      listenable: look,
+      builder: (context, _) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Expanded(child: Text('App font')),
+                DropdownBox<String>(
+                  value: choice,
+                  items: [for (final (id, name, _) in choices) DropdownMenuItem(value: id, child: Text(name))],
+                  onChanged: _choose,
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(about, style: const TextStyle(color: mutedText, fontSize: 12)),
+            if (choice == 'installed') ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: installed,
+                      autocorrect: false,
+                      decoration: const InputDecoration(labelText: 'Font name', hintText: 'Segoe UI'),
+                      onSubmitted: (_) => _useInstalled(),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  FilledButton(onPressed: _useInstalled, child: const Text('Use')),
+                ],
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Its name as your computer lists it (on Windows: Settings → Personalization → Fonts).',
+                style: TextStyle(color: mutedText, fontSize: 12),
+              ),
+            ],
+            if (choice == 'file') ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      look.ownFontName.isEmpty ? 'No file picked yet.' : look.ownFontName,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: look.ownFontName.isEmpty ? mutedText : null),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  OutlinedButton.icon(
+                    onPressed: picking ? null : _pickFile,
+                    icon: const Icon(Icons.upload_file, size: 18),
+                    label: Text(look.ownFontName.isEmpty ? 'Pick a file' : 'Another file'),
+                  ),
+                ],
+              ),
+            ],
+            if (look.appFont != 'inter') ...[
+              const SizedBox(height: 6),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(onPressed: () => _choose('inter'), child: const Text('Back to Inter')),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The font your name shows in for everyone (chats, member lists, your profile card): the app's own or one of
+/// font_choices.dart's nameFonts. Saved as soon as one is picked.
+class _NameFontPicker extends StatefulWidget {
+  const _NameFontPicker();
+
+  @override
+  State<_NameFontPicker> createState() => _NameFontPickerState();
+}
+
+class _NameFontPickerState extends State<_NameFontPicker> {
+  String? saving; // the font being saved ('' for none)
+
+  Future<void> _pick(AppState state, String? font) async {
+    if (saving != null) return;
+    setState(() => saving = font ?? '');
+    try {
+      await state.setNameFont(font);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => saving = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    final user = state.user;
+    if (user == null) return const SizedBox.shrink();
+    final current = nameFontById(nameFontOf(user.username))?.id;
+    Widget chip(String? id, String label, TextStyle? style) => ChoiceChip(
+      label: Text(label, style: style),
+      selected: current == id,
+      onSelected: saving != null || current == id ? null : (_) => _pick(state, id),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('NAME FONT', style: _label),
+        const SizedBox(height: 10),
+        // Your name as everyone will see it.
+        Text(
+          user.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: nameStyleOf(user.username, const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            chip(null, 'Default', null),
+            for (final font in nameFonts) chip(font.id, font.label, nameFontStyle(font.id, const TextStyle(fontSize: 14))),
+          ],
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'Everyone sees your name in this font: in chats, member lists and on your profile card.',
+          style: TextStyle(color: mutedText, fontSize: 12),
+        ),
+      ],
+    );
+  }
+}
 
 /// A banner colour to pick: a round swatch, ringed when it's the one chosen.
 class _BannerSwatch extends StatelessWidget {

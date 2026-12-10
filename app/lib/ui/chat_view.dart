@@ -2040,6 +2040,18 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// The channel's pinned messages (from "pinned" in a pin line).
   void _openPins() => unawaited(showPins(context, widget.state, chat));
 
+  /// "pinned" in a pin line: goes to the message that was pinned, lighting it up (as from the pinned messages list).
+  /// A line from before the server kept which message (or one too far back) opens the pinned messages instead.
+  Future<void> _openPinned(ChatMessage notice) async {
+    final id = notice.aboutId;
+    if (id == null) {
+      _openPins();
+      return;
+    }
+    final reached = await chat.focusOn(id, null);
+    if (!reached && mounted) showMessage(context, 'That message is too far back to scroll to.');
+  }
+
   /// The card of whoever a join, leave or mute line is about (their name in it was tapped).
   void _noticePerson(ChatMessage m) {
     if (m.userId.isEmpty) return;
@@ -2346,9 +2358,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                   behavior: HitTestBehavior.opaque,
                   onLongPress: () => _deleteNotice(m),
                   onSecondaryTap: () => _deleteNotice(m),
-                  child: _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: _openPins),
+                  child: _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: () => unawaited(_openPinned(m))),
                 )
-              : _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: _openPins, key: ValueKey(m.id)),
+              : _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: () => unawaited(_openPinned(m)), key: ValueKey(m.id)),
         );
         rows.last = _focusable(m, rows.last);
         if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at, key: ValueKey('time:${m.id}')));
@@ -3366,7 +3378,7 @@ class _Notice extends StatelessWidget {
   final ChatMessage message;
   final Api api;
 
-  /// Opens the channel's pinned messages: "pinned" in a pin line can be tapped.
+  /// Goes to the message the pin line is about (or opens the pinned messages): "pinned" in a pin line can be tapped.
   final VoidCallback? onPins;
 
   /// Opens the card of whoever the line is about: their name in it can be tapped.
@@ -4221,6 +4233,32 @@ class _Bubble extends StatelessWidget {
                     ),
                 ],
               ),
+            ),
+        ],
+      );
+      if (lifted) {
+        body = DecoratedBox(
+          decoration: const BoxDecoration(
+            borderRadius: BorderRadius.all(r),
+            boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
+          ),
+          child: body,
+        );
+      }
+    } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && !m.pending && !m.noEmbeds &&
+        isLoneAppLink(m.text, chat.api)) {
+      // A message that's only an invite or friend link shows its card alone: no link above it, no bubble around it.
+      final link = appLinkOf(m.text.trim(), chat.api)!;
+      body = Column(
+        crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (m.replyTo != null) _ReplyQuote(m.replyTo!, mine: mine, group: group, chat: lifted ? null : chat),
+          AppLinkCard(state: AppScope.of(context), link: link, bare: true, key: ValueKey(m.text.trim())),
+          if (m.editedAt != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(_edited(m.editedAt!), style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
             ),
         ],
       );

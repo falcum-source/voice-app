@@ -36,6 +36,9 @@ const SESSION_DAYS = 90;
 const MAX_GROUPS_OWNED = 25;
 const MAX_GROUP_CHAT = 30; // people in a group chat, you included
 const MAX_ROOMS = 20;
+// The fonts people can pick for their name (the apps carry them: app/lib/ui/font_choices.dart, same ids).
+export const NAME_FONTS = ['bangers', 'bebas', 'caveat', 'cinzel', 'comfortaa', 'creepster', 'fredoka', 'lobster', 'monoton',
+  'orbitron', 'pacifico', 'marker', 'pixel', 'righteous', 'spacemono'];
 const CODE_MINUTES = 15;
 const CODE_ATTEMPTS = 5;
 const newCode = () => String(randomInt(0, 1e6)).padStart(6, '0');
@@ -113,10 +116,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Which app is asking, for the rest of the request (update posts for other platforms' builds are left out).
   app.use((req, _res, next) => viewer.run({ platform: viewerPlatform(req) }, next));
   // Everyone named in an answer (any object with a username) comes with the display name they chose, if they chose one,
-  // so the apps show it wherever they show that person. Apps from before display names ignore it.
+  // and the font their name is in (nameFont), so the apps show them wherever they show that person. Apps from before
+  // ignore them.
   app.use((_req, res, next) => {
     const json = res.json.bind(res);
-    res.json = body => json(displayNames.size ? withDisplayNames(body) : body);
+    res.json = body => json(displayNames.size || nameFonts.size ? withDisplayNames(body) : body);
     next();
   });
 
@@ -219,6 +223,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     usersNamed: db.prepare("SELECT * FROM users WHERE username LIKE ? ESCAPE '\\' LIMIT 2"),
     rename: db.prepare('UPDATE users SET username = ? WHERE id = ?'),
     setDisplayName: db.prepare('UPDATE users SET display_name = ? WHERE id = ?'),
+    setNameFont: db.prepare('UPDATE users SET name_font = ? WHERE id = ?'),
     putPending: db.prepare(`INSERT INTO pending_signups (email, username, password, code_hash, expires_at, attempts, terms_at) VALUES (?, ?, ?, ?, ?, 0, ?)
       ON CONFLICT(email) DO UPDATE SET username = excluded.username, password = excluded.password, code_hash = excluded.code_hash,
       expires_at = excluded.expires_at, attempts = 0, terms_at = excluded.terms_at`),
@@ -279,11 +284,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const voiceRoom = roomId => 'room_' + roomId;
   const callRoom = chatId => 'call_' + chatId; // a DM's or group chat's call
   // Display names by username (only people who chose one), read again whenever a name changes or an account goes.
+  // Name fonts the same way: the font each person's name shows in (only people who chose one; see NAME_FONTS).
   const displayNames = new Map();
+  const nameFonts = new Map();
   const loadDisplayNames = () => {
     displayNames.clear();
-    for (const u of db.prepare('SELECT username, display_name FROM users WHERE display_name IS NOT NULL').all()) {
-      displayNames.set(u.username, u.display_name);
+    nameFonts.clear();
+    for (const u of db.prepare('SELECT username, display_name, name_font FROM users WHERE display_name IS NOT NULL OR name_font IS NOT NULL').all()) {
+      if (u.display_name != null) displayNames.set(u.username, u.display_name);
+      if (u.name_font != null && NAME_FONTS.includes(u.name_font)) nameFonts.set(u.username, u.name_font);
     }
   };
   loadDisplayNames();
@@ -291,9 +300,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (Array.isArray(value)) return value.map(withDisplayNames);
     if (!value || typeof value !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return value;
     const out = {};
-    for (const [key, item] of Object.entries(value)) if (key !== 'displayName') out[key] = withDisplayNames(item);
+    for (const [key, item] of Object.entries(value)) if (key !== 'displayName' && key !== 'nameFont') out[key] = withDisplayNames(item);
     const shown = typeof value.username === 'string' && displayNames.get(value.username);
     if (shown) out.displayName = shown;
+    const font = typeof value.username === 'string' && nameFonts.get(value.username);
+    if (font) out.nameFont = font;
     return out;
   };
   // A display name (or a server nickname, [what]): any letters, emoji and spaces (not invisible or control
@@ -766,6 +777,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ON CONFLICT(group_id) DO UPDATE SET filter_punish = excluded.filter_punish`),
     saveProfanityFilter: db.prepare(`INSERT INTO server_settings (group_id, profanity_filter) VALUES (?, ?)
       ON CONFLICT(group_id) DO UPDATE SET profanity_filter = excluded.profanity_filter`),
+    saveInviteButton: db.prepare(`INSERT INTO server_settings (group_id, invite_button_color, invite_button_effect) VALUES (?, ?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET invite_button_color = excluded.invite_button_color,
+      invite_button_effect = excluded.invite_button_effect`),
   };
   // ---------- Levels ----------
   // A server can turn levels on (Server settings → Levels): each message in its channels earns XP (see levels.mjs),
@@ -863,8 +877,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       filterPunish: punishmentOf(s?.filter_punish),
       // Whether everyone here can use @everyone, @here and mention every role (off: only roles with that permission).
       everyoneMentions: Boolean(s?.everyone_mentions),
+      // How the button on this server's invite cards looks: its colour (null: the app's accent) and effect.
+      inviteButton: inviteButtonOf(s),
     };
   }
+  const INVITE_EFFECTS = ['', 'shine', 'pulse', 'glow', 'rainbow'];
+  const inviteButtonOf = s => ({ color: s?.invite_button_color ?? null,
+    effect: INVITE_EFFECTS.includes(s?.invite_button_effect) ? s.invite_button_effect : '' });
   const fill = (template, user, group) => template.replaceAll('{user}', seenName(user.username)).replaceAll('{server}', group.name);
 
   function memberJoined(group, user) {
@@ -1242,6 +1261,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { user: publicUser(q.userById.get(me.id)) };
   }));
 
+  // The font your name shows in for everyone (one of NAME_FONTS, which the apps carry), or null for the app's own.
+  app.put('/api/me/name-font', auth, limiter(30, 3600e3, req => req.user.id), route(req => {
+    const font = req.body?.nameFont ?? null;
+    if (font !== null && !NAME_FONTS.includes(font)) fail(400, 'Unknown font.');
+    q.setNameFont.run(font, req.user.id);
+    loadDisplayNames();
+    presenceChanged(req.user.id);
+    return { user: publicUser(q.userById.get(req.user.id)) };
+  }));
+
   // Anyone signed in can see anyone's picture, by username (the app shows people by name everywhere). The answer has
   // an ETag, so the app's regular re-checks get a short "not modified" instead of the whole picture again.
   app.get('/api/avatars/:username', auth, (req, res, next) => {
@@ -1462,7 +1491,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!group) fail(404, 'This invite link doesn’t work anymore. Ask for a new one.');
     const iconAt = eq.iconAt.get(group.id)?.updated_at;
     const bannerAt = eq.bannerAt.get(group.id)?.updated_at;
-    return { invite: { code: group.invite_code, groupId: group.id, name: group.name, members: q.memberCount.get(group.id).n,
+    const members = q.members.all(group.id);
+    return { invite: { code: group.invite_code, groupId: group.id, name: group.name, members: members.length,
+      online: members.filter(m => statusOf(m.id, m.status) !== 'offline').length,
+      button: inviteButtonOf(rq.settings.get(group.id)),
       joined: Boolean(q.member.get(group.id, req.user.id)),
       ...(iconAt && { icon: iconAt.toString(36) }), ...(bannerAt && { banner: bannerAt.toString(36) }) } };
   }));
@@ -2748,6 +2780,18 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         if (p.mute !== current.filterPunish.mute) {
           audit(group, req, p.mute ? 'turned on muting for the word filter' : 'turned off muting for the word filter');
         } else audit(group, req, 'changed what the word filter does');
+      }
+    }
+    // The invite card's button ({ inviteButton: { color, effect } }): color 0xRRGGBB or null for the app's accent.
+    if ('inviteButton' in req.body) {
+      const b = req.body.inviteButton ?? {};
+      const color = b.color == null ? null : Number(b.color);
+      if (color != null && !(Number.isInteger(color) && color >= 0 && color <= 0xFFFFFF)) fail(400, 'Choose a colour.');
+      const effect = String(b.effect ?? '');
+      if (!INVITE_EFFECTS.includes(effect)) fail(400, 'Choose an effect.');
+      if (color !== current.inviteButton.color || effect !== current.inviteButton.effect) {
+        rq.saveInviteButton.run(group.id, color, effect);
+        audit(group, req, 'changed the invite button');
       }
     }
     // The profanity filter: on or off ({ profanityFilter }).

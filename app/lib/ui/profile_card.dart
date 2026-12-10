@@ -19,6 +19,7 @@ import 'custom_status.dart';
 import 'dialogs.dart';
 import 'profile_banner.dart';
 import 'report_dialog.dart';
+import 'font_choices.dart' show nameStyleOf;
 import 'role_name.dart' show RoleName;
 import 'server_settings.dart' show RoleChip;
 import 'theme.dart';
@@ -620,7 +621,8 @@ class _ProfileCardState extends State<_ProfileCard> {
                           title,
                           server?.topRoleOf(person.id),
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+                          // In the font they picked for their name, if they did.
+                          style: nameStyleOf(person.username, const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
                         ),
                       ),
                       const SizedBox(width: 8),

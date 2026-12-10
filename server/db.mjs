@@ -516,7 +516,8 @@ export function openDatabase(dataDir) {
   }
   // Profile: a short "about me" (bio), a banner colour, and the app's settings that follow you to every device
   // (settings: JSON, such as the accent colour), and the style of their profile card (card_style; NULL: the plain one).
-  for (const [column, type] of [['bio', 'TEXT'], ['banner_color', 'INTEGER'], ['settings', 'TEXT'], ['card_style', 'TEXT']]) {
+  // ...and the font their name shows in for everyone (name_font: one of NAME_FONTS in app.mjs; NULL: the app's own).
+  for (const [column, type] of [['bio', 'TEXT'], ['banner_color', 'INTEGER'], ['settings', 'TEXT'], ['card_style', 'TEXT'], ['name_font', 'TEXT']]) {
     if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
   }
   // A custom status: a short line people see under your name ("Playing Valorant"), with an emoji before it if you
@@ -772,6 +773,14 @@ export function openDatabase(dataDir) {
   // A voice room's people limit (user_limit): how many can be in it at once; 0 is no limit (see the token in app.mjs).
   if (!db.prepare('PRAGMA table_info(rooms)').all().some(c => c.name === 'user_limit')) {
     db.exec('ALTER TABLE rooms ADD COLUMN user_limit INTEGER NOT NULL DEFAULT 0');
+  }
+  // How a server's invite card's button looks in chats: its colour (0xRRGGBB; NULL: the app's accent) and effect
+  // ('' none, 'shine', 'pulse', 'glow' or 'rainbow').
+  if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'invite_button_color')) {
+    db.exec('ALTER TABLE server_settings ADD COLUMN invite_button_color INTEGER');
+  }
+  if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'invite_button_effect')) {
+    db.exec("ALTER TABLE server_settings ADD COLUMN invite_button_effect TEXT NOT NULL DEFAULT ''");
   }
   // Everyone's name ends in # and 4 digits (ana#4821): the name is what people see, and the whole thing is how they're
   // added as a friend, so names don't have to be unique. Accounts from before get theirs here. The two accounts with
