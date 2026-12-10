@@ -31,6 +31,7 @@ import 'mic_chain.dart';
 import 'noise_filter.dart';
 import 'phone_audio.dart';
 import 'screen_sound_room.dart';
+import 'shared_window.dart';
 import 'sounds.dart';
 import 'track_volume.dart';
 
@@ -2119,7 +2120,7 @@ class VoiceController extends ChangeNotifier {
 
   /// What your live screen was shared from (the Windows app's screen or window, or a camera), to share it again at a
   /// higher quality without asking (see [setLiveScreenQuality]).
-  ({String? sourceId, String? cameraId, String? label})? _liveSource;
+  ({String? sourceId, String? cameraId, String? label, bool window})? _liveSource;
 
   /// The quality your live screen goes out at (what you picked; the call's limit may lower it, see [screenLoweredTo]).
   ScreenQuality get liveScreenQuality => _liveQuality ?? screenQuality;
@@ -2172,6 +2173,7 @@ class VoiceController extends ChangeNotifier {
           sourceId: source.sourceId,
           cameraId: source.cameraId,
           label: source.label,
+          window: source.window,
           quality: quality,
         );
         return;
@@ -2383,9 +2385,11 @@ class VoiceController extends ChangeNotifier {
   /// smaller copies (720p and 360p) for viewers who show it small or have slow internet, in H.264 where it can be
   /// (see [_screenCodec]). Sharing again while live switches over.
   /// [withSound]: whether the screen's sound goes too (also becomes your default; see [shareScreenSound]).
+  /// [window]: [sourceId] is an app's window; closing that app ends the stream (see [_watchSharedWindow]).
   Future<void> setScreenShare(
     bool on, {
     String? sourceId,
+    bool window = false,
     String? cameraId,
     String? label,
     ScreenQuality? quality,
@@ -2419,6 +2423,7 @@ class VoiceController extends ChangeNotifier {
     await previous;
     try {
       if (_room?.localParticipant != local) return;
+      _watchSharedWindow(null);
       await _unpublishOwnScreens(local);
       if (!on) {
         sharingFrom = null;
@@ -2465,7 +2470,7 @@ class VoiceController extends ChangeNotifier {
       final sharedFps = isAndroid ? 30 : q.fps;
       if (!isPhone) {
         _liveQuality = _capturedQuality = q;
-        _liveSource = (sourceId: sourceId, cameraId: cameraId, label: label);
+        _liveSource = (sourceId: sourceId, cameraId: cameraId, label: label, window: window);
       }
       try {
         await local.publishVideoTrack(
@@ -2518,6 +2523,7 @@ class VoiceController extends ChangeNotifier {
           }
         }
         sharingFrom = label;
+        if (window && sourceId != null && cameraId == null) _watchSharedWindow(sourceId);
         if (inH265) _checkH265Screen(track, (sourceId: sourceId, cameraId: cameraId, label: label));
         // Nothing else of yours goes out beside it (see _dropLostScreens).
         await _dropLostScreens(local);
@@ -2542,6 +2548,27 @@ class VoiceController extends ChangeNotifier {
   }
 
   Future<void> _screenShareChange = Future.value();
+
+  /// While you share an app's window (Windows app): checks every second that the window is still open, and ends the
+  /// stream once the app is closed (else viewers would keep watching its last picture). Null stops checking.
+  void _watchSharedWindow(String? sourceId) {
+    _sharedWindowCheck?.cancel();
+    _sharedWindowCheck = null;
+    if (sourceId == null || sharedWindowOpen(sourceId) == null) return;
+    _sharedWindowCheck = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!sharingScreen) {
+        if (_room == null) timer.cancel();
+        return;
+      }
+      if (sharedWindowOpen(sourceId) != false) return;
+      timer.cancel();
+      if (_sharedWindowCheck == timer) _sharedWindowCheck = null;
+      debugPrint('Screen: the shared window was closed, ending the stream');
+      unawaited(setScreenShare(false));
+    });
+  }
+
+  Timer? _sharedWindowCheck;
 
   /// Takes down every screen (and screen sound) you publish. LiveKit's setScreenShareEnabled(false) takes down only
   /// the first, and only when it isn't muted, so a screen left over from an earlier share would stay up beside the
@@ -3111,6 +3138,7 @@ class VoiceController extends ChangeNotifier {
     reconnecting = false;
     unawaited(_keepAliveInBackground(false));
     if (isAndroid) unawaited(_stopScreenService());
+    _watchSharedWindow(null);
     if (_screenSoundOn) {
       _screenSoundOn = false;
       unawaited(setScreenSound(false));
