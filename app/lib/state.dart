@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'alerts.dart';
 import 'audio_mode.dart';
 import 'api.dart';
+import 'call_activity.dart';
 import 'live.dart';
 import 'settings_sync.dart';
 import 'avatars.dart';
@@ -50,6 +51,12 @@ class AppState extends ChangeNotifier {
     voice.addListener(() {
       roomSounds.follow(voice.connected && !voice.dmCall ? voice.roomId : null);
       roomSounds.deafened = voice.deafened;
+    });
+    // iPhone: the call on the lock screen and in the Dynamic Island (call_activity.dart).
+    CallActivity.follow(voice, () {
+      if (voice.dmCall) return (room: voice.roomName ?? '', server: '');
+      final server = groups.where((g) => g.id == voice.groupId).firstOrNull?.name ?? '';
+      return (room: voice.roomName ?? '', server: server);
     });
     Avatars.instance.api = api;
     push = Push(api)..onOpen = _openFromNotification;
