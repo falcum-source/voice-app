@@ -826,7 +826,7 @@ Future<void> showStreamHealth(BuildContext context, VoiceController voice) => sh
                 line('Picture', '${h.width ?? '?'}x${h.height ?? '?'}'),
                 line('Frame rate', '${h.fps?.round() ?? '?'} of ${h.targetFps} fps'),
                 if (h.kbps != null)
-                  line('Bitrate', '${_mbps(h.kbps!)}${h.targetKbps == null ? '' : ' (up to ${_mbps(h.targetKbps!.toDouble())})'}'),
+                  line('Bitrate', '${_mbps(h.kbps!)} now${h.targetKbps == null ? '' : ', limit ${_mbps(h.targetKbps!.toDouble())}'}'),
                 line(
                   'Encoded on',
                   switch (h.onGraphicsCard) {
@@ -847,6 +847,7 @@ Future<void> showStreamHealth(BuildContext context, VoiceController voice) => sh
               if (h?.advice case final advice?) ...[const SizedBox(height: 12), Text(advice)],
               const SizedBox(height: 12),
               const Text(
+                'The bitrate goes up with movement on screen; a still screen needs less. '
                 'Checked every 5 seconds, from the copy your viewers get the most of.',
                 style: TextStyle(color: mutedText, fontSize: 12),
               ),

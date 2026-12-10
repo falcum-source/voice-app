@@ -193,7 +193,7 @@ IAudioClient* OpenProcessLoopback(DWORD pid, PROCESS_LOOPBACK_MODE mode) {
 }  // namespace
 
 // ---------------------------------------------------------------------------
-// Source: one process loopback, read into its own ring buffer (mono int16).
+// Source: one process loopback, read into its own ring buffer (stereo int16, left and right side by side).
 // ---------------------------------------------------------------------------
 struct ApplicationLoopbackCapturer::Source {
   DWORD pid = 0;
@@ -204,7 +204,8 @@ struct ApplicationLoopbackCapturer::Source {
   std::thread thread;
 
   std::mutex ring_mutex;
-  std::vector<int16_t> ring = std::vector<int16_t>(50 * kFramesPer10ms, 0);  // 500 ms
+  std::vector<int16_t> ring = std::vector<int16_t>(50 * kFramesPer10ms * kChannelsIn, 0);  // 500 ms
+  // In frames (one sample per channel).
   size_t write = 0;
   size_t read = 0;
   size_t avail = 0;
@@ -238,7 +239,6 @@ struct ApplicationLoopbackCapturer::Source {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     DWORD task_index = 0;
     HANDLE task = AvSetMmThreadCharacteristicsW(L"Audio", &task_index);
-    std::vector<int16_t> mono;
     while (running) {
       const DWORD waited = WaitForSingleObject(ready, 200);
       if (!running) break;
@@ -251,22 +251,18 @@ struct ApplicationLoopbackCapturer::Source {
         DWORD flags = 0;
         if (FAILED(capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr))) break;
         const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
-        mono.assign(frames, 0);
-        if (!silent) {
-          const int16_t* in = reinterpret_cast<const int16_t*>(data);
-          for (UINT32 f = 0; f < frames; ++f) {
-            mono[f] = static_cast<int16_t>((static_cast<int32_t>(in[2 * f]) + in[2 * f + 1]) / 2);
-          }
-        }
+        const int16_t* in = reinterpret_cast<const int16_t*>(data);
         {
           std::lock_guard<std::mutex> lock(ring_mutex);
-          const size_t capacity = ring.size();
+          const size_t capacity = ring.size() / kChannelsIn;
           for (UINT32 f = 0; f < frames; ++f) {
             if (avail >= capacity) {
               read = (read + 1) % capacity;
               --avail;
             }
-            ring[write] = mono[f];
+            for (int c = 0; c < kChannelsIn; ++c) {
+              ring[write * kChannelsIn + c] = silent ? 0 : in[f * kChannelsIn + c];
+            }
             write = (write + 1) % capacity;
             ++avail;
           }
@@ -569,8 +565,9 @@ void ApplicationLoopbackCapturer::FeederThread() {
   const size_t target_prebuf = 8 * frames_per_10ms;   // 80 ms held back to start with
   const size_t max_buffered = 12 * frames_per_10ms;   // 120 ms at most
 
-  std::vector<int32_t> mix(frames_per_10ms, 0);
-  std::vector<int16_t> feed(frames_per_10ms, 0);
+  // Stereo (left and right side by side): sent as two channels, so the shared sound keeps its sides.
+  std::vector<int32_t> mix(frames_per_10ms * kChannelsIn, 0);
+  std::vector<int16_t> feed(frames_per_10ms * kChannelsIn, 0);
 
   HANDLE timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
   LARGE_INTEGER due = {};
@@ -597,7 +594,7 @@ void ApplicationLoopbackCapturer::FeederThread() {
     std::fill(mix.begin(), mix.end(), 0);
     for (auto& s : sources) {
       std::lock_guard<std::mutex> lock(s->ring_mutex);
-      const size_t capacity = s->ring.size();
+      const size_t capacity = s->ring.size() / kChannelsIn;
       if (s->avail > max_buffered) {
         const size_t drop = s->avail - max_buffered;
         s->read = (s->read + drop) % capacity;
@@ -609,17 +606,17 @@ void ApplicationLoopbackCapturer::FeederThread() {
       }
       const size_t take = (std::min)(s->avail, frames_per_10ms);
       for (size_t f = 0; f < take; ++f) {
-        mix[f] += s->ring[s->read];
+        for (int c = 0; c < kChannelsIn; ++c) mix[f * kChannelsIn + c] += s->ring[s->read * kChannelsIn + c];
         s->read = (s->read + 1) % capacity;
       }
       s->avail -= take;
       if (s->avail == 0) s->prebuffering = true;
     }
-    for (size_t f = 0; f < frames_per_10ms; ++f) {
-      feed[f] = static_cast<int16_t>(std::clamp<int32_t>(mix[f], -32768, 32767));
+    for (size_t i = 0; i < mix.size(); ++i) {
+      feed[i] = static_cast<int16_t>(std::clamp<int32_t>(mix[i], -32768, 32767));
     }
     if (source_) {
-      source_->CaptureFrame(feed.data(), 16, kSampleRate, 1, frames_per_10ms);
+      source_->CaptureFrame(feed.data(), 16, kSampleRate, kChannelsIn, frames_per_10ms);
       delivered += static_cast<int64_t>(frames_per_10ms);
     }
   }
