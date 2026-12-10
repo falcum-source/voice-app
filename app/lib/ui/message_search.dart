@@ -6,6 +6,7 @@
 import 'dart:async';
 import 'dart:math' show max;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
@@ -18,8 +19,9 @@ import 'swipe_back.dart';
 
 /// Opens the search for [chat] (in a server, it can search the whole server too). On a wide screen it drops down
 /// from the top right, under the magnifier (or [corner], its top-right corner, when opened with Ctrl+F); on a
-/// phone it's a dialog of its own.
-Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat chat, {Offset? corner}) {
+/// phone it's a dialog of its own. "@" and a name finds someone and opens your DM with them; with no [chat] open
+/// (Ctrl+F on the friends list, a server's voice or member view), the search only finds people.
+Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat? chat, {Offset? corner}) {
   final screen = MediaQuery.sizeOf(context);
   if (screen.width < 820) {
     return showAppDialog<void>(
@@ -41,10 +43,20 @@ Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat
   );
 }
 
+/// Ctrl+F (Cmd+F on a Mac): the search.
+bool isFindKey(KeyEvent event) {
+  final keys = HardwareKeyboard.instance;
+  return event is KeyDownEvent &&
+      event.logicalKey == LogicalKeyboardKey.keyF &&
+      (keys.isControlPressed || keys.isMetaPressed) &&
+      !keys.isAltPressed &&
+      !keys.isShiftPressed;
+}
+
 class _SearchDialog extends StatefulWidget {
   const _SearchDialog({required this.state, required this.chat, required this.outer, this.corner});
   final AppState state;
-  final ChannelChat chat;
+  final ChannelChat? chat;
 
   /// Where the search hangs from (its top-right corner) on a wide screen; null on a phone (a dialog in the middle).
   final Offset? corner;
@@ -75,7 +87,55 @@ class _SearchDialogState extends State<_SearchDialog> {
   /// Bumped by each new search, so a slow answer to an older one is dropped.
   int _ticket = 0;
 
-  ChannelChat get chat => widget.chat;
+  ChannelChat get chat => widget.chat!;
+
+  /// Finding someone to message, not messages: "@" and a name, or anything typed with no chat open.
+  String? get _personQuery {
+    final text = words.text.trimLeft();
+    if (text.startsWith('@')) return text.substring(1).trim().toLowerCase();
+    return widget.chat == null ? text.trim().toLowerCase() : null;
+  }
+
+  /// Who "@" can find: your friends, the people in your DMs and group chats, and this server's members.
+  List<User> _matches(String query) {
+    final state = widget.state;
+    final me = state.user?.id;
+    final seen = <String>{};
+    final all = [
+      for (final u in [
+        ...state.friends.friends,
+        for (final d in state.dms) ...d.members,
+        ...?state.group?.members,
+      ])
+        if (u.id != me && seen.add(u.id)) u,
+    ];
+    bool has(User u, bool Function(String) test) =>
+        test(u.name.toLowerCase()) || test(shownName(u.username).toLowerCase());
+    // Names that start with what's typed first, then ones that have it anywhere.
+    return [
+      ...all.where((u) => has(u, (n) => n.startsWith(query))),
+      ...all.where((u) => !has(u, (n) => n.startsWith(query)) && has(u, (n) => n.contains(query))),
+    ].take(8).toList();
+  }
+
+  /// Opens (or starts) your DM with [person], closing the search.
+  Future<void> _message(User person) async {
+    final state = widget.state;
+    final navigator = Navigator.of(context);
+    final wide = MediaQuery.sizeOf(context).width >= 820;
+    navigator.pop();
+    try {
+      await state.messageUser(person.id);
+      if (!wide && state.chat != null) {
+        // On a phone the DM opens as its own page, from the main screen.
+        final opened = state.chat!;
+        navigator.popUntil((route) => route.isFirst);
+        unawaited(navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, opened))));
+      }
+    } catch (e) {
+      if (widget.outer.mounted) showError(widget.outer, e);
+    }
+  }
 
   /// The people the results can be from: the server's members, or the DM's or group chat's.
   List<User> get _people {
@@ -92,6 +152,12 @@ class _SearchDialogState extends State<_SearchDialog> {
   bool get _ready => words.text.trim().isNotEmpty || from != null;
 
   Future<void> _search({bool next = false}) async {
+    if (_personQuery != null) {
+      // Enter picks the first person found.
+      final first = _matches(_personQuery!).firstOrNull;
+      if (!next && first != null) unawaited(_message(first));
+      return;
+    }
     if (!_ready || (next && loading)) return;
     final ticket = ++_ticket;
     setState(() {
@@ -221,6 +287,8 @@ class _SearchDialogState extends State<_SearchDialog> {
   Widget build(BuildContext context) {
     final list = hits;
     final corner = widget.corner;
+    final people = _personQuery;
+    final noChat = widget.chat == null;
     final screen = MediaQuery.sizeOf(context);
     return AlertDialog(
       alignment: corner == null ? null : Alignment.topRight,
@@ -230,7 +298,13 @@ class _SearchDialogState extends State<_SearchDialog> {
       contentPadding: corner == null ? null : const EdgeInsets.all(16),
       title: corner != null
           ? null
-          : const Row(children: [Icon(Icons.search), SizedBox(width: 8), Text('Search messages')]),
+          : Row(
+              children: [
+                const Icon(Icons.search),
+                const SizedBox(width: 8),
+                Text(noChat ? 'Find someone' : 'Search messages'),
+              ],
+            ),
       content: SizedBox(
         width: corner == null ? 520 : 440,
         child: Column(
@@ -242,19 +316,23 @@ class _SearchDialogState extends State<_SearchDialog> {
               autofocus: true,
               textInputAction: TextInputAction.search,
               decoration: InputDecoration(
-                hintText: chat.isServer && wholeServer
-                    ? 'Search the server'
-                    : 'Search ${chat.isServer ? '#' : ''}${chat.channelName}',
+                hintText: noChat
+                    ? 'Find someone to message'
+                    : chat.isServer && wholeServer
+                    ? 'Search the server, or @ someone'
+                    : 'Search ${chat.isServer ? '#' : ''}${chat.channelName}, or @ someone',
                 prefixIcon: const Icon(Icons.search),
                 suffixIcon: IconButton(
                   tooltip: 'Search',
                   icon: const Icon(Icons.arrow_forward),
-                  onPressed: _ready ? () => _search() : null,
+                  onPressed: _ready && (people == null || _matches(people).isNotEmpty) ? () => _search() : null,
                 ),
               ),
               onChanged: (_) => setState(() {}),
               onSubmitted: (_) => _search(),
             ),
+            if (people != null) ...[const SizedBox(height: 8), Flexible(child: _peopleList(people))],
+            if (people == null) ...[
             const SizedBox(height: 10),
             Wrap(
               spacing: 8,
@@ -321,6 +399,7 @@ class _SearchDialogState extends State<_SearchDialog> {
               ),
             const SizedBox(height: 8),
             Flexible(child: _results(list)),
+            ],
           ],
         ),
       ),
@@ -328,6 +407,36 @@ class _SearchDialogState extends State<_SearchDialog> {
       actions: corner != null
           ? null
           : [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
+    );
+  }
+
+  /// The people "@" finds, picked to open your DM with them.
+  Widget _peopleList(String query) {
+    final found = _matches(query);
+    if (found.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 16),
+        child: Text('No one found.', style: TextStyle(color: mutedText)),
+      );
+    }
+    return ListView(
+      shrinkWrap: true,
+      children: [
+        for (final (i, u) in found.indexed)
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+            // The first is what Enter opens.
+            selected: i == 0,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            leading: Avatar(u.username, size: 32, status: widget.state.statusOf(u)),
+            title: Text(u.name, overflow: TextOverflow.ellipsis),
+            subtitle: u.name == shownName(u.username)
+                ? null
+                : Text(shownName(u.username), style: const TextStyle(fontSize: 12, color: mutedText)),
+            trailing: const Icon(Icons.chat_bubble_outline, size: 18),
+            onTap: () => _message(u),
+          ),
+      ],
     );
   }
 

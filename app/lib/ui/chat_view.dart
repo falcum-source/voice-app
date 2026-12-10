@@ -42,7 +42,7 @@ import 'custom_status.dart';
 import 'levels_view.dart';
 import 'link_card.dart';
 import 'poll_view.dart';
-import 'message_search.dart';
+import 'message_search.dart' show showMessageSearch, isFindKey;
 import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
 import 'home_screen.dart' show MembersButton;
@@ -435,6 +435,9 @@ class _PinsDialogState extends State<_PinsDialog> {
 
 class ChatView extends StatefulWidget {
   const ChatView(this.state, this.chat, {super.key, this.showHeader = true});
+
+  /// Whether a chat is on screen (it takes Ctrl+F; with none, the main screen does).
+  static bool get anyOpen => _ChatViewState._open.isNotEmpty;
   final AppState state;
   final ChannelChat chat;
   final bool showHeader;
@@ -652,7 +655,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   // Typing while nothing else takes the keys (say after clicking a message) types into the message box, as if it
   // had been clicked first.
   bool _typedAnywhere(KeyEvent event) {
-    if (_isFind(event) && _hasKeyboard && mounted && !_isTickets) {
+    if (isFindKey(event) && _hasKeyboard && mounted && !_isTickets) {
       // Ctrl+F: the search, dropped down from the top right of the chat (the newest chat on screen takes it).
       if (_open.lastOrNull != this || !(ModalRoute.of(context)?.isCurrent ?? true)) return false;
       final box = context.findRenderObject() as RenderBox?;
@@ -692,15 +695,6 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final current = FocusManager.instance.primaryFocus?.context;
     return current != null &&
         (current.widget is EditableText || current.findAncestorWidgetOfExactType<EditableText>() != null);
-  }
-
-  static bool _isFind(KeyEvent event) {
-    final keys = HardwareKeyboard.instance;
-    return event is KeyDownEvent &&
-        event.logicalKey == LogicalKeyboardKey.keyF &&
-        (keys.isControlPressed || keys.isMetaPressed) &&
-        !keys.isAltPressed &&
-        !keys.isShiftPressed;
   }
 
   static bool _isPaste(KeyEvent event) {
