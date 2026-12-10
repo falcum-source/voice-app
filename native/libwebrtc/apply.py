@@ -14,6 +14,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 # Our H.264 encoder, and our H.265 decoder in place of the library's (which showed shared screens black or at about
 # a frame a second; see wmf_h265_decoder.h).
 for name in ('wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
+             'wmf_av1_encoder.h', 'wmf_av1_encoder.cc', 'wmf_av1_factory.h', 'wmf_av1_factory.cc',
              'wmf_h265_decoder.h', 'wmf_h265_decoder.cc'):
     shutil.copy2(os.path.join(here, 'src', name), os.path.join(lib, 'src', 'win', name))
 
@@ -34,7 +35,11 @@ replace_once(os.path.join(lib, 'BUILD.gn'),
              '      "src/win/wmf_h264_encoder.cc",\n'
              '      "src/win/wmf_h264_encoder.h",\n'
              '      "src/win/wmf_h264_factory.cc",\n'
-             '      "src/win/wmf_h264_factory.h",\n')
+             '      "src/win/wmf_h264_factory.h",\n'
+             '      "src/win/wmf_av1_encoder.cc",\n'
+             '      "src/win/wmf_av1_encoder.h",\n'
+             '      "src/win/wmf_av1_factory.cc",\n'
+             '      "src/win/wmf_av1_factory.h",\n')
 replace_once(os.path.join(lib, 'BUILD.gn'),
              '    "../media:rtc_media_base",\n',
              '    "../media:rtc_media_base",\n'
@@ -43,12 +48,13 @@ replace_once(os.path.join(lib, 'BUILD.gn'),
 factory = os.path.join(lib, 'src', 'rtc_peerconnection_factory_impl.cc')
 replace_once(factory,
              '#include "src/win/wmf_h265_factory.h"\n',
-             '#include "src/win/wmf_h265_factory.h"\n#include "src/win/wmf_h264_factory.h"\n')
+             '#include "src/win/wmf_h265_factory.h"\n#include "src/win/wmf_h264_factory.h"\n'
+             '#include "src/win/wmf_av1_factory.h"\n')
 replace_once(factory,
              '        webrtc::CreateWmfH265EncoderFactory(\n'
              '            webrtc::CreateBuiltinVideoEncoderFactory()),\n',
-             '        webrtc::CreateWmfH265EncoderFactory(webrtc::CreateWmfH264EncoderFactory(\n'
-             '            webrtc::CreateBuiltinVideoEncoderFactory())),\n')
+             '        webrtc::CreateWmfH265EncoderFactory(webrtc::CreateWmfAv1EncoderFactory(\n'
+             '            webrtc::CreateWmfH264EncoderFactory(webrtc::CreateBuiltinVideoEncoderFactory()))),\n')
 # Shared screens in H.264 decoded on the graphics card too (Windows' decoder, WebRTC's own as the fallback).
 replace_once(factory,
              '        webrtc::CreateWmfH265DecoderFactory(\n'
