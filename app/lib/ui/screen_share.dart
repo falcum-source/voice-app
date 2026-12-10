@@ -38,6 +38,7 @@ Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
   await voice.setScreenShare(
     true,
     sourceId: choice.sourceId,
+    window: choice.window,
     cameraId: choice.cameraId,
     label: choice.label,
     quality: choice.quality,
@@ -50,6 +51,7 @@ Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
 class ShareChoice {
   const ShareChoice({
     this.sourceId,
+    this.window = false,
     this.cameraId,
     required this.label,
     required this.quality,
@@ -57,6 +59,8 @@ class ShareChoice {
     this.h265,
   });
   final String? sourceId;
+  /// Whether [sourceId] is an app's window (closing the app ends the stream).
+  final bool window;
   /// Whether it goes out in H.265 (null where that can't be chosen).
   final bool? h265;
   /// Whether the screen's sound goes too (null for a camera, which has none).
@@ -184,6 +188,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
         if (source == null) return null;
         return ShareChoice(
           sourceId: source.id,
+          window: _kind == _ShareKind.window,
           label: source.name,
           quality: _quality,
           sound: _sound,
