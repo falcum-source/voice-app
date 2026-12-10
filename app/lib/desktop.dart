@@ -37,6 +37,15 @@ class Desktop {
     }
   }
 
+  /// The size in pixels of the window a window source ([id], from the screen sharing list) shares; null when unknown.
+  static Future<({int width, int height})?> windowSize(String id) async {
+    final handle = int.tryParse(id);
+    if (handle == null) return null;
+    final size = await _call<List<Object?>>('windowSize', {'id': handle});
+    if (size == null || size.length < 2) return null;
+    return (width: (size[0] as num).toInt(), height: (size[1] as num).toInt());
+  }
+
   /// Shows [count] in a red dot on the taskbar button (none for 0).
   static Future<void> badge(int count) async {
     final problem = await _call<String>('badge', {'count': count});
