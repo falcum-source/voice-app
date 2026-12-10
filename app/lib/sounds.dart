@@ -1,5 +1,6 @@
-// The short chimes for joining and leaving voice (a rising one in, a falling one out), and for messages. A seasonal
-// theme (Settings → Appearance) has its own set: assets/sounds/<theme>_join.wav and so on.
+// The short chimes for joining and leaving voice (a rising one in, a falling one out), and for messages, and the
+// ringtone while someone calls you. A seasonal theme (Settings → Appearance) has its own set:
+// assets/sounds/<theme>_join.wav and so on.
 import 'dart:async';
 
 import 'package:audioplayers/audioplayers.dart';
@@ -46,6 +47,20 @@ class Sounds {
       }
       await alerts.setVolume(_alertLoudness * alertVolume);
       _alerts = alerts;
+      final ring = AudioPlayer();
+      if (defaultTargetPlatform == TargetPlatform.android && !kIsWeb) {
+        await ring.setAudioContext(
+          AudioContext(
+            android: const AudioContextAndroid(
+              audioFocus: AndroidAudioFocus.none,
+              contentType: AndroidContentType.sonification,
+              usageType: AndroidUsageType.notification,
+            ),
+          ),
+        );
+      }
+      await ring.setVolume(_alertLoudness * alertVolume);
+      _ring = ring;
     } catch (e) {
       debugPrint('Sounds unavailable: $e');
     }
@@ -101,13 +116,74 @@ class Sounds {
   /// A new message in a DM or group chat.
   void message() => _play(_sound('message'), alert: true);
 
-  /// How loud pings and messages are (Settings → Notifications), from 0.1 (soft) to 1 (as loud as they go).
+  /// How loud pings, messages and the ringtone are (Settings → Notifications), from 0.1 (soft) to 1 (as loud as
+  /// they go).
   double alertVolume = 1;
   static const _alertLoudness = .6; // the player's volume at full
 
   void setAlertVolume(double volume) {
     alertVolume = volume.clamp(.1, 1);
     unawaited(_alerts?.setVolume(_alertLoudness * alertVolume).catchError((Object _) {}));
+    unawaited(_ring?.setVolume(_alertLoudness * alertVolume).catchError((Object _) {}));
+  }
+
+  // ---------- The ringtone ----------
+
+  /// Whether a call to you rings (Settings → Notifications).
+  bool get ringSound => _ringSound;
+  bool _ringSound = true;
+  set ringSound(bool on) {
+    _ringSound = on;
+    _updateRing();
+  }
+
+  /// Someone's calling you in a DM or group chat ([on]), or no longer is (you answered or declined, they hung up, or
+  /// it rang out): the ringtone plays over and over until then. While you're in another call it plays once, so it
+  /// doesn't keep going over the people you're talking with.
+  void calling(bool on) {
+    _calling = on;
+    _updateRing();
+  }
+
+  /// The ringtone once, to hear what it's like (Settings → Notifications). Not while a call rings.
+  void ringSample() {
+    if (!_ringing) _startRing(loop: false);
+  }
+
+  AudioPlayer? _ring;
+  bool _calling = false;
+  bool _ringing = false;
+
+  void _updateRing() {
+    final ring = _calling && _ringSound;
+    if (ring == _ringing) return;
+    _ringing = ring;
+    if (ring) {
+      _startRing(loop: !inCall());
+    } else {
+      unawaited(_ring?.stop().catchError((Object _) {}));
+    }
+  }
+
+  void _startRing({required bool loop}) {
+    final player = _ring;
+    if (player == null) return;
+    // iPhone sound fixes (audio_mode.dart), as for pings and messages.
+    if (inCall()) {
+      if (iphoneFix('noChimes')) return;
+      if (iphoneFix('hushChimes')) unawaited(hushMic(const Duration(milliseconds: 1500)));
+    }
+    unawaited(
+      () async {
+        await iphoneAudio(duck: false); // over your music, and silent with the phone on silent
+        await player.setReleaseMode(loop ? ReleaseMode.loop : ReleaseMode.stop);
+        await player.play(AssetSource('sounds/ring.wav'));
+        // Answered, declined or hung up while it was starting.
+        if (loop && !_ringing) await player.stop();
+      }().catchError((Object e) {
+        debugPrint('Couldn’t play the ringtone: $e');
+      }),
+    );
   }
 
   AudioPlayer? _alerts;

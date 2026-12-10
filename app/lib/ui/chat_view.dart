@@ -45,7 +45,7 @@ import 'poll_view.dart';
 import 'message_search.dart' show showMessageSearch, isFindKey;
 import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
-import 'home_screen.dart' show MembersButton, channelIcon;
+import 'home_screen.dart' show MembersButton, channelIcon, openChannel;
 import 'font_choices.dart' show nameStyleOf;
 import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
@@ -535,7 +535,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   void Function()? _stopBrowserPictures;
 
   /// People to @mention for what's typed after the @ before the cursor, most likely first; [picked] is highlighted.
-  /// What's being typed could be: people (after @) or the server's emojis (after :).
+  /// What's being typed could be: people (after @), the server's channels (after #) or its emojis (after :).
   List<Object> suggestions = [];
   int picked = 0;
   int? _mentionAt;
@@ -922,7 +922,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
-    // While @ or : suggestions show: up and down pick one, Enter or Tab puts it in, Escape hides them.
+    // While @, # or : suggestions show: up and down pick one, Enter or Tab puts it in, Escape hides them.
     if (suggestions.isNotEmpty) {
       if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
         final step = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
@@ -1364,14 +1364,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   // ---------- @mentions ----------
-  /// Who can be mentioned here: the server's members, or the group chat's (not in a one-to-one DM).
+  /// Who can be mentioned here: the server's members, or the DM's or group chat's people.
   List<User> get _people {
     final state = widget.state;
     final everyone = chat.isServer
         ? state.group?.members ?? const <User>[]
-        : chat.kind == 'group'
-        ? state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[]
-        : const <User>[];
+        : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[];
     return everyone.toList(); // yourself included: you can @mention yourself
   }
 
@@ -1392,7 +1390,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ? _typedMention.firstMatch(input.text.substring(0, selection.baseOffset))
         : null;
     if (match == null) {
-      _findEmoji(selection);
+      if (!_findChannel(selection)) _findEmoji(selection);
       return;
     }
     final typed = match[1]!.toLowerCase();
@@ -1454,6 +1452,35 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       for (final p in people) if (!rank.containsKey(p.username.toLowerCase())) p,
     ].take(6).toList();
     if (picked >= suggestions.length) picked = 0;
+  }
+
+  static final _typedChannel = RegExp(r'(?:^|\s)#([^\s#]*)$');
+
+  /// Looks for a # being typed just before the cursor in a server, and lists its text channels it could be: names
+  /// starting with what's typed first, then names with it anywhere, in the server's own order.
+  bool _findChannel(TextSelection selection) {
+    final group = _group;
+    final match = group != null && selection.isValid && selection.isCollapsed && editing == null
+        ? _typedChannel.firstMatch(input.text.substring(0, selection.baseOffset))
+        : null;
+    if (match == null) return false;
+    final typed = match[1]!.toLowerCase();
+    final at = selection.baseOffset - typed.length - 1;
+    if (at != _mentionAt) picked = 0;
+    _mentionAt = at;
+    if (at == _dismissedAt) {
+      suggestions = [];
+      return true;
+    }
+    final found = group!.channels.where((c) => c.name.toLowerCase().contains(typed)).toList();
+    // Stable: the server's order is kept within each group.
+    final starting = [for (final c in found) if (c.name.toLowerCase().startsWith(typed)) c];
+    suggestions = [
+      ...starting,
+      for (final c in found) if (!c.name.toLowerCase().startsWith(typed)) c,
+    ].take(8).toList();
+    if (picked >= suggestions.length) picked = 0;
+    return true;
   }
 
   static final _typedEmoji = RegExp(r'(?:^|\s):([A-Za-z0-9_+\-]{2,32})$');
@@ -1808,6 +1835,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     User person => _mention(person.handle),
     Role role => _mention(role.name),
     _PingAll all => _mention(all.name),
+    TextChannel channel => _putText('#${channel.name} '),
     CustomEmoji emoji => _putEmoji(emoji),
     _NamedEmoji emoji => _putStandard(emoji.emoji),
     _Command command => _putCommand(command),
@@ -2640,6 +2668,24 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                           style: const TextStyle(fontSize: 12, color: mutedText),
                         ),
                       ),
+                    ],
+                  ),
+                  TextChannel channel => Row(
+                    children: [
+                      SizedBox.square(
+                        dimension: 28,
+                        child: Center(child: Icon(channelIcon(channel), size: 20, color: mutedText)),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          channel.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      if (channel.id == chat.channelId)
+                        const Text('here', style: TextStyle(fontSize: 12, color: mutedText)),
                     ],
                   ),
                   _NamedEmoji emoji => Row(
@@ -4635,9 +4681,9 @@ class _LinkText extends StatefulWidget {
 }
 
 class _LinkTextState extends State<_LinkText> {
-  // Links, and @mentions (usernames are letters, numbers, dots and underscores).
+  // Links, @mentions (usernames are letters, numbers, dots and underscores) and #channels.
   static final _links = RegExp(
-    r'https?://[^\s<>"]+[^\s<>".,;:!?)\]]|(?<![\w@])@[A-Za-z0-9_.]*[A-Za-z0-9_]',
+    r'https?://[^\s<>"]+[^\s<>".,;:!?)\]]|(?<![\w@])@[A-Za-z0-9_.]*[A-Za-z0-9_]|(?<![\w#&/])#[^\s#<>]+',
     caseSensitive: false,
   );
   final _taps = <TapGestureRecognizer>[];
@@ -4770,6 +4816,32 @@ class _LinkTextState extends State<_LinkText> {
     for (final match in _links.allMatches(text)) {
       if (match.start > at) spans.addAll(_words(text.substring(at, match.start)));
       final url = match[0]!;
+      if (url.startsWith('#')) {
+        // A #channel of this server (the longest name it starts with, so "#general." links #general); else words.
+        final channel = _channelIn(url.substring(1));
+        if (channel == null) {
+          spans.addAll(_words(url));
+        } else {
+          final tap = TapGestureRecognizer()..onTap = () => _openChannel(channel);
+          _taps.add(tap);
+          spans.add(
+            TextSpan(
+              text: '#${channel.name}',
+              recognizer: tap,
+              mouseCursor: SystemMouseCursors.click,
+              style: TextStyle(
+                color: accent,
+                fontWeight: FontWeight.w700,
+                background: Paint()..color = accent.withValues(alpha: .14),
+              ),
+            ),
+          );
+          final rest = url.substring(channel.name.length + 1);
+          if (rest.isNotEmpty) spans.addAll(_words(rest));
+        }
+        at = match.end;
+        continue;
+      }
       if (url.startsWith('@')) {
         if (!widget.tags.contains(url.substring(1).toLowerCase())) {
           spans.addAll(_words(url));
@@ -4824,6 +4896,29 @@ class _LinkTextState extends State<_LinkText> {
   }
 
   List<InlineSpan> _words(String words) => withCustomEmojis(words, widget.group, 22);
+
+  /// The server's text channel [after] (what follows a #) names: the longest channel name it starts with, ending
+  /// where a word does.
+  TextChannel? _channelIn(String after) {
+    final chat = widget.chat;
+    final group = widget.group;
+    if (group == null || chat == null || !chat.isServer) return null;
+    final lower = after.toLowerCase();
+    TextChannel? best;
+    for (final c in group.channels) {
+      final name = c.name.toLowerCase();
+      if (name.isEmpty || !lower.startsWith(name)) continue;
+      if (lower.length > name.length && RegExp(r'[\w-]').hasMatch(lower[name.length])) continue;
+      if (best == null || name.length > best.name.length) best = c;
+    }
+    return best;
+  }
+
+  void _openChannel(TextChannel channel) {
+    final state = AppScope.of(context);
+    if (state.chat?.channelId == channel.id) return;
+    openChannel(context, state, channel);
+  }
 }
 
 /// Who an @mention in [chat] names: someone in this server or group chat, in the DM, a friend, or you (by the

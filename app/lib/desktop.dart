@@ -191,6 +191,10 @@ class Desktop {
     return null;
   }
 
+  /// The fonts installed on this computer, by family name (windows/runner/fonts.cpp). Empty where they can't be listed.
+  static Future<List<String>> installedFonts() async =>
+      [...?(await _call<List<Object?>>('installedFonts'))?.whereType<String>()];
+
   /// The processor's name and the graphics cards' ({processor, graphicsCards}).
   static Future<Map<Object?, Object?>?> machine() => _call<Map<Object?, Object?>>('machine');
 }

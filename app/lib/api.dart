@@ -1071,6 +1071,8 @@ class VoiceRoom {
     this.position = 0,
     this.userLimit = 0,
     this.viewRoles,
+    this.joinRoles,
+    this.canJoin = true,
   ]);
   final String id;
   final String name;
@@ -1081,6 +1083,12 @@ class VoiceRoom {
 
   /// Only for those who can manage channels: the roles it's private to, or null for everyone.
   final List<String>? viewRoles;
+
+  /// Only for those who can manage channels: the roles that can join it, or null for everyone who sees it.
+  final List<String>? joinRoles;
+
+  /// Whether you can join it (false: you see it, but only some roles can join).
+  final bool canJoin;
 
   /// The category it's in (null: none, above them all), and its place there (shared with the text channels).
   final String? categoryId;
@@ -1107,6 +1115,8 @@ class VoiceRoom {
       (json['position'] as num?)?.toInt() ?? 0,
       (json['userLimit'] as num?)?.toInt() ?? 0,
       (json['viewRoles'] as List?)?.cast<String>(),
+      (json['joinRoles'] as List?)?.cast<String>(),
+      json['canJoin'] != false,
     );
   }
 }
@@ -2634,8 +2644,8 @@ class Api {
   Future<void> deleteRoom(String roomId) => _send('DELETE', '/api/rooms/$roomId');
 
   /// Who can see and join a voice room: role ids, or null for everyone.
-  Future<void> setRoomAccess(String roomId, List<String>? viewRoles) =>
-      _send('PATCH', '/api/rooms/$roomId', {'viewRoles': viewRoles});
+  Future<void> setRoomAccess(String roomId, List<String>? viewRoles, List<String>? joinRoles) =>
+      _send('PATCH', '/api/rooms/$roomId', {'viewRoles': viewRoles, 'joinRoles': joinRoles});
   Future<VoicePass> voicePass(String roomId) async {
     final json = await _send('POST', '/api/rooms/$roomId/token', {'device': device});
     return VoicePass(
