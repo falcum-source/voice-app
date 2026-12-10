@@ -565,6 +565,10 @@ test('servers can have their own emojis and an icon', async () => {
   // ...and on profile cards' mutual servers.
   const card = (await api('GET', `/api/users/${owner.user.id}`, { token: member.token })).body;
   assert.equal(card.mutualServers.find(x => x.id === group.id).icon, list.find(x => x.id === group.id).icon);
+  // Opened from the server, the card says when they joined it (not otherwise, nor for a server you're not in).
+  assert.equal(card.serverJoinedAt, undefined);
+  const inServer = (await api('GET', `/api/users/${owner.user.id}?server=${group.id}`, { token: member.token })).body;
+  assert.ok(inServer.serverJoinedAt > 0 && inServer.serverJoinedAt <= Date.now());
   assert.equal((await fetch(`${base}/api/groups/${group.id}/icon`, { headers: { authorization: 'Bearer ' + member.token } })).status, 200);
   g = (await api('DELETE', `/api/groups/${group.id}/icon`, { token: owner.token })).body.group;
   assert.equal(g.icon, undefined);
