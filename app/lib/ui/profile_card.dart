@@ -792,6 +792,32 @@ class _ProfileCardState extends State<_ProfileCard> {
                         Text('${joined.day} ${_months[joined.month - 1]} ${joined.year}'),
                       ],
                     ]),
+                    // Which app versions they're on: only Destinova's owners and admins get these from the server.
+                    if (p.apps case final apps? when apps.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      _box([
+                        const Text('APP VERSIONS (ADMINS ONLY)', style: _section),
+                        const SizedBox(height: 6),
+                        for (final a in apps)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Row(
+                              children: [
+                                Icon(_platformIcon(a.platform), size: 16, color: accent),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: SelectableText(
+                                    '${_platformName(a.platform)}: ${a.version ?? (a.build == null ? 'unknown' : 'older app')}'
+                                    '${a.build != null ? ' (build ${a.build})' : ''}',
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(_seenAgo(a.lastAt), style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
+                              ],
+                            ),
+                          ),
+                      ]),
+                    ],
                     // Their level in the server they were clicked in, when it has levels on.
                     if (widget.server?.members.where((m) => m.id == person.id).firstOrNull?.level case final level?
                         when widget.server!.levels) ...[
@@ -1191,4 +1217,29 @@ class _PlayingState extends State<_Playing> {
       ],
     );
   }
+}
+
+IconData _platformIcon(String platform) => switch (platform) {
+  'windows' => Icons.desktop_windows,
+  'android' => Icons.android,
+  'ios' => Icons.phone_iphone,
+  _ => Icons.language,
+};
+
+String _platformName(String platform) => switch (platform) {
+  'windows' => 'Windows',
+  'android' => 'Android',
+  'ios' => 'iPhone',
+  'browser' => 'Website',
+  _ => platform,
+};
+
+/// When an app was last used: "just now", "5m ago", "3h ago", "2d ago", or the date.
+String _seenAgo(DateTime t) {
+  final d = DateTime.now().difference(t);
+  if (d.inMinutes < 1) return 'just now';
+  if (d.inHours < 1) return '${d.inMinutes}m ago';
+  if (d.inDays < 1) return '${d.inHours}h ago';
+  if (d.inDays < 30) return '${d.inDays}d ago';
+  return '${t.day}/${t.month}/${t.year}';
 }

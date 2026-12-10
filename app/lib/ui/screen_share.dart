@@ -90,9 +90,33 @@ enum _ShareKind { screen, window, camera }
 class _GoLiveDialogState extends State<GoLiveDialog> {
   late ScreenQuality _picked = widget.voice.screenQuality;
 
-  /// Sharing a screen in the Windows app, nothing above your biggest screen's size is offered (a 1080p screen can't
-  /// go out at 1440p); a window or camera goes out at most at its own size once live (see VoiceController._sentAt).
-  double? get _screenHeight => _kind == _ShareKind.screen ? VoiceController.biggestScreen : null;
+  /// The chosen window's size, checked when it's picked (see [_checkWindow]).
+  ({String id, double short})? _window;
+
+  /// In the Windows app, nothing bigger than what you share is offered: for a screen your biggest screen's size, for
+  /// a window that window's (a 1080p screen or window can't go out at 1440p). A camera goes out at most at its own
+  /// size once live (see VoiceController._sentAt).
+  double? get _screenHeight => switch (_kind) {
+    _ShareKind.screen => VoiceController.biggestScreen,
+    _ShareKind.window => _window?.id == _selected ? _window?.short : null,
+    _ShareKind.camera => null,
+  };
+
+  /// Says when what you share is smaller than the quality, so it goes out at its own size.
+  String _sizeNote() {
+    final h = _screenHeight;
+    if (h == null || h + 8 >= _quality.height) return '';
+    return ' Goes out at ${h.round()}p, the size of ${_kind == _ShareKind.window ? 'this window' : 'your screen'}.';
+  }
+
+  /// Reads the chosen window's size, so the quality locks to fit it.
+  Future<void> _checkWindow() async {
+    final id = _selected;
+    if (kIsWeb || _kind != _ShareKind.window || id == null) return;
+    final size = await Desktop.windowSize(id);
+    if (!mounted || size == null || id != _selected) return;
+    setState(() => _window = (id: id, short: math.min(size.width, size.height).toDouble()));
+  }
 
   ScreenQuality get _quality => VoiceController.fitting(_picked, _screenHeight);
   late bool _sound = widget.voice.shareScreenSound;
@@ -208,7 +232,10 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
     }
   }
 
-  void _goLive() {
+  Future<void> _goLive() async {
+    // A window's size is known before it goes out, so its quality is locked to fit it.
+    if (_kind == _ShareKind.window && _window?.id != _selected) await _checkWindow();
+    if (!mounted) return;
     final choice = _choice;
     if (choice != null) Navigator.pop(context, choice);
   }
@@ -273,7 +300,9 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
                     value: q,
                     label: Text(q.label),
                     enabled: !VoiceController.tallerThan(q, _screenHeight),
-                    tooltip: VoiceController.tallerThan(q, _screenHeight) ? 'Bigger than your screen' : null,
+                    tooltip: VoiceController.tallerThan(q, _screenHeight)
+                        ? 'Bigger than ${_kind == _ShareKind.window ? 'this window' : 'your screen'}'
+                        : null,
                   ),
               ],
               selected: {_quality},
@@ -282,7 +311,8 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             const SizedBox(height: 6),
             Text(
               '${_quality.hint} About ${_uploadMbps(widget.voice, _quality)} Mbit/s upload. '
-              'Viewers with slower internet get a smaller copy.',
+              'Viewers with slower internet get a smaller copy.'
+              '${_sizeNote()}',
               style: const TextStyle(color: mutedText, fontSize: 12),
             ),
             if (VoiceController.choosesWhatToShare) ...[
@@ -417,10 +447,13 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
           _SourceTile(
             source: s,
             selected: s.id == _selected,
-            onTap: () => setState(() => _selected = s.id),
+            onTap: () {
+              setState(() => _selected = s.id);
+              unawaited(_checkWindow());
+            },
             onDoubleTap: () {
               setState(() => _selected = s.id);
-              _goLive();
+              unawaited(_goLive());
             },
           ),
       ],

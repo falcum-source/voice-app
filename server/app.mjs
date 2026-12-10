@@ -439,7 +439,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     req.user = user;
     req.tokenHash = hashToken(token);
     seen(user.id);
-    notePlatform(user.id, platformOf(req));
+    notePlatform(user.id, platformOf(req), appBuildOf(req));
     next();
   }
 
@@ -462,8 +462,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   };
   const pq = {
     has: db.prepare('SELECT 1 FROM user_platforms WHERE user_id = ? AND platform = ?'),
-    note: db.prepare(`INSERT INTO user_platforms (user_id, platform, last_at) VALUES (?, ?, ?)
-      ON CONFLICT(user_id, platform) DO UPDATE SET last_at = excluded.last_at`),
+    note: db.prepare(`INSERT INTO user_platforms (user_id, platform, last_at, build, version) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, platform) DO UPDATE SET last_at = excluded.last_at,
+        build = coalesce(excluded.build, build), version = coalesce(excluded.version, version)`),
+    apps: db.prepare('SELECT platform, last_at, build, version FROM user_platforms WHERE user_id = ? ORDER BY last_at DESC'),
     groupsWithRoles: db.prepare(`SELECT DISTINCT r.group_id FROM roles r JOIN members m ON m.group_id = r.group_id
       WHERE m.user_id = ? AND r.platform IS NOT NULL`),
     roles: db.prepare('SELECT * FROM roles WHERE group_id = ? AND platform IS NOT NULL'),
@@ -485,14 +487,22 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       .run().changes;
     if (known) for (const { group_id } of db.prepare('SELECT DISTINCT group_id FROM roles WHERE platform IS NOT NULL').all()) syncPlatformRoles(group_id);
   }
-  const platformWritten = new Map(); // `user:platform` → when it was last written (at most once an hour each)
-  function notePlatform(userId, platform) {
+  // The app's build (x-app-build, the run number; 0 or missing for a build made by hand) and version name
+  // (x-app-version, e.g. 0.1.16 or 0.1.17-test.640; only newer apps send it), for the admins' look at who is on what.
+  const appBuildOf = req => {
+    const build = Number.parseInt(String(req.get('x-app-build') ?? ''), 10);
+    const version = String(req.get('x-app-version') ?? '').trim().slice(0, 40);
+    return { build: build > 0 ? build : null, version: /^[\w.+-]+$/.test(version) ? version : null };
+  };
+  const platformWritten = new Map(); // `user:platform` → { at, build, version } last written (once an hour, or on a new build)
+  function notePlatform(userId, platform, { build = null, version = null } = {}) {
     if (!platform) return;
     const key = `${userId}:${platform}`;
-    if (now() - (platformWritten.get(key) ?? 0) < 3600e3) return;
-    platformWritten.set(key, now());
+    const last = platformWritten.get(key);
+    if (last && now() - last.at < 3600e3 && last.build === build && last.version === version) return;
+    platformWritten.set(key, { at: now(), build, version });
     const first = !pq.has.get(userId, platform);
-    pq.note.run(userId, platform, now());
+    pq.note.run(userId, platform, now(), build, version);
     if (!first) return;
     for (const { group_id } of pq.groupsWithRoles.all(userId)) {
       syncPlatformRoles(group_id);
@@ -1951,6 +1961,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ...(serverJoinedAt && { serverJoinedAt }),
       ...(other.id !== me && friendsOnlyFor(me, other.id) && { friendsOnly: true }),
       ...(other.id !== me && !q.isFriend.get(me, other.id) && q.dmsFriendsOnly.get(other.id)?.on_ === 2 && { messageRequests: true }),
+      // For Destinova's owners and admins only: which app versions they last used, on which platform and when.
+      ...(moderation.isAdmin(req.user) && { apps: pq.apps.all(other.id)
+        .map(a => ({ platform: a.platform, lastAt: a.last_at, build: a.build ?? null, version: a.version ?? null })) }),
     };
   }));
 
