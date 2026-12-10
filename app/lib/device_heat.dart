@@ -8,7 +8,6 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import 'audio_mode.dart' show isIOS;
@@ -34,9 +33,6 @@ class DeviceHeat {
     _started = true;
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'thermal' && call.arguments is int) state.value = call.arguments as int;
-      // Back in front (AppDelegate.swift): draw the screen again. iOS sometimes showed only the dark window behind
-      // the app after switching back to it (mostly during a call), until something on screen changed.
-      if (call.method == 'redraw') _redraw();
     });
     unawaited(
       _channel
@@ -46,14 +42,6 @@ class DeviceHeat {
           })
           .catchError((Object e) => debugPrint('Device heat: $e')),
     );
-  }
-
-  static void _redraw() {
-    SchedulerBinding.instance.scheduleForcedFrame();
-    // Once more a little later, should iOS not have handed the screen back yet for the first one.
-    for (final ms in const [150, 600]) {
-      Timer(Duration(milliseconds: ms), SchedulerBinding.instance.scheduleForcedFrame);
-    }
   }
 
   /// The app's processor time so far in seconds (user + system), its memory in MB and the thermal state; null where
