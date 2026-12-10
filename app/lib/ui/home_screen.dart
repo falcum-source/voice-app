@@ -1517,8 +1517,8 @@ const channelKinds = [
   (
     'tickets',
     'Tickets',
-    'Bug reports, feature requests and questions. People vote for them and add to them; '
-        'moderators set their status. Limit who sees it with the channel\'s roles (say, testers only).',
+    'Bug reports, support requests, questions: you choose the types. People add to them (and vote, if on); '
+        'moderators and helper roles set their status. Can be private: each person sees only their own.',
     Icons.confirmation_number_outlined,
   ),
   (

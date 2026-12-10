@@ -205,3 +205,86 @@ test('pictures with a ticket and its replies', async () => {
     assert.equal((await fetch(`${base}/api/pictures/${id}`, { headers: { authorization: 'Bearer ' + ana.token } })).status, 404);
   }
 });
+
+test('each server sets up its own tickets channel: types, private tickets, votes, words and helper roles', async () => {
+  const [ana, ben, cy, dee] = [await person('sana'), await person('sben'), await person('scy'), await person('sdee')];
+  let group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Shop' } })).body.group;
+  for (const who of [ben, cy, dee]) await api('POST', '/api/groups/join', { token: who.token, body: { code: group.inviteCode } });
+  group = (await api('POST', `/api/groups/${group.id}/roles`, { token: ana.token, body: { name: 'Support' } })).body.group;
+  const support = group.roles.find(r => r.name === 'Support').id;
+  await api('PUT', `/api/groups/${group.id}/members/${dee.id}/roles`, { token: ana.token, body: { roleIds: [support] } });
+  const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: ana.token, body: { name: 'support', kind: 'tickets' } })).body.channel.id;
+  const list = who => api('GET', `/api/channels/${channel}/tickets`, { token: who.token });
+  const setUp = (who, body) => api('PUT', `/api/channels/${channel}/ticket-settings`, { token: who.token, body });
+
+  // The defaults, and who may change them.
+  let got = (await list(ben)).body;
+  assert.deepEqual(got.settings.types.map(t => t.id), ['bug', 'feature', 'question', 'other']);
+  assert.equal(got.settings.private, false);
+  assert.equal(got.settings.votes, true);
+  assert.equal(got.settings.helperRoles, undefined);
+  assert.equal(got.canSetUp, false);
+  assert.equal((await setUp(ben, { private: true })).status, 403);
+  assert.equal((await list(ana)).body.canSetUp, true);
+
+  // Bad settings.
+  assert.equal((await setUp(ana, { types: [] })).status, 400);
+  assert.equal((await setUp(ana, { types: [{ name: '' }] })).status, 400);
+  assert.equal((await setUp(ana, { types: Array.from({ length: 11 }, (_, i) => ({ name: `T${i}` })) })).status, 400);
+
+  // Its own types, private tickets, no votes, words above the list, a helper role and no app info.
+  const saved = await setUp(ana, {
+    types: [{ name: 'Order problem', icon: 'shop', hint: 'Your order number?' }, { id: 'refund', name: 'Refund', icon: 'nonsense' }],
+    private: true, votes: false, appInfo: false, intro: 'We answer within a day.', helperRoles: [support, 'not-a-role'],
+  });
+  assert.equal(saved.status, 200);
+  const types = saved.body.settings.types;
+  assert.equal(types.length, 2);
+  assert.equal(types[1].id, 'refund');
+  assert.equal(types[1].icon, 'note');
+  assert.deepEqual(saved.body.settings.helperRoles, [support]);
+  got = (await list(ben)).body;
+  assert.equal(got.settings.intro, 'We answer within a day.');
+  assert.equal(got.settings.private, true);
+
+  const open = (who, kind, title) => api('POST', `/api/channels/${channel}/tickets`, {
+    token: who.token, body: { kind, title, body: 'Help please.', appVersion: '0.1.9', platform: 'Windows' },
+  });
+  const mine = (await open(ben, types[0].id, 'Order 42 never came')).body.ticket;
+  assert.equal(mine.kindName, 'Order problem');
+  assert.equal(mine.kindIcon, 'shop');
+  assert.equal(mine.appVersion, undefined); // app info is off
+  // An app from before custom types sends a default type: it goes in as the first one.
+  const old = (await open(cy, 'bug', 'Charged twice')).body.ticket;
+  assert.equal(old.kind, types[0].id);
+  assert.equal((await open(cy, 'nonsense', 'What')).status, 400);
+
+  // Private: each person sees only their own; the owner and the helper role see them all.
+  assert.deepEqual((await list(ben)).body.tickets.map(t => t.title), ['Order 42 never came']);
+  assert.equal((await api('GET', `/api/tickets/${old.id}`, { token: ben.token })).status, 404);
+  assert.equal((await api('POST', `/api/tickets/${old.id}/replies`, { token: ben.token, body: { text: 'me too' } })).status, 404);
+  assert.equal((await list(ana)).body.tickets.length, 2);
+  const helper = (await list(dee)).body;
+  assert.equal(helper.tickets.length, 2);
+  assert.equal(helper.canManage, true);
+  assert.equal(helper.canSetUp, false);
+  assert.equal((await api('PATCH', `/api/tickets/${old.id}`, { token: dee.token, body: { status: 'in_progress' } })).status, 200);
+  assert.equal((await api('PATCH', `/api/tickets/${old.id}`, { token: ben.token, body: { status: 'done' } })).status, 404);
+
+  // Others' new tickets light the channel up only for those who see them.
+  const unread = async who => (await api('GET', `/api/groups/${group.id}`, { token: who.token })).body.group.channels.find(c => c.id === channel).unread;
+  await open(cy, 'refund', 'Refund my order');
+  assert.equal(await unread(ben), 0);
+  assert.ok((await unread(dee)) > 0);
+
+  // Votes are off.
+  assert.equal((await api('PUT', `/api/tickets/${mine.id}/vote`, { token: ben.token, body: { vote: true } })).status, 400);
+
+  // Back to the defaults.
+  const reset = await setUp(ana, { types: null, private: false, votes: true });
+  assert.deepEqual(reset.body.settings.types.map(t => t.id), ['bug', 'feature', 'question', 'other']);
+  assert.equal((await list(ben)).body.tickets.length, 3);
+  // A ticket of a type that was taken out shows as "Other".
+  assert.equal((await list(ben)).body.tickets.find(t => t.id === mine.id).kindName, 'Other');
+  assert.equal((await api('PUT', `/api/tickets/${mine.id}/vote`, { token: ben.token, body: { vote: true } })).status, 200);
+});
