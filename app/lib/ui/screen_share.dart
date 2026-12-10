@@ -50,7 +50,7 @@ Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
     label: choice.label,
     quality: choice.quality,
     withSound: choice.sound,
-    h265: choice.h265,
+    codec: choice.codec,
   );
 }
 
@@ -63,13 +63,13 @@ class ShareChoice {
     required this.label,
     required this.quality,
     this.sound,
-    this.h265,
+    this.codec,
   });
   final String? sourceId;
   /// Whether [sourceId] is an app's window (closing the app ends the stream).
   final bool window;
-  /// Whether it goes out in H.265 (null where that can't be chosen).
-  final bool? h265;
+  /// The codec it goes out in (null where that can't be chosen).
+  final ScreenCodec? codec;
   /// Whether the screen's sound goes too (null for a camera, which has none).
   final bool? sound;
   final String? cameraId;
@@ -122,7 +122,9 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
 
   ScreenQuality get _quality => VoiceController.fitting(_picked, _screenHeight);
   late bool _sound = widget.voice.shareScreenSound;
-  late bool _h265 = widget.voice.shareInH265;
+  late ScreenCodec _codec = widget.voice.screenCodec;
+  bool _canBetter = false;
+  bool _canAv1 = false;
   bool _canH265 = false;
   _ShareKind _kind = _ShareKind.screen;
   final _sources = <String, DesktopCapturerSource>{};
@@ -146,9 +148,16 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
         ..add(desktopCapturer.onNameChanged.stream.listen(changed));
       unawaited(_loadSources());
     }
-    unawaited(VoiceController.canShareH265().then((can) {
-      if (mounted && can) setState(() => _canH265 = true);
-    }));
+    unawaited(() async {
+      final h265 = await VoiceController.canShareIn('h265'), av1 = await VoiceController.canShareIn('av1');
+      if (mounted && (h265 || av1)) {
+        setState(() {
+          _canBetter = true;
+          _canH265 = h265;
+          _canAv1 = av1;
+        });
+      }
+    }());
   }
 
   @override
@@ -216,7 +225,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
           cameraId: camera.deviceId,
           label: camera.label.isEmpty ? 'Camera' : camera.label,
           quality: _quality,
-          h265: _canH265 ? _h265 : null,
+          codec: _canBetter ? _codec : null,
         );
       case _ShareKind.screen:
       case _ShareKind.window:
@@ -229,7 +238,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
           label: source.name,
           quality: _quality,
           sound: _sound,
-          h265: _canH265 ? _h265 : null,
+          codec: _canBetter ? _codec : null,
         );
     }
   }
@@ -338,29 +347,46 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
                 ],
               ),
             ],
-            if (_canH265)
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                dense: true,
-                value: _h265,
-                onChanged: (on) => setState(() => _h265 = on ?? false),
-                title: const Text('Share in H.265'),
-                subtitle: const Text(
-                  'Sharper at the same bitrate, made on your graphics card. While someone watches who can’t play '
-                  'H.265, your screen goes out in H.264 instead.',
-                  style: TextStyle(color: mutedText, fontSize: 12),
-                ),
+            if (_canBetter) ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  const Text('Codec', style: TextStyle(fontWeight: FontWeight.w600)),
+                  const SizedBox(width: 12),
+                  DropdownBox<ScreenCodec>(
+                    value: _codec,
+                    items: [
+                      for (final c in ScreenCodec.values)
+                        if (c == _codec ||
+                            c == ScreenCodec.auto ||
+                            c == ScreenCodec.h264 ||
+                            (c == ScreenCodec.av1 && _canAv1) ||
+                            (c == ScreenCodec.h265 && _canH265))
+                          DropdownMenuItem<ScreenCodec>(value: c, child: Text(c.label)),
+                    ],
+                    onChanged: (c) => setState(() => _codec = c ?? _codec),
+                  ),
+                ],
               ),
-            if (_canH265 && VoiceController.h265Trouble != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Text(
-                  'H.265 didn’t start on this computer, so your screen goes out in H.264 until you open the app again. '
-                  'Why: ${VoiceController.h265Trouble}',
-                  style: const TextStyle(color: mutedText, fontSize: 12),
-                ),
+              const SizedBox(height: 4),
+              Text(
+                _codec == ScreenCodec.h264
+                    ? '${_codec.note}.'
+                    : '${_codec.note}. Made on your graphics card. While someone watches who can’t play it, your '
+                          'screen goes out in a codec they play instead.',
+                style: const TextStyle(color: mutedText, fontSize: 12),
               ),
+              for (final failed in VoiceController.codecTrouble.entries)
+                if (_codec != ScreenCodec.h264)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      '${failed.key == 'av1' ? 'AV1' : 'H.265'} didn’t start on this computer, so it’s left out until '
+                      'you open the app again. Why: ${failed.value}',
+                      style: const TextStyle(color: mutedText, fontSize: 12),
+                    ),
+                  ),
+            ],
             if (_limitNote() case final note?) ...[
               const SizedBox(height: 6),
               Text(note, style: const TextStyle(color: mutedText, fontSize: 12)),
