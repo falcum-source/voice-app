@@ -2243,10 +2243,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     ),
                   ),
                   // Mentions, emojis and commands being typed: a small box floating over the newest messages, lined up
-                  // with the message box (past the + and emoji buttons), so the chat itself doesn't move.
+                  // with the message box (past the + button, and the GIF button on a computer; see _composer), so the
+                  // chat itself doesn't move.
                   if (suggestions.isNotEmpty && chat.error != 'This channel was deleted.')
                     Positioned(
-                      left: 112,
+                      left: _compact(context) ? 62 : 112,
                       right: 12,
                       bottom: 0,
                       child: Align(alignment: Alignment.bottomLeft, child: _suggestionList()),
