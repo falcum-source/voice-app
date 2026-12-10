@@ -1,4 +1,5 @@
-// A video sent in a chat: its own player, not in a message bubble. A dark card with a play button until it's tapped,
+// A video sent in a chat: its own player, not in a message bubble. Its first frame (from the server; a dark card for
+// an encrypted one) with a play button until it's tapped,
 // then the video with a floating bar of controls (play and pause, a bar to skip along, sound on or off and how loud
 // (a slider beside the sound button, shown while the pointer is on it), full screen)
 // that fades while it plays. Loaded only when played, and then as it plays (streamed from a link the server signs); an
@@ -12,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 
 import '../api.dart';
+import '../pictures.dart';
 import '../video_source.dart';
 import 'media_download.dart';
 import 'theme.dart';
@@ -130,6 +132,12 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
     if (sent != null) await downloadMedia(context, widget.api, [sent]);
   }
 
+  /// The video's first frame, loading (kept with the other pictures, so scrolling back doesn't load it again).
+  Future<Uint8List?>? _posterOf(ChatPicture? sent) {
+    final poster = sent?.posterPicture;
+    return poster == null ? null : Pictures.instance.load(widget.api, poster);
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
@@ -154,6 +162,7 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
             child: player != null
                 ? _Playing(player, onFullScreen: () => _fullScreen(context, player, save: _save))
                 : _Cover(
+                    poster: _posterOf(m.picture),
                     sending: m.outgoing != null && m.picture == null,
                     loading: loading,
                     error: error,
@@ -166,9 +175,16 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
   }
 }
 
-/// Before it plays: a play button (or why it can't).
+/// Before it plays: its first frame with a play button (or why it can't).
 class _Cover extends StatelessWidget {
-  const _Cover({required this.sending, required this.loading, required this.error, required this.onTap});
+  const _Cover({
+    required this.poster,
+    required this.sending,
+    required this.loading,
+    required this.error,
+    required this.onTap,
+  });
+  final Future<Uint8List?>? poster;
   final bool sending;
   final bool loading;
   final String? error;
@@ -189,6 +205,30 @@ class _Cover extends StatelessWidget {
         onTap: onTap,
         child: Stack(
           children: [
+            if (poster != null)
+              Positioned.fill(
+                child: FutureBuilder<Uint8List?>(
+                  future: poster,
+                  builder: (context, got) {
+                    final bytes = got.data;
+                    if (bytes == null) return const SizedBox.shrink();
+                    // At most 640 pixels across: small enough to decode as it is.
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Image.memory(
+                          bytes,
+                          fit: BoxFit.cover,
+                          gaplessPlayback: true,
+                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                        ),
+                        // A little darker, so the play button and label stand out on a bright frame.
+                        ColoredBox(color: Colors.black.withValues(alpha: .18)),
+                      ],
+                    );
+                  },
+                ),
+              ),
             Center(
               child: sending || loading
                   ? SizedBox.square(dimension: 34, child: CircularProgressIndicator(strokeWidth: 2.5, color: accent))

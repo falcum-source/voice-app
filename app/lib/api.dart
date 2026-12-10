@@ -1406,13 +1406,19 @@ class InboxPage {
 
 /// A picture sent in a chat, and its size (to save its space before it has loaded).
 class ChatPicture {
-  ChatPicture(this.id, this.width, this.height, {this.chatId, this.enc, this.video = false});
+  ChatPicture(this.id, this.width, this.height, {this.chatId, this.enc, this.video = false, this.poster = false});
   final String id;
   final int width;
   final int height;
 
   /// A video, not a picture (fetched the same way).
   final bool video;
+
+  /// A video whose first frame the server keeps (not an encrypted one), to show before it's played.
+  final bool poster;
+
+  /// That first frame, loaded like a picture (a JPEG); null when there's none.
+  ChatPicture? get posterPicture => video && poster ? ChatPicture('$id/poster', width, height) : null;
 
   /// For an end-to-end encrypted picture: its conversation and the key version it was locked with.
   final String? chatId;
@@ -1425,6 +1431,7 @@ class ChatPicture {
     chatId: json['chat'] as String?,
     enc: (json['enc'] as num?)?.toInt(),
     video: video,
+    poster: json['poster'] == true,
   );
 }
 

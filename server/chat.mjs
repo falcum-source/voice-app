@@ -143,7 +143,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     insertPicture: db.prepare('INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, video) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     insertAttachment: db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, kind, name,
       wave, duration) VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?)`),
-    pictureInfo: db.prepare('SELECT id, channel_id, user_id, width, height, attached, enc, video FROM pictures WHERE id = ?'),
+    pictureInfo: db.prepare(`SELECT id, channel_id, user_id, width, height, attached, enc, video, length(poster) > 0 AS has_poster
+      FROM pictures WHERE id = ?`),
+    poster: db.prepare('SELECT channel_id, poster FROM pictures WHERE id = ?'),
     attachmentInfo: db.prepare('SELECT id, type, enc, kind, name, wave, duration, length(image) AS size FROM pictures WHERE id = ?'),
     isVideo: db.prepare('SELECT video FROM pictures WHERE id = ?'),
     attachmentKind: db.prepare('SELECT kind FROM pictures WHERE id = ?'),
@@ -371,7 +373,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // ---------- Shapes sent to the app ----------
   const pictureShape = id => {
     const p = q.pictureInfo.get(id);
-    return p ? { id: p.id, width: p.width, height: p.height, ...(p.enc && { enc: p.enc }) } : undefined;
+    return p ? { id: p.id, width: p.width, height: p.height, ...(p.enc && { enc: p.enc }), ...(p.has_poster && { poster: true }) }
+      : undefined;
   };
   // The error for an upload that's too big, as the server's other errors are.
   const tooBig = message => {
@@ -1085,7 +1088,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         media.remove(got.name);
         throw error;
       }
-      if (!enc) media.compressLater(id);
+      if (!enc) {
+        // Its first frame, shown in the chat before it's played (before it's made smaller, which may take a while).
+        await media.makePoster(id).catch(error => console.error(`Video ${id} got no poster:`, error.message));
+        media.compressLater(id);
+      }
       return { video: pictureShape(id) };
     }));
 
@@ -1168,6 +1175,19 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           return res.end(Buffer.from(picture.image));
         }
         media.send(req, res, next, picture);
+      } catch (error) {
+        next(error);
+      }
+    });
+
+    // A video's first frame (a JPEG), shown before it's played: `poster` in its shape says it has one. Never changes.
+    app.get('/api/pictures/:pictureId/poster', auth, (req, res, next) => {
+      try {
+        const row = q.poster.get(req.params.pictureId);
+        if (!row?.poster?.length) fail(404, 'That video has no picture.');
+        channelFor(req, row.channel_id);
+        res.set({ 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' });
+        res.end(Buffer.from(row.poster));
       } catch (error) {
         next(error);
       }
