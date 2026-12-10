@@ -52,7 +52,7 @@ void showSoundboard(BuildContext context, RoomSoundsController room) {
   final state = AppScope.of(context);
   final board = room.soundboard;
   unawaited(
-    showDialog<void>(
+    showAppDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Soundboard'),

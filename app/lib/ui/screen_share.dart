@@ -32,7 +32,7 @@ Future<void> toggleScreenShare(BuildContext context, VoiceController voice) asyn
 
 /// Opens [GoLiveDialog] and goes live with what's chosen (switching over if you're already live).
 Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
-  final choice = await showDialog<ShareChoice>(context: context, builder: (_) => GoLiveDialog(voice));
+  final choice = await showAppDialog<ShareChoice>(context: context, builder: (_) => GoLiveDialog(voice));
   if (choice == null) return;
   await voice.setScreenShare(
     true,
