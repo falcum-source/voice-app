@@ -90,6 +90,46 @@ const seasonalThemes = <SeasonalTheme>[
   ),
 ];
 
+/// How a message that @mentions you, or replies to one of yours, stands out (Settings → Appearance → Mentions and
+/// replies): 'classic' (the gold it always had), 'theme' (the accent, or the seasonal theme's colours), one of
+/// [highlightPresets], or 'custom' (two colours of your own, see [Appearance.highlightFrom]).
+const highlightPresets = <(String, String, List<Color>)>[
+  ('sunset', 'Sunset', [Color(0xFFFF5F6D), Color(0xFFFFC371)]),
+  ('ocean', 'Ocean', [Color(0xFF2E9BFF), Color(0xFF5EEAD4)]),
+  ('aurora', 'Aurora', [Color(0xFF6EE7B7), Color(0xFF8A7CFF)]),
+  ('candy', 'Candy', [Color(0xFFF472B6), Color(0xFFA78BFA)]),
+  ('ember', 'Ember', [Color(0xFFFF3D3D), Color(0xFFFF9A3D)]),
+  ('ice', 'Ice', [Color(0xFFBFE6FF), Color(0xFF7C8CFF)]),
+];
+
+/// A message bubble that @mentions you or replies to you: the classic gold, or the picked colours as a gradient, dark
+/// enough for white text, with a brighter outline in the same colours.
+BoxDecoration highlightDecoration({
+  BorderRadius borderRadius = const BorderRadius.all(Radius.circular(14)),
+  List<BoxShadow>? boxShadow,
+}) {
+  final colors = Appearance.instance.highlightColors;
+  if (colors.isEmpty) {
+    return BoxDecoration(
+      color: const Color(0xFF2C2A18),
+      borderRadius: borderRadius,
+      border: Border.all(color: const Color(0xFF7A6E2A)),
+      boxShadow: boxShadow,
+    );
+  }
+  const dark = Color(0xFF17181C);
+  return BoxDecoration(
+    gradient: LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: [for (final c in colors) Color.alphaBlend(c.withValues(alpha: .25), dark)],
+    ),
+    borderRadius: borderRadius,
+    border: GradientBoxBorder([for (final c in colors) Color.lerp(dark, c, .75)!]),
+    boxShadow: boxShadow,
+  );
+}
+
 SeasonalTheme? seasonalTheme(String? id) {
   for (final theme in seasonalThemes) {
     if (theme.id == id) return theme;
@@ -126,6 +166,45 @@ class Appearance extends ChangeNotifier {
   // Effects (snow, moving profile cards, sliding role names) only move while the app is the window you're using (on
   // a phone: open), and stop as soon as you switch away. Kept per device, not on the account.
   bool effectsOnlyInFront = true;
+  // How messages that @mention you or reply to you stand out (see [highlightPresets]), and the custom one's colours.
+  String highlight = 'classic';
+  int highlightFrom = 0xFF5F6D;
+  int highlightTo = 0xFFC371;
+
+  static String _knownHighlight(Object? v) =>
+      v == 'theme' || v == 'custom' || highlightPresets.any((p) => p.$1 == v) ? v as String : 'classic';
+
+  /// The colours of the highlight in use, from one side of the message to the other: empty for the classic gold.
+  List<Color> get highlightColors {
+    switch (highlight) {
+      case 'theme':
+        final theme = seasonTheme;
+        return theme != null ? [theme.glows[0], theme.glows[1]] : [accentColor, accentColor];
+      case 'custom':
+        return [Color(0xFF000000 | highlightFrom), Color(0xFF000000 | highlightTo)];
+    }
+    for (final (id, _, colors) in highlightPresets) {
+      if (id == highlight) return colors;
+    }
+    return const [];
+  }
+
+  void setHighlight(String choice) {
+    highlight = _knownHighlight(choice);
+    unawaited(_prefs?.setString('appearance.highlight', highlight));
+    _changed(byUser: true);
+  }
+
+  /// The custom highlight's two colours (RGB, no alpha); picking one also picks the custom highlight.
+  void setHighlightColors({int? from, int? to}) {
+    highlightFrom = (from ?? highlightFrom) & 0xFFFFFF;
+    highlightTo = (to ?? highlightTo) & 0xFFFFFF;
+    highlight = 'custom';
+    unawaited(_prefs?.setInt('appearance.highlightFrom', highlightFrom));
+    unawaited(_prefs?.setInt('appearance.highlightTo', highlightTo));
+    unawaited(_prefs?.setString('appearance.highlight', highlight));
+    _changed(byUser: true);
+  }
 
   /// The snow's quality choices: id, name and what it does.
   static const snowQualities = [
@@ -191,6 +270,9 @@ class Appearance extends ChangeNotifier {
     snowQuality = _knownQuality(prefs.getString('appearance.snowQuality'));
     snowPauseSharing = prefs.getBool('appearance.snowPauseSharing') ?? true;
     effectsOnlyInFront = prefs.getBool('appearance.effectsOnlyInFront') ?? true;
+    highlight = _knownHighlight(prefs.getString('appearance.highlight'));
+    highlightFrom = (prefs.getInt('appearance.highlightFrom') ?? highlightFrom) & 0xFFFFFF;
+    highlightTo = (prefs.getInt('appearance.highlightTo') ?? highlightTo) & 0xFFFFFF;
     _apply();
     if (seeThrough) unawaited(setSeeThrough(true, style: glassStyle));
   }
@@ -354,7 +436,10 @@ class Appearance extends ChangeNotifier {
     snowQuality = 'medium';
     snowPauseSharing = true;
     effectsOnlyInFront = true;
-    for (final key in ['appearance.snowQuality', 'appearance.snowPauseSharing', 'appearance.effectsOnlyInFront', 'appearance.season', 'appearance.snow', 'appearance.snowAlone', 'appearance.seasonSounds', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
+    highlight = 'classic';
+    highlightFrom = 0xFF5F6D;
+    highlightTo = 0xFFC371;
+    for (final key in ['appearance.highlight', 'appearance.highlightFrom', 'appearance.highlightTo', 'appearance.snowQuality', 'appearance.snowPauseSharing', 'appearance.effectsOnlyInFront', 'appearance.season', 'appearance.snow', 'appearance.snowAlone', 'appearance.seasonSounds', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
       unawaited(_prefs?.remove(key));
     }
     _changed(byUser: byUser);
@@ -375,6 +460,9 @@ class Appearance extends ChangeNotifier {
     'snowSpeed': snowSpeed,
     'snowAmount': snowAmount,
     'snowSize': snowSize,
+    'highlight': highlight,
+    'highlightFrom': highlightFrom,
+    'highlightTo': highlightTo,
     if (canSeeThrough) 'seeThrough': seeThrough,
     if (canSeeThrough) 'glassStyle': glassStyle,
     if (canSeeThrough) 'glassDarkness': glassDarkness,
@@ -396,6 +484,9 @@ class Appearance extends ChangeNotifier {
     if (json['snowSpeed'] is num) snowSpeed = _snowValue(json['snowSpeed']);
     if (json['snowAmount'] is num) snowAmount = _snowValue(json['snowAmount']);
     if (json['snowSize'] is num) snowSize = _snowValue(json['snowSize']);
+    if (json['highlight'] is String) highlight = _knownHighlight(json['highlight']);
+    if (json['highlightFrom'] is int) highlightFrom = (json['highlightFrom'] as int) & 0xFFFFFF;
+    if (json['highlightTo'] is int) highlightTo = (json['highlightTo'] as int) & 0xFFFFFF;
     final darkness = json['glassDarkness'];
     if (canSeeThrough && darkness is num) glassDarkness = darkness.toDouble().clamp(0, 1);
     if (canSeeThrough) {
@@ -423,6 +514,9 @@ class Appearance extends ChangeNotifier {
       unawaited(prefs.setDouble('appearance.snowSpeed', snowSpeed));
       unawaited(prefs.setDouble('appearance.snowAmount', snowAmount));
       unawaited(prefs.setDouble('appearance.snowSize', snowSize));
+      unawaited(prefs.setString('appearance.highlight', highlight));
+      unawaited(prefs.setInt('appearance.highlightFrom', highlightFrom));
+      unawaited(prefs.setInt('appearance.highlightTo', highlightTo));
       unawaited(season == null ? prefs.remove('appearance.season') : prefs.setString('appearance.season', season!));
     }
     _changed(byUser: false);
@@ -997,4 +1091,53 @@ class BottomBarSafeArea extends StatelessWidget {
     bottom: false,
     child: Padding(padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom * .4), child: child),
   );
+}
+
+/// A thin outline that runs through [colors] from the top left to the bottom right, for a box with rounded corners
+/// (a highlighted message's bubble, see [Appearance.highlightColors]).
+class GradientBoxBorder extends BoxBorder {
+  const GradientBoxBorder(this.colors, {this.width = 1});
+  final List<Color> colors;
+  final double width;
+
+  @override
+  BorderSide get top => BorderSide(width: width);
+
+  @override
+  BorderSide get bottom => BorderSide(width: width);
+
+  @override
+  bool get isUniform => true;
+
+  @override
+  EdgeInsetsGeometry get dimensions => EdgeInsets.all(width);
+
+  @override
+  ShapeBorder scale(double t) => GradientBoxBorder(colors, width: width * t);
+
+  @override
+  void paint(
+    Canvas canvas,
+    Rect rect, {
+    TextDirection? textDirection,
+    BoxShape shape = BoxShape.rectangle,
+    BorderRadius? borderRadius,
+  }) {
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = width
+      ..shader = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: colors.length == 1 ? [colors[0], colors[0]] : colors,
+      ).createShader(rect);
+    final inner = rect.deflate(width / 2);
+    if (shape == BoxShape.circle) {
+      canvas.drawCircle(inner.center, inner.shortestSide / 2, paint);
+    } else if (borderRadius != null) {
+      canvas.drawRRect(borderRadius.toRRect(rect).deflate(width / 2), paint);
+    } else {
+      canvas.drawRect(inner, paint);
+    }
+  }
 }
