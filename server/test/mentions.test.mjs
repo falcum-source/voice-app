@@ -56,3 +56,25 @@ test('a server counts only mentions and replies; other messages just mark the ch
   assert.deepEqual([(await listed()).unread, (await listed()).mentions], [false, 0]);
   assert.equal((await listed()).latest, undefined);
 });
+
+test('a reply sent with its ping off does not count or show in the inbox', async () => {
+  const [ana, ben] = [await person('ana2'), await person('ben2')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Quiet' } })).body.group;
+  await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
+  const channelId = (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels[0].id;
+  const say = (who, body) => api('POST', `/api/channels/${channelId}/messages`, { token: who.token, body });
+  const mine = (await say(ana, { text: 'anyone on?' })).body.message;
+  await api('POST', `/api/channels/${channelId}/read`, { token: ana.token });
+  const channel = async () => (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels[0];
+
+  const quiet = (await say(ben, { text: 'yes', replyTo: mine.id, replyPing: false })).body.message;
+  assert.equal(quiet.replyPing, false);
+  assert.equal(quiet.replyTo.id, mine.id);
+  assert.deepEqual([(await channel()).unread, (await channel()).mentions], [1, 0]);
+  assert.equal((await api('GET', '/api/me/mentions', { token: ana.token })).body.messages.length, 0);
+
+  // Still pinged when it also @names you; and an ordinary reply pings.
+  await say(ben, { text: 'right @ana2?', replyTo: mine.id, replyPing: false });
+  await say(ben, { text: 'ok', replyTo: mine.id });
+  assert.equal((await channel()).mentions, 2);
+});

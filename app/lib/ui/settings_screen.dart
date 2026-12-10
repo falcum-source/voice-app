@@ -31,6 +31,8 @@ import 'notification_settings.dart';
 import 'performance_view.dart';
 import 'phone_audio_sheet.dart';
 import 'profile_banner.dart';
+import 'role_name.dart' show rolePresets;
+import 'server_settings.dart' show GradientEnd, GradientSwatch;
 import 'stats_view.dart';
 import 'dialogs.dart';
 import 'glass_window.dart';
@@ -1516,14 +1518,20 @@ class _ProfileState extends State<_Profile> {
                   children: [
                     for (final style in styles)
                       CardStyleSample(
-                        style: style,
+                        // Your own gradient shows in its own colours once you've picked them.
+                        style: style.custom && cardStyleOf(look.cardStyle).custom ? cardStyleOf(look.cardStyle) : style,
                         banner: ProfileBanner.colorOf(name, look),
-                        selected: cardStyleOf(look.cardStyle) == style,
-                        onTap: () => _setCardStyle(style),
+                        selected: cardStyleOf(look.cardStyle).kind == style.id,
+                        onTap: () => style.custom
+                            ? (cardStyleOf(look.cardStyle).custom
+                                  ? null
+                                  : _setCardStyle(customCardStyle(defaultCardGradient.$1, defaultCardGradient.$2)))
+                            : _setCardStyle(style),
                       ),
                   ],
                 ),
               ],
+              if (customCardColors(look.cardStyle) case (final top, final bottom)?) ..._customCardPicker(top, bottom),
               const SizedBox(height: 24),
               const Text('ABOUT ME', style: _label),
               const SizedBox(height: 8),
@@ -1548,6 +1556,32 @@ class _ProfileState extends State<_Profile> {
         ),
       ),
     );
+  }
+
+  /// Your own card gradient: the role gradients ready-made, or any two colours (top and bottom of the card).
+  List<Widget> _customCardPicker(int top, int bottom) {
+    void set(int a, int b) => _setCardStyle(customCardStyle(a, b));
+    return [
+      const SizedBox(height: 14),
+      const Text('Your gradient', style: TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600)),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 10,
+        runSpacing: 10,
+        children: [
+          for (final (label, a, b) in rolePresets)
+            GradientSwatch(label: label, color: a, color2: b, selected: top == a && bottom == b, onTap: () => set(a, b)),
+        ],
+      ),
+      const SizedBox(height: 10),
+      Row(
+        children: [
+          Expanded(child: GradientEnd(label: 'Top', color: top, onPicked: (c) => set(c, bottom))),
+          IconButton(tooltip: 'Swap', onPressed: () => set(bottom, top), icon: const Icon(Icons.swap_vert)),
+          Expanded(child: GradientEnd(label: 'Bottom', color: bottom, onPicked: (c) => set(top, c))),
+        ],
+      ),
+    ];
   }
 
   Widget _removeButton(VoidCallback? onPressed, {double height = 48}) => OutlinedButton(

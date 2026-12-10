@@ -464,6 +464,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   ChatMessage? replyTo;
   ChatMessage? editing;
 
+  /// The @ in the reply bar, changed for the reply being written (by its message's id); otherwise Settings →
+  /// Notifications says whether replies ping.
+  ({String id, bool ping})? _replyPingChoice;
+  bool get _replyPing {
+    final choice = _replyPingChoice;
+    return choice != null && choice.id == replyTo?.id ? choice.ping : widget.state.alerts.replyPing;
+  }
+
   /// The message lifted out by holding it: its place in the chat stays empty meanwhile.
   String? heldId;
   bool showJump = false;
@@ -918,9 +926,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final url = await pickGif(context, chat.api, server: _group);
     if (url == null || !mounted) return;
     final answering = replyTo;
+    final ping = _replyPing;
     setState(() => replyTo = null);
     try {
-      await chat.send(url, replyTo: answering);
+      await chat.send(url, replyTo: answering, replyPing: ping);
       unawaited(chat.api.gifEvent('sent', [url]));
     } catch (e) {
       if (mounted) showError(context, e);
@@ -949,6 +958,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (editing == null && chat.slowModeLeft > Duration.zero) return;
     final editingNow = editing;
     final answering = replyTo;
+    final ping = _replyPing;
     input.clear();
     setState(() {
       editing = null;
@@ -974,15 +984,21 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       for (final m in _emojiOrToken.allMatches(words))
         if (m[1] == null || _group?.emoji(m[0]!) != null) m[0]!,
     ]);
-    if (pictures.isEmpty && files.isEmpty) return chat.send(words, replyTo: answering);
+    if (pictures.isEmpty && files.isEmpty) return chat.send(words, replyTo: answering, replyPing: ping);
     // All the pictures and videos go in one message, with the words (and the reply).
     if (pictures.isNotEmpty) {
-      await chat.send(words, replyTo: answering, picture: pictures.first, morePictures: pictures.sublist(1));
+      await chat.send(
+        words,
+        replyTo: answering,
+        replyPing: ping,
+        picture: pictures.first,
+        morePictures: pictures.sublist(1),
+      );
     }
     // And each file, after the pictures (with the words when there are no pictures).
     for (var i = 0; i < files.length; i++) {
       final first = pictures.isEmpty && i == 0;
-      await chat.send(first ? words : '', replyTo: first ? answering : null, file: files[i]);
+      await chat.send(first ? words : '', replyTo: first ? answering : null, replyPing: ping, file: files[i]);
     }
   }
 
@@ -1108,8 +1124,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     setState(() {});
     if (voice == null) return showMessage(context, 'That was too short to send. Hold the mic while you talk.');
     final answering = replyTo;
+    final ping = _replyPing;
     setState(() => replyTo = null);
-    await chat.send('', replyTo: answering, file: voice);
+    await chat.send('', replyTo: answering, replyPing: ping, file: voice);
   }
 
   Future<void> _cancelRecording() async {
@@ -2717,6 +2734,22 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                               ],
                             ),
                           ),
+                          // In a server, the @ says whether the reply pings the person it answers (tap to change).
+                          if (editing == null && replyTo != null && chat.isServer && !replyTo!.mine)
+                            Tooltip(
+                              message: _replyPing
+                                  ? 'Pings ${_nameOf(replyTo!.username)}. Tap to not ping'
+                                  : 'Doesn’t ping ${_nameOf(replyTo!.username)}. Tap to ping',
+                              child: TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  foregroundColor: _replyPing ? accent : mutedText,
+                                ),
+                                icon: const Icon(Icons.alternate_email, size: 16),
+                                label: Text(_replyPing ? 'ON' : 'OFF', style: const TextStyle(fontWeight: FontWeight.w700)),
+                                onPressed: () => setState(() => _replyPingChoice = (id: replyTo!.id, ping: !_replyPing)),
+                              ),
+                            ),
                           IconButton(
                             tooltip: 'Cancel',
                             visualDensity: VisualDensity.compact,
