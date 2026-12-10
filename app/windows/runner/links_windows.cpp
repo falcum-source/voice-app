@@ -8,6 +8,8 @@
 #include <functional>
 #include <memory>
 
+#include "tray.h"
+
 namespace links {
 
 namespace {
@@ -151,6 +153,12 @@ bool Received(HWND window, LPARAM lparam, LRESULT* answer) {
   const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
   if (!data) return false;
   if (data->dwData == kShowData) {
+    // Hidden in the tray (closed with "Close to the system tray" on): opening the app again brings it back.
+    if (tray::HiddenInTray(window)) {
+      tray::ShowWindowAgain(window);
+      *answer = TRUE;
+      return true;
+    }
     // A window that's hidden is starting or closing: FALSE, so the new copy waits (see HandOverToRunningApp).
     if (!IsWindowVisible(window)) {
       *answer = FALSE;
@@ -167,6 +175,7 @@ bool Received(HWND window, LPARAM lparam, LRESULT* answer) {
   const std::string link(static_cast<const char*>(data->lpData), data->cbData);
   if (!IsLink(link)) return false;
   Give(link);
+  if (tray::HiddenInTray(window)) tray::ShowWindowAgain(window);
   // A window that's hidden is starting (it shows itself, and takes the link) or closing: it's left as it is.
   if (IsWindowVisible(window)) {
     if (IsIconic(window)) ShowWindow(window, SW_RESTORE);

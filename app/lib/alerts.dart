@@ -94,6 +94,9 @@ class Alerts extends ChangeNotifier {
   /// Opens what a notification was about: `dm:ID` or `group:ID`.
   void Function(String target)? onOpen;
 
+  /// A chat was read ('dm:…', 'mention:…', 'update:…'): the iPhone also takes its pushes for it away (push.dart).
+  void Function(String about)? onDismiss;
+
   /// The iPhone gets push notifications from the server (see push.dart): while the app isn't in front, it then shows
   /// and sounds nothing itself, so nothing comes twice.
   bool Function() pushActive = () => false;
@@ -419,6 +422,7 @@ class Alerts extends ChangeNotifier {
 
   /// Takes away the notifications about [about] (it's been read).
   void _dismiss(String about) {
+    onDismiss?.call(about);
     final ids = _showing.remove(about);
     if (ids == null || !_ready) return;
     for (final id in ids) {

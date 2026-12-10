@@ -15,12 +15,14 @@ class Desktop {
   static void Function(bool down)? _onPushToTalk;
   static void Function(int which)? _onToggleKey;
   static void Function()? _onPerfGraphClosed;
+  static void Function()? _onTrayQuit;
 
   // What the Windows side sends: push to talk going down or up, the performance graph window closed.
   static void _listen() => _channel.setMethodCallHandler((call) async {
     if (call.method == 'pushToTalk') _onPushToTalk?.call(call.arguments == true);
     if (call.method == 'toggleKey') _onToggleKey?.call((call.arguments as num?)?.toInt() ?? -1);
     if (call.method == 'perfGraphClosed') _onPerfGraphClosed?.call();
+    if (call.method == 'trayQuit') _onTrayQuit?.call();
   });
 
   static Future<T?> _call<T>(String method, [Map<String, Object?>? args]) async {
@@ -64,6 +66,18 @@ class Desktop {
     _listen();
     await _call('toggleKeys', {'mute': mute, 'deafen': deafen});
   }
+
+  /// Puts the app's icon in the system tray ([tooltip] when hovered) or takes it away (windows/runner/tray.cpp).
+  /// Clicking it brings the window back; [onQuit] hears Quit in its menu.
+  static Future<void> setTray({required bool on, required String tooltip, void Function()? onQuit}) async {
+    if (!available) return;
+    _onTrayQuit = onQuit;
+    _listen();
+    await _call('tray', {'on': on, 'tooltip': tooltip});
+  }
+
+  /// Hides the window into the system tray (the icon is put there if it isn't yet).
+  static Future<void> hideToTray() => _call('hideToTray');
 
   /// Opens the performance graph's own window (windows/runner/perf_graph.cpp), or brings it forward; [onClosed]
   /// hears when it's closed.

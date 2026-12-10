@@ -1,10 +1,14 @@
 // The Windows app's own title bar, in Destinova's colours instead of the plain Windows one:
 // logo and name on the left (drag it to move the window, double-click to maximise), and
 // minimise / maximise / close on the right.
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../desktop.dart';
 import '../updater.dart' show appVersion;
 import 'theme.dart';
 
@@ -26,11 +30,38 @@ Future<void> setUpWindow() async {
   });
 }
 
-/// Closing the Windows window waits for [beforeClose] (hanging up voice) before the app quits.
-Future<void> runBeforeWindowCloses(Future<void> Function() beforeClose) async {
+/// Closing the Windows window waits for [beforeClose] (hanging up voice) before the app quits; with "Close to the
+/// system tray" on ([CloseToTray]), the close button hides it in the tray instead, and Quit in the tray icon's menu
+/// quits.
+Future<void> runBeforeWindowCloses(SharedPreferences prefs, Future<void> Function() beforeClose) async {
   if (!hasCustomTitleBar) return;
+  final guard = _CloseGuard(beforeClose);
+  CloseToTray._prefs = prefs;
+  CloseToTray._quit = guard.quit;
   await windowManager.setPreventClose(true);
-  windowManager.addListener(_CloseGuard(beforeClose));
+  windowManager.addListener(guard);
+  await CloseToTray._apply();
+}
+
+/// "Close to the system tray" (Settings → App settings, Windows app only): on, the close button (and Alt+F4) hides
+/// the window in the system tray and the app keeps running (staying in voice); the tray icon brings it back. On
+/// unless turned off. Kept on this device only.
+class CloseToTray {
+  CloseToTray._();
+  static const _key = 'closeToTray';
+  static SharedPreferences? _prefs;
+  static Future<void> Function()? _quit;
+
+  static bool get available => hasCustomTitleBar;
+  static bool get on => _prefs?.getBool(_key) ?? true;
+
+  static Future<void> set(bool value) async {
+    await _prefs?.setBool(_key, value);
+    await _apply();
+  }
+
+  static Future<void> _apply() =>
+      Desktop.setTray(on: on, tooltip: appName, onQuit: () => unawaited(_quit?.call()));
 }
 
 class _CloseGuard with WindowListener {
@@ -40,6 +71,14 @@ class _CloseGuard with WindowListener {
 
   @override
   Future<void> onWindowClose() async {
+    if (CloseToTray.on) {
+      await Desktop.hideToTray();
+      return;
+    }
+    await quit();
+  }
+
+  Future<void> quit() async {
     if (closing) return;
     closing = true;
     await windowManager.hide();

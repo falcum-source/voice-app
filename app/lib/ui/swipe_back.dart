@@ -155,8 +155,11 @@ void rememberChat(void Function(BuildContext context) open, bool Function() stil
 }
 
 /// Around the phone's list of channels or DMs: a swipe to the left opens the chat you last left.
+/// [marked] opens the chat the list shows as the one you're in (e.g. a server's last channel, kept from an earlier
+/// visit or app start) and says whether there was one; without one, the chat last opened in this app run is opened.
 class SwipeIntoChat extends StatefulWidget {
-  const SwipeIntoChat({super.key, required this.child});
+  const SwipeIntoChat({super.key, this.marked, required this.child});
+  final bool Function(BuildContext context)? marked;
   final Widget child;
 
   @override
@@ -176,7 +179,9 @@ class _SwipeIntoChatState extends State<SwipeIntoChat> {
       onHorizontalDragEnd: (d) {
         final width = MediaQuery.sizeOf(context).width;
         final flick = d.velocity.pixelsPerSecond.dx < -400;
-        if ((flick || moved < -width * .25) && _reopen != null && (_reopenable?.call() ?? false)) _reopen!(context);
+        if (!flick && moved >= -width * .25) return;
+        if (widget.marked?.call(context) ?? false) return;
+        if (_reopen != null && (_reopenable?.call() ?? false)) _reopen!(context);
       },
       child: widget.child,
     );
