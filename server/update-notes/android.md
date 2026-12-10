@@ -1,18 +1,23 @@
-<!-- id: 2026-12-10-search -->
+<!-- id: 2026-12-10-fonts -->
 ## Added
-- Double-tap a message to reply to it.
-- Swipe your own message further left to edit it.
-- Choose how many search results to show (3, 4 or 5) in Settings, Appearance.
+- Pin DMs and group chats to the top of Home (hold a chat).
+- Custom fonts: pick the app's font, and a font for your name that everyone sees.
+- Mark all as read clears every server, DM and group chat at once.
+- Sounds when a stream starts or ends.
+- Invite cards show the server's icon and online and member counts; hold to copy the link.
+- Forwarding shows each channel's server and icon.
 
 ## Fixed
-- Search sits above the keyboard and stays small: just the bar until you type.
-- No autocorrect in the search.
-- Search closes when you leave the app, so coming back no longer shows a grey screen.
-- Notification sounds are clearer, with less bass and no hiss at the end.
-- New-message notifications no longer arrive late.
-- Mutual servers and friends on profile cards are drop-downs.
+- Noise suppression is set to Normal for now, and push to talk is hidden.
+- Sending a message always brings the chat down to the newest messages.
+- Zoomed pictures can't be dragged off screen.
+- Tapping "pinned" in a pin line goes to the pinned message.
+- Joining a server starts with its older messages read, and the inbox only shows tags from after you joined.
+- You can @mention yourself.
+- Smoother background glow, without hard bands.
+- /search shows rank name and this season's ranked K/D.
 
 ## To test
-- Double-tap to reply and swipe to edit.
-- Searching with the keyboard up, and changing the number of results.
-- The new notification sounds.
+- Pinning chats and Mark all as read.
+- App and name fonts.
+- Voice with noise suppression on Normal.
