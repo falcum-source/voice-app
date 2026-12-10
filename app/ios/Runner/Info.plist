@@ -4,6 +4,8 @@
 <dict>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Destinova lets you choose a picture from your photos for your profile.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Destinova saves the pictures and videos you choose to save from chats into your photos.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Destinova uses the camera only if you choose to take a picture or turn on video.</string>
 	<key>NSMicrophoneUsageDescription</key>
@@ -17,6 +19,9 @@
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<!-- While you're in voice, the call shows on the lock screen and in the Dynamic Island (CallActivity). -->
+	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIBackgroundModes</key>
 	<array>

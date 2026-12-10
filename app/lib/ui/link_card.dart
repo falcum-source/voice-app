@@ -12,6 +12,7 @@ import '../api.dart';
 import '../main.dart';
 import 'app_links.dart';
 import 'gif_picker.dart' show GifFavouriteStar, isLoneGifLink;
+import 'picture_full.dart';
 import 'theme.dart';
 import 'window_active.dart';
 import 'settled.dart';
@@ -101,6 +102,9 @@ class _LinkCardState extends State<_LinkCard> {
 
   void _open() => launchUrl(Uri.parse(widget.url), mode: LaunchMode.externalApplication);
 
+  /// A GIF's (or a picture's) link: the picture big, with the link a button away.
+  void _openBig(Uint8List bytes) => showPictureFull(context, bytes, api: widget.api, link: widget.url);
+
   @override
   Widget build(BuildContext context) => FutureBuilder(
     future: card,
@@ -117,13 +121,14 @@ class _LinkCardState extends State<_LinkCard> {
           padding: const EdgeInsets.only(top: 6),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 400, maxHeight: 320),
+            // Tapped, it opens big (to save or copy it), not the link: the big view has a button for the link.
             child: widget.gif
                 ? GifFavouriteStar(
                     api: widget.api,
                     url: widget.url,
-                    child: _Picture(api: widget.api, path: c.image!, onTap: _open, radius: 8),
+                    child: _Picture(api: widget.api, path: c.image!, onTapPicture: _openBig, radius: 8),
                   )
-                : _Picture(api: widget.api, path: c.image!, onTap: _open, radius: 8),
+                : _Picture(api: widget.api, path: c.image!, onTapPicture: _openBig, radius: 8),
           ),
         );
       }
@@ -258,10 +263,19 @@ class LinkPicture extends StatelessWidget {
 }
 
 class _Picture extends StatelessWidget {
-  const _Picture({required this.api, required this.path, this.onTap, this.radius = 0, this.cover = false, this.quiet = false});
+  const _Picture({
+    required this.api,
+    required this.path,
+    this.onTap,
+    this.onTapPicture,
+    this.radius = 0,
+    this.cover = false,
+    this.quiet = false,
+  });
   final Api api;
   final String path;
   final VoidCallback? onTap;
+  final void Function(Uint8List bytes)? onTapPicture; // instead of [onTap]: given the picture
   final double radius;
   final bool cover;
   final bool quiet; // a small icon: nothing at all while loading or if missing
@@ -291,8 +305,12 @@ class _Picture extends StatelessWidget {
         );
         image = WhileActive(child: image);
         if (radius > 0) image = ClipRRect(borderRadius: BorderRadius.circular(radius), child: image);
-        if (onTap == null) return image;
-        return MouseRegion(cursor: SystemMouseCursors.click, child: GestureDetector(onTap: onTap, child: image));
+        final tap = onTapPicture == null ? onTap : () => onTapPicture!(bytes);
+        if (tap == null) return image;
+        return MouseRegion(
+          cursor: onTapPicture == null ? SystemMouseCursors.click : SystemMouseCursors.zoomIn,
+          child: GestureDetector(onTap: tap, child: image),
+        );
       },
     );
   }

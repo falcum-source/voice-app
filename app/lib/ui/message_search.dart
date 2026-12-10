@@ -1,4 +1,4 @@
-// The search, like Spotlight: Ctrl+F (Settings → Shortcuts) or the magnifier in a chat's header opens a bar near the
+// The search, like Spotlight: Ctrl+F (Settings → Shortcuts), a three-finger swipe down (phones) or the magnifier in a chat's header opens a bar near the
 // top in the middle. What's typed is looked up at once among your people, chats, the server's channels, your servers
 // and Settings, with the best match ("Top hit") filled in grey after the words (Tab takes it) and picked by Enter;
 // the arrow keys move through the rest. With a chat open, messages are searched too as you type: by words, in this
@@ -11,6 +11,7 @@ import 'dart:async';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -98,6 +99,55 @@ bool isFindKey(KeyEvent event) {
       (keys.isShiftPressed ? ToggleKey.shift : 0) |
       (keys.isAltPressed ? ToggleKey.alt : 0);
   return mods == key.mods;
+}
+
+/// Three fingers swiped down together anywhere on a phone or tablet: the search, as Ctrl+F does with a keyboard.
+/// It watches every touch in the app (so it works over chats, lists and pages alike) without taking any of them, so
+/// scrolling and tapping go on as before. [onSwipe] is called once per swipe.
+class ThreeFingerSwipeDown {
+  ThreeFingerSwipeDown(this.onSwipe);
+  final VoidCallback onSwipe;
+
+  static const _fingers = 3;
+  static const _distance = 70.0; // logical pixels down, on average across the fingers
+
+  final _start = <int, Offset>{};
+  final _now = <int, Offset>{};
+  bool _fired = false;
+
+  void start() => GestureBinding.instance.pointerRouter.addGlobalRoute(_route);
+  void stop() => GestureBinding.instance.pointerRouter.removeGlobalRoute(_route);
+
+  void _route(PointerEvent event) {
+    if (event.kind != PointerDeviceKind.touch) return;
+    if (event is PointerDownEvent) {
+      _start[event.pointer] = event.position;
+      _now[event.pointer] = event.position;
+      // A new finger restarts the count from where they all are now.
+      if (_start.length == _fingers) _start.addAll(_now);
+    } else if (event is PointerMoveEvent) {
+      if (!_now.containsKey(event.pointer)) return;
+      _now[event.pointer] = event.position;
+      if (_fired || _start.length != _fingers) return;
+      var dx = 0.0, dy = 0.0;
+      for (final id in _start.keys) {
+        final d = _now[id]! - _start[id]!;
+        if (d.dy < _distance * .4) return; // every finger goes down, not just one
+        dx += d.dx;
+        dy += d.dy;
+      }
+      dx /= _fingers;
+      dy /= _fingers;
+      if (dy >= _distance && dy > dx.abs() * 1.5) {
+        _fired = true;
+        onSwipe();
+      }
+    } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+      _start.remove(event.pointer);
+      _now.remove(event.pointer);
+      if (_start.isEmpty) _fired = false;
+    }
+  }
 }
 
 /// What the search can look among: everything, or one kind (the chips under the bar).

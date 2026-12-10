@@ -5,6 +5,7 @@
 #include <flutter/standard_method_codec.h>
 #include <string.h>
 
+#include <functional>
 #include <memory>
 
 #include "tray.h"
@@ -13,8 +14,9 @@ namespace links {
 
 namespace {
 
-// Marks a WM_COPYDATA as one of these links ("DSLK").
+// Marks a WM_COPYDATA as one of these links ("DSLK"), or as "come forward" from a second copy ("DSSH").
 constexpr ULONG_PTR kLinkData = 0x44534C4B;
+constexpr ULONG_PTR kShowData = 0x44534853;
 constexpr size_t kMaxLink = 2048;
 
 std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> g_channel;
@@ -79,31 +81,46 @@ std::string LinkArgument(const std::vector<std::string>& arguments) {
   return std::string();
 }
 
-bool PassToRunningApp(const std::string& link) {
-  Search search{ExePath()};
-  EnumWindows(FindOpenApp, reinterpret_cast<LPARAM>(&search));
-  if (!search.found) return false;
-  // This copy was started by the browser, so it may bring a window forward: it lets the open app do so.
-  DWORD process_id = 0;
-  GetWindowThreadProcessId(search.found, &process_id);
-  AllowSetForegroundWindow(process_id);
-  COPYDATASTRUCT data = {kLinkData, static_cast<DWORD>(link.size()), const_cast<char*>(link.data())};
-  DWORD_PTR answer = 0;
-  return SendMessageTimeoutW(search.found, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data), SMTO_ABORTIFHUNG, 5000,
-                             &answer) != 0 &&
-         answer == TRUE;
-}
+bool HandOverToRunningApp(const std::string& link, bool restarting) {
+  const std::wstring exe = ExePath();
+  std::wstring folded = exe;
+  CharLowerBuffW(folded.data(), static_cast<DWORD>(folded.size()));
+  // Per signed-in user (Local\) and per install folder. Kept open (never closed) for as long as this copy runs.
+  const std::wstring name = L"Local\\Destinova-" + std::to_wstring(std::hash<std::wstring>()(folded));
+  HANDLE claim = CreateMutexW(nullptr, TRUE, name.c_str());
+  if (!claim) return false;  // can't tell: open as usual
+  if (GetLastError() != ERROR_ALREADY_EXISTS) return false;
 
-bool ShowRunningApp() {
-  Search search{ExePath()};
-  EnumWindows(FindOpenApp, reinterpret_cast<LPARAM>(&search));
-  if (!search.found) return false;
-  DWORD process_id = 0;
-  GetWindowThreadProcessId(search.found, &process_id);
-  AllowSetForegroundWindow(process_id);
-  static const UINT show = RegisterWindowMessageW(L"DestinovaShowWindow");
-  DWORD_PTR answer = 0;
-  return SendMessageTimeoutW(search.found, show, 0, 0, SMTO_ABORTIFHUNG, 5000, &answer) != 0 && answer == TRUE;
+  // Another copy has it: it's open, starting (window not shown yet) or closing. Up to 10 seconds, hand over to its
+  // window once it's shown, or take the claim once it has closed.
+  const ULONGLONG until = GetTickCount64() + 10000;
+  while (GetTickCount64() < until) {
+    if (!restarting) {
+      Search search{exe};
+      EnumWindows(FindOpenApp, reinterpret_cast<LPARAM>(&search));
+      if (search.found) {
+        // This copy was started by the user (or the browser), so it may bring a window forward: it lets the open
+        // app do so.
+        DWORD process_id = 0;
+        GetWindowThreadProcessId(search.found, &process_id);
+        AllowSetForegroundWindow(process_id);
+        COPYDATASTRUCT data = link.empty()
+                                  ? COPYDATASTRUCT{kShowData, 0, nullptr}
+                                  : COPYDATASTRUCT{kLinkData, static_cast<DWORD>(link.size()),
+                                                   const_cast<char*>(link.data())};
+        DWORD_PTR answer = 0;
+        if (SendMessageTimeoutW(search.found, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data), SMTO_ABORTIFHUNG,
+                                5000, &answer) != 0 &&
+            answer == TRUE) {
+          return true;
+        }
+      }
+    }
+    const DWORD waited = WaitForSingleObject(claim, 100);
+    if (waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED) return false;  // the other copy closed: this one opens
+  }
+  // The other copy isn't answering (hung?): open anyway rather than leave the user with nothing.
+  return false;
 }
 
 void Keep(const std::string& link) {
@@ -132,16 +149,41 @@ void Stop() {
   g_listening = false;
 }
 
-bool Received(HWND window, LPARAM lparam) {
+bool Received(HWND window, LPARAM lparam, LRESULT* answer) {
   const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
-  if (!data || data->dwData != kLinkData || !data->lpData || data->cbData == 0 || data->cbData > kMaxLink) {
+  if (!data) return false;
+  if (data->dwData == kShowData) {
+    // Hidden in the tray: it comes back.
+    if (tray::InTray(window)) {
+      tray::ShowWindowFromTray(window);
+      *answer = TRUE;
+      return true;
+    }
+    // A window that's hidden otherwise is starting or closing: FALSE, so the new copy waits (see HandOverToRunningApp).
+    if (!IsWindowVisible(window)) {
+      *answer = FALSE;
+      return true;
+    }
+    if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+    SetForegroundWindow(window);
+    *answer = TRUE;
+    return true;
+  }
+  if (data->dwData != kLinkData || !data->lpData || data->cbData == 0 || data->cbData > kMaxLink) {
     return false;
   }
   const std::string link(static_cast<const char*>(data->lpData), data->cbData);
   if (!IsLink(link)) return false;
   Give(link);
-  // Hidden in the tray, or minimised: it comes back (unless it's closing).
-  tray::ShowWindowFromTray(window);
+  // Hidden in the tray: it comes back. Hidden otherwise, it's starting (it shows itself, and takes the link) or
+  // closing: it's left as it is.
+  if (tray::InTray(window)) {
+    tray::ShowWindowFromTray(window);
+  } else if (IsWindowVisible(window)) {
+    if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+    SetForegroundWindow(window);
+  }
+  *answer = TRUE;
   return true;
 }
 

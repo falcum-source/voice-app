@@ -7,6 +7,9 @@ import 'package:web/web.dart' as web;
 /// What came of saving a file: where it went (null when you cancelled), and what to tell you.
 typedef SavedFile = ({String? path, String? message, bool canOpen});
 
+/// A picture or video to save: its file name, its type and its bytes.
+typedef MediaFile = ({String name, String type, Uint8List bytes});
+
 /// Hands [bytes] to the browser as a download named [name]; the browser saves it where it saves downloads.
 Future<SavedFile> saveFile(String name, String type, Uint8List bytes) async {
   // Plain bytes, whatever the file says it is: the browser then always saves it, and never opens it in the page.
@@ -27,3 +30,13 @@ Future<SavedFile> saveFile(String name, String type, Uint8List bytes) async {
 
 /// The website can't open files it downloaded.
 Future<void> openSavedFile(String path) async {}
+
+/// Pictures and videos from a chat, each fetched by [load] in turn and handed to the browser as a download. The
+/// browser shows them as it saves them, so there's nothing to tell you.
+Future<String?> saveMedia(int count, Future<MediaFile> Function(int index) load) async {
+  for (var i = 0; i < count; i++) {
+    final file = await load(i);
+    await saveFile(file.name, file.type, file.bytes);
+  }
+  return null;
+}

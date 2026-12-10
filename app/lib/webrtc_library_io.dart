@@ -44,8 +44,9 @@ Future<void> choose(String choice) async {
 }
 
 Future<void> restart() async {
-  // Or the new copy would just bring this one forward (it may be hidden in the tray) and close.
+  // Its icon leaves the tray now.
   await Desktop.quitting();
-  await Process.start(Platform.resolvedExecutable, const [], mode: ProcessStartMode.detached);
+  // --restart: the new copy waits for this one to close instead of handing over to it (windows/runner/main.cpp).
+  await Process.start(Platform.resolvedExecutable, const ['--restart'], mode: ProcessStartMode.detached);
   exit(0);
 }

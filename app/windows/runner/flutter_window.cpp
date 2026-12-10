@@ -89,10 +89,6 @@ std::wstring WideArgument(const flutter::EncodableMap& args, const char* name) {
 
 const UINT kTaskbarButtonCreated = RegisterWindowMessageW(L"TaskbarButtonCreated");
 
-// Another copy of the app was started (from the Start menu or a shortcut) while this one is open, maybe hidden in the
-// tray: this one comes forward instead and answers TRUE, and the new copy closes (main.cpp, links::ShowRunningApp).
-const UINT kShowMessage = RegisterWindowMessageW(L"DestinovaShowWindow");
-
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -333,16 +329,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (tray::Handle(hwnd, message, wparam, lparam)) {
     return 0;
   }
-  // Another copy of the app was started: this one comes forward (unless it's closing).
-  if (message == kShowMessage) {
-    if (tray::Quitting()) return FALSE;
-    tray::ShowWindowFromTray(hwnd);
-    return TRUE;
-  }
 
-  // An invite or friend link from another copy of the app (see links_windows.h).
-  if (message == WM_COPYDATA && links::Received(hwnd, lparam)) {
-    return TRUE;
+  // An invite or friend link, or "come forward", from another copy of the app (see links_windows.h).
+  if (message == WM_COPYDATA) {
+    LRESULT answer = FALSE;
+    if (links::Received(hwnd, lparam, &answer)) return answer;
   }
 
   // Give Flutter, including plugins, an opportunity to handle window messages.
@@ -366,6 +357,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
   // Windows can drop the see-through glass (the window shown or brought to the front, Windows' look or transparency
   // setting changed, the desktop redrawn after sleep or a display change): it goes back on each time.
+  if (message == WM_SHOWWINDOW && wparam) tray::WindowShown();
   if (message == WM_ACTIVATE || message == WM_DWMCOMPOSITIONCHANGED || message == WM_THEMECHANGED ||
       message == WM_SETTINGCHANGE || message == WM_DISPLAYCHANGE || (message == WM_SHOWWINDOW && wparam)) {
     ReapplyGlass();

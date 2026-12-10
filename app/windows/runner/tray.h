@@ -29,6 +29,12 @@ void ShowWindowFromTray(HWND window);
 void SetQuitting(bool quitting);
 bool Quitting();
 
+// The window has been shown (WM_SHOWWINDOW): from then on, hidden means hidden in the tray, not still starting.
+void WindowShown();
+
+// Whether [window] is hidden in the tray (shown before, hidden since, and not quitting).
+bool InTray(HWND window);
+
 // A Windows notification from the tray icon (the first time closing the window keeps the app running there).
 void Notice(const std::wstring& title, const std::wstring& text);
 

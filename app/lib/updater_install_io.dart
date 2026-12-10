@@ -63,7 +63,7 @@ Future<void> run(String path) async {
     await _android.invokeMethod<void>('install', {'path': path});
     return;
   }
-  await Desktop.quitting();
+  await Desktop.quitting(); // its icon leaves the tray now
   await Process.start(path, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS'],
       mode: ProcessStartMode.detached);
   exit(0);

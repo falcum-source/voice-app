@@ -21,6 +21,7 @@ HWND tray_window = nullptr;
 HICON icon = nullptr;
 bool added = false;
 bool quitting = false;
+bool shown = false;  // the window has been shown once
 std::function<void()> on_quit_chosen;
 
 NOTIFYICONDATAW IconData(HWND window) {
@@ -150,5 +151,9 @@ void Notice(const std::wstring& title, const std::wstring& text) {
 }
 
 bool Quitting() { return quitting; }
+
+void WindowShown() { shown = true; }
+
+bool InTray(HWND window) { return window && shown && !quitting && !IsWindowVisible(window); }
 
 }  // namespace tray
