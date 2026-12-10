@@ -1,10 +1,10 @@
-// Middle-click scrolling, as in Chrome (and so on claude.ai). Click the scroll wheel over a list and a round white
-// marker shows where you clicked, with arrows for the ways the list can scroll; the pointer becomes a dot with an
-// arrow showing which way it's going. Move the mouse away from the marker and the list scrolls that way, slowly near
-// it and quicker the further you go. Any click, the wheel or Esc stops it. Holding the wheel down and dragging works
+// Middle-click scrolling, as in Chrome (and so on claude.ai). Click the scroll wheel over a list and the pointer
+// becomes a dot with arrows for the ways the list can scroll (no marker is left where you clicked: the user doesn't
+// want one). Move the mouse away from where you clicked and the list scrolls that way, slowly near it and quicker
+// the further you go, the pointer's arrow showing which way. Any click, the wheel or Esc stops it. Holding the wheel down and dragging works
 // too: letting go stops it.
 //
-// The scrolling is sent as mouse-wheel events at the marker, so the list under it (the innermost one that can move
+// The scrolling is sent as mouse-wheel events where the wheel was clicked, so the list under it (the innermost one that can move
 // that way) scrolls, exactly as the wheel would scroll it.
 import 'dart:math' as math;
 
@@ -25,21 +25,21 @@ class MiddleClickScroll extends StatefulWidget {
 class _MiddleClickScrollState extends State<MiddleClickScroll> with SingleTickerProviderStateMixin {
   // Not a real mouse, so the app's smooth wheel (PacedBinding) passes these on at once.
   static const _device = 0x4d43534c;
-  static const _still = 15.0; // pixels around the marker where nothing moves (Chrome's)
+  static const _still = 15.0; // pixels around the click where nothing moves (Chrome's)
 
   late final Ticker _ticker = createTicker(_tick);
   Offset? _anchor; // where the wheel was clicked (global); null while not scrolling
   Offset _pointer = Offset.zero;
-  // The pointer's offset from the marker, for the drawn pointer (the system one is hidden while scrolling).
+  // The pointer's offset from the click, for the drawn pointer (the system one is hidden while scrolling).
   final _offset = ValueNotifier(Offset.zero);
-  bool _up = true; // which ways the lists under the marker can scroll
+  bool _up = true; // which ways the lists under the click can scroll
   bool _across = false;
   int? _heldBy; // the pointer whose middle button is still down from starting it
   bool _dragged = false;
   Duration? _last;
   int _viewId = 0;
 
-  /// While true, the marker layer lets hit tests through, so the scrolling reaches the list under it.
+  /// While true, the overlay lets hit tests through, so the scrolling reaches the list under it.
   static bool _sending = false;
 
   @override
@@ -51,7 +51,7 @@ class _MiddleClickScrollState extends State<MiddleClickScroll> with SingleTicker
   }
 
   void _onDown(PointerDownEvent event) {
-    if (_anchor != null) return; // the marker layer takes this click and stops
+    if (_anchor != null) return; // the overlay takes this click and stops
     if (event.kind != PointerDeviceKind.mouse || event.buttons != kMiddleMouseButton) return;
     final (up, across) = _axesAt(event.position, event.viewId);
     if (!up && !across) return;
@@ -127,7 +127,7 @@ class _MiddleClickScrollState extends State<MiddleClickScroll> with SingleTicker
     return (up, across);
   }
 
-  // Chrome's speed for [distance] from the marker, in pixels a second: nothing inside the still area, then growing
+  // Chrome's speed for [distance] from the click, in pixels a second: nothing inside the still area, then growing
   // a little faster than the square of the distance (about 200 at 100 pixels, 900 at 200, 2200 at 300).
   static double _speed(double distance) {
     final d = distance.abs();
@@ -184,7 +184,7 @@ class _MiddleClickScrollState extends State<MiddleClickScroll> with SingleTicker
       children: [
         child,
         if (anchor != null)
-        // Over everything while scrolling: draws the marker and the pointer, and takes the click (or wheel) that
+        // Over everything while scrolling: draws the pointer, and takes the click (or wheel) that
         // stops it.
         _PassWhileSending(
           child: MouseRegion(
@@ -226,8 +226,8 @@ Path _arrow(Offset centre, double angle, double tip, double base, double width) 
     ..close();
 }
 
-/// Chrome's middle-click marker where the wheel was clicked (a white disc with a dot and arrows for the ways it can
-/// scroll), and in place of the pointer a dot with an arrow for the way it's scrolling (all arrows while still).
+/// In place of the pointer: a dot with an arrow for the way it's scrolling (arrows for every way it can scroll while
+/// still). No marker is drawn where the wheel was clicked.
 class _ScrollPainter extends CustomPainter {
   _ScrollPainter(this.anchor, this.offset, {required this.up, required this.across}) : super(repaint: offset);
   final Offset anchor;
@@ -243,20 +243,6 @@ class _ScrollPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    // The marker.
-    canvas.drawCircle(anchor + const Offset(0, 1), 14.5,
-        Paint()..color = const Color(0x33000000)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2));
-    canvas.drawCircle(anchor, 14, Paint()..color = const Color(0xF2FFFFFF));
-    canvas.drawCircle(anchor, 13.5, Paint()
-      ..color = const Color(0xFF8E8E8E)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1);
-    final grey = Paint()..color = const Color(0xFF3A3A3A);
-    canvas.drawCircle(anchor, 2.2, grey);
-    for (final a in _ways) {
-      canvas.drawPath(_arrow(anchor, a, 11, 6.5, 9), grey);
-    }
-
     // The pointer.
     final off = offset.value;
     final at = anchor + off;
