@@ -78,3 +78,17 @@ test('the inbox pages through older ones', async () => {
   assert.deepEqual(second.messages.map(m => m.text), ['@cat 4', '@cat 3', '@cat 2', '@cat 1', '@cat 0']);
   assert.equal(second.more, false);
 });
+
+test('tags from before you joined a server are not in your inbox or counted', async () => {
+  const [owner, late] = [await person('tagowner'), await person('latejoiner')];
+  const group = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Earlier' } })).body.group;
+  const channelId = group.channels[0].id;
+  await api('POST', `/api/channels/${channelId}/messages`, { token: owner.token, body: { text: 'waiting for @latejoiner' } });
+  const joined = (await api('POST', '/api/groups/join', { token: late.token, body: { code: group.inviteCode } })).body.group;
+  assert.equal(joined.channels[0].mentions, 0);
+  assert.deepEqual((await api('GET', '/api/me/mentions', { token: late.token })).body.messages, []);
+  await api('POST', `/api/channels/${channelId}/messages`, { token: owner.token, body: { text: 'hi @latejoiner' } });
+  const inbox = (await api('GET', '/api/me/mentions', { token: late.token })).body.messages;
+  assert.deepEqual(inbox.map(m => m.text), ['hi @latejoiner']);
+  assert.equal((await api('GET', `/api/groups/${group.id}`, { token: late.token })).body.group.channels[0].mentions, 1);
+});
