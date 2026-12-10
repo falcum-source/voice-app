@@ -5624,8 +5624,15 @@ class _ForwardDialogState extends State<_ForwardDialog> {
             if (channels.isNotEmpty) _ForwardHeading(server.name),
             for (final c in channels)
               ListTile(
-                leading: const CircleAvatar(radius: 17, child: Icon(Icons.tag, size: 18)),
+                // The server's picture and name on each channel, so it's clear where it is once its heading has
+                // scrolled away (servers often have channels with the same names).
+                leading: ServerAvatar(server.id, server.name, icon: server.icon, size: 34),
                 title: Text('#${c.name}', overflow: TextOverflow.ellipsis),
+                subtitle: Text(
+                  server.name,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: mutedText),
+                ),
                 onTap: () => Navigator.pop(context, (c.id, '#${c.name} in ${server.name}')),
               ),
           ];
