@@ -866,6 +866,7 @@ class _SearchState extends State<_Search> {
   }
 
   void _enter() {
+    if (_bare) return;
     final rows = _rows();
     if (rows.isEmpty) {
       _typing?.cancel();
@@ -877,9 +878,13 @@ class _SearchState extends State<_Search> {
 
   // ---- Looks ----
 
+  /// On a phone with nothing typed yet (and no kind picked): just the bar, no chips, tip or recent chats.
+  bool get _bare => MediaQuery.sizeOf(context).width < 820 && words.text.isEmpty && _scope == _Scope.all;
+
   @override
   Widget build(BuildContext context) {
-    final rows = _rows();
+    final bare = _bare;
+    final rows = bare ? <_Item>[] : _rows();
     if (selected >= rows.length) selected = 0;
     final fill = _fillIn(rows);
     final dark = Theme.of(context).brightness == Brightness.dark;
@@ -1083,20 +1088,22 @@ class _SearchState extends State<_Search> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 bar,
-                chips,
-                if (tip != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                    child: Text(tip, style: TextStyle(fontSize: 12, color: faint)),
-                  ),
-                const SizedBox(height: 6),
+                if (!bare) ...[
+                  chips,
+                  if (tip != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                      child: Text(tip, style: TextStyle(fontSize: 12, color: faint)),
+                    ),
+                  const SizedBox(height: 6),
+                ],
                 // Grows and shrinks smoothly as results come and go.
                 Flexible(
                   child: AnimatedSize(
                     duration: const Duration(milliseconds: 160),
                     curve: Curves.easeOutCubic,
                     alignment: Alignment.topCenter,
-                    child: list.isEmpty
+                    child: bare || list.isEmpty
                         ? const SizedBox(width: double.infinity)
                         : ListView(
                             controller: scroll,
