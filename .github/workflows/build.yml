@@ -441,6 +441,11 @@ jobs:
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.apps && inputs.windows)
     runs-on: windows-latest
     defaults: { run: { working-directory: app } }
+    env:
+      # Code signing with Azure Artifact Signing (secrets AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
+      # AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE). Only for builds started by hand (not pull
+      # requests), and skipped while the secrets aren't set: the app is then built unsigned, as before.
+      SIGN: ${{ github.event_name == 'workflow_dispatch' && secrets.AZURE_SIGNING_ENDPOINT != '' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v4
       - name: Older release's app code
@@ -552,6 +557,38 @@ jobs:
           GH_TOKEN: '${{ github.token }}'
           WEBRTC_TRIAL_TAG: "${{ github.event_name == 'workflow_dispatch' && inputs.webrtc_trial || 'webrtc-win-h264-next' }}"
         run: ../.github/add-webrtc-trial.ps1
+      # Signs the app's own files (destinova.exe, libwebrtc.dll, the plugins' and FFmpeg's DLLs): every .exe/.dll that
+      # isn't already validly signed, so Microsoft's C++ runtime keeps Microsoft's signature.
+      - name: Files to sign
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $dir = (Resolve-Path build\windows\x64\runner\Release).Path
+          $files = Get-ChildItem $dir -Recurse -Include *.exe, *.dll |
+            Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid' } |
+            ForEach-Object { $_.FullName.Substring($dir.Length + 1) }
+          $files | Set-Content -Encoding utf8 (Join-Path $dir 'sign-files.txt')
+          Write-Host "Signing:`n$($files -join "`n")"
+      - name: Sign the app
+        if: env.SIGN == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files-catalog: ${{ github.workspace }}\app\build\windows\x64\runner\Release\sign-files.txt
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: Destinova
+          description-url: https://destinovacall.com
+      - name: Leave the list out of the installer
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: Remove-Item build\windows\x64\runner\Release\sign-files.txt
       - name: Make the installer
         shell: pwsh
         run: |
@@ -561,6 +598,22 @@ jobs:
           $test = if ($env:TEST_APP -eq 'true') { '/DTestApp' } else { '/DNotTest' }
           & $iscc "/DAppVersion=${{ env.APP_VERSION }}" $test windows\installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Sign the installer
+        if: env.SIGN == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\app\build\installer\DestinovaSetup.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: Destinova Setup
+          description-url: https://destinovacall.com
       - uses: actions/upload-artifact@v4
         with: { name: destinova-windows-installer, path: app/build/installer/DestinovaSetup.exe }
 
