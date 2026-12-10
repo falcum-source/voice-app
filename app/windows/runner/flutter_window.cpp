@@ -187,7 +187,8 @@ bool FlutterWindow::OnCreate() {
         const flutter::EncodableMap& args = given ? *given : none;
         const std::string& method = call.method_name();
         if (method == "badge") {
-          result->Success(flutter::EncodableValue(desktop::SetBadge(GetHandle(), static_cast<int>(IntArgument(args, "count")))));
+          result->Success(flutter::EncodableValue(desktop::SetBadge(GetHandle(), static_cast<int>(IntArgument(args, "count")),
+                                                                      BoolArgument(args, "inCall"))));
         } else if (method == "foregroundOurs") {
           // Whether the window in front is one of the app's own (a file picker or a dialog counts).
           DWORD process = 0;
