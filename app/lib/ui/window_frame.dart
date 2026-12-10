@@ -104,7 +104,18 @@ class WindowFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!hasCustomTitleBar) return child;
-    return OverlayHost(child: Column(children: [const _TitleBar(), Expanded(child: child)]));
+    return OverlayHost(
+      child: Column(
+        children: [
+          // Not while a stream or camera is watched full screen: then all of the screen is the picture's.
+          ValueListenableBuilder(
+            valueListenable: Desktop.isFullScreen,
+            builder: (context, full, _) => full ? const SizedBox.shrink() : const _TitleBar(),
+          ),
+          Expanded(child: child),
+        ],
+      ),
+    );
   }
 }
 

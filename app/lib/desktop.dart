@@ -45,7 +45,14 @@ class Desktop {
   static String? badgeProblem;
 
   /// The window covering the whole monitor, taskbar included, or back as it was.
-  static Future<void> fullScreen(bool on) => _call('fullScreen', {'on': on});
+  static Future<void> fullScreen(bool on) async {
+    await _call('fullScreen', {'on': on});
+    // Once Windows has answered (and never mid-build): the app's own title bar goes with it (window_frame.dart).
+    if (available) isFullScreen.value = on;
+  }
+
+  /// Whether the window is full screen now (see [fullScreen]).
+  static final isFullScreen = ValueNotifier(false);
 
   /// Flashes the taskbar button until the window is opened (not while it's in front).
   static Future<void> flash() => _call('flash');
