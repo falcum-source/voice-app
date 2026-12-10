@@ -48,6 +48,9 @@ constexpr int kMaxFramesWithoutPicture = 90;
 constexpr int kMaxGpuErrors = 3;
 // Pictures taken out per frame at most (one is usual).
 constexpr int kMaxDrains = 16;
+// Media Foundation's AV1 ("AV01"), written out: older Windows SDKs don't name it.
+const GUID kMfVideoFormatAv1 = {0x31305641, 0x0000, 0x0010,
+                                {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
 
 // The first synchronous decoder that takes H.265 (Microsoft's, from the HEVC Video Extensions; hardware decoders are
 // asynchronous and need a different way of driving, so they are left out). Activated and with its input type set.
@@ -86,6 +89,11 @@ HRESULT FindDecoder(const GUID& subtype, Microsoft::WRL::ComPtr<IMFTransform>* o
                       SUCCEEDED(type->SetUINT32(MF_MT_INTERLACE_MODE,
                                                 MFVideoInterlace_Progressive)) &&
                       SUCCEEDED(transform->SetInputType(0, type.Get(), 0));
+    if (!takes_hevc && !async && type && IsEqualGUID(subtype, kMfVideoFormatAv1)) {
+      // AV1: a decoder that wants the picture's size with its input type (the real one follows with the stream).
+      takes_hevc = SUCCEEDED(MFSetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, 1920, 1080)) &&
+                   SUCCEEDED(transform->SetInputType(0, type.Get(), 0));
+    }
     LPWSTR name = nullptr;
     UINT32 name_len = 0;
     activate[i]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &name, &name_len);
@@ -204,10 +212,28 @@ bool ForceFfmpeg() {
 
 }  // namespace
 
-WmfH265Decoder::WmfH265Decoder(bool h264) : h264_(h264) {}
+WmfH265Decoder::WmfH265Decoder(bool h264, bool av1) : h264_(h264 || av1), av1_(av1) {}
 
 const GUID& WmfH265Decoder::Subtype() const {
-  return h264_ ? MFVideoFormat_H264 : MFVideoFormat_HEVC;
+  return av1_ ? kMfVideoFormatAv1 : h264_ ? MFVideoFormat_H264 : MFVideoFormat_HEVC;
+}
+
+bool WmfH265Decoder::IsAv1Supported() {
+  static std::once_flag once;
+  static bool supported = false;
+  std::call_once(once, [] {
+    HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(MFStartup(MF_VERSION))) {
+      Microsoft::WRL::ComPtr<IMFTransform> decoder;
+      supported = SUCCEEDED(FindDecoder(kMfVideoFormatAv1, &decoder));
+      decoder.Reset();
+      MFShutdown();
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    RTC_LOG(LS_INFO) << "Windows AV1 decoder (AV1 Video Extension) "
+                     << (supported ? "found" : "not found");
+  });
+  return supported;
 }
 
 bool WmfH265Decoder::IsH264Supported() {
@@ -362,13 +388,16 @@ HRESULT WmfH265Decoder::Start(bool use_gpu) {
 
   // The input type again (FindDecoder set it, but the graphics card can change what the decoder takes). H.265 with
   // the picture's size, as the key frame gives it: the decoder may offer no output type without one.
-  const UINT32 width = h264_ ? 0u : (hint_width_ > 0 ? hint_width_ : 1920u);
-  const UINT32 height = h264_ ? 0u : (hint_height_ > 0 ? hint_height_ : 1080u);
+  // AV1 with it when the key frame came with one (without, the decoder reads it from the stream).
+  const UINT32 width = av1_ ? hint_width_ : h264_ ? 0u : (hint_width_ > 0 ? hint_width_ : 1920u);
+  const UINT32 height = av1_ ? hint_height_ : h264_ ? 0u : (hint_height_ > 0 ? hint_height_ : 1080u);
   hr = SetInputType(width, height);
+  // AV1 without a size from the key frame, and a decoder that wants one all the same (as FindDecoder tried it).
+  if (FAILED(hr) && av1_ && (width == 0 || height == 0)) hr = SetInputType(1920, 1080);
   if (SUCCEEDED(hr)) {
     HRESULT out = SetOutputType();
     output_set_ = SUCCEEDED(out);
-    if (h264_) {
+    if (h264_ && !av1_) {
       hr = out;
     } else if (!output_set_) {
       // Not offered before the decoder has seen the stream: set with the first picture (see Drain).
@@ -785,8 +814,8 @@ int32_t WmfH265Decoder::Decode(const EncodedImage& input_image, bool missing_fra
     hint_width_ = input_image._encodedWidth;
     hint_height_ = input_image._encodedHeight;
   }
-  // H.265 starts with a key frame, which says how large the picture is.
-  if (!h264_ && !started_ && !key) return WEBRTC_VIDEO_CODEC_ERROR;
+  // H.265 and AV1 start with a key frame, which says how large the picture is.
+  if ((!h264_ || av1_) && !started_ && !key) return WEBRTC_VIDEO_CODEC_ERROR;
   if (!started_ && FAILED(Start(!gpu_failed_))) {
     return h264_ ? WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE : WEBRTC_VIDEO_CODEC_ERROR;
   }
@@ -835,7 +864,7 @@ int32_t WmfH265Decoder::Release() {
 }
 
 const char* WmfH265Decoder::Name() const {
-  return h264_ ? "H.264 decoder" : "H.265 decoder";
+  return av1_ ? "AV1 decoder" : h264_ ? "H.264 decoder" : "H.265 decoder";
 }
 
 // The names the app shows ("Playing on your graphics card / processor", voice.dart's onGraphicsCard): WMF_… on the
@@ -843,6 +872,7 @@ const char* WmfH265Decoder::Name() const {
 // For H.265, what went wrong on the way follows in brackets (the stream stats and the performance report show the
 // name), e.g. "FFmpeg_H265 (Windows' decoder: input type 0x80070057)".
 const char* WmfH265Decoder::ImplementationName() const {
+  if (av1_) return "WMF_AV1";
   if (h264_) return "WMF_H264";
   std::string why;
   auto add = [&why](const char* what, const std::string& trouble) {

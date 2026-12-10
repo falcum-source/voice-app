@@ -94,16 +94,20 @@ class WmfH264VideoEncoderFactory : public VideoEncoderFactory {
 class WmfH264VideoDecoderFactory : public VideoDecoderFactory {
  public:
   explicit WmfH264VideoDecoderFactory(std::unique_ptr<VideoDecoderFactory> builtin)
-      : builtin_(std::move(builtin)), supported_(WmfH265Decoder::IsH264Supported()) {}
+      : builtin_(std::move(builtin)),
+        supported_(WmfH265Decoder::IsH264Supported()),
+        av1_supported_(WmfH265Decoder::IsAv1Supported()) {}
 
   std::unique_ptr<VideoDecoder> Create(const Environment& env,
                                        const SdpVideoFormat& format) override {
     std::unique_ptr<VideoDecoder> software = builtin_->Create(env, format);
-    if (!supported_ || !software || !absl::EqualsIgnoreCase(format.name, kH264CodecName)) {
-      return software;
-    }
+    const bool h264 = supported_ && absl::EqualsIgnoreCase(format.name, kH264CodecName);
+    // AV1 on the graphics card too where Windows has its AV1 decoder; dav1d (on the processor) otherwise and
+    // whenever that one can't.
+    const bool av1 = av1_supported_ && absl::EqualsIgnoreCase(format.name, kAv1CodecName);
+    if (!software || !(h264 || av1)) return software;
     return CreateVideoDecoderSoftwareFallbackWrapper(
-        env, std::move(software), std::make_unique<WmfH265Decoder>(/*h264=*/true));
+        env, std::move(software), std::make_unique<WmfH265Decoder>(h264, av1));
   }
 
   std::vector<SdpVideoFormat> GetSupportedFormats() const override {
@@ -118,6 +122,7 @@ class WmfH264VideoDecoderFactory : public VideoDecoderFactory {
  private:
   std::unique_ptr<VideoDecoderFactory> builtin_;
   bool supported_ = false;
+  bool av1_supported_ = false;
 };
 
 }  // namespace
