@@ -2686,8 +2686,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       return Container(
         color: panelColor,
         width: double.infinity,
-        child: SafeArea(
-          top: false,
+        child: BottomBarSafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 18),
             child: Row(
@@ -2726,8 +2725,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final mic = editing == null && wait == Duration.zero && (recording ? _touchDevice : !canSend);
     return Container(
       color: panelColor,
-      child: SafeArea(
-        top: false,
+      child: BottomBarSafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [

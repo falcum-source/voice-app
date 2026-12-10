@@ -984,3 +984,17 @@ class _NoTransitions extends PageTransitionsBuilder {
   ) => child;
 }
 
+
+/// For a bar at the bottom of the screen (the message box): like SafeArea, but only a little of the home indicator's
+/// gap is kept under it, so the bar sits low, just clear of the indicator, with no empty band below (as your bar).
+class BottomBarSafeArea extends StatelessWidget {
+  const BottomBarSafeArea({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    bottom: false,
+    child: Padding(padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom * .4), child: child),
+  );
+}

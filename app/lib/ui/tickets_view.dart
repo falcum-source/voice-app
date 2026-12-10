@@ -968,8 +968,7 @@ class _TicketScreenState extends State<TicketScreen> {
     ),
   );
 
-  Widget _composer() => SafeArea(
-    top: false,
+  Widget _composer() => BottomBarSafeArea(
     child: TicketPictureListener(
       draft: replyPictures,
       child: Container(
