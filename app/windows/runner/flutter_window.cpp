@@ -204,6 +204,13 @@ bool FlutterWindow::OnCreate() {
           const std::wstring id = WideArgument(args, "id");
           SetEnvironmentVariableW(L"DESTINOVA_SCREEN_SOUND_DEVICE", id.empty() ? nullptr : id.c_str());
           result->Success();
+        } else if (method == "screenSoundState") {
+          // Set by our screen-sound capture (native/flutter_webrtc) while a whole screen's sound is sent: what it
+          // takes and which apps play where. Empty otherwise.
+          wchar_t buffer[4096] = {};
+          const DWORD length = GetEnvironmentVariableW(L"DESTINOVA_SCREEN_SOUND_STATE", buffer, 4096);
+          const std::wstring state = (length > 0 && length < 4096) ? std::wstring(buffer, length) : std::wstring();
+          result->Success(flutter::EncodableValue(Utf8FromUtf16(state.c_str())));
         } else if (method == "windowsDucking") {
           result->Success(flutter::EncodableValue(desktop::WindowsDucking()));
         } else if (method == "setWindowsDucking") {

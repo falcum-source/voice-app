@@ -12,6 +12,7 @@
 #include <mmdeviceapi.h>
 #include <roapi.h>
 #include <timeapi.h>
+#include <propsys.h>
 #include <tlhelp32.h>
 
 #include <algorithm>
@@ -22,6 +23,7 @@
 #include <iostream>
 #include <map>
 #include <set>
+#include <sstream>
 
 // ApplicationLoopbackAudio API types (Windows SDK 10.0.20348.0), for older SDKs.
 #ifndef AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK
@@ -71,6 +73,9 @@ constexpr size_t kFramesPer10ms = kSampleRate / 100;
 // Set by the app (flutter_window.cpp, "screenSoundDevice"): the output device the call plays on. Unset: Windows'
 // default one, which the app plays on with "System default" (voice.dart's _defaultOutput).
 constexpr wchar_t kDeviceVariable[] = L"DESTINOVA_SCREEN_SOUND_DEVICE";
+// Set here for the app (flutter_window.cpp, "screenSoundState", shown in performance reports): what a whole screen's
+// sound is taking now and which apps play on which output device. Unset while no screen's sound is captured.
+constexpr wchar_t kStateVariable[] = L"DESTINOVA_SCREEN_SOUND_STATE";
 
 template <typename T>
 void Release(T*& p) {
@@ -328,6 +333,7 @@ void ApplicationLoopbackCapturer::Stop() {
     ending.swap(sources_);
   }
   ending.clear();
+  SetEnvironmentVariableW(kStateVariable, nullptr);
   if (stop_event_) {
     CloseHandle(stop_event_);
     stop_event_ = nullptr;
@@ -412,6 +418,83 @@ bool MixerPlaying() {
   return found;
 }
 
+// Every running process's exe name.
+std::map<DWORD, std::wstring> ExeNames() {
+  std::map<DWORD, std::wstring> exe;
+  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot != INVALID_HANDLE_VALUE) {
+    PROCESSENTRY32W entry = {};
+    entry.dwSize = sizeof(entry);
+    if (Process32FirstW(snapshot, &entry)) {
+      do {
+        exe[entry.th32ProcessID] = entry.szExeFile;
+      } while (Process32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+  }
+  return exe;
+}
+
+std::wstring ExeName(const std::map<DWORD, std::wstring>& exe, DWORD pid) {
+  auto it = exe.find(pid);
+  return it == exe.end() ? L"process " + std::to_wstring(pid) : it->second;
+}
+
+// For performance reports: each output device with sound on it and the apps playing there, e.g.
+// "Speakers (USB Audio Device) [Windows default]: WaveLink.exe; System (Elgato Virtual Audio): chrome.exe".
+std::wstring DescribeOutputs(const std::map<DWORD, std::wstring>& exe) {
+  // PKEY_Device_FriendlyName, written out so no GUID library is needed.
+  static const PROPERTYKEY kFriendlyName = {
+      {0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
+  std::wostringstream out;
+  IMMDeviceEnumerator* devices = nullptr;
+  IMMDeviceCollection* all = nullptr;
+  IMMDevice* fallback = nullptr;
+  std::wstring default_id;
+  UINT count = 0;
+  if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices)))) {
+    LPWSTR id = nullptr;
+    if (SUCCEEDED(devices->GetDefaultAudioEndpoint(eRender, eConsole, &fallback)) && SUCCEEDED(fallback->GetId(&id))) {
+      default_id = id;
+    }
+    if (id) CoTaskMemFree(id);
+    Release(fallback);
+    if (SUCCEEDED(devices->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &all)) && SUCCEEDED(all->GetCount(&count))) {
+      bool first = true;
+      for (UINT i = 0; i < count; i++) {
+        IMMDevice* device = nullptr;
+        if (FAILED(all->Item(i, &device))) continue;
+        std::set<DWORD> playing;
+        SessionsOn(device, &playing);
+        std::wstring name = L"?";
+        IPropertyStore* props = nullptr;
+        if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &props))) {
+          PROPVARIANT value;
+          PropVariantInit(&value);
+          if (SUCCEEDED(props->GetValue(kFriendlyName, &value)) && value.vt == VT_LPWSTR) name = value.pwszVal;
+          PropVariantClear(&value);
+        }
+        Release(props);
+        LPWSTR device_id = nullptr;
+        const bool is_default = SUCCEEDED(device->GetId(&device_id)) && device_id && default_id == device_id;
+        if (device_id) CoTaskMemFree(device_id);
+        Release(device);
+        if (playing.empty()) continue;
+        out << (first ? L"" : L"; ") << name << (is_default ? L" [Windows default]" : L"") << L": ";
+        first = false;
+        bool first_app = true;
+        for (DWORD pid : playing) {
+          out << (first_app ? L"" : L", ") << ExeName(exe, pid);
+          first_app = false;
+        }
+      }
+    }
+  }
+  Release(all);
+  Release(devices);
+  return out.str();
+}
+
 }  // namespace
 
 bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_id, std::vector<DWORD>* result) {
@@ -491,6 +574,33 @@ void ApplicationLoopbackCapturer::WatchThread() {
   const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   std::set<DWORD> failed;  // couldn't be captured: not tried again while they're still there
   bool whole_system = false;
+  // What it's taking now, for performance reports (kStateVariable).
+  auto publish = [this, &failed, &whole_system](bool mixer) {
+    const auto exe = ExeNames();
+    std::wostringstream state;
+    if (whole_system || !mixer) {
+      state << (whole_system ? L"every app's sound but Destinova's" : L"nothing (every app's sound couldn't be taken)")
+            << (mixer ? L" (Wave Link or Voicemeeter playing, but the apps couldn't be listed)"
+                      : L" (no Wave Link or Voicemeeter playing)");
+    } else {
+      state << L"app by app (Wave Link or Voicemeeter playing), taking: ";
+      std::lock_guard<std::mutex> lock(sources_mutex_);
+      if (sources_.empty()) state << L"nothing";
+      for (size_t i = 0; i < sources_.size(); i++) state << (i ? L", " : L"") << ExeName(exe, sources_[i]->pid);
+    }
+    if (!whole_system && !failed.empty()) {
+      state << L"; couldn't take: ";
+      bool first = true;
+      for (DWORD pid : failed) {
+        state << (first ? L"" : L", ") << ExeName(exe, pid);
+        first = false;
+      }
+    }
+    state << L" | playing: " << DescribeOutputs(exe);
+    std::wstring text = state.str();
+    if (text.size() > 2000) text.resize(2000);
+    SetEnvironmentVariableW(kStateVariable, text.c_str());
+  };
   do {
     wchar_t buffer[512] = {};
     const DWORD length = GetEnvironmentVariableW(kDeviceVariable, buffer, 512);
@@ -500,7 +610,8 @@ void ApplicationLoopbackCapturer::WatchThread() {
     // again. Without one, taking apps one by one lost the sound for some (v0.1.14): apps on another output device
     // than the call's, and apps that can't be captured on their own (games run as administrator, say).
     std::vector<DWORD> wanted;
-    const bool by_app = MixerPlaying() && ProcessesOnDevice(device_id, &wanted);
+    const bool mixer = MixerPlaying();
+    const bool by_app = mixer && ProcessesOnDevice(device_id, &wanted);
 
     std::vector<std::shared_ptr<Source>> ending;
     if (!by_app) {
@@ -519,6 +630,7 @@ void ApplicationLoopbackCapturer::WatchThread() {
           whole_system = true;
         }
       }
+      if (running_) publish(mixer);
       continue;
     }
     if (whole_system) {
@@ -553,6 +665,7 @@ void ApplicationLoopbackCapturer::WatchThread() {
         failed.insert(pid);
       }
     }
+    if (running_) publish(true);
   } while (running_ && WaitForSingleObject(stop_event_, 1000) == WAIT_TIMEOUT);
   if (SUCCEEDED(com)) CoUninitialize();
 }

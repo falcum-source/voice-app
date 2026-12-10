@@ -137,6 +137,13 @@ class Desktop {
   /// Elgato Wave Link that play your microphone and the call back on another device aren't heard twice.
   static Future<void> screenSoundDevice(String? id) => _call('screenSoundDevice', {'id': id ?? ''});
 
+  /// While a whole shared screen's sound is sent: what it takes (every app's but this one's, or app by app with Wave
+  /// Link or Voicemeeter playing) and which apps play on which output device. Null otherwise. For performance reports.
+  static Future<String?> screenSoundState() async {
+    final state = await _call<String>('screenSoundState');
+    return state == null || state.isEmpty ? null : state;
+  }
+
   /// Windows' own "Communications" setting (what it does to other sounds when a call starts): 0 mutes them, 1 makes
   /// them 80% quieter (Windows' default), 2 50% quieter, 3 does nothing. Null where it can't be read.
   static Future<int?> windowsDucking() => _call<int>('windowsDucking');

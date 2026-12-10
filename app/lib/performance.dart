@@ -12,6 +12,7 @@ import 'package:flutter/scheduler.dart';
 
 import 'api.dart';
 import 'app_usage.dart';
+import 'desktop.dart';
 import 'device_heat.dart';
 import 'perf_context.dart';
 import 'ui/theme.dart' show Appearance;
@@ -246,6 +247,7 @@ class PerformanceRecorder extends ChangeNotifier {
     _lastLimit.clear();
     _lastSending.clear();
     _wasSharing = null;
+    _lastScreenSound = null;
     _wasWatching.clear();
     _lastPlace = null;
     _lastMemory = null;
@@ -362,6 +364,7 @@ class PerformanceRecorder extends ChangeNotifier {
   final _lastLimit = <String, String>{};
   final _lastSending = <String, bool>{};
   bool? _wasSharing;
+  String? _lastScreenSound;
   final _wasWatching = <String>{};
 
   double? _rate(String id, Map<String, Object?> now, String key, double nowMs) {
@@ -496,8 +499,14 @@ class PerformanceRecorder extends ChangeNotifier {
       latest = sample;
       recent.add(sample);
       if (recent.length > graphSpan) recent.removeAt(0);
+      // What a shared screen's sound takes (Windows app), for the Elgato Wave Link doubling: only while recording.
+      final screenSound = recording ? await Desktop.screenSoundState() : null;
       if (recording) {
         _noteChanges(sample, voice);
+        if (screenSound != _lastScreenSound) {
+          _event(sample.time, 'Shared screen sound: ${screenSound ?? 'not sent'}');
+          _lastScreenSound = screenSound;
+        }
         samples.add(sample);
         if (samples.length > maxSamples) samples.removeAt(0);
       }
