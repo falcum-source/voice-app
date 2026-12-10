@@ -830,7 +830,7 @@ class _StreamVolumeButtonState extends State<StreamVolumeButton> {
                                 child: Slider(
                                   value: muted ? 0 : volume,
                                   max: maxPersonVolume,
-                                  divisions: (maxPersonVolume * 20).round(),
+                                  divisions: (maxPersonVolume * 100).round(),
                                   onChanged: (v) => voice.setStreamVolume(id, v),
                                 ),
                               ),
@@ -991,7 +991,7 @@ Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedS
                         child: Slider(
                           value: muted ? 0 : volume,
                           max: maxPersonVolume,
-                          divisions: (maxPersonVolume * 20).round(),
+                          divisions: (maxPersonVolume * 100).round(),
                           onChanged: (v) => voice.setStreamVolume(id, v),
                         ),
                       ),
@@ -1436,7 +1436,7 @@ class _CallDockState extends State<CallDock> {
                     child: Slider(
                       value: muted ? 0 : volume,
                       max: maxPersonVolume,
-                      divisions: (maxPersonVolume * 20).round(),
+                      divisions: (maxPersonVolume * 100).round(),
                       onChanged: (v) {
                         if (muted && v > 0) voice.setStreamMuted(stream.id, false);
                         voice.setStreamVolume(stream.id, v);
@@ -1512,7 +1512,7 @@ class _CallDockState extends State<CallDock> {
                     child: Slider(
                       value: muted ? 0 : volume,
                       max: maxPersonVolume,
-                      divisions: (maxPersonVolume * 20).round(),
+                      divisions: (maxPersonVolume * 100).round(),
                       onChanged: (v) {
                         if (muted && v > 0) voice.setStreamMuted(stream.id, false);
                         voice.setStreamVolume(stream.id, v);
