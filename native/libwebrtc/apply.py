@@ -285,4 +285,20 @@ replace_once(capturer,
              '        [this]() { CaptureFrame(); },\n'
              '        webrtc::TimeDelta::Micros(wait_us));\n')
 
-print('Hardware H.264 and lighter screen capture added to', lib)
+# The microphone stays processed as one channel when a shared screen's sound (stereo) starts going out. WebRTC
+# processes the recorded sound with as many channels as the widest stream being sent, though the screen's sound comes
+# from its own capture and never goes through this. Its start switched the microphone from one channel to two, which
+# restarted the echo cancelling and noise suppression (and the app's own mic settling, mic_chain_windows.cpp) mid-call:
+# going live while talking cut the voice out for a moment, then it came through late and doubled. The microphone goes
+# out in mono (voice.dart publishes it so), so one channel is all it ever needs.
+replace_once(os.path.join(lib, 'src', 'internal', 'custom_audio_transport_impl.cc'),
+             'void CustomAudioTransportImpl::UpdateAudioSenders(\n'
+             '    std::vector<AudioSender*> senders, int send_sample_rate_hz,\n'
+             '    size_t send_num_channels) {\n',
+             'void CustomAudioTransportImpl::UpdateAudioSenders(\n'
+             '    std::vector<AudioSender*> senders, int send_sample_rate_hz,\n'
+             '    size_t /* widest stream sent */) {\n'
+             '  // Destinova: the microphone always as one channel (see apply.py).\n'
+             '  const size_t send_num_channels = 1;\n')
+
+print('Hardware H.264, lighter screen capture and a steady microphone added to', lib)
