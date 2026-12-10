@@ -831,10 +831,9 @@ class _StreamVolumeButtonState extends State<StreamVolumeButton> {
                                   thumbColor: accent,
                                   inactiveTrackColor: Colors.white.withValues(alpha: .2),
                                 ),
-                                child: Slider(
+                                child: SmoothVolumeSlider(
                                   value: muted ? 0 : volume,
                                   max: maxPersonVolume,
-                                  divisions: (maxPersonVolume * 100).round(),
                                   onChanged: (v) => voice.setStreamVolume(id, v),
                                 ),
                               ),
@@ -992,10 +991,9 @@ Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedS
                         color: mutedText,
                       ),
                       Expanded(
-                        child: Slider(
+                        child: SmoothVolumeSlider(
                           value: muted ? 0 : volume,
                           max: maxPersonVolume,
-                          divisions: (maxPersonVolume * 100).round(),
                           onChanged: (v) => voice.setStreamVolume(id, v),
                         ),
                       ),
@@ -1422,10 +1420,9 @@ class _CallDockState extends State<CallDock> {
   Widget _volumeText(bool muted, double volume) =>
       Text(muted ? 'Muted' : '${(volume * 100).round()}%', style: const TextStyle(fontSize: 11, color: mutedText));
 
-  Widget _volumeSlider(SharedScreen stream, bool muted, double volume) => Slider(
+  Widget _volumeSlider(SharedScreen stream, bool muted, double volume) => SmoothVolumeSlider(
     value: muted ? 0 : volume,
     max: maxPersonVolume,
-    divisions: (maxPersonVolume * 100).round(),
     onChanged: (v) {
       if (muted && v > 0) widget.voice.setStreamMuted(stream.id, false);
       widget.voice.setStreamVolume(stream.id, v);
@@ -1645,4 +1642,58 @@ class _ScreensOnViewState extends State<ScreensOnView> {
 
 class _Hidden extends InheritedNotifier<ValueNotifier<bool>> {
   const _Hidden({required super.notifier, required super.child});
+}
+
+/// A volume slider that follows the mouse smoothly: the thumb moves at once, while the new volume goes to the call at
+/// most every [_every] (each change re-applies the audio and rebuilds the call), and once more when let go.
+class SmoothVolumeSlider extends StatefulWidget {
+  const SmoothVolumeSlider({super.key, required this.value, required this.max, required this.onChanged});
+  final double value;
+  final double max;
+  final ValueChanged<double> onChanged;
+
+  @override
+  State<SmoothVolumeSlider> createState() => _SmoothVolumeSliderState();
+}
+
+class _SmoothVolumeSliderState extends State<SmoothVolumeSlider> {
+  static const _every = Duration(milliseconds: 40);
+  double? _dragging;
+  double? _pending;
+  Timer? _send;
+
+  @override
+  void dispose() {
+    _send?.cancel();
+    super.dispose();
+  }
+
+  void _flush() {
+    final v = _pending;
+    _pending = null;
+    if (v != null) widget.onChanged(v);
+  }
+
+  void _changed(double v) {
+    setState(() => _dragging = v);
+    _pending = v;
+    if (_send?.isActive ?? false) return;
+    _flush();
+    _send = Timer(_every, _flush);
+  }
+
+  void _ended(double v) {
+    _send?.cancel();
+    _pending = v;
+    _flush();
+    setState(() => _dragging = null);
+  }
+
+  @override
+  Widget build(BuildContext context) => Slider(
+    value: (_dragging ?? widget.value).clamp(0, widget.max).toDouble(),
+    max: widget.max,
+    onChanged: _changed,
+    onChangeEnd: _ended,
+  );
 }
