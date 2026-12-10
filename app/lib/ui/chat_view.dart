@@ -62,8 +62,19 @@ const _theirBubble = Color(0xFF232428);
 const _theirBorder = Color(0xFF2F3136);
 Color get _myBubble => Color.alphaBlend(accent.withValues(alpha: .10), const Color(0xFF16171A));
 Color get _myBorder => Color.alphaBlend(accent.withValues(alpha: .18), const Color(0xFF222326));
-const _mentionBubble = Color(0xFF2C2A18);
-const _mentionBorder = Color(0xFF7A6E2A);
+
+/// A bubble's fill and outline: yours, theirs, or one that @mentions you or replies to you, in the highlight picked in
+/// Settings → Appearance (see [highlightDecoration]).
+BoxDecoration _bubbleDecoration({required bool mentionsMe, required bool mine, List<BoxShadow>? boxShadow}) =>
+    mentionsMe
+    ? highlightDecoration(boxShadow: boxShadow)
+    : BoxDecoration(
+        color: mine ? _myBubble : _theirBubble,
+        borderRadius: const BorderRadius.all(Radius.circular(14)),
+        border: Border.all(color: mine ? _myBorder : _theirBorder),
+        boxShadow: boxShadow,
+      );
+
 const _spring = Cubic(.2, 1.25, .35, 1);
 const _timeGap = Duration(minutes: 30);
 
@@ -4178,11 +4189,7 @@ class _Bubble extends StatelessWidget {
             Container(
               margin: const EdgeInsets.only(top: 4),
               padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
-              decoration: BoxDecoration(
-                color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
-                borderRadius: const BorderRadius.all(r),
-                border: Border.all(color: mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
-              ),
+              decoration: _bubbleDecoration(mentionsMe: mentionsMe, mine: mine),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
@@ -4211,11 +4218,7 @@ class _Bubble extends StatelessWidget {
     } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && !m.pending && isLoneGifLink(m.text)) {
       // A message that's only a GIF's link shows the GIF bare, like a picture, without a bubble: the reply it answers
       // above it. The link (in a bubble) shows only if the GIF can't be loaded.
-      final decoration = BoxDecoration(
-        color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
-        borderRadius: const BorderRadius.all(r),
-        border: Border.all(color: mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
-      );
+      final decoration = _bubbleDecoration(mentionsMe: mentionsMe, mine: mine);
       body = Column(
         crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -4262,10 +4265,9 @@ class _Bubble extends StatelessWidget {
           ? pictures
           : Container(
               padding: picture ? const EdgeInsets.all(3) : textPad,
-              decoration: BoxDecoration(
-                color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
-                borderRadius: const BorderRadius.all(r),
-                border: Border.all(color: mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
+              decoration: _bubbleDecoration(
+                mentionsMe: mentionsMe,
+                mine: mine,
                 boxShadow: lifted
                     ? const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))]
                     : null,
