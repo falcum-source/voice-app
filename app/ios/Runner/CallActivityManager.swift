@@ -62,7 +62,7 @@ final class CallActivityManager {
   @available(iOS 16.1, *)
   private func apply(_ args: [String: Any]) {
     guard let callId = args["callId"] as? String else { return }
-    let state = CallActivityAttributes.ContentState(
+    var state = CallActivityAttributes.ContentState(
       room: args["room"] as? String ?? "",
       server: args["server"] as? String ?? "",
       dm: args["dm"] as? Bool ?? false,
@@ -72,8 +72,13 @@ final class CallActivityManager {
       micOn: args["micOn"] as? Bool ?? true,
       deafened: args["deafened"] as? Bool ?? false,
       serverMuted: args["serverMuted"] as? Bool ?? false,
-      status: args["status"] as? String ?? "connected"
+      status: args["status"] as? String ?? "connected",
+      accent: (args["accent"] as? NSNumber)?.uint32Value ?? 0xFFC9F569,
+      frosted: args["frosted"] as? Bool ?? false,
+      picture: smallPicture(args["picture"] as? FlutterStandardTypedData)
     )
+    // iOS refuses an activity whose data is over 4 KB: without the picture then.
+    if let size = try? JSONEncoder().encode(state).count, size > 3600 { state.picture = nil }
     let current = Activity<CallActivityAttributes>.activities.first {
       $0.attributes.callId == callId && $0.activityState == .active
     }
@@ -117,6 +122,40 @@ final class CallActivityManager {
     } catch {
       NSLog("Call activity: \(error)")
     }
+  }
+
+  /// The picture as a small JPEG that fits in the activity's data (it's shown at 44 points): the last one is kept, so
+  /// it isn't made again on every update.
+  private var pictureFrom: Data?
+  private var pictureMade: Data?
+
+  private func smallPicture(_ bytes: FlutterStandardTypedData?) -> Data? {
+    guard let data = bytes?.data else { return nil }
+    if data == pictureFrom { return pictureMade }
+    pictureFrom = data
+    pictureMade = nil
+    guard let image = UIImage(data: data) else { return nil }
+    for side in [96.0, 80.0, 64.0, 48.0] {
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1
+      format.opaque = true
+      let size = CGSize(width: side, height: side)
+      // Cropped to a square from the middle.
+      let scale = max(side / image.size.width, side / image.size.height)
+      let drawn = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+      let small = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+        UIColor(red: 0.08, green: 0.09, blue: 0.10, alpha: 1).setFill()
+        ctx.fill(CGRect(origin: .zero, size: size))
+        image.draw(in: CGRect(x: (side - drawn.width) / 2, y: (side - drawn.height) / 2, width: drawn.width, height: drawn.height))
+      }
+      for quality in [0.7, 0.5, 0.35] {
+        if let jpeg = small.jpegData(compressionQuality: quality), jpeg.count <= 2000 {
+          pictureMade = jpeg
+          return jpeg
+        }
+      }
+    }
+    return nil
   }
 
   @available(iOS 16.1, *)

@@ -1,5 +1,6 @@
 // The call on the lock screen and in the Dynamic Island while you're in voice (the app starts and updates it:
-// Runner/CallActivityManager.swift, from lib/call_activity.dart).
+// Runner/CallActivityManager.swift, from lib/call_activity.dart). It looks like the app: its accent colour, near-black
+// panels, and with frosted glass on, see-through with the accent's soft glows behind (AppBackground in theme.dart).
 import ActivityKit
 import SwiftUI
 import WidgetKit
@@ -11,20 +12,32 @@ struct CallActivityBundle: WidgetBundle {
   }
 }
 
-private let accent = Color(red: 0.36, green: 0.55, blue: 1.0)
-private let live = Color(red: 0.25, green: 0.84, blue: 0.47)
-private let danger = Color(red: 0.96, green: 0.30, blue: 0.33)
-private let card = Color(red: 0.10, green: 0.17, blue: 0.40)
+// The app's colours (theme.dart).
+private let danger = Color(red: 0xF0 / 255, green: 0x47 / 255, blue: 0x5A / 255)
+private let panel = Color(red: 0x15 / 255, green: 0x16 / 255, blue: 0x19 / 255)
+private let muted = Color(red: 0xB6 / 255, green: 0xBB / 255, blue: 0xC5 / 255)
 
 private extension CallActivityAttributes.ContentState {
   var title: String { dm ? "Call with \(room)" : room }
+
+  var accentColor: Color { Color(argb: accent) }
+
+  /// The accent with its hue turned by [shift] degrees, for the glows.
+  func glow(_ shift: Double, _ alpha: Double) -> Color {
+    var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+    UIColor(argb: accent).getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+    let hue = (Double(h) + shift / 360).truncatingRemainder(dividingBy: 1)
+    return Color(hue: hue < 0 ? hue + 1 : hue, saturation: Double(s) * 0.9, brightness: Double(b), opacity: alpha)
+  }
+
+  var pictureImage: UIImage? { picture.flatMap { UIImage(data: $0) } }
 
   var micIcon: String {
     if deafened { return "speaker.slash.fill" }
     return micOn ? "mic.fill" : "mic.slash.fill"
   }
 
-  var micColor: Color { micOn && !deafened ? live : danger }
+  var micColor: Color { micOn && !deafened ? accentColor : danger }
 
   var statusText: String? {
     switch status {
@@ -49,7 +62,8 @@ struct CallActivityWidget: Widget {
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: CallActivityAttributes.self) { context in
       LockScreenCall(state: context.state)
-        .activityBackgroundTint(card.opacity(0.88))
+        // Frosted: a faint dark tint, so iOS's blur of the lock screen shows through (as the app's glass does).
+        .activityBackgroundTint(context.state.frosted ? Color.black.opacity(0.35) : panel)
         .activitySystemActionForegroundColor(.white)
     } dynamicIsland: { context in
       let state = context.state
@@ -59,7 +73,7 @@ struct CallActivityWidget: Widget {
             .padding(.leading, 4)
         }
         DynamicIslandExpandedRegion(.trailing) {
-          PeopleCount(count: state.count)
+          Trailing(state: state, size: 40)
             .padding(.trailing, 4)
         }
         DynamicIslandExpandedRegion(.center) {
@@ -91,14 +105,14 @@ struct CallActivityWidget: Widget {
         Text(state.since, style: .timer)
           .monospacedDigit()
           .font(.caption.weight(.semibold))
-          .foregroundStyle(live)
+          .foregroundStyle(state.accentColor)
           .multilineTextAlignment(.trailing)
           .frame(maxWidth: 46)
       } minimal: {
         Image(systemName: state.micIcon)
           .foregroundStyle(state.micColor)
       }
-      .keylineTint(accent)
+      .keylineTint(state.accentColor)
     }
   }
 }
@@ -118,17 +132,53 @@ private struct LockScreenCall: View {
           Subtitle(state: state)
         }
         Spacer(minLength: 8)
-        PeopleCount(count: state.count)
+        Trailing(state: state, size: 44)
       }
       if let others = state.others {
         Text(others)
           .font(.subheadline)
-          .foregroundStyle(.white.opacity(0.75))
+          .foregroundStyle(muted)
           .lineLimit(1)
       }
       CallButtons(state: state)
     }
     .padding(16)
+    .background { if state.frosted { Glows(state: state) } }
+  }
+}
+
+/// The soft glows behind frosted glass, in the accent colour and the colours next to it (AppBackground in theme.dart).
+private struct Glows: View {
+  let state: CallActivityAttributes.ContentState
+
+  var body: some View {
+    GeometryReader { geo in
+      let r = max(geo.size.width, geo.size.height)
+      ZStack {
+        RadialGradient(colors: [state.glow(0, 0.38), .clear], center: UnitPoint(x: 0, y: -0.05), startRadius: 0, endRadius: r * 0.7)
+        RadialGradient(colors: [state.glow(55, 0.26), .clear], center: UnitPoint(x: 1.05, y: 0.4), startRadius: 0, endRadius: r * 0.55)
+        RadialGradient(colors: [state.glow(-50, 0.3), .clear], center: UnitPoint(x: 0.4, y: 1.1), startRadius: 0, endRadius: r * 0.6)
+      }
+    }
+  }
+}
+
+/// On the right: the other person's picture in a one-to-one call, else how many are in the call.
+private struct Trailing: View {
+  let state: CallActivityAttributes.ContentState
+  let size: CGFloat
+
+  var body: some View {
+    if let image = state.pictureImage {
+      Image(uiImage: image)
+        .resizable()
+        .scaledToFill()
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .overlay(Circle().strokeBorder(.white.opacity(0.12), lineWidth: 1))
+    } else {
+      PeopleCount(count: state.count)
+    }
   }
 }
 
@@ -166,7 +216,7 @@ private struct Subtitle: View {
       }
     }
     .font(.subheadline)
-    .foregroundStyle(.white.opacity(0.7))
+    .foregroundStyle(muted)
   }
 }
 
@@ -189,6 +239,9 @@ private struct PeopleCount: View {
 private struct CallButtons: View {
   let state: CallActivityAttributes.ContentState
 
+  /// Glass-like grey, or red while you're muted or deafened (as in the app's voice bar).
+  func toggled(_ on: Bool) -> Color { on ? danger.opacity(0.35) : .white.opacity(state.frosted ? 0.12 : 0.09) }
+
   var body: some View {
     if #available(iOS 17.0, *) {
       HStack(spacing: 8) {
@@ -196,13 +249,13 @@ private struct CallButtons: View {
           Label(state.micOn && !state.deafened ? "Mute" : "Unmute", systemImage: state.micOn && !state.deafened ? "mic.slash.fill" : "mic.fill")
             .frame(maxWidth: .infinity)
         }
-        .tint(.white.opacity(0.18))
+        .tint(toggled(!(state.micOn && !state.deafened)))
         .disabled(state.serverMuted && !state.deafened)
         Button(intent: CallToggleDeafenIntent()) {
           Label(state.deafened ? "Undeafen" : "Deafen", systemImage: state.deafened ? "speaker.wave.2.fill" : "speaker.slash.fill")
             .frame(maxWidth: .infinity)
         }
-        .tint(.white.opacity(0.18))
+        .tint(toggled(state.deafened))
         Button(intent: CallLeaveIntent()) {
           Label("Leave", systemImage: "phone.down.fill")
             .frame(maxWidth: .infinity)
@@ -216,4 +269,16 @@ private struct CallButtons: View {
       .foregroundStyle(.white)
     }
   }
+}
+
+private extension UIColor {
+  convenience init(argb: UInt32) {
+    self.init(
+      red: CGFloat((argb >> 16) & 0xFF) / 255, green: CGFloat((argb >> 8) & 0xFF) / 255,
+      blue: CGFloat(argb & 0xFF) / 255, alpha: 1)
+  }
+}
+
+private extension Color {
+  init(argb: UInt32) { self.init(uiColor: UIColor(argb: argb)) }
 }

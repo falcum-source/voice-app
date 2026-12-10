@@ -1,13 +1,16 @@
 // iPhone: while you're in voice, a Live Activity on the lock screen and in the Dynamic Island shows the room, who's
 // in it, how long you've been in and whether you're muted, with Mute and Leave buttons (iOS 17; iOS 16.1 shows it
 // without buttons). Drawn by the widget extension (ios/CallActivity), started and updated by the app
-// (CallActivity.swift) from what this sends.
+// (CallActivity.swift) from what this sends. It follows the app's look: the accent colour, and frosted glass when
+// that's on; a one-to-one call shows the other person's picture.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'audio_mode.dart';
+import 'avatars.dart';
+import 'ui/theme.dart';
 import 'voice.dart';
 
 class CallActivity {
@@ -17,17 +20,22 @@ class CallActivity {
 
   final VoiceController voice;
 
-  /// Where you're talking: the room's name and its server's (empty for a DM call).
-  final ({String room, String server}) Function() place;
+  /// Where you're talking: the room's name and its server's (empty for a DM call), and in a one-to-one call the
+  /// other person's username, whose picture it shows.
+  final ({String room, String server, String? picture}) Function() place;
+
+  String? _pictureOf; // whose picture [_picture] is (or is being fetched)
+  Uint8List? _picture;
 
   String? _sent; // what was sent last, so the same state isn't sent again
   Timer? _soon;
 
   /// Follows [voice] on iPhone (nothing elsewhere).
-  static void follow(VoiceController voice, ({String room, String server}) Function() place) {
+  static void follow(VoiceController voice, ({String room, String server, String? picture}) Function() place) {
     if (!isIOS) return;
     final activity = CallActivity._(voice, place);
     voice.addListener(activity._changed);
+    Appearance.instance.addListener(activity._changed); // a new accent colour or frosted glass
     // The Mute, Deafen and Leave buttons on the lock screen (CallActivity.swift's intents) come here.
     _channel.setMethodCallHandler((call) async {
       switch (call.method) {
@@ -60,6 +68,8 @@ class CallActivity {
     }
     final members = voice.members;
     final where = place();
+    _fetchPicture(where.picture);
+    final look = Appearance.instance;
     final state = <String, Object?>{
       'callId': voice.roomId,
       'room': where.room,
@@ -78,13 +88,31 @@ class CallActivity {
           : voice.reconnecting
           ? 'reconnecting'
           : 'connected',
+      'accent': look.accentColor.toARGB32(),
+      'frosted': look.glassy,
+      'picture': where.picture == null || where.picture != _pictureOf ? null : _picture,
     };
     // `since` to the second: the activity's own timer counts on from it.
     final key =
-        '${state.entries.where((e) => e.key != 'since').map((e) => '${e.key}=${e.value}').join('|')}'
-        '|${(state['since']! as double).round()}';
+        '${state.entries.where((e) => e.key != 'since' && e.key != 'picture').map((e) => '${e.key}=${e.value}').join('|')}'
+        '|${(state['since']! as double).round()}|${identityHashCode(state['picture'])}';
     if (key == _sent) return;
     _sent = key;
     unawaited(_channel.invokeMethod<void>('update', state).catchError((Object e) => debugPrint('Call activity: $e')));
+  }
+
+  /// Fetches [username]'s picture (a still one) once, and sends the activity again when it's here.
+  void _fetchPicture(String? username) {
+    if (username == _pictureOf) return;
+    _pictureOf = username;
+    _picture = null;
+    if (username == null) return;
+    unawaited(
+      Avatars.instance.still(username).then((bytes) {
+        if (_pictureOf != username || bytes == null) return;
+        _picture = bytes;
+        _changed();
+      }).catchError((Object _) {}),
+    );
   }
 }

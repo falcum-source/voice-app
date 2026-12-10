@@ -27,6 +27,12 @@ struct CallActivityAttributes: ActivityAttributes {
     var serverMuted: Bool
     /// connecting, reconnecting or connected.
     var status: String
+    /// The app's accent colour (ARGB), so the activity looks like the app.
+    var accent: UInt32 = 0xFFC9F569
+    /// Frosted glass on in the app: the activity is see-through too, with the accent's glow.
+    var frosted: Bool = false
+    /// In a one-to-one call, the other person's picture: a small JPEG (an activity's data is kept under 4 KB).
+    var picture: Data? = nil
   }
 
   /// The call (its room or conversation): another call is another activity.

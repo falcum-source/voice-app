@@ -54,9 +54,15 @@ class AppState extends ChangeNotifier {
     });
     // iPhone: the call on the lock screen and in the Dynamic Island (call_activity.dart).
     CallActivity.follow(voice, () {
-      if (voice.dmCall) return (room: voice.roomName ?? '', server: '');
+      if (voice.dmCall) {
+        // A one-to-one call shows the other person's picture.
+        final dm = dms.where((d) => d.id == voice.roomId).firstOrNull;
+        final me = user?.id;
+        final other = dm == null || dm.isGroup || me == null ? null : dm.other(me)?.username;
+        return (room: voice.roomName ?? '', server: '', picture: other);
+      }
       final server = groups.where((g) => g.id == voice.groupId).firstOrNull?.name ?? '';
-      return (room: voice.roomName ?? '', server: server);
+      return (room: voice.roomName ?? '', server: server, picture: null);
     });
     Avatars.instance.api = api;
     push = Push(api)..onOpen = _openFromNotification;
