@@ -347,8 +347,8 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
                 onChanged: (on) => setState(() => _h265 = on ?? false),
                 title: const Text('Share in H.265'),
                 subtitle: const Text(
-                  'Sharper at the same bitrate, made on your graphics card. Anyone who can’t play H.265 gets H.264, '
-                  'which your computer makes too while they watch.',
+                  'Sharper at the same bitrate, made on your graphics card. While someone watches who can’t play '
+                  'H.265, your screen goes out in H.264 instead.',
                   style: TextStyle(color: mutedText, fontSize: 12),
                 ),
               ),
@@ -1099,10 +1099,27 @@ Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedS
       const PopupMenuItem(value: 'reset', child: Text('Reset stream volume')),
       PopupMenuItem(value: 'stats', child: Text(streamStatsShown.value ? 'Hide stream stats' : 'Show stream stats')),
       const PopupMenuDivider(),
-      const PopupMenuItem<String>(
+      PopupMenuItem<String>(
         enabled: false,
         height: 32,
-        child: Text('Watch in', style: TextStyle(fontWeight: FontWeight.w600, color: Colors.white)),
+        child: FutureBuilder<String?>(
+          future: voice.streamOneCopy(id),
+          builder: (context, oneCopy) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Watch in', style: TextStyle(fontWeight: FontWeight.w600, color: Colors.white)),
+              if (oneCopy.data != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: SizedBox(
+                    width: 240,
+                    child: Text(oneCopy.data!, style: const TextStyle(color: mutedText, fontSize: 12)),
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
       for (final view in StreamView.values)
         PopupMenuItem(

@@ -1017,6 +1017,8 @@ class PerformanceRecorder extends ChangeNotifier {
     b.writeln('Sharing settings: ${_shareSettings(voice)}');
     final h265Trouble = VoiceController.h265Trouble;
     if (h265Trouble != null) b.writeln('H.265 given up on until the app is opened again: $h265Trouble');
+    if (voice.screenCodecNote case final note?) b.writeln(note);
+    if (VoiceController.playTrouble case final trouble?) b.writeln('Watching: $trouble');
     final serverCodecs = voice.serverVideoCodecs;
     if (serverCodecs != null) b.writeln('Voice server takes: $serverCodecs');
     final webrtc = WebRtcLibrary.reportLine;
