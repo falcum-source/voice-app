@@ -59,6 +59,7 @@ class AppState extends ChangeNotifier {
       if (call != _dmCallIn) {
         _dmCallIn = call;
         dmCallHeight = null;
+        dmCallHeightForStream = false;
         resizingDmCall = false;
       }
     });
@@ -587,6 +588,11 @@ class AppState extends ChangeNotifier {
   double? dmCallHeight;
   bool resizingDmCall = false;
 
+  /// Whether [dmCallHeight] was dragged while you watched a stream: it's then the stream's size, so the panel fits
+  /// what's in it again once you stop watching (no empty room where the stream was) and takes the height back when
+  /// you watch again.
+  bool dmCallHeightForStream = false;
+
   /// The DM call you're in (its conversation's id), to tell when a new one starts.
   String? _dmCallIn;
 
@@ -595,9 +601,10 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setDmCallHeight(double? height, {bool resizing = false}) {
+  void setDmCallHeight(double? height, {bool resizing = false, bool? forStream}) {
     dmCallHeight = height;
     resizingDmCall = resizing;
+    if (forStream != null || height == null) dmCallHeightForStream = height != null && forStream!;
     notifyListeners();
   }
 
