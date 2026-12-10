@@ -38,6 +38,7 @@ import 'custom_emoji.dart';
 import '../emoji_names.dart';
 import 'emoji_picker.dart';
 import 'cops_view.dart';
+import 'custom_status.dart';
 import 'levels_view.dart';
 import 'link_card.dart';
 import 'poll_view.dart';
@@ -143,29 +144,63 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 }
 
-/// # and the name for a server's channel, @ for a DM, a group icon for a group chat.
+/// # and the name for a server's channel, a group icon for a group chat; in a DM, the other person's picture with
+/// their status dot and their custom status under their name.
 class _ChannelTitle extends StatelessWidget {
   const _ChannelTitle(this.chat);
   final ChannelChat chat;
 
   @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      Icon(
-        switch (chat.kind) {
-          'dm' => Icons.alternate_email,
-          'group' => Icons.group_rounded,
-          _ => Icons.tag,
+  Widget build(BuildContext context) {
+    if (chat.kind == 'dm') {
+      // A DM: the other person's picture with their status dot, and their custom status under their name.
+      final state = AppScope.of(context);
+      return ListenableBuilder(
+        listenable: state,
+        builder: (context, _) {
+          final me = state.user?.id ?? '';
+          final other = state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.other(me);
+          if (other == null) return _row(context, null);
+          final custom = state.customStatusOf(other);
+          return _row(
+            context,
+            Avatar(other.username, size: 32, status: state.statusOf(other), statusRing: surfaceColor),
+            custom: custom,
+          );
         },
-        color: mutedText,
-        size: 22,
-      ),
-      const SizedBox(width: 6),
+      );
+    }
+    return _row(context, null);
+  }
+
+  Widget _row(BuildContext context, Widget? picture, {CustomStatus? custom}) => Row(
+    children: [
+      if (picture != null)
+        picture
+      else
+        Icon(
+          switch (chat.kind) {
+            'dm' => Icons.alternate_email,
+            'group' => Icons.group_rounded,
+            _ => Icons.tag,
+          },
+          color: mutedText,
+          size: 22,
+        ),
+      SizedBox(width: picture != null ? 10 : 6),
       Flexible(
-        child: Text(
-          chat.channelName,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              chat.channelName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+            ),
+            if (custom != null) CustomStatusLine(custom),
+          ],
         ),
       ),
       if (!chat.isServer)
