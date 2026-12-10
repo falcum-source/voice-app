@@ -48,12 +48,24 @@ target_link_libraries(${BINARY_NAME} PRIVATE "gdiplus.lib")
 # mic_chain_windows.cpp reaches flutter_webrtc's voice engine: build its headers the way the plugin itself does.
 target_compile_definitions(${BINARY_NAME} PRIVATE "LIB_WEBRTC_API_DLL" "RTC_DESKTOP_DEVICE")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
-# RNNoise (native/rnnoise/, plain C) for mic_chain_windows.cpp: its own library, built without the app's
+# RNNoise (native/rnnoise2/, plain C) for mic_chain_windows.cpp: its own library, built without the app's
 # warnings-as-errors settings, as it's someone else's code.
 enable_language(C)
 add_library(rnnoise STATIC "rnnoise.c")
-target_compile_options(rnnoise PRIVATE /W0)
+target_compile_options(rnnoise PRIVATE /W0 /std:c11)
 target_link_libraries(${BINARY_NAME} PRIVATE rnnoise)
+# DeepFilterNet 3 (native/dfn, a Rust library) for the noise removal's Standard and Test (native/mic_cleanup.h), when
+# native/dfn/build-apps.sh has built it (the build workflow does, and sets DESTINOVA_REQUIRE_DFN so it can't be left
+# out by mistake). Without it, RNNoise does the noise removal. The Windows libraries Rust's own code needs come after it.
+# Its models aren't in the app: it fetches them from the site when they're first needed (lib/noise_models_io.dart).
+set(DFN_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../../native/dfn/out/windows/destinova_dfn.lib")
+if(EXISTS "${DFN_LIB}")
+  target_compile_definitions(${BINARY_NAME} PRIVATE "DESTINOVA_DFN")
+  target_link_libraries(${BINARY_NAME} PRIVATE "${DFN_LIB}" "ws2_32.lib" "userenv.lib" "ntdll.lib" "bcrypt.lib"
+    "advapi32.lib" "kernel32.lib" "synchronization.lib" "ole32.lib")
+elseif(DEFINED ENV{DESTINOVA_REQUIRE_DFN})
+  message(FATAL_ERROR "DeepFilterNet isn't built: run native/dfn/build-apps.sh windows first")
+endif()
 
 # webrtc_library.cpp: the plugins that use the WebRTC library load when RegisterPlugins first calls them, not when the
 # app starts, so a test app can load another libwebrtc.dll in their place first.

@@ -170,6 +170,11 @@ jobs:
           echo "Version $v (build ${{ github.run_number }})"
       - uses: actions/download-artifact@v4
         with: { name: destinova-web, path: out/web }
+      # DeepFilterNet's models for the Windows and Android apps' noise removal (Standard and Test): too big for the app
+      # downloads (GitHub's 100 MB file limit on this branch), so the apps fetch the one they need from the site the
+      # first time (app/lib/noise_models_io.dart).
+      - name: Noise removal models
+        run: app/native/dfn/fetch-models.sh out/web/dfn
       # The big files squeezed as small as they go (file.br next to each), once here, instead of lightly on every
       # request: the server sends these to browsers that can open them (most), so the site loads faster.
       - name: Squeeze the browser version
@@ -413,6 +418,23 @@ jobs:
           }
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/destinova-release.jks" >> "$GITHUB_ENV"
           echo "ANDROID_KEYSTORE_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
+      # DeepFilterNet (the microphone's noise removal, app/native/dfn), a Rust library the app links, for 64-bit phones.
+      # Skipped for an older release's app code from before it.
+      - uses: actions/cache@v4
+        if: hashFiles('app/native/dfn/build-apps.sh') != ''
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/native/dfn/target
+            app/native/dfn/vendor
+          key: dfn-android-${{ hashFiles('app/native/dfn/Cargo.lock', 'app/native/dfn/build-apps.sh') }}
+      - name: DeepFilterNet for Android
+        if: hashFiles('app/native/dfn/build-apps.sh') != ''
+        timeout-minutes: 30
+        run: |
+          native/dfn/build-apps.sh android
+          echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
       # Phones only (ARM): leaving out x86_64, which only emulators use, keeps the APK well under GitHub's 100 MB file limit.
       - run: flutter build apk --release --target-platform android-arm,android-arm64 --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
         # Read by android/app/build.gradle.kts: the test app gets its own app id and name.
@@ -510,6 +532,24 @@ jobs:
           path: app/build/windows
           key: windows-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-${{ github.run_id }}
           restore-keys: windows-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-
+      # DeepFilterNet (the microphone's noise removal, app/native/dfn), a Rust library the app links. Skipped for an
+      # older release's app code from before it.
+      - uses: actions/cache@v4
+        if: hashFiles('app/native/dfn/build-apps.sh') != ''
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/native/dfn/target
+            app/native/dfn/vendor
+          key: dfn-windows-${{ hashFiles('app/native/dfn/Cargo.lock', 'app/native/dfn/build-apps.sh') }}
+      - name: DeepFilterNet for Windows
+        if: hashFiles('app/native/dfn/build-apps.sh') != ''
+        timeout-minutes: 40
+        shell: bash
+        run: |
+          native/dfn/build-apps.sh windows
+          echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
       - run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
       # An older release's app code (app_tag) gets the WebRTC library it went out with: the webrtc-win-h264 library is
       # rebuilt whenever native/libwebrtc changes, so it's taken from that release's installer (installed silently
@@ -678,6 +718,24 @@ jobs:
       - name: Whole game shares
         shell: pwsh
         run: ../.github/whole-game-share.ps1
+      # DeepFilterNet (the microphone's noise removal, app/native/dfn), a Rust library the app links. Skipped for an
+      # older release's app code from before it.
+      - uses: actions/cache@v4
+        if: hashFiles('app/native/dfn/build-apps.sh') != ''
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/native/dfn/target
+            app/native/dfn/vendor
+          key: dfn-windows-${{ hashFiles('app/native/dfn/Cargo.lock', 'app/native/dfn/build-apps.sh') }}
+      - name: DeepFilterNet for Windows
+        if: hashFiles('app/native/dfn/build-apps.sh') != ''
+        timeout-minutes: 40
+        shell: bash
+        run: |
+          native/dfn/build-apps.sh windows
+          echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
       - run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=false --dart-define=STORE_APP=true
       - name: Add the C++ runtime
         shell: pwsh

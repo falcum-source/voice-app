@@ -216,13 +216,14 @@ class MicProcessing {
   (double, double, double) get eqValues => eqProfiles[eqProfile] ?? (eqLow, eqMid, eqHigh);
   (double, double) get compValues => compProfiles[compProfile] ?? (compThreshold, compRatio);
 
-  /// Noise suppression: 0 off, 1 light, 2 normal, 3 strong. The website and the iPhone app use the strength (RNNoise);
-  /// the Android and Windows apps' own suppression is only on or off.
+  /// Noise suppression: 0 off, 1 light, 2 normal (the default), 3 strong. The website (RNNoise) and the iPhone, Windows
+  /// and Android apps (their own clean-up: ios/Runner/MicCleanup.m, native/mic_cleanup.h) use the strength; the voice
+  /// engine's own suppression, under it, is only on or off.
   final int noiseStrength;
   bool get noiseSuppression => noiseStrength > 0;
 
-  /// iPhone: which noise removal does it (ios/Runner/MicCleanup.m, gEngine): 0 Standard (DeepFilterNet 3), 1 Speed
-  /// (RNNoise), 2 Test (DeepFilterNet's low-latency model, then RNNoise).
+  /// The apps: which noise removal does it (ios/Runner/MicCleanup.m's gEngine, native/mic_cleanup.h): 0 Standard
+  /// (DeepFilterNet 3), 1 Speed (RNNoise), 2 Test (DeepFilterNet's low-latency model, then RNNoise).
   final int noiseEngine;
   final bool echoCancellation;
 
@@ -2630,7 +2631,7 @@ class VoiceController extends ChangeNotifier {
       final results = await Future.wait<Object?>([
         if (isPhone) Permission.microphone.request(),
         applyAudioMode(gameAudio: gameAudio).then((_) => null),
-        setPhoneMicCleanup(processing.noiseStrength, _noiseEngine).then((_) => null),
+        setAppMicCleanup(processing.noiseStrength, _noiseEngine).then((_) => null),
         setMicChain(processing).then((_) => null),
         _refreshWindowsMic().then((_) => null),
         checkHeadphones().then((_) => null),
@@ -3065,7 +3066,7 @@ class VoiceController extends ChangeNotifier {
     if (hot == _wasHot) return;
     _wasHot = hot;
     debugPrint(hot ? 'Device is hot: doing less' : 'Device cooled down');
-    if (processing.noiseEngine == 0) unawaited(setPhoneMicCleanup(processing.noiseStrength, _noiseEngine));
+    if (processing.noiseEngine == 0) unawaited(setAppMicCleanup(processing.noiseStrength, _noiseEngine));
     if (_room != null) {
       _applyListening();
       if (_levelTimer != null) _startLevelTimer();
@@ -3079,7 +3080,7 @@ class VoiceController extends ChangeNotifier {
     processing = next;
     notifyListeners();
     if (before.noiseStrength != next.noiseStrength || before.noiseEngine != next.noiseEngine) {
-      unawaited(setPhoneMicCleanup(next.noiseStrength, _noiseEngine));
+      unawaited(setAppMicCleanup(next.noiseStrength, _noiseEngine));
     }
     // The sound chain changes live (in the apps; the browser's is part of its filter, below).
     unawaited(setMicChain(next));

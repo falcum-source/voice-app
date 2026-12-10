@@ -1,0 +1,120 @@
+// Runs the Windows and Android apps' microphone clean-up (native/mic_cleanup.h) at every strength and noise removal,
+// at 48 and 16 kHz, with DeepFilterNet set up as the apps do it (on its own thread, taken by the audio thread when it's
+// ready). On a recording of someone talking (raw 16-bit mono at 48 kHz, the first argument) with hiss added, or without
+// one on the test signal (signal.h, whose tones the noise removal doesn't take for a voice: only the hiss is checked).
+// Prints the level of the hiss in the pauses and of the talking, before and after. Exits 1 if anything comes out as
+// NaN or louder than it went in, or (with a recording) the talking loses more than 6 dB or the pauses don't get
+// 20 dB quieter. From app/native, after DeepFilterNet is built (native/dfn: cargo build --release, once build-ios.sh or
+// build-apps.sh has fetched vendor/):
+//   cc -O2 -c rnnoise2_all.c -o /tmp/rnnoise2.o
+//   c++ -std=c++17 -O2 -DDESTINOVA_DFN -I. test/run_cleanup.cpp /tmp/rnnoise2.o dfn/target/release/libdestinova_dfn.a
+//     -lpthread -ldl -lm -o /tmp/run_cleanup
+//   /tmp/run_cleanup talking.raw
+// (without DeepFilterNet: leave out -DDESTINOVA_DFN and the library.)
+#include <chrono>
+#include <cstdio>
+#include <thread>
+#include <vector>
+
+#include "mic_cleanup.h"
+#include "test/signal.h"
+
+static double Db(double energy) { return 10 * std::log10(energy / 32768 / 32768 + 1e-20); }
+
+static std::vector<float> ReadRaw(const char* path) {
+  std::vector<float> x;
+  FILE* f = std::fopen(path, "rb");
+  if (f == nullptr) return x;
+  short s;
+  while (std::fread(&s, 2, 1, f) == 1) x.push_back(s);
+  std::fclose(f);
+  return x;
+}
+
+int main(int argc, char** argv) {
+  const char* engines[3] = {"Standard", "Speed", "Test"};
+  std::vector<float> talk48 = argc > 1 ? ReadRaw(argv[1]) : std::vector<float>();
+  if (argc > 1 && talk48.empty()) return 2;
+  const bool real = !talk48.empty();
+  int bad = 0;
+  for (int rate : {48000, 16000}) {
+    const int step = 48000 / rate, block = rate / 100;
+    // The talking alone (a recording, or the test signal's tones) and what goes in: with hiss (about -52 dB).
+    std::vector<float> clean, in;
+    test_seed = 1;
+    if (real) {
+      for (size_t i = 0; i + step <= talk48.size(); i += step) {
+        float sum = 0;
+        for (int k = 0; k < step; k++) sum += talk48[i + k];
+        clean.push_back(sum / step);
+      }
+      for (float v : clean) in.push_back(v + 0.005f * 32768 * test_noise());
+    } else {
+      for (int i = 0; i < rate * 8; i++) in.push_back(test_signal(i, static_cast<float>(rate)) * 32768);
+      for (int i = 0; i < rate * 8; i++) {
+        const float t = static_cast<float>(i) / rate;
+        clean.push_back((t >= 1 && t < 3) || (t >= 5 && t < 7) ? 32768.0f : 0.0f);
+      }
+    }
+    const int len = static_cast<int>(in.size()) / block * block;
+    // Each 10 ms block: talking (the clean sound above -30 dB) or a pause (below -38 dB, and 350 ms from any talking,
+    // as the gate stays open that long), skipping the first second.
+    std::vector<int> kind(len / block, 0);
+    for (int b = 0; b < len / block; b++) {
+      double e = 0;
+      for (int i = b * block; i < (b + 1) * block; i++) e += static_cast<double>(clean[i]) * clean[i];
+      const double db = Db(e / block);
+      kind[b] = db > -30 ? 1 : db < -38 ? 2 : 0;
+    }
+    for (int b = 0; b < len / block; b++) {
+      if (kind[b] != 1) continue;
+      for (int k = std::max(0, b - 35); k < std::min(len / block, b + 35); k++) {
+        if (kind[k] == 2) kind[k] = 0;
+      }
+    }
+    for (int b = 0; b < 100 && b < len / block; b++) kind[b] = 0;
+    auto levels = [&](const std::vector<float>& x, int lag, double* talking, double* pauses) {
+      double t = 0, p = 0;
+      int tn = 0, pn = 0;
+      for (int b = 0; b < len / block; b++) {
+        for (int i = b * block; i < (b + 1) * block && i + lag < len; i++) {
+          const double v = x[i + lag];
+          if (kind[b] == 1) t += v * v, tn++;
+          if (kind[b] == 2) p += v * v, pn++;
+        }
+      }
+      *talking = Db(t / std::max(1, tn));
+      *pauses = Db(p / std::max(1, pn));
+    };
+    double inTalk, inPause;
+    levels(in, 0, &inTalk, &inPause);
+    std::printf("%5d Hz input:                talking %6.1f dB, pauses %6.1f dB\n", rate, inTalk, inPause);
+    for (int engine = 0; engine < 3; engine++) {
+      for (int strength = 1; strength <= 3; strength++) {
+        MicCleanup cleanup;
+        cleanup.Set(strength, engine, "dfn/vendor/DeepFilterNet/models"); // as fetched for the build
+        // As in the apps, DeepFilterNet is ready about half a second in: give it that long before the sound starts.
+        std::this_thread::sleep_for(std::chrono::milliseconds(engine == 1 ? 0 : 1500));
+        std::vector<float> out(in.begin(), in.begin() + len);
+        for (int i = 0; i + block <= len; i += block) cleanup.Process(out.data() + i, block);
+        bool nan = false;
+        for (float v : out) nan = nan || v != v;
+        // Lined up with what went in (the clean-up holds the sound back).
+        int lag = 0;
+        double best = -1e300;
+        for (int l = 0; l < rate / 10; l += std::max(1, rate / 8000)) {
+          double dot = 0;
+          for (int i = 0; i + l < len; i += 2) dot += static_cast<double>(clean[i]) * out[i + l];
+          if (dot > best) best = dot, lag = l;
+        }
+        double talk, pause;
+        levels(out, lag, &talk, &pause);
+        const bool ok = !nan && pause <= inPause + 0.5 && (!real || (talk > inTalk - 6 && pause < inPause - 20));
+        if (!ok) bad = 1;
+        std::printf("%5d Hz %-8s strength %d: talking %6.1f dB, pauses %6.1f dB, held back %4.1f ms  %s\n", rate,
+                    engines[engine], strength, talk, pause, lag * 1000.0 / rate, ok ? "ok" : "FAIL");
+      }
+    }
+  }
+  return bad;
+}
