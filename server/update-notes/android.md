@@ -1,17 +1,9 @@
-<!-- id: 2026-12-10-tickets -->
+<!-- id: 2026-12-10-phone-search -->
 ## Added
-- Tickets channels: each server sets up its own ticket types, private tickets, votes, intro and helper roles.
-- Messages show when they were edited ("edited at 12:44").
-- Notifications say what was sent: an image, a video or a GIF.
-- Performance reports go into more detail on what was slow and where.
-
-## Fixed
-- Tapping a notification opens its chat, without a grey screen.
-- The emoji and GIF panel opens where the keyboard was.
-- The message box sits lower, without an empty band under it.
-- Swiping left in the channel list opens the marked channel.
-- Profile cards show the whole picture; typing dots line up with profile pictures.
+- Search on your phone: put one thumb on each side of the screen and drag both down. It works on any screen.
+- Or tap the magnifier at the top of a chat to search that chat's messages.
+- Type to find people, chats, channels, servers, settings and messages. Tap a result to open it.
+- Put @ in front to find people (opens your DM), # for channels, * for servers.
 
 ## To test
-- Tapping a message notification.
-- Setting up a tickets channel on your own server.
+- Dragging two thumbs down to open the search, from a chat and from the friends list.
