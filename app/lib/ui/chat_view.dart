@@ -1350,7 +1350,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         : chat.kind == 'group'
         ? state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[]
         : const <User>[];
-    return everyone.where((p) => p.id != chat.myId).toList();
+    return everyone.toList(); // yourself included: you can @mention yourself
   }
 
   static final _typedMention = RegExp(r'(?:^|\s)@([A-Za-z0-9_.]*)$');
@@ -1388,6 +1388,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     for (final m in chat.messages.reversed) {
       rank.putIfAbsent(m.username.toLowerCase(), () => rank.length);
     }
+    // You're listed too, but don't jump to the top just because you talked here last.
+    final me = _people.where((p) => p.id == chat.myId).firstOrNull;
+    if (me != null) rank.remove(me.username.toLowerCase());
     int order(User a, User b) {
       final starts =
           (_starts(b, typed) ? 1 : 0) - (_starts(a, typed) ? 1 : 0);
