@@ -1291,7 +1291,7 @@ const emojiNames = <(String, String)>[
   ('dvd', '📀'),
   ('abacus', '🧮'),
   ('movie_camera', '🎥'),
-  ('film_frames', '📷'),
+  ('film_frames', '🎞️'),
   ('film_projector', '📽️'),
   ('clapper', '🎬'),
   ('tv', '📺'),
