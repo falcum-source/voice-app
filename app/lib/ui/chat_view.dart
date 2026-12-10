@@ -4128,6 +4128,7 @@ class _Bubble extends StatelessWidget {
             m.replyTo?.mine == true ||
             _mentions(m.text, handleName(chat.myName)) ||
             myPlatformRoles.any((r) => _mentions(m.text, r.name)));
+    final tags = _tagsIn(chat, AppScope.of(context), group);
     const ink = Colors.white;
     const r = Radius.circular(14);
 
@@ -4187,7 +4188,7 @@ class _Bubble extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (m.text.isNotEmpty) _LinkText(m.text, color: ink, group: group, chat: chat),
+                  if (m.text.isNotEmpty) _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat),
                   if (m.text.isNotEmpty && !m.pending && !m.noEmbeds) LinkCardList(api: chat.api, text: m.text),
                   if (m.editedAt != null)
                     Padding(
@@ -4227,7 +4228,7 @@ class _Bubble extends StatelessWidget {
             orElse: Container(
               padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
               decoration: decoration,
-              child: _LinkText(m.text, color: ink, group: group, chat: chat),
+              child: _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat),
             ),
           ),
           if (m.editedAt != null)
@@ -4300,15 +4301,17 @@ class _Bubble extends StatelessWidget {
                           // A GIF link (from the picker or pasted) shows as the GIF, without its link; the link
                           // shows only if the GIF can't be loaded.
                           if (m.text.isNotEmpty && !isLoneGifLink(m.text))
-                            _LinkText(m.text, color: ink, group: group, chat: chat),
+                            _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat),
                           if (m.text.isNotEmpty && !m.pending && (!m.noEmbeds || isLoneGifLink(m.text)))
                             LinkCardList(
                               api: chat.api,
                               text: m.text,
-                              orElse: isLoneGifLink(m.text) ? _LinkText(m.text, color: ink, group: group, chat: chat) : null,
+                              orElse: isLoneGifLink(m.text)
+                                  ? _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat)
+                                  : null,
                             )
                           else if (isLoneGifLink(m.text))
-                            _LinkText(m.text, color: ink, group: group, chat: chat),
+                            _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat),
                           if (m.editedAt != null)
                             Padding(
                               padding: const EdgeInsets.only(top: 2),
@@ -4500,11 +4503,14 @@ class _ReplyQuote extends StatelessWidget {
 
 /// Words with web addresses that open when tapped.
 class _LinkText extends StatefulWidget {
-  const _LinkText(this.text, {required this.color, this.group, this.chat});
+  const _LinkText(this.text, {required this.color, this.group, this.tags = const {}, this.chat});
   final String text;
   final Color color;
 
-  /// The chat it's in: an @mention of someone in it (or a friend) opens their profile card when tapped.
+  /// The names an @ can tag here (lowercase): only those show as tags, not any word after an @.
+  final Set<String> tags;
+
+  /// The chat it's in: tapping an @mention of someone opens their profile card.
   final ChannelChat? chat;
 
   /// Whose own emojis show as pictures.
@@ -4651,6 +4657,11 @@ class _LinkTextState extends State<_LinkText> {
       if (match.start > at) spans.addAll(_words(text.substring(at, match.start)));
       final url = match[0]!;
       if (url.startsWith('@')) {
+        if (!widget.tags.contains(url.substring(1).toLowerCase())) {
+          spans.addAll(_words(url));
+          at = match.end;
+          continue;
+        }
         final chat = widget.chat;
         final person = chat == null ? null : _mentioned(AppScope.of(context), chat, url.substring(1));
         TapGestureRecognizer? tap;
@@ -5330,6 +5341,34 @@ class _QuickEmojisState extends State<_QuickEmojis> {
     );
   }
 }
+
+/// The names an @ can tag in [chat] (lowercase): its people, the server's roles, @everyone and @here. Kept while
+/// the member list and roles stay the same, as every bubble asks.
+Set<String> _tagsIn(ChannelChat chat, AppState state, Group? group) {
+  final members = chat.isServer
+      ? state.group?.members ?? const <User>[]
+      : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[];
+  final roles = group?.roles ?? const <Role>[];
+  final key = (members, roles, '${chat.myName} ${members.length} ${roles.length}', chat.isServer);
+  final cached = _tagCache;
+  if (cached != null &&
+      identical(cached.$1.$1, members) &&
+      identical(cached.$1.$2, roles) &&
+      cached.$1.$3 == key.$3 &&
+      cached.$1.$4 == chat.isServer) {
+    return cached.$2;
+  }
+  final tags = <String>{
+    handleName(chat.myName).toLowerCase(),
+    for (final p in members) ...[p.handle.toLowerCase(), p.username.toLowerCase()],
+    for (final r in roles) r.name.toLowerCase(),
+    if (chat.isServer) ...['everyone', 'here'],
+  };
+  _tagCache = (key, tags);
+  return tags;
+}
+
+((List<User>, List<Role>, String, bool), Set<String>)? _tagCache;
 
 /// Whether [text] @mentions [username].
 bool _mentions(String text, String username) => RegExp(
