@@ -53,7 +53,8 @@ const REPORT_FIELDS = `SELECT r.id, r.source, r.category, r.reason, r.created_at
     (SELECT deleted = 0 FROM messages m WHERE m.id = r.message_id) AS message_there,
     (SELECT COUNT(*) FROM report_pictures p WHERE p.report_id = r.id) AS screenshots,
     (SELECT COUNT(*) FROM report_media x WHERE x.report_id = r.id) AS media, r.held, r.target_email, r.appeal, r.appealed_at,
-    (SELECT a.image = r.evidence FROM avatars a WHERE a.user_id = r.target_id) AS is_avatar
+    (SELECT a.image = r.evidence FROM avatars a WHERE a.user_id = r.target_id) AS is_avatar,
+    EXISTS (SELECT 1 FROM blocked_pictures b WHERE b.report_id = r.id) AS blocked_here
   FROM reports r LEFT JOIN users u ON u.id = r.reporter_id LEFT JOIN groups g ON g.id = r.group_id LEFT JOIN users t ON t.id = r.target_id`;
 
 export function createModeration({ db, now, fail, text, mail = { ready: false }, adminEmails = [], contactEmail = '', scanner = null, testersBefore = 0,
@@ -103,6 +104,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     dropAvatar: db.prepare('DELETE FROM avatars WHERE user_id = ?'),
     block: db.prepare('INSERT OR IGNORE INTO blocked_pictures (hash, blocked_at, blocked_by, report_id) VALUES (?, ?, ?, ?)'),
     blocked: db.prepare('SELECT 1 FROM blocked_pictures WHERE hash = ?'),
+    unblock: db.prepare('DELETE FROM blocked_pictures WHERE hash = ?'),
     // Removed by the picture check, and appeals against that (see judge).
     setHash: db.prepare('UPDATE reports SET picture_hash = ? WHERE id = ?'),
     setRefused: db.prepare('UPDATE reports SET refused_for = ? WHERE id = ?'),
@@ -446,6 +448,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       profilePicture: r.is_avatar === 1,
       // A profile picture the check refused (kept until handled): the admins remove (block) it or let them keep it.
       refusedProfilePicture: r.refused_for === 'avatar' && Boolean(r.has_picture),
+      // Blocked when this report was handled: the admins can unblock it (the check or they got it wrong).
+      pictureBlocked: r.blocked_here === 1 && Boolean(r.has_picture),
       screenshots: r.screenshots, resolvedAt: r.resolved_at, action: r.action, note: r.note,
       ...(r.appealed_at && { appeal: { at: r.appealed_at, text: r.appeal ?? null } }),
       ...(r.category === 'child' && { childSafety: { help: CHILD_SAFETY_HELP, hidden: r.held === 1, email: r.target_email ?? null,
@@ -510,7 +514,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       }
     });
 
-    // Deciding on a report: { removeMessage, keepPicture (a profile picture the check refused: put up after all),
+    // Deciding on a report: { removeMessage, keepPicture (the reported picture is fine after all: unblocked and
+    // let through for them; a refused or blocked profile picture is put back up),
     // removePicture (takes the reported picture off their
     // profile if it's their profile picture, and blocks it: it's refused wherever it's put up again), suspendDays (0: no, -1: for good), note (told to the person suspended),
     // police (a child-safety report passed to Child Focus or the police: the account is banned for good), allow (an
@@ -547,14 +552,23 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
         done.push(days < 0 ? 'banned the account' : `suspended the account for ${days} day${days === 1 ? '' : 's'}`);
         changed(report.target_id);
       }
-      // A profile picture the check refused: let them keep it after all (put up as their profile picture, and the
-      // check lets it through from now on).
-      if (req.body?.keepPicture === true && report.refused_for === 'avatar' && report.evidence && report.target_id
+      // Let them keep the reported picture after all (the check, or an earlier decision, got it wrong): unblocked, and
+      // the check lets it through for them from now on. A profile picture the check refused, or one taken off their
+      // profile when it was blocked (while they have none), is put up as their profile picture.
+      if (req.body?.keepPicture === true && !req.body?.removePicture && report.evidence && report.target_id
         && q.user.get(report.target_id)) {
         const bytes = Buffer.from(report.evidence);
-        q.allow.run(report.target_id, hashOf(bytes));
-        q.putAvatar.run(report.target_id, bytes, report.evidence_type, now());
-        done.push('let them keep the profile picture');
+        const hash = hashOf(bytes);
+        if (q.blocked.get(hash)) {
+          q.unblock.run(hash);
+          done.push('unblocked the picture');
+        }
+        q.allow.run(report.target_id, hash);
+        const wasAvatar = report.refused_for === 'avatar' || /removed the profile picture/.test(report.action ?? '');
+        const avatar = q.avatar.get(report.target_id);
+        if (!avatar && wasAvatar) q.putAvatar.run(report.target_id, bytes, report.evidence_type, now());
+        if (wasAvatar || (avatar && Buffer.from(avatar.image).equals(bytes))) done.push('let them keep the profile picture');
+        else done.push('let the picture through');
       }
       // A refused picture is kept only until it's handled.
       if (report.refused_for) q.dropEvidence.run(report.id);
@@ -567,7 +581,10 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       } else if (appealed) {
         done.unshift('kept it removed');
       }
-      q.resolve.run(now(), done.length ? done.join(', ') : 'dismissed', note || null, req.user.id, report.id);
+      // Decided again (a blocked picture unblocked): what was done before stays in the record.
+      const action = done.length ? done.join(', ') : 'dismissed';
+      q.resolve.run(now(), report.resolved_at && report.action && !appealed ? `${report.action}; later ${action}` : action,
+        note || null, req.user.id, report.id);
       const person = appealed && mail.ready ? q.user.get(report.target_id) : null;
       if (person?.email) {
         const what = report.reason.startsWith('A video') ? 'video' : 'picture';
