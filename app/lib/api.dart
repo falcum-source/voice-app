@@ -3683,6 +3683,7 @@ class CopsPlayer {
       clanTag = (json['clan'] as Map?)?['tag'] as String?,
       season = (json['season'] as num?)?.toInt(),
       ranked = _ints(json['ranked']),
+      seasonRanked = _ints(json['seasonRanked']),
       total = _ints(json['total']);
 
   static Map<String, int> _ints(Object? json) => {
@@ -3701,6 +3702,9 @@ class CopsPlayer {
 
   /// rank, highestRank, mmr, wins, losses, placementLeft, elitePosition.
   final Map<String, int> ranked;
+
+  /// This season's ranked kills, deaths, assists (empty from servers before it was added).
+  final Map<String, int> seasonRanked;
 
   /// kills, deaths, assists, wins, losses.
   final Map<String, int> total;

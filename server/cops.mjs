@@ -26,6 +26,7 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
       }
     }
     const ranked = p.stats?.ranked ?? {};
+    const thisSeason = stats(seasons[seasons.length - 1]?.ranked);
     const clan = p.clan?.basic_info;
     return {
       id: basic.user_id,
@@ -40,6 +41,8 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
         wins: ranked.wins ?? 0, losses: ranked.losses ?? 0, placementLeft: ranked.placement_matches_left ?? 0,
         elitePosition: ranked.global_position ?? 0,
       },
+      // This season's ranked kills, deaths and assists (for its K/D).
+      seasonRanked: { kills: thisSeason.kills, deaths: thisSeason.deaths, assists: thisSeason.assists },
       total,
     };
   };

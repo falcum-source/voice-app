@@ -62,6 +62,7 @@ test('looks a player up with the token, sums their seasons, and keeps the answer
     assert.equal(p.season, 1);
     assert.deepEqual(p.total, { kills: 35, deaths: 20, assists: 3, wins: 6, losses: 4 });
     assert.equal(p.ranked.mmr, 2100);
+    assert.deepEqual(p.seasonRanked, { kills: 20, deaths: 10, assists: 2 });
     assert.match(asked[0].url, /\/profile\?usernames=Player123$/);
     assert.equal(asked[0].auth, 'Bearer cops_t');
     await api('GET', '/api/cops/player?name=player123', { token });

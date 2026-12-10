@@ -59,6 +59,12 @@ class _Profile extends StatelessWidget {
 
   static String _ratio(int a, int b) => b == 0 ? '$a' : (a / b).toStringAsFixed(2);
 
+  // The game's ranks by number (0 while placement matches are left).
+  static const _ranks = [
+    'Unranked', 'Iron', 'Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond', 'Master', 'Spec Ops', 'Elite Ops',
+  ];
+  static String _rank(int? n) => n != null && n >= 0 && n < _ranks.length ? _ranks[n] : '${n ?? 0}';
+
   @override
   Widget build(BuildContext context) {
     final r = p.ranked;
@@ -93,10 +99,16 @@ class _Profile extends StatelessWidget {
           if ((r['placementLeft'] ?? 0) > 0)
             _Line('Placement matches left', '${r['placementLeft']}')
           else ...[
-            _Line('Rank', '${r['rank']} (best ${r['highestRank']})'),
+            _Line('Rank', '${_rank(r['rank'])} (best ${_rank(r['highestRank'])})'),
             _Line('Rating', '${r['mmr']}'),
           ],
           if ((r['elitePosition'] ?? 0) > 0) _Line('Elite Ops', '#${r['elitePosition']}'),
+          if (p.seasonRanked.isNotEmpty)
+            _Line(
+              'Kills / deaths',
+              '${p.seasonRanked['kills']} / ${p.seasonRanked['deaths']} '
+                  '(K/D ${_ratio(p.seasonRanked['kills'] ?? 0, p.seasonRanked['deaths'] ?? 0)})',
+            ),
           _Line('Won / lost', '${r['wins']} / ${r['losses']}'),
           const SizedBox(height: 14),
           const Text('All seasons', style: TextStyle(fontWeight: FontWeight.w600)),
