@@ -902,6 +902,14 @@ class _SearchState extends State<_Search> {
         ),
     ];
 
+    // How the signs work: shown before anything is typed, and which kind a sign typed in front picks.
+    final sign = _sign;
+    final tip = sign != null
+        ? 'Only ${_signs[sign]!.label.toLowerCase()}. Delete the $sign to search everything.'
+        : words.text.trim().isEmpty
+        ? 'Tip: start with @ to find people, # for channels, * for servers.'
+        : null;
+
     final radius = BorderRadius.circular(wide ? 16 : 14);
     final box = DecoratedBox(
       decoration: BoxDecoration(
@@ -924,6 +932,11 @@ class _SearchState extends State<_Search> {
               children: [
                 bar,
                 chips,
+                if (tip != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                    child: Text(tip, style: TextStyle(fontSize: 12, color: faint)),
+                  ),
                 const SizedBox(height: 6),
                 // Grows and shrinks smoothly as results come and go.
                 Flexible(
