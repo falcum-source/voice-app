@@ -214,55 +214,7 @@ class _VoiceViewState extends State<VoiceView> {
           // Made a little smaller on a narrow phone rather than running off its edge.
           child: FittedBox(
             fit: BoxFit.scaleDown,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                _RoundButton(
-                  icon: voice.micLive ? Icons.mic : Icons.mic_off,
-                  label: voice.serverMuted
-                      ? 'Muted by a moderator'
-                      : voice.micLive
-                      ? 'Mute'
-                      : 'Unmute',
-                  active: !(voice.micLive),
-                  onTap: voice.toggleMic,
-                ),
-                const SizedBox(width: 16),
-                _RoundButton(
-                  icon: voice.deafened ? Icons.headset_off : Icons.headset,
-                  label: voice.deafened ? 'Undeafen' : 'Deafen',
-                  active: voice.deafened,
-                  onTap: voice.toggleDeafen,
-                ),
-                // Phones: speaker, earpiece, headphones or Bluetooth, and the microphone.
-                if (isPhone) ...[
-                  const SizedBox(width: 16),
-                  const _AudioRouteButton(),
-                ],
-                if (voice.connected) ...[
-                  const SizedBox(width: 16),
-                  _CameraButton(voice),
-                ],
-                if (VoiceController.canShareScreen && voice.connected) ...[
-                  const SizedBox(width: 16),
-                  _RoundButton(
-                    icon: voice.sharingScreen ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded,
-                    label: voice.sharingScreen ? 'Stop sharing' : 'Share your screen',
-                    active: voice.sharingScreen,
-                    onTap: () => toggleScreenShare(context, voice),
-                  ),
-                ],
-                const SizedBox(width: 16),
-                _RoundButton(
-                  icon: Icons.call_end,
-                  label: 'Leave',
-                  color: danger,
-                  // On phones the voice page closes by itself once you've left.
-                  onTap: voice.leave,
-                ),
-              ],
-            ),
+            child: CallControls(voice),
           ),
         ),
       ],
@@ -366,6 +318,64 @@ class _MemberTile extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The call's buttons: mute, deafen, (phones) where sound plays, camera, share your screen, leave. Under the call,
+/// and in a dock at the bottom of a stream watched full screen (screen_share.dart).
+class CallControls extends StatelessWidget {
+  const CallControls(this.voice, {super.key});
+  final VoiceController voice;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    mainAxisAlignment: MainAxisAlignment.center,
+    children: [
+      _RoundButton(
+        icon: voice.micLive ? Icons.mic : Icons.mic_off,
+        label: voice.serverMuted
+            ? 'Muted by a moderator'
+            : voice.micLive
+            ? 'Mute'
+            : 'Unmute',
+        active: !(voice.micLive),
+        onTap: voice.toggleMic,
+      ),
+      const SizedBox(width: 16),
+      _RoundButton(
+        icon: voice.deafened ? Icons.headset_off : Icons.headset,
+        label: voice.deafened ? 'Undeafen' : 'Deafen',
+        active: voice.deafened,
+        onTap: voice.toggleDeafen,
+      ),
+      // Phones: speaker, earpiece, headphones or Bluetooth, and the microphone.
+      if (isPhone) ...[
+        const SizedBox(width: 16),
+        const _AudioRouteButton(),
+      ],
+      if (voice.connected) ...[
+        const SizedBox(width: 16),
+        _CameraButton(voice),
+      ],
+      if (VoiceController.canShareScreen && voice.connected) ...[
+        const SizedBox(width: 16),
+        _RoundButton(
+          icon: voice.sharingScreen ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded,
+          label: voice.sharingScreen ? 'Stop sharing' : 'Share your screen',
+          active: voice.sharingScreen,
+          onTap: () => toggleScreenShare(context, voice),
+        ),
+      ],
+      const SizedBox(width: 16),
+      _RoundButton(
+        icon: Icons.call_end,
+        label: 'Leave',
+        color: danger,
+        // On phones the voice page closes by itself once you've left.
+        onTap: voice.leave,
+      ),
+    ],
+  );
 }
 
 /// Turns your camera on or off (a moderator's mute keeps it off; tapping then says why).
