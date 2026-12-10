@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 
+#include "crash_windows.h"
 #include "desktop.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "links_windows.h"
@@ -121,6 +122,7 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   StartMicChain(flutter_controller_->engine()->messenger());
   links::Start(flutter_controller_->engine()->messenger());
+  crash::Start(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   glass_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
@@ -426,6 +428,7 @@ void FlutterWindow::SetFullScreen(bool on) {
     MONITORINFO monitor = {sizeof(MONITORINFO)};
     if (!GetMonitorInfo(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) return;
     full_screen_ = true;
+    crash::SetFullScreen(true);
     // Without a caption and sizing frame, so Windows takes it as a full screen window and keeps the taskbar under it.
     SetWindowLongPtr(window, GWL_STYLE, style_before_full_screen_ & ~(WS_CAPTION | WS_THICKFRAME));
     const RECT& r = monitor.rcMonitor;
@@ -433,6 +436,7 @@ void FlutterWindow::SetFullScreen(bool on) {
                  SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
   } else {
     full_screen_ = false;
+    crash::SetFullScreen(false);
     SetWindowLongPtr(window, GWL_STYLE, style_before_full_screen_);
     SetWindowPlacement(window, &placement_before_full_screen_);
     SetWindowPos(window, nullptr, 0, 0, 0, 0,
@@ -549,6 +553,7 @@ void FlutterWindow::OnDestroy() {
   desktop::SavePlacementNow();
   desktop::Stop();
   links::Stop();
+  crash::Stop();
   desktop_channel_ = nullptr;
   glass_channel_ = nullptr;
   if (flutter_controller_) {

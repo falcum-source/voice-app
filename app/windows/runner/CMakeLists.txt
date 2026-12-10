@@ -7,6 +7,7 @@ project(runner LANGUAGES CXX)
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
+  "crash_windows.cpp"
   "desktop.cpp"
   "flutter_window.cpp"
   "fonts.cpp"
@@ -48,6 +49,8 @@ target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "pdh.lib" "dxgi.lib")
 # perf_graph.cpp and overlay.cpp: the performance graph window and the in-game overlay, drawn with GDI+.
 target_link_libraries(${BINARY_NAME} PRIVATE "gdiplus.lib")
+# crash_windows.cpp: a crash's call stack, with the DLLs' exported names.
+target_link_libraries(${BINARY_NAME} PRIVATE "dbghelp.lib")
 # games.cpp: programs' own names (their version info).
 target_link_libraries(${BINARY_NAME} PRIVATE "version.lib")
 # fonts.cpp: the installed fonts' names, from DirectWrite.

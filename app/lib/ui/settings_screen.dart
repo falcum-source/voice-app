@@ -97,7 +97,7 @@ class SettingsScreen extends StatelessWidget {
             style: const TextStyle(color: mutedText, fontSize: 12),
           ),
         ),
-        // Android: the report of the last time the app closed unexpectedly, to copy and send to us.
+        // Android and Windows: the report of the last time the app closed unexpectedly, to copy and send to us.
         if (state.prefs.getString(CrashReports.savedKey) case final report?)
           Center(
             child: TextButton(

@@ -109,7 +109,7 @@ void launch(AppState state) {
     ..onLeftAlone = app.tellLeftAlone;
   // Android: says so when voice stopped in the background because Android limits the app there.
   watchBackgroundLimits(state, app.showBackgroundLimitWarning);
-  // Android: if the app closed unexpectedly last time, says so, with the report to copy (and sends it to us).
+  // Android and Windows: if the app closed unexpectedly last time, says so, with the report to copy (and sends it to us).
   unawaited(CrashReports.check(state.prefs, state.api).then((report) {
     if (report != null) app.showCrash(report);
   }));
