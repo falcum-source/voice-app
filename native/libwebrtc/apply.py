@@ -434,6 +434,40 @@ replace_once(os.path.join(lib, 'src', 'win', 'wmf_h265_factory.cc'),
              '      std::unique_ptr<VideoEncoder> encoder =\n'
              '          std::make_unique<WmfH265Encoder>(codec);\n')
 
+# A shared screen in H.265 also sends its smaller copies (720p, 360p), as H.264 does: one hardware encoder per copy,
+# started by WebRTC's SimulcastEncoderAdapter (the library's encoder makes only one stream: asked for several at once
+# it sent nothing). Copies nobody watches are paused by the voice server (dynacast), so they cost nothing then. With
+# one copy asked for, the adapter just passes through to one encoder. No software H.265 to fall back to.
+h265_factory = os.path.join(lib, 'src', 'win', 'wmf_h265_factory.cc')
+replace_once(h265_factory,
+             'class WmfH265VideoEncoderFactory : public VideoEncoderFactory {\n',
+             '// Destinova: makes just the hardware encoder, one for each copy SimulcastEncoderAdapter asks for.\n'
+             'class HardwareH265Factory : public VideoEncoderFactory {\n'
+             ' public:\n'
+             '  std::unique_ptr<VideoEncoder> Create(const Environment& env,\n'
+             '                                       const SdpVideoFormat& format) override {\n'
+             '    VideoCodec codec;\n'
+             '    codec.codecType = kVideoCodecH265;\n'
+             '    return std::make_unique<WmfH265Encoder>(codec);\n'
+             '  }\n'
+             '  std::vector<SdpVideoFormat> GetSupportedFormats() const override {\n'
+             '    return GetSupportedH265Formats();\n'
+             '  }\n'
+             '};\n'
+             '\n'
+             'class WmfH265VideoEncoderFactory : public VideoEncoderFactory {\n')
+replace_once(h265_factory,
+             '      std::unique_ptr<VideoEncoder> encoder =\n'
+             '          std::make_unique<WmfH265Encoder>(codec);\n',
+             '      std::unique_ptr<VideoEncoder> encoder =\n'
+             '          std::make_unique<SimulcastEncoderAdapter>(env, &hardware_, nullptr, format);\n')
+replace_once(h265_factory,
+             '  std::unique_ptr<VideoEncoderFactory> builtin_;\n'
+             '  bool h265_supported_;\n',
+             '  std::unique_ptr<VideoEncoderFactory> builtin_;\n'
+             '  bool h265_supported_;\n'
+             '  HardwareH265Factory hardware_;\n')
+
 # Microphone clean-up in WebRTC's own code, never Windows' (the Voice Capture DSP). With these on and left to
 # "automatic", WebRTC hands echo cancelling to Windows' DSP, which opens the microphone and speakers itself as a phone
 # call (so Windows turns other sounds down) and polls the device at top priority every 10 ms in 16 kHz mono: with some
