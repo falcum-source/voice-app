@@ -1346,7 +1346,7 @@ Future<void> showVoicePersonMenu(
   }
   if (picked == 'mute') voice.setMutedForMe(id, !voice.isMutedForMe(id));
   if (picked == 'reset') voice.setVolume(id, 1);
-  if (picked == 'profile') {
+  if (picked == 'profile' && context.mounted) {
     await personMenu(context, state, User(id, name), server: state.group?.id == voice.groupId ? state.group : null);
   }
 }
