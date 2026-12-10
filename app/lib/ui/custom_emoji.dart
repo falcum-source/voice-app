@@ -242,3 +242,36 @@ class ServerAvatar extends StatelessWidget {
     );
   }
 }
+
+/// The picture you chose for one of your server folders (see server_folders.dart), [size] square with rounded
+/// corners; [fallback] while it loads or if it can't.
+class FolderPicture extends StatelessWidget {
+  const FolderPicture(this.folderId, this.version, {super.key, this.size = 48, required this.fallback});
+  final String folderId;
+  final String version;
+  final double size;
+  final Widget fallback;
+
+  @override
+  Widget build(BuildContext context) {
+    final api = AppScope.of(context).api;
+    return settledBuilder(
+      _cached('folder:$folderId:$version', () => api.folderPicture(folderId)),
+      builder: (context, got) => got.data == null
+          ? fallback
+          : ClipRRect(
+              borderRadius: BorderRadius.circular(size / 3),
+              child: WhileActive(
+                child: Image.memory(
+                  got.data!,
+                  width: size,
+                  height: size,
+                  fit: BoxFit.cover,
+                  gaplessPlayback: true,
+                  cacheWidth: (size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+                ),
+              ),
+            ),
+    );
+  }
+}

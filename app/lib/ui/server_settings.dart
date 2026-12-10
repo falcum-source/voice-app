@@ -126,7 +126,7 @@ class _ManagePage extends StatelessWidget {
 
 /// Picks a picture for the server (its icon, or an emoji): a GIF as it is (it stays animated), anything else made a
 /// [size] square PNG. Null if none was picked, or it can't be used (said why).
-Future<(Uint8List, String, String)?> _pickServerPicture(BuildContext context, {required int size}) async {
+Future<(Uint8List, String, String)?> pickServerPicture(BuildContext context, {required int size}) async {
   XFile? file;
   try {
     file = await ImagePicker().pickImage(source: ImageSource.gallery);
@@ -184,7 +184,7 @@ class _OverviewSettings extends StatelessWidget {
   );
 
   Future<void> _uploadIcon(BuildContext context, AppState state, Group group) async {
-    final picked = await _pickServerPicture(context, size: 256);
+    final picked = await pickServerPicture(context, size: 256);
     if (picked == null) return;
     try {
       state.setGroup(await state.api.setGroupIcon(group.id, picked.$1, picked.$2));
