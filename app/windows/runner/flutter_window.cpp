@@ -295,6 +295,8 @@ bool FlutterWindow::OnCreate() {
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
+    // The glass may have been set before the window was first shown, which Windows can drop on the first start.
+    ReapplyGlass();
   });
 
   // Flutter can complete the first frame before the "show window" callback is

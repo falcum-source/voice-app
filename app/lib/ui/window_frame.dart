@@ -10,6 +10,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../desktop.dart';
 import '../updater.dart' show appVersion;
+import 'glass_window.dart';
 import 'theme.dart';
 
 bool get hasCustomTitleBar => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
@@ -27,6 +28,12 @@ Future<void> setUpWindow() async {
   await windowManager.waitUntilReadyToShow(options, () async {
     await windowManager.show();
     await windowManager.focus();
+    // window_manager's set-up and show can drop the see-through glass: it goes back on once they're done, and again
+    // once the first screens have drawn (the first start's blur broke without it).
+    await reapplySeeThrough();
+    for (final wait in const [Duration(milliseconds: 500), Duration(seconds: 2)]) {
+      Timer(wait, () => unawaited(reapplySeeThrough()));
+    }
   });
 }
 
