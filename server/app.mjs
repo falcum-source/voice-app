@@ -633,6 +633,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // changes (someone joins or leaves voice, rooms or members change) or GROUP_WAIT_MS pass. So everyone sees a change
   // straight away, without asking every few seconds.
   const GROUP_WAIT_MS = 25000;
+  // How long the DM and server lists wait for LiveKit to say who's in voice before answering without it (see occupants).
+  const LIST_VOICE_WAIT_MS = 400;
   const groupBoot = randomBytes(4).toString('hex');
   const groupLives = liveEntries(now); // group id → { version, waiters }; ones nobody follows are dropped now and then
   const groupMark = id => `${groupBoot}.${groupLives.value(id)}`;
@@ -1352,7 +1354,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     // request for all of them, and its answers are reused for two seconds).
     const roomsOf = new Map(rows.map(g => [g.id,
       q.rooms.all(g.id).filter(room => chat.seesPlace(room, { ...g, kind: 'server' }, req.user.id)).map(room => voiceRoom(room.id))]));
-    const inRooms = await liveKit.occupants([...roomsOf.values()].flat());
+    const inRooms = await liveKit.occupants([...roomsOf.values()].flat(), { wait: LIST_VOICE_WAIT_MS });
     return {
       groups: rows.map(g => {
         const voice = roomsOf.get(g.id).reduce((n, room) => n + (inRooms.get(room)?.length ?? 0), 0);
@@ -1905,7 +1907,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     // or make a sound; declined ones aren't shown at all.
     const all = q.chatsOf.all(req.user.id).map(g => ({ g, request: requestFor(g, req.user.id) }));
     const chats = all.filter(c => !c.request).map(c => c.g);
-    const inCalls = await liveKit.occupants(chats.map(g => callRoom(g.id)));
+    const inCalls = await liveKit.occupants(chats.map(g => callRoom(g.id)), { wait: LIST_VOICE_WAIT_MS });
     const newest = (a, b) => (b.last?.at ?? b.createdAt) - (a.last?.at ?? a.createdAt);
     return {
       dms: chats.map(g => withCall(dmSummary(g, req.user.id, readsEncrypted(req)), inCalls.get(callRoom(g.id))))
