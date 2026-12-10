@@ -463,18 +463,27 @@ class VoiceSettings extends StatelessWidget {
           // iPhone: Apple's Voice Isolation, for calls without headphones (call mode).
           if (isIOS) const _IphoneMicModeTile(),
           if (!Desktop.available) micBoostTile(state, processing),
-          // Not a setting: it follows whether you use headphones, and is off in the Windows app
-          // (VoiceController.checkHeadphones).
-          ListTile(
-            leading: const Icon(Icons.surround_sound_outlined),
-            title: const Text('Echo cancellation'),
-            subtitle: Text(
-              Desktop.available
-                  ? 'Off in the Windows app. Use headphones or a headset, or others may hear themselves back.'
-                  : 'Automatic: off with headphones or a headset, on with speakers. '
-                        '${processing.echoCancellation ? 'On now.' : 'Off now (headphones).'}',
+          // The Windows app: a switch. Elsewhere it follows whether you use headphones (VoiceController.checkHeadphones).
+          if (Desktop.available)
+            SwitchListTile(
+              value: state.voice.windowsEcho,
+              onChanged: state.setWindowsEcho,
+              secondary: const Icon(Icons.surround_sound_outlined),
+              title: const Text('Echo cancellation'),
+              subtitle: const Text(
+                'Stops friends hearing themselves back through your speakers or loud headphones. Turn off only with a '
+                'headset that keeps sound in.',
+              ),
+            )
+          else
+            ListTile(
+              leading: const Icon(Icons.surround_sound_outlined),
+              title: const Text('Echo cancellation'),
+              subtitle: Text(
+                'Automatic: off with headphones or a headset, on with speakers. '
+                '${processing.echoCancellation ? 'On now.' : 'Off now (headphones).'}',
+              ),
             ),
-          ),
           ...autoVolumeTiles(state, processing),
         ]),
         equaliserSection(state, processing),

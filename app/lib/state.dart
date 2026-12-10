@@ -18,6 +18,7 @@ import 'server_folders.dart';
 import 'settings_sync.dart';
 import 'avatars.dart';
 import 'chat.dart';
+import 'desktop.dart';
 import 'push.dart';
 import 'room_sounds.dart';
 import 'soundboard.dart';
@@ -129,12 +130,13 @@ class AppState extends ChangeNotifier {
     try {
       state.serverLayout = ServerLayout.fromJson(jsonDecode(prefs.getString('serverFolders') ?? '[]'));
     } catch (_) {}
+    state.voice.windowsEcho = prefs.getBool('windowsEcho') ?? true;
     state.voice.processing = MicProcessing(
       // Before there were strengths, noise suppression was only on or off.
       noiseStrength: prefs.getInt('noiseStrength') ?? ((prefs.getBool('noiseSuppression') ?? true) ? 2 : 0),
       noiseEngine: (prefs.getInt('noiseEngine') ?? 0).clamp(0, 2),
-      // Not a setting: off with headphones, on without (VoiceController.checkHeadphones).
-      echoCancellation: !state.voice.headphones,
+      // Off with headphones, on without (VoiceController.checkHeadphones); in the Windows app a setting.
+      echoCancellation: Desktop.available ? state.voice.windowsEcho : !state.voice.headphones,
       // Automatic mic volume used to be on for everyone; now it starts off (it made microphones hiss).
       autoGain: prefs.getBool('autoGain.v2') ?? false,
       // The browser's input volume went from 0% to 200%; the boost goes from 100%.
@@ -809,6 +811,14 @@ class AppState extends ChangeNotifier {
     downloadBarClosed = true;
     notifyListeners();
     await _prefs.setBool('downloadBarClosed', true);
+  }
+
+  /// The Windows app's echo cancellation switch.
+  Future<void> setWindowsEcho(bool on) async {
+    final applying = voice.setWindowsEcho(on);
+    notifyListeners();
+    await _prefs.setBool('windowsEcho', on);
+    await applying;
   }
 
   Future<void> setMicProcessing(MicProcessing next) async {

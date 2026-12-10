@@ -445,8 +445,22 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// Whether sound plays on headphones or a headset (headphones.dart). Echo cancellation is off then (the microphone
-  /// can't hear the call, and the canceller only spoils your voice), on otherwise. It isn't a setting.
+  /// can't hear the call, and the canceller only spoils your voice), on otherwise; the Windows app has [windowsEcho].
   bool headphones = false;
+
+  /// The Windows app: whether echo cancellation is on (a setting, on to start with). Without it, a friend's voice
+  /// coming out of your speakers, or loud headphones, gets back into your mic and they hear themselves late.
+  bool windowsEcho = true;
+
+  /// Turns echo cancellation in the Windows app on or off (straight away if you're in voice).
+  Future<void> setWindowsEcho(bool on) async {
+    windowsEcho = on;
+    notifyListeners();
+    if (Desktop.available && processing.echoCancellation != on) {
+      await setProcessing(processing.copyWith(echoCancellation: on));
+    }
+  }
+
   Timer? _headphonesTimer;
   Timer? _headphonesPoll;
   Future<void>? _headphonesCheck;
@@ -478,9 +492,9 @@ class VoiceController extends ChangeNotifier {
           headphones = now;
           notifyListeners();
         }
-        // The Windows app: always off. Windows often can't tell a USB headset from speakers, so it was on with
-        // headsets too; people there use headphones far more than speakers.
-        final echo = !now && !Desktop.available;
+        // The Windows app: your choice in Settings ([windowsEcho]); Windows often can't tell a USB headset from
+        // speakers, so it doesn't follow headphones there.
+        final echo = Desktop.available ? windowsEcho : !now;
         if (processing.echoCancellation != echo) await setProcessing(processing.copyWith(echoCancellation: echo));
       } while (_headphonesAgain);
     } catch (e) {
