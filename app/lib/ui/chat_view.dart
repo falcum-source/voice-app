@@ -2638,8 +2638,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                                   banner.title,
                                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: accent),
                                 ),
-                                Text(
-                                  banner.text,
+                                Text.rich(
+                                  TextSpan(children: withCustomEmojis(banner.text, _group, 16)),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontSize: 13, color: mutedText),
@@ -4182,8 +4182,12 @@ class _ReplyQuote extends StatelessWidget {
             fallback: ink.withValues(alpha: .85),
             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
           ),
-          Text(
-            reply.deleted ? 'Message deleted' : plainMarkdown(reply.text),
+          Text.rich(
+            TextSpan(
+              children: reply.deleted
+                  ? [const TextSpan(text: 'Message deleted')]
+                  : withCustomEmojis(plainMarkdown(reply.text, keepEmojis: true), group, 16),
+            ),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
