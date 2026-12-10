@@ -528,6 +528,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// Slow mode: redraws the message box each second while it counts down to when you can send again.
   Timer? _slowTick;
 
+  /// On a phone or tablet: the emojis ('emoji') or GIFs ('gif') showing where the keyboard was, or null.
+  String? _panel;
+
+  /// How tall the keyboard was when last up, so the panel takes its place exactly; and the inset last seen.
+  double _keyboardHeight = 300;
+  double _lastInset = 0;
+
+  /// The panel's own search box is being typed in (the keyboard is up under it): the panel is shorter meanwhile.
+  bool _panelSearching = false;
+
   ChannelChat get chat => widget.chat;
 
   /// What's typed (and the message being replied to) in each chat not sent yet, kept while you're in another chat
@@ -649,6 +659,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       _keepDraftSoon();
     });
     focus.onKeyEvent = _key;
+    // Tapping the message box brings the keyboard back in place of the emoji or GIF panel.
+    focus.addListener(() {
+      if (focus.hasFocus && _panel != null) setState(() => _panel = null);
+    });
     HardwareKeyboard.instance.addHandler(_typedAnywhere);
     _open.add(this);
     _stopBrowserPictures = listenForBrowserPictures(
@@ -786,6 +800,29 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     unawaited(recorder.cancel());
     recorder.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (!_touchDevice || !mounted) return;
+    final view = View.maybeOf(context);
+    if (view == null) return;
+    final inset = view.viewInsets.bottom / view.devicePixelRatio;
+    // Kept while the keyboard comes up (not while it goes down, which passes through smaller heights).
+    if (inset > 150 && inset >= _lastInset) _keyboardHeight = inset;
+    _lastInset = inset;
+  }
+
+  /// Shows the emojis or GIFs where the keyboard is, and puts the keyboard away.
+  void _openPanel(String which) {
+    setState(() => _panel = which);
+    focus.unfocus();
+  }
+
+  /// Back to the keyboard from the emoji or GIF panel.
+  void _backToKeyboard() {
+    setState(() => _panel = null);
+    focus.requestFocus();
   }
 
   @override
@@ -935,10 +972,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     });
   }
 
-  /// Picks a GIF and sends it (as its link, which shows as the GIF), answering the message being replied to.
+  /// Picks a GIF and sends it (as its link, which shows as the GIF), answering the message being replied to. On a
+  /// phone or tablet the GIFs show where the keyboard was.
   Future<void> _sendGif() async {
+    if (_touchDevice) return _openPanel('gif');
     final url = await pickGif(context, chat.api, server: _group);
     if (url == null || !mounted) return;
+    await _sendGifUrl(url);
+  }
+
+  Future<void> _sendGifUrl(String url) async {
     final answering = replyTo;
     final ping = _replyPing;
     setState(() => replyTo = null);
@@ -1064,6 +1107,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       ],
     );
     if (!mounted) return;
+    if (choice == 'emoji' && _touchDevice) return _openPanel('emoji');
     if (choice == 'emoji') {
       final picked = await pickEmoji(context, group: _group, custom: true);
       if (picked != null && mounted) _insertEmoji(picked);
@@ -2428,7 +2472,68 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       selection: TextSelection.collapsed(offset: at.start + emoji.length),
     );
     chat.typingChanged(true);
-    focus.requestFocus();
+    // From the panel in the keyboard's place: the keyboard stays away, so more can be picked.
+    if (_panel == null) focus.requestFocus();
+  }
+
+  /// The emojis or GIFs, sized and placed as the keyboard was, with a tab for each.
+  Widget _keyboardPanel() {
+    final which = editing == null ? _panel! : 'emoji';
+    final screen = MediaQuery.sizeOf(context).height;
+    final double height = _panelSearching ? 230 : _keyboardHeight.clamp(220, math.max(220, screen * .55)).toDouble();
+    Widget tab(String value, String label, IconData icon) => Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: ChoiceChip(
+        avatar: Icon(icon, size: 16),
+        label: Text(label),
+        selected: which == value,
+        showCheckmark: false,
+        visualDensity: VisualDensity.compact,
+        onSelected: (_) => setState(() => _panel = value),
+      ),
+    );
+    // Back closes the panel first, as it would the keyboard.
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) setState(() => _panel = null);
+      },
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (searching) => setState(() => _panelSearching = searching),
+        child: SizedBox(
+          height: height,
+          child: Column(
+            children: [
+              const Divider(height: 1, color: _theirBorder),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                child: Row(
+                  children: [
+                    tab('emoji', 'Emoji', Icons.sentiment_satisfied_alt_outlined),
+                    if (editing == null) tab('gif', 'GIFs', Icons.gif_box_outlined),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: which == 'gif'
+                    ? GifPanel(
+                        key: const ValueKey('gif'),
+                        api: chat.api,
+                        server: _group,
+                        onPick: (url) {
+                          setState(() => _panel = null);
+                          unawaited(_sendGifUrl(url));
+                        },
+                      )
+                    : EmojiPanel(key: const ValueKey('emoji'), group: _group, onPick: _insertEmoji),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _suggestionList() => Container(
@@ -2861,9 +2966,18 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     ),
                   ],
                   // The emoji button sits by Send. On a phone it makes room once you start typing; on a computer it stays.
-                  if (!recording && (!compact || input.text.isEmpty)) ...[
+                  if (!recording && (!compact || input.text.isEmpty || _panel != null)) ...[
                     const SizedBox(width: 8),
-                    _EmojiButton(onPick: _insertEmoji, group: _group),
+                    // On a phone or tablet it swaps the keyboard for the emojis and GIFs (and back), as a keyboard's
+                    // emoji key does.
+                    if (_touchDevice)
+                      _RoundButton(
+                        icon: _panel == null ? Icons.sentiment_satisfied_alt_outlined : Icons.keyboard_outlined,
+                        tooltip: _panel == null ? 'Emojis and GIFs' : 'Keyboard',
+                        onPressed: _panel == null ? () => _openPanel('emoji') : _backToKeyboard,
+                      )
+                    else
+                      _EmojiButton(onPick: _insertEmoji, group: _group),
                   ],
                   const SizedBox(width: 8),
                   if (mic)
@@ -2901,6 +3015,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 ],
               ),
             ),
+            if (_panel != null && !recording) _keyboardPanel(),
           ],
         ),
       ),

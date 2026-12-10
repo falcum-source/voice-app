@@ -245,10 +245,24 @@ const _categories = [
 // One GIF in the grid: from GIPHY ([id] for its pings) or one of your favourites.
 typedef _Tile = ({String? id, String url, String preview, String title});
 
+/// The GIFs on their own, to sit where the keyboard was (on a phone): the one tapped goes to [onPick].
+class GifPanel extends StatelessWidget {
+  const GifPanel({super.key, required this.api, required this.onPick, this.server});
+  final Api api;
+  final ValueChanged<String> onPick;
+  final Group? server;
+
+  @override
+  Widget build(BuildContext context) => _GifPicker(api, server: server, onPick: onPick);
+}
+
 class _GifPicker extends StatefulWidget {
-  const _GifPicker(this.api, {this.server});
+  const _GifPicker(this.api, {this.server, this.onPick});
   final Api api;
   final Group? server;
+
+  /// Set in the keyboard-place panel: the GIF picked goes here instead of closing a dialog.
+  final ValueChanged<String>? onPick;
 
   @override
   State<_GifPicker> createState() => _GifPickerState();
@@ -386,6 +400,7 @@ class _GifPickerState extends State<_GifPicker> {
 
   void _pick(_Tile gif) {
     unawaited(widget.api.gifEvent('clicked', [gif.id ?? gif.url]));
+    if (widget.onPick != null) return widget.onPick!(gif.url);
     Navigator.pop(context, gif.url);
   }
 
@@ -530,7 +545,8 @@ class _GifPickerState extends State<_GifPicker> {
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
           child: TextField(
             controller: search,
-            autofocus: true,
+            // In the keyboard-place panel the keyboard only comes up when you tap the search.
+            autofocus: widget.onPick == null,
             onChanged: _changed,
             decoration: InputDecoration(
               prefixIcon: const Icon(Icons.search),
