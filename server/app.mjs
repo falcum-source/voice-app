@@ -167,6 +167,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     setInvite: db.prepare('UPDATE groups SET invite_code = ? WHERE id = ?'),
     deleteGroup: db.prepare('DELETE FROM groups WHERE id = ?'),
     member: db.prepare('SELECT 1 FROM members WHERE group_id = ? AND user_id = ?'),
+    memberSince: db.prepare(`SELECT m.joined_at FROM members m JOIN groups g ON g.id = m.group_id
+      WHERE m.group_id = ? AND m.user_id = ? AND g.kind = 'server'`),
     members: db.prepare(`SELECT u.id, u.username, u.status FROM members m JOIN users u ON u.id = m.user_id
       WHERE m.group_id = ? ORDER BY u.username COLLATE NOCASE`),
     insertMember: db.prepare('INSERT OR IGNORE INTO members (group_id, user_id, joined_at) VALUES (?, ?, ?)'),
@@ -1777,6 +1779,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       || q.request.get(other.id, me) || q.sharesAny.get(other.id, me));
     if (!knows) fail(404, 'That person was not found.');
     const friend = q.isFriend.get(me, other.id) ? 'friends' : q.request.get(other.id, me) ? 'incoming' : q.request.get(me, other.id) ? 'outgoing' : null;
+    // Opened from a server (?server=id) both are in: when they joined it.
+    const server = typeof req.query.server === 'string' && q.member.get(req.query.server, me) ? req.query.server : null;
+    const serverJoinedAt = server ? q.memberSince.get(server, other.id)?.joined_at : undefined;
     return {
       user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status),
         ...withCustomStatus(other.id), ...profileShape(other.id) },
@@ -1784,6 +1789,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
       friend, blocked: q.blocks.all(me).some(u => u.id === other.id),
+      ...(serverJoinedAt && { serverJoinedAt }),
       ...(other.id !== me && friendsOnlyFor(me, other.id) && { friendsOnly: true }),
       ...(other.id !== me && !q.isFriend.get(me, other.id) && q.dmsFriendsOnly.get(other.id)?.on_ === 2 && { messageRequests: true }),
     };

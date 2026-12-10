@@ -50,7 +50,9 @@ test('pinning in a server: moderators only, listed newest first, gone when delet
 
   await api('POST', `/api/messages/${two.id}/pin`, { token: ana.token, body: { pinned: false } });
   const after = (await api('GET', `/api/channels/${general}/messages`, { token: ben.token })).body.messages;
-  assert.equal(after.filter(m => m.kind === 'pin').length, 2, 'unpinning posts nothing');
+  const lines = after.filter(m => m.kind === 'pin');
+  assert.equal(lines.length, 3, 'unpinning posts a line too');
+  assert.ok(lines.some(m => m.text === 'pana unpinned a message.'));
   await api('DELETE', `/api/messages/${one.id}`, { token: ben.token });
   assert.deepEqual((await api('GET', `/api/channels/${general}/pins`, { token: ana.token })).body.messages, []);
 });

@@ -518,7 +518,7 @@ class _ProfileCardState extends State<_ProfileCard> {
 
   Future<void> _load() async {
     try {
-      final loaded = await state.api.profile(widget.person.id);
+      final loaded = await state.api.profile(widget.person.id, serverId: widget.server?.id);
       if (mounted) setState(() => profile = loaded);
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
@@ -687,6 +687,13 @@ class _ProfileCardState extends State<_ProfileCard> {
                       const Text('MEMBER SINCE', style: _section),
                       const SizedBox(height: 6),
                       Text('${p.joinedAt.day} ${_months[p.joinedAt.month - 1]} ${p.joinedAt.year}'),
+                      // When they joined the server the card was opened in.
+                      if ((p.serverJoinedAt, widget.server) case (final joined?, final server?)) ...[
+                        const SizedBox(height: 12),
+                        Text('JOINED ${server.name.toUpperCase()}', style: _section, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        const SizedBox(height: 6),
+                        Text('${joined.day} ${_months[joined.month - 1]} ${joined.year}'),
+                      ],
                     ]),
                     // Their level in the server they were clicked in, when it has levels on.
                     if (widget.server?.members.where((m) => m.id == person.id).firstOrNull?.level case final level?
