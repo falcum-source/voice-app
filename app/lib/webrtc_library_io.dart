@@ -26,6 +26,18 @@ String? trialName() {
   return _name;
 }
 
+/// What a library should fix, from the test build (webrtc-trial\test.txt, usual-test.txt; see add-webrtc-trial.ps1).
+String? testNote({required bool trial}) {
+  if (trialName() == null) return null;
+  try {
+    final dir = '$_folder${Platform.pathSeparator}webrtc-trial${Platform.pathSeparator}';
+    final note = File('$dir${trial ? 'test.txt' : 'usual-test.txt'}').readAsStringSync().trim();
+    return note.isEmpty ? null : note;
+  } catch (_) {
+    return null;
+  }
+}
+
 String inUse() => Platform.isWindows ? (Platform.environment['DESTINOVA_WEBRTC'] ?? 'usual') : 'usual';
 
 String chosen() {

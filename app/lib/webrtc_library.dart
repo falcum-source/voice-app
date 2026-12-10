@@ -9,6 +9,9 @@ class WebRtcLibrary {
   /// The trial library's name (its release and the commit it was built from), or null when this app has none.
   static String? get trialName => impl.trialName();
 
+  /// What the trial (or the usual) library should fix, so testers know what to try with it; null when not given.
+  static String? testNote({required bool trial}) => impl.testNote(trial: trial);
+
   /// What this start uses: the trial library, or the usual one.
   static bool get trialInUse => impl.inUse() == 'trial';
 

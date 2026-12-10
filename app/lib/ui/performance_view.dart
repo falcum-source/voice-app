@@ -70,6 +70,8 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
     builder: (context, _) => SettingsPage(title: 'Performance', builder: _items),
   );
 
+  static String _withTest(String text, String? test) => test == null ? text : '$text\nTo test: $test';
+
   /// Test Windows apps with a trial WebRTC library: which one to use, to compare the two (see webrtc_library.dart).
   Widget _webrtcLibrary() {
     final trialNow = WebRtcLibrary.trialInUse;
@@ -94,8 +96,8 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
           style: TextStyle(color: mutedText),
         ),
       ),
-      option(false, 'Usual', 'The one the app uses now'),
-      option(true, 'Trial', WebRtcLibrary.trialName!),
+      option(false, 'Usual', _withTest('The one the app uses now', WebRtcLibrary.testNote(trial: false))),
+      option(true, 'Trial', _withTest(WebRtcLibrary.trialName!, WebRtcLibrary.testNote(trial: true))),
       if (WebRtcLibrary.fellBack)
         const ListTile(
           dense: true,
