@@ -648,12 +648,33 @@ class _ControlButton extends StatelessWidget {
 }
 
 /// The same video, as big as fits, over everything. ✕ or tapping outside closes it (it keeps its place); the download
-/// button saves it.
+/// button (or right-clicking it, or pressing and holding on a phone) saves it.
 void _fullScreen(
   BuildContext context,
   VideoPlayerController player, {
   required Future<void> Function(BuildContext) save,
 }) {
+  Future<void> menu(BuildContext context, Offset at) async {
+    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final picked = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
+      items: [
+        PopupMenuItem<String>(
+          value: 'save',
+          child: Row(
+            children: [
+              const Icon(Icons.download_rounded, size: 20),
+              const SizedBox(width: 12),
+              Text('$saveMediaLabel video'),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (picked == 'save' && context.mounted) await save(context);
+  }
+
   showAppDialog<void>(
     context: context,
     barrierColor: Colors.black.withValues(alpha: .92),
@@ -665,7 +686,11 @@ void _fullScreen(
             padding: const EdgeInsets.all(24),
             child: AspectRatio(
               aspectRatio: player.value.aspectRatio > 0 ? player.value.aspectRatio : 16 / 9,
-              child: ClipRRect(borderRadius: BorderRadius.circular(14), child: _Playing(player, big: true)),
+              child: GestureDetector(
+                onSecondaryTapUp: (d) => menu(context, d.globalPosition),
+                onLongPressStart: (d) => menu(context, d.globalPosition),
+                child: ClipRRect(borderRadius: BorderRadius.circular(14), child: _Playing(player, big: true)),
+              ),
             ),
           ),
         ),

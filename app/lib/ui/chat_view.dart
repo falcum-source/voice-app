@@ -52,6 +52,7 @@ import 'snowfall.dart';
 import 'theme.dart';
 import 'tickets_view.dart';
 import 'media_download.dart';
+import 'picture_full.dart';
 import 'video_view.dart';
 import 'window_active.dart';
 import 'settled.dart';
@@ -5260,81 +5261,6 @@ class _Album extends StatelessWidget {
   Widget _tile(ChatMessage part, Size size) => part.hasVideo
       ? ChatVideo(part, api: api, tile: size, key: ValueKey('video:${part.picture?.id ?? part.id}'))
       : _PictureView(part, api: api, tile: size, key: ValueKey('picture:${part.picture?.id ?? part.id}'));
-}
-
-/// The picture over everything, as big as fits; pinch or scroll to zoom. Tap outside it, or ✕, to close; the copy
-/// button puts it on the clipboard, the download button saves it (on a phone, into its photos). A GIF sent in a chat ([api] and [pictureId] given) also has a star, to favourite
-/// it (phones have no hover star).
-void showPictureFull(BuildContext context, Uint8List bytes, {Api? api, String? pictureId}) {
-  final favourite = api != null && pictureId != null && pictureType(bytes) == 'image/gif';
-  showAppDialog<void>(
-    context: context,
-    barrierColor: Colors.black.withValues(alpha: .92),
-    builder: (context) => Stack(
-      children: [
-        Positioned.fill(
-          child: GestureDetector(
-            onTap: () => Navigator.pop(context),
-            child: InteractiveViewer(
-              maxScale: 5,
-              // At most twice the screen's size (sharp when zoomed in a little), not a big photo's full size.
-              child: Center(
-                child: Image(
-                  image: ResizeImage(
-                    MemoryImage(bytes),
-                    width: (MediaQuery.sizeOf(context).width * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
-                    height: (MediaQuery.sizeOf(context).height * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
-                    policy: ResizeImagePolicy.fit,
-                  ),
-                  fit: BoxFit.contain,
-                ),
-              ),
-            ),
-          ),
-        ),
-        Positioned(
-          top: 12,
-          right: 12,
-          child: SafeArea(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              spacing: 8,
-              children: [
-                if (favourite)
-                  IconButton.filledTonal(
-                    tooltip: 'Add to favourite GIFs',
-                    onPressed: () => favouriteGifPicture(context, api, bytes, pictureId: pictureId),
-                    icon: const Icon(Icons.star_border_rounded),
-                  ),
-                IconButton.filledTonal(
-                  tooltip: saveMediaLabel,
-                  onPressed: () => downloadPicture(context, bytes),
-                  icon: const Icon(Icons.download_rounded),
-                ),
-                IconButton.filledTonal(
-                  tooltip: 'Copy image',
-                  onPressed: () async {
-                    try {
-                      await copyPicture(bytes);
-                      if (context.mounted) showMessage(context, 'Copied');
-                    } catch (e) {
-                      if (context.mounted) showError(context, e);
-                    }
-                  },
-                  icon: const Icon(Icons.copy_rounded),
-                ),
-                IconButton.filledTonal(
-                  tooltip: 'Close',
-                  onPressed: () => Navigator.pop(context),
-                  icon: const Icon(Icons.close),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
 }
 
 /// A round outlined button beside the message box.
