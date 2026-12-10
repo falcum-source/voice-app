@@ -178,6 +178,7 @@ class _UpdateScreenState extends State<UpdateScreen> {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
+      scrollBehavior: const AppScrollBehavior(),
       builder: (context, child) => AppBackground(child: WindowFrame(child: child!)),
       home: Scaffold(
         backgroundColor: railColor,
@@ -291,6 +292,7 @@ class DestinovaApp extends StatelessWidget {
         navigatorKey: _navigator,
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
+        scrollBehavior: const AppScrollBehavior(),
         // On the website, a bar along the top offers the apps until it's closed.
         // The "… is calling" popup sits above every page.
         builder: (context, child) => _sized(context, MiddleClickScroll(child: SeasonalOverlay(child: AppBackground(child: !kIsWeb
