@@ -597,6 +597,11 @@ export function openDatabase(dataDir) {
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     PRIMARY KEY (message_id, user_id)
   )`);
+  // The app build and version each person last used on each platform (sent by the app as x-app-build and
+  // x-app-version; apps from before 0.1.16 send no version), shown to Destinova's admins on profile cards.
+  for (const [column, type] of [['build', 'INTEGER'], ['version', 'TEXT']]) {
+    if (!db.prepare('PRAGMA table_info(user_platforms)').all().some(c => c.name === column)) db.exec(`ALTER TABLE user_platforms ADD COLUMN ${column} ${type}`);
+  }
   // A role kept up to date automatically: everyone in the server who uses that app ('windows', 'android', 'browser').
   if (!db.prepare('PRAGMA table_info(roles)').all().some(c => c.name === 'platform')) db.exec('ALTER TABLE roles ADD COLUMN platform TEXT');
 

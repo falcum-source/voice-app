@@ -1933,6 +1933,8 @@ class Api {
       ..headers['x-platform'] = platformName
       // Its build, so an update's post only shows once this app has that build (see the server's chat.mjs).
       ..headers['x-app-build'] = '${const int.fromEnvironment('APP_BUILD')}'
+      // And its version name, shown to Destinova's admins on profile cards (who is on what).
+      ..headers['x-app-version'] = const String.fromEnvironment('APP_VERSION', defaultValue: 'dev')
       ..headers.addAll({if (token != null) 'authorization': 'Bearer $token'});
     if (body != null) request.body = jsonEncode(body);
     late http.Response response;
@@ -3479,9 +3481,13 @@ class Profile {
     required this.friend,
     required this.blocked,
     this.badges = const [],
+    this.apps,
   });
   final User user;
   final ProfileLook look;
+
+  /// The app versions they last used, newest first: only sent to Destinova's owners and admins (null for anyone else).
+  final List<AppSeen>? apps;
 
   /// The badges they chose to show: 'admin' (one of Destinova's admins) and 'tester' (one of the app's testers).
   final List<String> badges;
@@ -3512,8 +3518,28 @@ class Profile {
       friend: json['friend'] as String?,
       blocked: json['blocked'] == true,
       badges: [for (final b in (user['badges'] as List?) ?? const []) b as String],
+      apps: switch (json['apps']) {
+        final List list => [for (final a in list) AppSeen.fromJson(a as Map<String, dynamic>)],
+        _ => null,
+      },
     );
   }
+}
+
+/// An app someone used: its platform ('windows', 'android', 'ios' or 'browser'), version name (null for apps from
+/// before they sent it) and build number, and when they last used it.
+class AppSeen {
+  AppSeen(this.platform, this.version, this.build, this.lastAt);
+  final String platform;
+  final String? version;
+  final int? build;
+  final DateTime lastAt;
+  factory AppSeen.fromJson(Map<String, dynamic> json) => AppSeen(
+    json['platform'] as String,
+    json['version'] as String?,
+    (json['build'] as num?)?.toInt(),
+    DateTime.fromMillisecondsSinceEpoch((json['lastAt'] as num).toInt()),
+  );
 }
 
 /// A DM with one person, or a group chat with a few friends.
