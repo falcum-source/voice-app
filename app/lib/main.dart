@@ -16,6 +16,7 @@ import 'device_heat.dart';
 import 'incoming_links.dart';
 import 'idle.dart';
 import 'sounds.dart';
+import 'start_with_windows.dart';
 import 'state.dart';
 import 'updater.dart';
 import 'web_address.dart';
@@ -86,6 +87,8 @@ void launch(AppState state) {
   runApp(app);
   // A test Windows app started with its trial WebRTC library: it got this far, so the next start may use it again.
   Timer(const Duration(seconds: 10), WebRtcLibrary.confirmStarted);
+  // Windows: if it's set to open when Windows starts, the entry points at this copy of the app.
+  refreshStartWithWindows();
   // Android: says so when voice stopped in the background because Android limits the app there.
   watchBackgroundLimits(state, app.showBackgroundLimitWarning);
   // Android: if the app closed unexpectedly last time, says so, with the report to copy (and sends it to us).

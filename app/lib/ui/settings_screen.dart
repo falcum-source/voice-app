@@ -16,6 +16,7 @@ import '../avatars.dart';
 import '../crash_reports.dart';
 import '../banners.dart';
 import '../sounds.dart';
+import '../start_with_windows.dart';
 import '../main.dart';
 import '../state.dart';
 import '../updater.dart';
@@ -71,6 +72,7 @@ class SettingsScreen extends StatelessWidget {
             onTap: () => open(const NotificationSettings()),
           ),
           SettingsNavRow(icon: Icons.speed_rounded, title: 'Performance', onTap: () => open(const PerformanceScreen())),
+          if (canStartWithWindows) const _StartWithWindowsTile(),
         ]),
         const SizedBox(height: 8),
         // Which build this is, to tell us when something's wrong (selectable, to copy).
@@ -91,6 +93,32 @@ class SettingsScreen extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Opens the app when you sign in to Windows (start_with_windows.dart). Off until turned on.
+class _StartWithWindowsTile extends StatefulWidget {
+  const _StartWithWindowsTile();
+  @override
+  State<_StartWithWindowsTile> createState() => _StartWithWindowsTileState();
+}
+
+class _StartWithWindowsTileState extends State<_StartWithWindowsTile> {
+  bool on = startsWithWindows();
+
+  @override
+  Widget build(BuildContext context) => SwitchListTile(
+    secondary: const Icon(Icons.power_settings_new_rounded),
+    title: Text('Open $appName when Windows starts'),
+    subtitle: const Text('Opens the app when you sign in to your PC.'),
+    value: on,
+    onChanged: (value) {
+      if (setStartWithWindows(value)) {
+        setState(() => on = value);
+      } else {
+        showError(context, 'Windows didn’t allow this. Try again, or turn it on in Task Manager → Startup apps.');
+      }
+    },
+  );
 }
 
 /// Your profile picture, email, server, signing out and deleting the account.

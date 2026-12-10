@@ -4,6 +4,7 @@
 // Press and hold a message on a phone (or right-click it on a computer): the chat dims and blurs, the message lifts
 // out, the reactions spring up above it and its actions (Reply, Copy, Copy image, Edit, Delete) below.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
@@ -454,31 +455,102 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   ChannelChat get chat => widget.chat;
 
   /// What's typed (and the message being replied to) in each chat not sent yet, kept while you're in another chat
-  /// so it's still there when you come back. Kept until the app closes.
+  /// so it's still there when you come back. Also kept on the device (the text and the id of the message replied
+  /// to), so it's still there after the app closes, the page reloads or a phone stops the app in the background.
   static final _drafts = <String, ({String text, ChatMessage? replyTo})>{};
+  static Map<String, ({String text, String? replyId})>? _stored;
+  static const _storedKey = 'chatDrafts';
+  static const _storedMax = 100; // how many chats' drafts the device keeps
   static String _draftKey(ChannelChat c) => '${c.myId}/${c.channelId}';
+  Timer? _draftTimer;
+
+  /// The drafts kept on the device, read once.
+  static Map<String, ({String text, String? replyId})> get _storedDrafts {
+    final stored = _stored;
+    if (stored != null) return stored;
+    final read = <String, ({String text, String? replyId})>{};
+    final prefs = ChatCache.prefs;
+    if (prefs == null) return read; // not read yet: try again next time
+    try {
+      final text = prefs.getString(_storedKey);
+      if (text != null) {
+        for (final e in (jsonDecode(text) as Map<String, dynamic>).entries) {
+          final d = e.value as Map<String, dynamic>;
+          read[e.key] = (text: d['text'] as String? ?? '', replyId: d['reply'] as String?);
+        }
+      }
+    } catch (_) {}
+    return _stored = read;
+  }
+
+  static void _writeStored() {
+    final p = ChatCache.prefs;
+    final stored = _storedDrafts;
+    if (p == null) return;
+    while (stored.length > _storedMax) {
+      stored.remove(stored.keys.first);
+    }
+    unawaited(
+      p
+          .setString(_storedKey, jsonEncode({
+            for (final e in stored.entries) e.key: {'text': e.value.text, 'reply': ?e.value.replyId},
+          }))
+          .catchError((Object _) => false),
+    );
+  }
 
   /// Keeps what's in the message box for [c] (not a message being changed: that isn't a draft).
   void _keepDraft(ChannelChat c) {
+    _draftTimer?.cancel();
     final text = editing == null ? input.text : '';
     final answering = replyTo;
+    final key = _draftKey(c);
+    final stored = _storedDrafts;
+    final before = stored[key];
     if (text.trim().isEmpty && answering == null) {
-      _drafts.remove(_draftKey(c));
+      _drafts.remove(key);
+      if (stored.remove(key) != null) _writeStored();
     } else {
-      _drafts[_draftKey(c)] = (text: text, replyTo: answering);
+      _drafts[key] = (text: text, replyTo: answering);
+      if (before?.text != text || before?.replyId != answering?.id) {
+        stored.remove(key); // the newest last, so the oldest go first when there are too many
+        stored[key] = (text: text, replyId: answering?.id);
+        _writeStored();
+      }
     }
+  }
+
+  /// Keeps the draft on the device a moment after typing stops (not on every key).
+  void _keepDraftSoon() {
+    _draftTimer?.cancel();
+    final c = chat;
+    _draftTimer = Timer(const Duration(milliseconds: 800), () {
+      if (mounted && chat == c) _keepDraft(c);
+    });
   }
 
   /// Puts back what was left in the message box for [c].
   void _restoreDraft(ChannelChat c) {
-    final draft = _drafts.remove(_draftKey(c));
-    if (draft == null) return;
-    replyTo = draft.replyTo;
-    input.value = TextEditingValue(
-      text: draft.text,
-      selection: TextSelection.collapsed(offset: draft.text.length),
-    );
+    final key = _draftKey(c);
+    final draft = _drafts[key];
+    if (draft != null) {
+      replyTo = draft.replyTo;
+      _setDraftText(draft.text);
+      return;
+    }
+    final stored = _storedDrafts[key];
+    if (stored == null) return;
+    // After a restart: the message replied to, if the chat has it.
+    final reply = stored.replyId == null ? null : c.messages.where((m) => m.id == stored.replyId).firstOrNull;
+    if (stored.text.trim().isEmpty && reply == null) return;
+    replyTo = reply;
+    _setDraftText(stored.text);
   }
+
+  void _setDraftText(String text) => input.value = TextEditingValue(
+    text: text,
+    selection: TextSelection.collapsed(offset: text.length),
+  );
 
   /// The message being replied to, as the chat has it now (say after an edit), or null once it's been deleted.
   ChatMessage? _currentReply(ChatMessage m) {
@@ -496,7 +568,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     _restoreDraft(chat);
     WidgetsBinding.instance.addObserver(this);
     scroll.addListener(_scrolled);
-    input.addListener(() => setState(_findMention));
+    input.addListener(() {
+      setState(_findMention);
+      _keepDraftSoon();
+    });
     focus.onKeyEvent = _key;
     HardwareKeyboard.instance.addHandler(_typedAnywhere);
     _open.add(this);
@@ -586,6 +661,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   @override
   void dispose() {
     _keepDraft(chat);
+    _draftTimer?.cancel();
     _stopBrowserPictures?.call();
     _slowTick?.cancel();
     _open.remove(this);
