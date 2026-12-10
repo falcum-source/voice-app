@@ -60,7 +60,11 @@ import UserNotifications
     NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main) { note in
       guard let scene = note.object as? UIWindowScene else { return }
       let dark = UIColor(red: 0x11 / 255.0, green: 0x12 / 255.0, blue: 0x15 / 255.0, alpha: 1)
-      for window in scene.windows where window.backgroundColor != dark {
+      // Only the app's own window (the one Flutter draws in): scene.windows also holds iOS's keyboard windows, and one
+      // of them (UITextEffectsWindow) covers the whole screen; coloured, it hid the app behind dark with only the
+      // keyboard showing.
+      for window in scene.windows
+      where window.rootViewController is FlutterViewController && window.backgroundColor != dark {
         window.backgroundColor = dark
       }
     }
