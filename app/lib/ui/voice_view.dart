@@ -1038,7 +1038,10 @@ class DmCallPanel extends StatelessWidget {
           : screens
           ? 260.0
           : 170.0;
-      final height0 = state.dmCallHeight?.clamp(minHeight, (screenHeight * .8).clamp(minHeight, double.infinity));
+      // A height dragged while watching a stream is the stream's: not watching, the panel fits what's in it again.
+      final height0 = watching || !state.dmCallHeightForStream
+          ? state.dmCallHeight?.clamp(minHeight, (screenHeight * .8).clamp(minHeight, double.infinity))
+          : null;
       // The stream filling the panel alone (its button on the stream): the panel keeps its height, and the stream
       // takes the room of the people and the buttons too.
       final filled = watching && screenFillsCallPanel.value;
@@ -1047,8 +1050,10 @@ class DmCallPanel extends StatelessWidget {
         WidgetsBinding.instance.addPostFrameCallback((_) => screenFillsCallPanel.value = false);
       }
       final height = filled ? (height0 ?? minHeight) : height0;
-      // With screens shown they take the room, not the cameras.
-      final cameraHeight = height == null || screens ? 120.0 : (height - 150).clamp(90.0, 480.0);
+      // With screens shown they take the room, not the cameras. Screens nobody watches are only a bar each.
+      final cameraHeight = height == null || watching
+          ? 120.0
+          : (height - 150 - (screens ? 56.0 * voice.screens.length : 0)).clamp(90.0, 480.0);
       final people0 = Wrap(
         alignment: WrapAlignment.center,
         spacing: 18,
@@ -1066,6 +1071,7 @@ class DmCallPanel extends StatelessWidget {
                 onResize: (h) => state.setDmCallHeight(
                   h.clamp(minHeight, (screenHeight * .8).clamp(minHeight, double.infinity)),
                   resizing: true,
+                  forStream: watching,
                 ),
                 onDone: () => state.setDmCallHeight(state.dmCallHeight),
                 onReset: () => state.setDmCallHeight(null),
@@ -1090,27 +1096,30 @@ class DmCallPanel extends StatelessWidget {
                         )
                       : Column(
                     children: [
-                      // Screens shared in this call.
-                      if (inIt && voice.screens.isNotEmpty && height != null)
+                      // Screens shared in this call: one you watch (yours too) is big and takes the room.
+                      if (watching && height != null)
                         Expanded(
                           child: Padding(
                             padding: const EdgeInsets.only(bottom: 12),
                             child: SharedScreens(voice, inCallPanel: true),
                           ),
                         )
-                      else if (inIt && voice.screens.isNotEmpty)
+                      else if (watching)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 12),
                           child: SizedBox(
-                            // A screen you watch (yours too) is big; otherwise only the notes (yours, and Watch for
-                            // each other).
-                            height: voice.screens.any((s) => s.isYou ? voice.watchingOwnScreen : voice.isWatching(s.id))
-                                ? (MediaQuery.sizeOf(context).height * .45).clamp(180.0, 520.0)
-                                : 56.0 * voice.screens.length,
+                            height: (screenHeight * .45).clamp(180.0, 520.0),
                             child: SharedScreens(voice, inCallPanel: true),
                           ),
+                        )
+                      // Watching none: only the notes (yours, and Watch for each other), as tall as they are, so
+                      // the room goes to the people and no empty space is kept for a stream.
+                      else if (screens)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: SharedScreens(voice, inCallPanel: true),
                         ),
-                      if (height != null && !(inIt && voice.screens.isNotEmpty))
+                      if (height != null && !watching)
                         Expanded(
                           child: Center(child: SingleChildScrollView(child: people0)),
                         )

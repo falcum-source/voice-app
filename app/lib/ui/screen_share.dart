@@ -682,11 +682,15 @@ class _ScreenTile extends StatelessWidget {
             onLongPressStart: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
             child: ScreensOnView.hidden(context)
                 ? const SizedBox.expand()
-                : VideoTrackRenderer(
-                    screen.track,
-                    fit: VideoViewFit.contain,
-                    autoCenter: false,
-                    placeholderBuilder: (_) => const SizedBox.expand(),
+                : AtChosenCopy(
+                    voice,
+                    screen.isYou ? null : screen.id,
+                    VideoTrackRenderer(
+                      screen.track,
+                      fit: VideoViewFit.contain,
+                      autoCenter: false,
+                      placeholderBuilder: (_) => const SizedBox.expand(),
+                    ),
                   ),
           ),
           if (!screen.isYou) Positioned(left: 6, top: 6, child: StreamVolumeButton(voice, screen.id)),
@@ -1111,6 +1115,39 @@ class _TrueFullScreenState extends State<_TrueFullScreen> {
   Widget build(BuildContext context) => widget.child;
 }
 
+/// Someone's shared screen at the copy picked under "Watch in" (Full, 720p, 360p) however small it's shown. The voice
+/// service sends the copy that fits the size the picture takes on screen (adaptive stream), which a picked quality
+/// could only lower: here the renderer is laid out at the stream's full size and scaled down to fit, so the size asked
+/// for is always the full one and the picked quality decides. With Auto (or [userId] null: your own screen, a camera)
+/// it stays as it was.
+class AtChosenCopy extends StatelessWidget {
+  const AtChosenCopy(this.voice, this.userId, this.child, {super.key});
+  final VoiceController voice;
+  final String? userId;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final id = userId;
+    if (id == null) return child;
+    return ListenableBuilder(
+      listenable: voice,
+      builder: (context, _) {
+        if (!voice.streamViewOf(id).fixed) return child;
+        final size = voice.streamSize(id);
+        return FittedBox(
+          fit: BoxFit.contain,
+          child: SizedBox(
+            width: (size?.width ?? 2560).toDouble(),
+            height: (size?.height ?? 1440).toDouble(),
+            child: child,
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _FullScreen extends StatelessWidget {
   const _FullScreen(this.voice, this.track, this.title, {required this.stillShown, this.mirror = false, this.stream});
   final VoiceController voice;
@@ -1157,10 +1194,14 @@ class _FullScreen extends StatelessWidget {
                   child: InteractiveViewer(
                     minScale: 1,
                     maxScale: 5,
-                    child: VideoTrackRenderer(
-                      track,
-                      fit: VideoViewFit.contain,
-                      mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
+                    child: AtChosenCopy(
+                      voice,
+                      stream == null || stream!.isYou ? null : stream!.id,
+                      VideoTrackRenderer(
+                        track,
+                        fit: VideoViewFit.contain,
+                        mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
+                      ),
                     ),
                   ),
                 ),
