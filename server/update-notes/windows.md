@@ -1,15 +1,24 @@
-<!-- id: 2026-12-10-tray -->
+<!-- id: 2026-12-10-folders -->
 ## Added
-- Closing the window sends the app to the system tray (setting, on by default); the tray icon has Open and Quit.
-- Tickets channels: each server sets up its own ticket types, private tickets, votes, intro and helper roles.
-- Messages show when they were edited ("edited at 12:44").
-- Performance reports go into more detail on what was slow and where.
+- Server folders: drag a server onto another to group them, with a colour or picture per folder.
+- Servers can have a banner, shown in the channel list and on invites.
+- Pick how mentions and replies to you stand out: gold, theme colours, gradients or your own.
+- Profile cards show when they joined the server, and badges for Destinova admins and testers.
+- Sounds for mute, unmute, deafen and undeafen; all sounds, Winter and Christmas too, are fuller.
+- Tapping an @mention opens that person's profile card.
+- Middle-click scrolling: click the wheel, then move the mouse to scroll.
 
 ## Fixed
-- Profile cards show the whole picture, and the Friend chip lines up with the name.
-- Settings > Profile no longer lags: card style samples stop moving when scrolled out of sight.
-- Typing dots line up with profile pictures.
+- A sleeker, more compact look: new font, tighter spacing, rounder corners and new switches.
+- Unpinning a message posts a line in the chat, like pinning.
+- "Seen by" stays under your newest message after pinning.
+- @tags only light up for people and roles that exist in the chat.
+- Chat no longer jumps while scrolling past GIFs and link pictures, or with the pointer over a message.
+- Search slides in more smoothly.
+- Echo cancellation is a switch in Settings again (on by default).
 
 ## To test
-- Closing to the tray, then opening the app again from the tray icon and the Start menu.
-- Setting up a tickets channel on your own server.
+- Making a server folder and changing its colour or picture.
+- Adding a server banner and sharing an invite.
+- Changing the mention style in Settings.
+- The new look across settings and menus.
