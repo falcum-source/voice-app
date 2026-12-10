@@ -14,6 +14,7 @@ import 'app_links.dart';
 import 'gif_picker.dart' show GifFavouriteStar, isLoneGifLink;
 import 'theme.dart';
 import 'window_active.dart';
+import 'settled.dart';
 
 /// Cards (and their pictures) already fetched, kept for the next time the message is drawn.
 class LinkCards {
@@ -30,7 +31,7 @@ class LinkCards {
 
   static Future<T?> _remember<T>(Map<String, Future<T?>> map, String key, int keep, Future<T?> Function() load) {
     final had = map.remove(key);
-    final value = had ?? load().catchError((Object _) => null);
+    final value = had ?? keepSettled(load().catchError((Object _) => null));
     map[key] = value; // most recently used last
     if (had == null) unawaited(value.then((v) => v == null ? map.remove(key) : null)); // tried again next time
     while (map.length > keep) {
@@ -103,6 +104,7 @@ class _LinkCardState extends State<_LinkCard> {
   @override
   Widget build(BuildContext context) => FutureBuilder(
     future: card,
+    initialData: settledValue(card),
     builder: (context, snapshot) {
       final c = snapshot.data;
       if (c == null) {
@@ -267,8 +269,10 @@ class _Picture extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final width = (MediaQuery.devicePixelRatioOf(context) * (quiet ? 16 : 420)).round();
+    final picture = LinkCards.instance.picture(api, path);
     return FutureBuilder(
-      future: LinkCards.instance.picture(api, path),
+      future: picture,
+      initialData: settledValue(picture),
       builder: (context, snapshot) {
         final bytes = snapshot.data;
         if (bytes == null) {

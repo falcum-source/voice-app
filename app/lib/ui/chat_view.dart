@@ -53,6 +53,7 @@ import 'theme.dart';
 import 'tickets_view.dart';
 import 'video_view.dart';
 import 'window_active.dart';
+import 'settled.dart';
 
 // Bubbles are dark with a thin outline; yours have a tint of the accent colour (green by default).
 const _theirBubble = Color(0xFF232428);
@@ -2252,7 +2253,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               : _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: _openPins, key: ValueKey(m.id)),
         );
         rows.last = _focusable(m, rows.last);
-        if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
+        if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at, key: ValueKey('time:${m.id}')));
         continue;
       }
       rows.add(
@@ -2287,7 +2288,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ),
       );
       rows.last = _focusable(m, rows.last);
-      if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at));
+      if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at, key: ValueKey('time:${m.id}')));
     }
     if (messages.isNotEmpty && identical(messages.first, firstUnread)) rows.add(_NewMessagesLine(key: _newLine));
     if (chat.more || chat.loadingOlder) {
@@ -2922,7 +2923,7 @@ class _Focused extends StatelessWidget {
 
 /// The time, centred between messages, where there was a long gap (as in iMessage).
 class _TimeLine extends StatelessWidget {
-  const _TimeLine(this.at);
+  const _TimeLine(this.at, {super.key});
   final DateTime at;
 
   @override
@@ -5140,7 +5141,7 @@ class _PictureViewState extends State<_PictureView> {
 
   Future<Uint8List?> get _bytes {
     final outgoing = widget.message.outgoing;
-    if (outgoing != null) return Future.value(outgoing.bytes);
+    if (outgoing != null) return loading ??= keepSettled(Future.value(outgoing.bytes));
     return loading ??= Pictures.instance.load(widget.api, widget.message.picture!);
   }
 
@@ -5166,8 +5167,8 @@ class _PictureViewState extends State<_PictureView> {
           borderRadius: BorderRadius.circular(widget.tile == null ? 9 : 6),
           child: SizedBox.fromSize(
             size: size,
-            child: FutureBuilder<Uint8List?>(
-              future: _bytes,
+            child: settledBuilder<Uint8List?>(
+              _bytes,
               builder: (context, snapshot) {
                 final bytes = snapshot.data;
                 if (bytes == null) {
