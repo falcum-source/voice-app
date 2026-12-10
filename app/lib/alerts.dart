@@ -119,7 +119,17 @@ class Alerts extends ChangeNotifier {
   Map<String, int>? _updates; // server → its updates channels you follow with an unread update
   Map<String, int>? _unread; // DM or group chat → unread messages
   int _shownCount = -1;
+  bool _shownInCall = false;
   bool _inFront = true;
+
+  /// Whether you're in a voice channel or call: shown on the Windows app's taskbar button with the unread number.
+  bool get inCall => _inCall;
+  bool _inCall = false;
+  set inCall(bool value) {
+    if (value == _inCall) return;
+    _inCall = value;
+    _updateCount();
+  }
   // Back in the app after it was in the background (a phone's, or a hidden window): the next load of your servers
   // and of your chats brings what came while you were away, which you're about to see, so it makes no sound. Only
   // for a while, in case a load doesn't come.
@@ -445,9 +455,10 @@ class Alerts extends ChangeNotifier {
         ? Timer.periodic(const Duration(seconds: 30), (_) => _updateCount(force: true))
         : null;
     final total = count;
-    if (total == _shownCount && !force) return;
+    if (total == _shownCount && _inCall == _shownInCall && !force) return;
     _shownCount = total;
-    unawaited(Desktop.badge(total));
+    _shownInCall = _inCall;
+    unawaited(Desktop.badge(total, inCall: _inCall));
     if (kIsWeb) setUnreadInTitle(total);
   }
 

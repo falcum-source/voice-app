@@ -1,5 +1,6 @@
-// The Windows app's reach outside its window (see windows/runner/desktop.cpp): the unread number on its taskbar
-// button, flashing it, push to talk heard even while a game has the keyboard, and the microphone's level in Windows.
+// The Windows app's reach outside its window (see windows/runner/desktop.cpp): the unread number and being in a
+// voice channel on its taskbar button, flashing it, push to talk heard even while a game has the keyboard, and the
+// microphone's level in Windows.
 // Everywhere else these do nothing.
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -33,9 +34,10 @@ class Desktop {
     }
   }
 
-  /// Shows [count] in a red dot on the taskbar button (none for 0).
-  static Future<void> badge(int count) async {
-    final problem = await _call<String>('badge', {'count': count});
+  /// Shows [count] in a red dot on the taskbar button (none for 0). [inCall]: you're in a voice channel or call,
+  /// shown as a green dot with headphones (a green ring round the red dot when there's unread too).
+  static Future<void> badge(int count, {bool inCall = false}) async {
+    final problem = await _call<String>('badge', {'count': count, 'inCall': inCall});
     badgeProblem = problem == null || problem.isEmpty ? null : problem;
   }
 

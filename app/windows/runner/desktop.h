@@ -7,12 +7,15 @@
 #include <string>
 #include <vector>
 
-// What the Windows app does outside its own window: the unread number on its taskbar button, flashing the button,
-// the push-to-talk key (heard even while a game has the keyboard) and the microphone's level in Windows.
+// What the Windows app does outside its own window: the unread number and being in a voice channel on its taskbar
+// button, flashing the button, the push-to-talk key (heard even while a game has the keyboard) and the microphone's
+// level in Windows.
 namespace desktop {
 
-// Shows [count] in a red dot on the window's taskbar button (none when 0). Gives what went wrong, or "" if it worked.
-std::string SetBadge(HWND window, int count);
+// Shows [count] in a red dot on the window's taskbar button (none when 0). [in_call]: you're in a voice channel or
+// call, shown as a green dot with headphones, or a green ring round the red one when there's unread too. Gives what
+// went wrong, or "" if it worked.
+std::string SetBadge(HWND window, int count, bool in_call);
 
 // Puts the badge back once the taskbar button exists (Windows' "TaskbarButtonCreated" message).
 void TaskbarButtonCreated(HWND window);

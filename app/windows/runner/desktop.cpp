@@ -41,8 +41,12 @@ ITaskbarList3* Taskbar(HRESULT* problem) {
   return taskbar;
 }
 
-// A red dot with [count] in white ("9+" past nine), 32 pixels square (Windows shrinks it to fit).
-HICON BadgeIcon(int count) {
+const double kRed[3] = {240, 71, 90};
+const double kGreen[3] = {35, 165, 90};
+
+// A dot in [fill] with [label] in white on it, written in [font] at [font_px] pixels, 32 pixels square (Windows
+// shrinks it to fit). With [ring], a green ring round its edge (the unread number while you're in a voice channel).
+HICON BadgeIcon(const std::wstring& label, const wchar_t* font_name, int font_px, const double fill[3], bool ring) {
   const int size = 32;
   BITMAPINFO info = {};
   info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -63,10 +67,9 @@ HICON BadgeIcon(int count) {
   auto* pixels = static_cast<uint32_t*>(bits);
   std::memset(pixels, 0, size * size * 4);
 
-  // The number, white on black: how white each pixel is says how much of it is the number.
-  const std::wstring label = count > 9 ? L"9+" : std::to_wstring(count);
-  HFONT font = CreateFontW(label.size() > 1 ? -19 : -24, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+  // The label, white on black: how white each pixel is says how much of it is the label.
+  HFONT font = CreateFontW(-font_px, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                           CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, font_name);
   HGDIOBJ old_bitmap = SelectObject(dc, color);
   HGDIOBJ old_font = SelectObject(dc, font);
   SetBkMode(dc, TRANSPARENT);
@@ -80,14 +83,21 @@ HICON BadgeIcon(int count) {
   DeleteDC(dc);
 
   // Then the dot under it, with soft edges (the alpha is straight, not premultiplied, as icons want).
-  const double red[3] = {240, 71, 90};
+  const double ring_width = 4;
   for (int y = 0; y < size; y++) {
     for (int x = 0; x < size; x++) {
       const double dx = x + .5 - size / 2.0, dy = y + .5 - size / 2.0;
-      const double dot = std::clamp(size / 2.0 - std::sqrt(dx * dx + dy * dy), 0.0, 1.0);
-      const double ink = (pixels[y * size + x] & 0xFF) / 255.0;
+      const double inside = size / 2.0 - std::sqrt(dx * dx + dy * dy);  // pixels in from the dot's edge
+      const double dot = std::clamp(inside, 0.0, 1.0);
+      // How much of the pixel is the ring (none of it under the label).
+      const double on_ring = ring ? std::clamp(ring_width - inside, 0.0, 1.0) : 0.0;
+      double ink = (pixels[y * size + x] & 0xFF) / 255.0;
+      ink *= 1 - on_ring;
       uint32_t channels[3];
-      for (int i = 0; i < 3; i++) channels[i] = static_cast<uint32_t>(red[i] + (255 - red[i]) * ink + .5);
+      for (int i = 0; i < 3; i++) {
+        const double under = fill[i] + (kGreen[i] - fill[i]) * on_ring;
+        channels[i] = static_cast<uint32_t>(under + (255 - under) * ink + .5);
+      }
       const auto alpha = static_cast<uint32_t>(dot * 255 + .5);
       pixels[y * size + x] = (alpha << 24) | (channels[0] << 16) | (channels[1] << 8) | channels[2];
     }
@@ -101,6 +111,7 @@ HICON BadgeIcon(int count) {
 }
 
 int shown_badge = 0;
+bool shown_in_call = false;
 
 std::string Hex(HRESULT result) {
   char text[16];
@@ -490,18 +501,30 @@ void SavePlacementNow() {
   if (placement_pending) WritePlacement();
 }
 
-std::string SetBadge(HWND window, int count) {
+std::string SetBadge(HWND window, int count, bool in_call) {
   shown_badge = count;
+  shown_in_call = in_call;
   HRESULT problem = S_OK;
   ITaskbarList3* taskbar = Taskbar(&problem);
   if (!taskbar) return "The taskbar didn't answer (" + Hex(problem) + ")";
   HRESULT result;
-  if (count <= 0) {
+  if (count <= 0 && !in_call) {
     result = taskbar->SetOverlayIcon(window, nullptr, L"");
   } else {
-    HICON icon = BadgeIcon(count);
+    HICON icon;
+    std::wstring words;
+    if (count > 0) {
+      // The unread number in red (with a green ring while you're in a voice channel).
+      const std::wstring label = count > 9 ? L"9+" : std::to_wstring(count);
+      icon = BadgeIcon(label, L"Segoe UI", label.size() > 1 ? 19 : 24, kRed, in_call);
+      words = count == 1 ? L"1 unread" : std::to_wstring(count) + L" unread";
+      if (in_call) words += L", in a voice channel";
+    } else {
+      // In a voice channel: headphones on a green dot (Windows' own icon font, on Windows 10 and 11).
+      icon = BadgeIcon(L"\xE7F6", L"Segoe MDL2 Assets", 18, kGreen, false);
+      words = L"In a voice channel";
+    }
     if (!icon) return "Couldn't draw the badge";
-    const std::wstring words = count == 1 ? L"1 unread" : std::to_wstring(count) + L" unread";
     result = taskbar->SetOverlayIcon(window, icon, words.c_str());
     DestroyIcon(icon);
   }
@@ -509,7 +532,7 @@ std::string SetBadge(HWND window, int count) {
 }
 
 void TaskbarButtonCreated(HWND window) {
-  if (shown_badge > 0) SetBadge(window, shown_badge);
+  if (shown_badge > 0 || shown_in_call) SetBadge(window, shown_badge, shown_in_call);
 }
 
 void Flash(HWND window) {

@@ -149,7 +149,8 @@ bool FlutterWindow::OnCreate() {
         const flutter::EncodableMap& args = given ? *given : none;
         const std::string& method = call.method_name();
         if (method == "badge") {
-          result->Success(flutter::EncodableValue(desktop::SetBadge(GetHandle(), static_cast<int>(IntArgument(args, "count")))));
+          result->Success(flutter::EncodableValue(desktop::SetBadge(GetHandle(), static_cast<int>(IntArgument(args, "count")),
+                                                                      BoolArgument(args, "inCall"))));
         } else if (method == "flash") {
           desktop::Flash(GetHandle());
           result->Success();

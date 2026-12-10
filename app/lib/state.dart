@@ -63,6 +63,8 @@ class AppState extends ChangeNotifier {
       ..favorites = (() => favoriteEmojis)
       ..applyFavorites = _applyFavorites;
     alerts.addListener(notifyListeners); // muting a server shows on its icon
+    // Being in a voice channel or call shows on the Windows app's taskbar button.
+    voice.addListener(() => alerts.inCall = voice.connected);
   }
 
   /// Sounds, notifications and the unread badge (see alerts.dart).
