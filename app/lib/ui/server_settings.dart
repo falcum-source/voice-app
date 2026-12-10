@@ -1488,6 +1488,8 @@ class _RoleRow extends StatelessWidget {
                 'edit' => _edit(context),
                 'up' => _move(context, -1),
                 'down' => _move(context, 1),
+                'members' => _pickMembers(context),
+                'everyone' => _giveEveryone(context),
                 _ => _delete(context),
               },
               itemBuilder: (_) => [
@@ -1495,6 +1497,18 @@ class _RoleRow extends StatelessWidget {
                   value: 'edit',
                   child: ListTile(leading: Icon(Icons.edit_outlined), title: Text('Edit')),
                 ),
+                // Giving it out from here: platform roles look after themselves, and only roles without permissions
+                // you lack can be given.
+                if (_canGive) ...[
+                  const PopupMenuItem(
+                    value: 'members',
+                    child: ListTile(leading: Icon(Icons.group_add_outlined), title: Text('Add or remove members')),
+                  ),
+                  const PopupMenuItem(
+                    value: 'everyone',
+                    child: ListTile(leading: Icon(Icons.groups_outlined), title: Text('Give to everyone')),
+                  ),
+                ],
                 if (canMoveUp)
                   const PopupMenuItem(
                     value: 'up',
@@ -1541,6 +1555,130 @@ class _RoleRow extends StatelessWidget {
       );
       state.setGroup(after);
       if (changed.icon != null) state.setGroup(await _saveIcon(state, after, role.id, changed.icon));
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
+  bool get _canGive => role.platform == null && role.permissions.every(group.can);
+
+  /// The server's members with a tick for who has this role: ticking or unticking gives or takes it. People above you
+  /// can't be changed (you yourself can).
+  Future<void> _pickMembers(BuildContext context) async {
+    final me = state.user?.id ?? '';
+    final had = {for (final m in group.members) if (m.roleIds.contains(role.id)) m.id};
+    final chosen = {...had};
+    final search = TextEditingController();
+    final save = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setState) {
+          final words = search.text.trim().toLowerCase();
+          final shown = [
+            for (final m in group.members)
+              if (words.isEmpty ||
+                  m.name.toLowerCase().contains(words) ||
+                  m.username.toLowerCase().contains(words) ||
+                  (m.nickname?.toLowerCase().contains(words) ?? false))
+                m,
+          ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+                    child: Row(
+                      children: [
+                        RoleDot.of(role, size: 18),
+                        const SizedBox(width: 10),
+                        Flexible(
+                          child: RoleName.of(
+                            role.name,
+                            role,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        const Text(' · members', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    child: TextField(
+                      controller: search,
+                      decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Search members'),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ),
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final m in shown)
+                          CheckboxListTile(
+                            value: chosen.contains(m.id),
+                            onChanged: m.id != me && !group.outranks(me, m.id)
+                                ? null
+                                : (on) => setState(() => on == true ? chosen.add(m.id) : chosen.remove(m.id)),
+                            secondary: Avatar(m.username, size: 32),
+                            title: Align(
+                              alignment: Alignment.centerLeft,
+                              child: MemberName(
+                                m.username,
+                                suffix: m.id == group.ownerId ? '  (owner)' : '',
+                                group: group,
+                                userId: m.id,
+                                style: const TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          ),
+                        if (shown.isEmpty)
+                          const Padding(
+                            padding: EdgeInsets.all(20),
+                            child: Text('Nobody matches that.', style: TextStyle(color: mutedText)),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Save')),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    search.dispose();
+    if (save != true) return;
+    final add = [for (final id in chosen) if (!had.contains(id)) id];
+    final remove = [for (final id in had) if (!chosen.contains(id)) id];
+    if (add.isEmpty && remove.isEmpty) return;
+    try {
+      state.setGroup(await state.api.setRoleMembers(role.id, add: add, remove: remove));
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _giveEveryone(BuildContext context) async {
+    final sure = await confirm(
+      context,
+      title: 'Give ${role.name} to everyone?',
+      message: 'Everyone in the server gets it, except people above you.',
+      action: 'Give to everyone',
+    );
+    if (!sure) return;
+    try {
+      state.setGroup(await state.api.setRoleMembers(role.id, everyone: true));
     } catch (e) {
       if (context.mounted) showError(context, e);
     }

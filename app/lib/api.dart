@@ -2294,6 +2294,11 @@ class Api {
   Future<Group> setMemberRoles(String groupId, String userId, List<String> roleIds) =>
       _groupFrom(_send('PUT', '/api/groups/$groupId/members/$userId/roles', {'roleIds': roleIds}));
 
+  /// From a role's settings: gives it to [add], takes it from [remove], or with [everyone] gives it to everyone in the
+  /// server below you (and you).
+  Future<Group> setRoleMembers(String roleId, {List<String> add = const [], List<String> remove = const [], bool everyone = false}) =>
+      _groupFrom(_send('PUT', '/api/roles/$roleId/members', everyone ? {'everyone': true} : {'add': add, 'remove': remove}));
+
   /// Puts the roles in this order, highest first.
   Future<Group> orderRoles(String groupId, List<String> roleIds) =>
       _groupFrom(_send('PUT', '/api/groups/$groupId/roles/order', {'roleIds': roleIds}));
