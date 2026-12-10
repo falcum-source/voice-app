@@ -282,6 +282,12 @@ bool FlutterWindow::OnCreate() {
             }));
           }
           result->Success(flutter::EncodableValue(apps));
+        } else if (method == "installedFonts") {
+          flutter::EncodableList fonts;
+          for (const std::wstring& font : desktop::InstalledFonts()) {
+            fonts.push_back(flutter::EncodableValue(Utf8FromUtf16(font.c_str())));
+          }
+          result->Success(flutter::EncodableValue(fonts));
         } else if (method == "appIcon") {
           int width = 0, height = 0;
           std::vector<uint8_t> pixels;

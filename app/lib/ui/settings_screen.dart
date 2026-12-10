@@ -7,7 +7,7 @@ import 'package:file_selector/file_selector.dart' as files;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:image_picker/image_picker.dart';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
-import 'package:flutter/services.dart' show FilteringTextInputFormatter, MaxLengthEnforcement;
+import 'package:flutter/services.dart' show FilteringTextInputFormatter, MaxLengthEnforcement, TextInputFormatter;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -2199,12 +2199,29 @@ class _AppFontSettings extends StatefulWidget {
 class _AppFontSettingsState extends State<_AppFontSettings> {
   final look = Appearance.instance;
   late final installed = TextEditingController(text: look.appFontName);
+  final installedFocus = FocusNode();
   late String choice = look.appFont; // what the dropdown shows: may be one still waiting for a name or a file
   bool picking = false;
+  // The fonts on this computer, to fill a name in as it's typed (empty where they can't be listed: any name is tried).
+  List<String> fonts = const [];
+  bool _picked = false; // Enter picked a font from the list
+
+  @override
+  void initState() {
+    super.initState();
+    if (canUseInstalledFonts) {
+      unawaited(
+        Desktop.installedFonts().then((found) {
+          if (mounted && found.isNotEmpty) setState(() => fonts = found);
+        }),
+      );
+    }
+  }
 
   @override
   void dispose() {
     installed.dispose();
+    installedFocus.dispose();
     super.dispose();
   }
 
@@ -2254,12 +2271,110 @@ class _AppFontSettingsState extends State<_AppFontSettings> {
     }
   }
 
+  /// The app in the font that's typed: where this computer's fonts are known, the one it most likely means.
   void _useInstalled() {
     final name = installed.text.trim();
     if (name.isEmpty) return;
-    look.setInstalledFont(name);
-    showMessage(context, 'The app is now in $name. If nothing changed, that font isn’t on this computer under that name.');
+    if (fonts.isEmpty) {
+      look.setInstalledFont(name);
+      showMessage(context, 'The app is now in $name. If nothing changed, that font isn’t on this computer under that name.');
+      return;
+    }
+    final likely = likelyFonts(name, fonts, limit: 1);
+    if (likely.isEmpty) {
+      showError(context, 'There’s no font called “$name” on this computer.');
+    } else {
+      _useFont(likely.first);
+    }
   }
+
+  void _useFont(String font) {
+    _picked = true;
+    if (installed.text != font) installed.text = font;
+    installedFocus.unfocus(); // done typing: the list closes
+    look.setInstalledFont(font);
+    showMessage(context, 'The app is now in $font.');
+  }
+
+  /// What's typed of the name: without the rest that was filled in for it (which is selected, up to the end).
+  static String _typed(TextEditingValue value) {
+    final selection = value.selection;
+    return selection.isValid && !selection.isCollapsed && selection.end == value.text.length
+        ? value.text.substring(0, selection.start)
+        : value.text;
+  }
+
+  Widget _installedField() => RawAutocomplete<String>(
+    textEditingController: installed,
+    focusNode: installedFocus,
+    optionsBuilder: (value) => likelyFonts(_typed(value), fonts),
+    onSelected: _useFont,
+    fieldViewBuilder: (context, controller, focus, onSubmitted) => TextField(
+      controller: controller,
+      focusNode: focus,
+      autocorrect: false,
+      enableSuggestions: false,
+      inputFormatters: [_FontNameFill(() => fonts)],
+      decoration: const InputDecoration(labelText: 'Font name', hintText: 'Segoe UI'),
+      onSubmitted: (_) {
+        // Enter takes the font that's lit in the list; without a list, what's typed.
+        _picked = false;
+        onSubmitted();
+        if (!_picked) _useInstalled();
+      },
+    ),
+    optionsViewBuilder: (context, onSelected, options) => Align(
+      alignment: Alignment.topLeft,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Material(
+          color: dialogColor.withValues(alpha: 1),
+          elevation: 6,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: const BorderSide(color: lineColor),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 300),
+            child: ListView.builder(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              shrinkWrap: true,
+              itemCount: options.length,
+              itemBuilder: (context, index) {
+                final font = options.elementAt(index);
+                final lit = AutocompleteHighlightedOption.of(context) == index;
+                return InkWell(
+                  onTap: () => onSelected(font),
+                  child: Container(
+                    color: lit ? Colors.white.withValues(alpha: .08) : null,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    child: Row(
+                      children: [
+                        Expanded(child: Text(font, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        const SizedBox(width: 12),
+                        // A taste of it, in the font itself.
+                        Text(
+                          'Abc 123',
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontFamily: font,
+                            fontFamilyFallback: const ['Inter'],
+                            color: mutedText,
+                            fontSize: 14,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -2289,22 +2404,17 @@ class _AppFontSettingsState extends State<_AppFontSettings> {
               const SizedBox(height: 12),
               Row(
                 children: [
-                  Expanded(
-                    child: TextField(
-                      controller: installed,
-                      autocorrect: false,
-                      decoration: const InputDecoration(labelText: 'Font name', hintText: 'Segoe UI'),
-                      onSubmitted: (_) => _useInstalled(),
-                    ),
-                  ),
+                  Expanded(child: _installedField()),
                   const SizedBox(width: 10),
                   FilledButton(onPressed: _useInstalled, child: const Text('Use')),
                 ],
               ),
               const SizedBox(height: 6),
-              const Text(
-                'Its name as your computer lists it (on Windows: Settings → Personalization → Fonts).',
-                style: TextStyle(color: mutedText, fontSize: 12),
+              Text(
+                fonts.isEmpty
+                    ? 'Its name as your computer lists it (on Windows: Settings → Personalization → Fonts).'
+                    : 'Start typing: the closest font on this computer is filled in, with more below.',
+                style: const TextStyle(color: mutedText, fontSize: 12),
               ),
             ],
             if (choice == 'file') ...[
@@ -2337,6 +2447,30 @@ class _AppFontSettingsState extends State<_AppFontSettings> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Fills in the rest of a font's name while it's typed, as a browser does an address: "seg" becomes "Segoe UI" with
+/// "oe UI" selected, so typing on replaces it and Backspace takes it away again.
+class _FontNameFill extends TextInputFormatter {
+  _FontNameFill(this.fonts);
+  final List<String> Function() fonts;
+
+  @override
+  TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
+    final text = newValue.text;
+    final atEnd = newValue.selection.isCollapsed && newValue.selection.end == text.length;
+    // Only while typing on at the end: not when deleting (the fill would come straight back), nor mid-word, nor
+    // while a keyboard is still composing a letter.
+    if (!atEnd || newValue.composing.isValid || text.length <= _AppFontSettingsState._typed(oldValue).length) {
+      return newValue;
+    }
+    final font = fontStartingWith(text, fonts());
+    if (font == null) return newValue;
+    return TextEditingValue(
+      text: font,
+      selection: TextSelection(baseOffset: font.length, extentOffset: text.length),
     );
   }
 }
