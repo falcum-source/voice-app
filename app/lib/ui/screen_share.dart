@@ -17,6 +17,7 @@ import '../voice.dart';
 import 'snowfall.dart' show SnowShield;
 import 'stream_stats.dart';
 import 'theme.dart';
+import 'voice_view.dart' show StreamHealthRow;
 
 /// Starts sharing, after choosing what and how in [GoLiveDialog], or stops.
 Future<void> toggleScreenShare(BuildContext context, VoiceController voice) async {
@@ -521,23 +522,31 @@ class SharedScreens extends StatelessWidget {
                 const LiveBadge(),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text(
-                    VoiceController.choosesWhatToShare
-                        ? 'You’re live: ${voice.sharingFrom ?? 'your screen'} · '
-                              '${voice.screenLoweredTo ?? voice.liveScreenQuality.label}'
-                              '${switch (voice.screenOnGraphicsCard) {
-                                true => ' · Graphics card',
-                                false => ' · Processor',
-                                null => '',
-                              }}'
-                              '${switch (voice.screenHeldBack) {
-                                'upload' => ' · Held back by your upload',
-                                'computer' => ' · Held back by your computer',
-                                _ => '',
-                              }}'
-                        : 'You’re live: your screen',
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        VoiceController.choosesWhatToShare
+                            ? 'You’re live: ${voice.sharingFrom ?? 'your screen'} · '
+                                  '${voice.screenLoweredTo ?? voice.liveScreenQuality.label}'
+                                  '${switch (voice.screenOnGraphicsCard) {
+                                    true => ' · Graphics card',
+                                    false => ' · Processor',
+                                    null => '',
+                                  }}'
+                                  '${switch (voice.screenHeldBack) {
+                                    'upload' => ' · Held back by your upload',
+                                    'computer' => ' · Held back by your computer',
+                                    _ => '',
+                                  }}'
+                            : 'You’re live: your screen',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      // How your stream is doing (tap for the details).
+                      StreamHealthRow(voice),
+                    ],
                   ),
                 ),
                 TextButton.icon(

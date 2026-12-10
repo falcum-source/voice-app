@@ -675,7 +675,7 @@ class VoiceStatusCard extends StatelessWidget {
                         ],
                       ],
                     ),
-                    if (voice.sharingScreen) StreamHealthRow(voice),
+                    if (voice.sharingScreen) StreamViewersRow(voice),
                   ],
                 ),
               ),
@@ -713,7 +713,7 @@ Color _streamColor(StreamLevel? level) => switch (level) {
 
 String _mbps(double kbps) => '${(kbps / 1000).toStringAsFixed(1)} Mbit/s';
 
-/// Under the call's place while you share your screen: how your stream is doing (a coloured dot, frame rate,
+/// On the call page's "You're live" bar: how your stream is doing (a coloured dot, frame rate,
 /// bitrate). Tap it for the details and what helps.
 class StreamHealthRow extends StatelessWidget {
   const StreamHealthRow(this.voice, {super.key});
@@ -752,6 +752,39 @@ class StreamHealthRow extends StatelessWidget {
       );
     },
   );
+}
+
+/// Under the call's place while you share your screen: how many in the call are watching it (their names on hover).
+/// How the stream itself is doing shows on the call page (see [StreamHealthRow]).
+class StreamViewersRow extends StatelessWidget {
+  const StreamViewersRow(this.voice, {super.key});
+  final VoiceController voice;
+
+  @override
+  Widget build(BuildContext context) {
+    final viewers = voice.yourViewers;
+    final text = switch (viewers.length) {
+      0 => 'No one watching yet',
+      1 => '1 watching',
+      final n => '$n watching',
+    };
+    final color = viewers.isEmpty ? mutedText : speakingGreen;
+    return Padding(
+      padding: const EdgeInsets.only(top: 2),
+      child: Tooltip(
+        message: viewers.isEmpty ? 'No one in the call is watching your stream' : viewers.join(', '),
+        child: Row(
+          children: [
+            Icon(Icons.visibility_rounded, size: 13, color: color),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(text, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: color)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// Your stream's details, kept up to date while open: what's sent, whether it keeps up, and what helps.
