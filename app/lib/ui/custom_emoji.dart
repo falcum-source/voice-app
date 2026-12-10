@@ -204,9 +204,12 @@ List<InlineSpan> withCustomEmojis(String text, Group? group, double size, {Inlin
 
 /// A server's picture: its icon, or its initials without one. [picture] shows a new icon before it's saved.
 class ServerAvatar extends StatelessWidget {
-  const ServerAvatar(this.id, this.name, {super.key, this.icon, this.size = 40, this.picture});
+  const ServerAvatar(this.id, this.name, {super.key, this.icon, this.size = 40, this.picture, this.square = false});
   final String id;
   final String name;
+
+  /// Square with rounded corners instead of round (as on invite cards).
+  final bool square;
 
   /// The icon's version (null: none).
   final String? icon;
@@ -215,13 +218,26 @@ class ServerAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final initials = Avatar(name, size: size, group: true);
+    final radius = BorderRadius.circular(size * .26);
+    final Widget initials = square
+        ? Container(
+            width: size,
+            height: size,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: Avatar.colorFor(name), borderRadius: radius),
+            child: Text(
+              _initialsOf(name),
+              style: TextStyle(fontSize: size * 0.34, fontWeight: FontWeight.w700, color: Colors.white),
+            ),
+          )
+        : Avatar(name, size: size, group: true);
+    Widget clip(Widget child) => square ? ClipRRect(borderRadius: radius, child: child) : ClipOval(child: child);
     Widget show(Uint8List bytes) => SizedBox.square(
       dimension: size,
       child: Padding(
-        padding: const EdgeInsets.all(2),
-        child: ClipOval(
-          child: WhileActive(
+        padding: EdgeInsets.all(square ? 0 : 2),
+        child: clip(
+          WhileActive(
             child: Image.memory(
               bytes,
               fit: BoxFit.cover,
@@ -274,4 +290,10 @@ class FolderPicture extends StatelessWidget {
             ),
     );
   }
+}
+
+/// A server's initials, as its round picture shows them (the first two letters, in capitals).
+String _initialsOf(String name) {
+  final shown = name.trim();
+  return shown.isEmpty ? '?' : shown.characters.take(2).toString().toUpperCase();
 }
