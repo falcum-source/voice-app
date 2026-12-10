@@ -9,8 +9,31 @@ import 'theme.dart';
 import 'window_active.dart';
 
 /// Something drawn over a card, moving: snow falling, a string of lights twinkling along the top, lightning striking,
-/// smoke drifting up, flames along the bottom, waves along the bottom, or a die that rolls each time the card opens.
-enum CardDecor { none, snow, lights, lightning, smoke, fire, water, dice }
+/// smoke drifting up, flames along the bottom, waves along the bottom, a die that rolls each time the card opens, a slot
+/// machine that spins, a royal flush dealt, a roulette wheel spun, or bullets shot across the card.
+enum CardDecor {
+  none,
+  snow,
+  lights,
+  lightning,
+  smoke,
+  fire,
+  water,
+  dice,
+  slots,
+  cards,
+  roulette,
+  bullets;
+
+  /// Played once each time the card opens (a roll, a spin, a deal), and how long it takes.
+  Duration? get opening => switch (this) {
+    dice => const Duration(milliseconds: 1500),
+    slots => const Duration(milliseconds: 2400),
+    cards => const Duration(milliseconds: 1800),
+    roulette => const Duration(milliseconds: 3200),
+    _ => null,
+  };
+}
 
 class CardStyle {
   const CardStyle(this.id, this.name, this.group, {this.colors, this.frame, this.turning = false, this.glow = false, this.fromBanner = false, this.decor = CardDecor.none});
@@ -184,7 +207,37 @@ const cardStyles = [
     frame: [Color(0xFFFFFFFF), Color(0xFFE8E8E8), Color(0xFFFFFFFF)],
     decor: CardDecor.dice,
   ),
+  CardStyle(
+    'jackpot',
+    'Jackpot',
+    'Games',
+    colors: [Color(0xFF5A0E1A), Color(0xFF16040A)],
+    frame: [Color(0xFFFFE39A), Color(0xFFB8860B), Color(0xFFFFF4CF), Color(0xFFB8860B), Color(0xFFFFE39A)],
+    turning: true,
+    glow: true,
+    decor: CardDecor.slots,
+  ),
+  CardStyle(
+    'royal-flush',
+    'Royal flush',
+    'Games',
+    colors: [Color(0xFF0F5A32), Color(0xFF04200F)],
+    frame: [Color(0xFFFFE39A), Color(0xFFB8860B), Color(0xFFFFE39A)],
+    decor: CardDecor.cards,
+  ),
+  CardStyle(
+    'roulette',
+    'Roulette',
+    'Games',
+    colors: [Color(0xFF2E0B12), Color(0xFF09070A)],
+    frame: [..._roulette, ..._roulette, ..._roulette, ..._roulette, ..._roulette, ..._roulette, Color(0xFFC8202F)],
+    turning: true,
+    decor: CardDecor.roulette,
+  ),
+  CardStyle('shootout', 'Shootout', 'Games', colors: [Color(0xFF4A3420), Color(0xFF150D06)], decor: CardDecor.bullets),
 ];
+
+const _roulette = [Color(0xFFC8202F), Color(0xFFC8202F), Color(0xFF16161A), Color(0xFF16161A)];
 
 const _candy = [Color(0xFFE8263A), Color(0xFFE8263A), Color(0xFFFFFFFF), Color(0xFFFFFFFF)];
 
@@ -213,24 +266,31 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   // monitors, each redrawing the blur behind the card).
   final _turn = SlowClock(const Duration(seconds: 6));
 
-  /// The die's roll (Lucky dice): once each time the card opens, landing on [_face].
+  /// What plays once each time the card opens (the die's roll, the slot machine's spin...), landing on [_face] (the
+  /// die) or what [_seed] picks (the reels, the suit, the number).
   late final _roll = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500));
   int _face = 1;
+  int _seed = 0;
 
   @override
   void initState() {
     super.initState();
-    if (widget.style.decor == CardDecor.dice) _rollDie();
+    _open();
   }
 
   @override
   void didUpdateWidget(StyledCard old) {
     super.didUpdateWidget(old);
-    if (widget.style.decor == CardDecor.dice && old.style.decor != CardDecor.dice) _rollDie();
+    if (widget.style.decor != old.style.decor) _open();
   }
 
-  void _rollDie() {
-    _face = Random().nextInt(6) + 1;
+  void _open() {
+    final opening = widget.style.decor.opening;
+    if (opening == null) return;
+    final random = Random();
+    _face = random.nextInt(6) + 1;
+    _seed = random.nextInt(1 << 30);
+    _roll.duration = opening;
     _roll.forward(from: 0);
   }
 
@@ -272,6 +332,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
           time: _turn.value,
           roll: _roll.value,
           face: _face,
+          seed: _seed,
         ),
         child: child,
       ),
@@ -290,6 +351,7 @@ class _Frame extends CustomPainter {
     this.time = 0,
     this.roll = 1,
     this.face = 1,
+    this.seed = 0,
   });
   final List<Color>? colors;
   final double turn;
@@ -303,6 +365,9 @@ class _Frame extends CustomPainter {
   /// How far the die's roll is, 0 to 1, and the face it lands on.
   final double roll;
   final int face;
+
+  /// Picks how the slot machine, the cards and the roulette wheel land.
+  final int seed;
 
   static const _bulbs = [Color(0xFFFF4D4D), Color(0xFF4DFF88), Color(0xFFFFD84D), Color(0xFF4DB8FF)];
 
@@ -326,6 +391,14 @@ class _Frame extends CustomPainter {
         _water(canvas, size);
       case CardDecor.dice:
         _dice(canvas, size);
+      case CardDecor.slots:
+        _slots(canvas, size);
+      case CardDecor.cards:
+        _cards(canvas, size);
+      case CardDecor.roulette:
+        _roulette(canvas, size);
+      case CardDecor.bullets:
+        _bullets(canvas, size);
       case CardDecor.none:
         break;
     }
@@ -654,6 +727,383 @@ class _Frame extends CustomPainter {
     canvas.restore();
   }
 
+  static final _glyphs = <(String, int, double), TextPainter>{};
+
+  /// [text] in [color], [size] high, centred on [at].
+  static void _glyph(Canvas canvas, String text, Color color, double size, Offset at) {
+    if (_glyphs.length > 300) _glyphs.clear();
+    final key = (text, color.toARGB32(), (size * 4).round() / 4);
+    final painter = _glyphs[key] ??= TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(color: color, fontSize: key.$3, fontWeight: FontWeight.w800, height: 1),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    painter.paint(canvas, at - Offset(painter.width / 2, painter.height / 2));
+  }
+
+  static const _slotSymbols = ['7', '★', '♦', '♥', '♣', '\$'];
+  static const _slotColors = [
+    Color(0xFFE3263A),
+    Color(0xFFE8A800),
+    Color(0xFF2F8FE8),
+    Color(0xFFE3263A),
+    Color(0xFF2E2E36),
+    Color(0xFF2EAE5A),
+  ];
+
+  /// A little slot machine in the top right corner: its three reels spin when the card opens and stop one by one.
+  /// Now and then it's three sevens (or any three alike), and the machine glows.
+  void _slots(Canvas canvas, Size size) {
+    final scale = _scale(size);
+    final rw = 16 * scale, rh = 22 * scale, gap = 3 * scale, pad = 4 * scale;
+    final box = Rect.fromLTWH(size.width - (rw * 3 + gap * 2 + pad * 2) - 8 * scale, 8 * scale, rw * 3 + gap * 2 + pad * 2, rh + pad * 2);
+    final random = Random(seed);
+    final jackpot = random.nextInt(4) == 0;
+    final finals = [for (var i = 0; i < 3; i++) jackpot ? 0 : random.nextInt(_slotSymbols.length)];
+    final won = finals[0] == finals[1] && finals[1] == finals[2];
+    if (won && roll >= 1) {
+      final pulse = .5 + .5 * sin(time * 6 * 2 * pi);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(box.inflate(3 * scale), Radius.circular(8 * scale)),
+        Paint()
+          ..color = const Color(0xFFFFD36B).withValues(alpha: .35 + .4 * pulse)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 8 * scale),
+      );
+    }
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(box.shift(Offset(0, 2 * scale)), Radius.circular(6 * scale)),
+      Paint()
+        ..color = Colors.black.withValues(alpha: .45)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 4 * scale),
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(box, Radius.circular(6 * scale)),
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFFFFE39A), Color(0xFFB8860B)],
+        ).createShader(box),
+    );
+    for (var i = 0; i < 3; i++) {
+      final reel = Rect.fromLTWH(box.left + pad + i * (rw + gap), box.top + pad, rw, rh);
+      canvas.save();
+      canvas.clipRRect(RRect.fromRectAndRadius(reel, Radius.circular(3 * scale)));
+      canvas.drawRect(
+        reel,
+        Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFFA8A8B2), Color(0xFFFFFFFF), Color(0xFFA8A8B2)],
+          ).createShader(reel),
+      );
+      // The strip of symbols runs down past the window and stops on the reel's own symbol (at 100).
+      final stop = .45 + i * .2;
+      final e = Curves.easeOutBack.transform((roll / stop).clamp(0.0, 1.0));
+      final at = 100 + (10 + i * 4) * (1 - e);
+      for (var k = at.floor() - 1; k <= at.ceil() + 1; k++) {
+        final symbol = k == 100 ? finals[i] : (k * 5 + i * 3 + seed) % _slotSymbols.length;
+        final y = reel.center.dy + (k - at) * rh * .8;
+        _glyph(canvas, _slotSymbols[symbol], _slotColors[symbol], 13 * scale, Offset(reel.center.dx, y));
+      }
+      canvas.restore();
+    }
+    canvas.drawLine(
+      Offset(box.left + pad * .5, box.center.dy),
+      Offset(box.right - pad * .5, box.center.dy),
+      Paint()
+        ..color = const Color(0xFFE3263A).withValues(alpha: .45)
+        ..strokeWidth = 1 * scale,
+    );
+  }
+
+  /// A royal flush dealt into a fan in the top right corner when the card opens: the cards slide in face down, then
+  /// turn over one by one.
+  void _cards(Canvas canvas, Size size) {
+    final scale = _scale(size);
+    final w = 20 * scale, h = 28 * scale, stem = 18 * scale;
+    final suit = const ['♠', '♥', '♦', '♣'][seed % 4];
+    final ink = suit == '♥' || suit == '♦' ? const Color(0xFFD7263D) : const Color(0xFF1A1A22);
+    const ranks = ['10', 'J', 'Q', 'K', 'A'];
+    final pivot = Offset(size.width - 40 * scale, 12 * scale + h + stem);
+    final card = Rect.fromLTWH(-w / 2, -h - stem, w, h);
+    final corner = Radius.circular(3 * scale);
+    for (var i = 0; i < 5; i++) {
+      final p = Curves.easeOutCubic.transform(((roll - i * .1) / .4).clamp(0.0, 1.0));
+      if (p <= 0) continue;
+      final flip = ((roll - .7 - i * .05) / .12).clamp(0.0, 1.0);
+      canvas.save();
+      canvas.translate(pivot.dx - (1 - p) * 140 * scale, pivot.dy - (1 - p) * 10 * scale);
+      canvas.rotate((i - 2) * .22 * p - (1 - p) * 1.2);
+      canvas.drawRRect(
+        RRect.fromRectAndCorners(card.shift(Offset(1 * scale, 2 * scale)), topLeft: corner, topRight: corner, bottomLeft: corner, bottomRight: corner),
+        Paint()
+          ..color = Colors.black.withValues(alpha: .4)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * scale),
+      );
+      // Turning over: narrow to nothing showing its back, then widen showing its face.
+      canvas.translate(0, card.center.dy);
+      canvas.scale(max((flip < .5 ? 1 - flip * 2 : flip * 2 - 1), .03), 1);
+      canvas.translate(0, -card.center.dy);
+      final shape = RRect.fromRectAndRadius(card, corner);
+      if (flip < .5) {
+        canvas.drawRRect(shape, Paint()..color = const Color(0xFFB0202E));
+        canvas.drawRRect(
+          shape.deflate(2 * scale),
+          Paint()
+            ..color = Colors.white.withValues(alpha: .7)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = .8 * scale,
+        );
+        _glyph(canvas, '◆', Colors.white.withValues(alpha: .6), 9 * scale, card.center);
+      } else {
+        canvas.drawRRect(shape, Paint()..color = Colors.white);
+        canvas.drawRRect(
+          shape,
+          Paint()
+            ..color = Colors.black.withValues(alpha: .2)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = .8 * scale,
+        );
+        _glyph(canvas, ranks[i], ink, 7 * scale, card.topLeft + Offset(5 * scale, 5.5 * scale));
+        _glyph(canvas, suit, ink, 12 * scale, card.center + Offset(0, 2 * scale));
+      }
+      canvas.restore();
+    }
+  }
+
+  static const _wheel = [0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23, 10, 5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26];
+  static const _reds = {1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36};
+
+  static Color _pocket(int number) => number == 0
+      ? const Color(0xFF1E9E4A)
+      : _reds.contains(number)
+      ? const Color(0xFFC8202F)
+      : const Color(0xFF16161A);
+
+  /// A roulette wheel in the top right corner, spun when the card opens: the ball runs round the other way, drops
+  /// into a pocket, and the number shows under the wheel. Afterwards the wheel keeps turning slowly.
+  void _roulette(Canvas canvas, Size size) {
+    final scale = _scale(size);
+    final radius = 24 * scale;
+    final c = Offset(size.width - radius - 10 * scale, radius + 10 * scale);
+    final e = Curves.easeOutCubic.transform(roll);
+    final wheel = (time + e * 2) * 2 * pi;
+    final n = _wheel.length, step = 2 * pi / n;
+    canvas.drawCircle(
+      c + Offset(0, 2 * scale),
+      radius + 2 * scale,
+      Paint()
+        ..color = Colors.black.withValues(alpha: .5)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 4 * scale),
+    );
+    final rim = Rect.fromCircle(center: c, radius: radius + 2 * scale);
+    canvas.drawCircle(
+      c,
+      radius + 2 * scale,
+      Paint()
+        ..shader = const SweepGradient(
+          colors: [Color(0xFF8B5A2B), Color(0xFFFFD36B), Color(0xFF8B5A2B), Color(0xFFFFD36B), Color(0xFF8B5A2B)],
+        ).createShader(rim),
+    );
+    canvas.drawCircle(c, radius, Paint()..color = const Color(0xFF2A1A10));
+    final outer = radius * .82, inner = radius * .5;
+    final pocket = Paint();
+    for (var i = 0; i < n; i++) {
+      pocket.color = _pocket(_wheel[i]);
+      canvas.drawArc(Rect.fromCircle(center: c, radius: outer), wheel + i * step - pi / 2 - step / 2, step, true, pocket);
+    }
+    canvas.drawCircle(
+      c,
+      outer,
+      Paint()
+        ..color = const Color(0xFFFFD36B).withValues(alpha: .6)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = .8 * scale,
+    );
+    final hub = Rect.fromCircle(center: c, radius: inner);
+    canvas.drawCircle(
+      c,
+      inner,
+      Paint()
+        ..shader = const RadialGradient(colors: [Color(0xFFFFD36B), Color(0xFF8B5A2B), Color(0xFF3A2414)]).createShader(hub),
+    );
+    final spoke = Paint()
+      ..color = const Color(0xFFFFE9A8)
+      ..strokeWidth = 1.4 * scale
+      ..strokeCap = StrokeCap.round;
+    for (var k = 0; k < 4; k++) {
+      final a = wheel + k * pi / 2;
+      canvas.drawLine(c, c + Offset(cos(a), sin(a)) * inner * .7, spoke);
+    }
+    // The ball: round the outside the other way, then into its pocket, then round with the wheel.
+    final win = seed % n;
+    final eb = Curves.easeOutCubic.transform((roll / .85).clamp(0.0, 1.0));
+    final angle = wheel + win * step - pi / 2 + (1 - eb) * 10 * pi;
+    final drop = Curves.easeIn.transform(((roll - .5) / .35).clamp(0.0, 1.0));
+    final track = radius * .91, rest = outer - 3 * scale;
+    final bounce = drop > 0 && drop < 1 ? sin(drop * 3 * pi).abs() * (1 - drop) * 3 * scale : 0.0;
+    final ball = c + Offset(cos(angle), sin(angle)) * (track + (rest - track) * drop + bounce);
+    canvas.drawCircle(
+      ball,
+      2.4 * scale,
+      Paint()
+        ..shader = RadialGradient(
+          center: const Alignment(-.4, -.4),
+          colors: const [Color(0xFFFFFFFF), Color(0xFFB8B8C2)],
+        ).createShader(Rect.fromCircle(center: ball, radius: 2.4 * scale)),
+    );
+    if (roll > .9) {
+      final number = _wheel[win];
+      final alpha = ((roll - .9) / .1).clamp(0.0, 1.0);
+      final label = RRect.fromRectAndRadius(
+        Rect.fromCenter(center: c + Offset(0, radius + 11 * scale), width: 20 * scale, height: 13 * scale),
+        Radius.circular(6.5 * scale),
+      );
+      canvas.drawRRect(label, Paint()..color = _pocket(number).withValues(alpha: alpha));
+      canvas.drawRRect(
+        label,
+        Paint()
+          ..color = const Color(0xFFFFD36B).withValues(alpha: .8 * alpha)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = .8 * scale,
+      );
+      _glyph(canvas, '$number', Colors.white.withValues(alpha: alpha), 8 * scale, label.center);
+    }
+  }
+
+  /// Bullets shot across the card in bursts from either side: a flash at the muzzle, a tracer streaking across, a
+  /// brass casing flying out, and where one hits, a hole with cracks round it that fades after a while.
+  void _bullets(Canvas canvas, Size size) {
+    final scale = _scale(size);
+    const loop = 6.0;
+    const shots = [.04, .07, .10, .36, .39, .60, .63, .66, .86];
+    const left = [true, true, true, false, false, true, true, true, false];
+    final reach = size.width + 80 * scale;
+    final speed = reach / .22; // across the card in about a fifth of a second
+    const brass = Color(0xFFD9A441);
+    for (var k = 0; k < shots.length; k++) {
+      final random = Random(k * 13 + 1);
+      final y = size.height * (.15 + random.nextDouble() * .75);
+      final hits = random.nextDouble() < .55;
+      final distance = hits ? size.width * (.3 + random.nextDouble() * .6) : reach;
+      final t = ((time - shots[k]) % 1) * loop; // seconds since this shot
+      final dir = left[k] ? 1.0 : -1.0;
+      final edge = left[k] ? 0.0 : size.width;
+      double xAt(double d) => edge + dir * d;
+      final flight = distance / speed;
+      // The hole.
+      if (hits && t >= flight) {
+        final age = t - flight;
+        final alpha = age < 2.5 ? 1.0 : (1 - (age - 2.5)).clamp(0.0, 1.0);
+        if (alpha > 0) {
+          final hole = Offset(xAt(distance), y);
+          canvas.drawCircle(
+            hole,
+            5 * scale,
+            Paint()
+              ..color = Colors.black.withValues(alpha: .35 * alpha)
+              ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * scale),
+          );
+          final crack = Paint()
+            ..color = Colors.white.withValues(alpha: .35 * alpha)
+            ..strokeWidth = .8 * scale
+            ..strokeCap = StrokeCap.round;
+          final cracks = Random(k * 7 + 2);
+          for (var i = 0; i < 6; i++) {
+            final a = (i + cracks.nextDouble() * .7) * 2 * pi / 6;
+            final len = (5 + cracks.nextDouble() * 7) * scale;
+            final d = Offset(cos(a), sin(a));
+            canvas.drawLine(hole + d * 2.6 * scale, hole + d * len, crack);
+          }
+          canvas.drawCircle(hole, 2.4 * scale, Paint()..color = const Color(0xFF0A0A0A).withValues(alpha: .9 * alpha));
+          canvas.drawCircle(
+            hole,
+            2.4 * scale,
+            Paint()
+              ..color = const Color(0xFF9A9AA2).withValues(alpha: .6 * alpha)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = .8 * scale,
+          );
+        }
+      }
+      // The tracer.
+      if (t < flight) {
+        final head = Offset(xAt(t * speed), y);
+        final tail = Offset(xAt(max(0.0, t * speed - 70 * scale)), y);
+        final streak = Rect.fromPoints(tail, head).inflate(2 * scale);
+        canvas.drawLine(
+          tail,
+          head,
+          Paint()
+            ..color = const Color(0xFFFF9A2E).withValues(alpha: .45)
+            ..strokeWidth = 4 * scale
+            ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * scale),
+        );
+        canvas.drawLine(
+          tail,
+          head,
+          Paint()
+            ..shader = LinearGradient(
+              begin: left[k] ? Alignment.centerLeft : Alignment.centerRight,
+              end: left[k] ? Alignment.centerRight : Alignment.centerLeft,
+              colors: const [Color(0x00FFE9A8), Color(0xFFFFF4D6)],
+            ).createShader(streak)
+            ..strokeWidth = 1.6 * scale
+            ..strokeCap = StrokeCap.round,
+        );
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(Rect.fromCenter(center: head, width: 6 * scale, height: 2.4 * scale), Radius.circular(1.2 * scale)),
+          Paint()..color = brass,
+        );
+      }
+      // The muzzle flash.
+      if (t < .08) {
+        final alpha = 1 - t / .08;
+        final muzzle = Offset(edge, y);
+        canvas.drawCircle(
+          muzzle,
+          14 * scale,
+          Paint()
+            ..color = const Color(0xFFFF8A1A).withValues(alpha: .6 * alpha)
+            ..maskFilter = MaskFilter.blur(BlurStyle.normal, 8 * scale),
+        );
+        final flash = Path();
+        for (var i = 0; i < 5; i++) {
+          final a = (i - 2) * .45;
+          final len = (i == 2 ? 18 : 10) * scale;
+          final tip = muzzle + Offset(dir * cos(a), sin(a)) * len;
+          final side = Offset(-sin(a), cos(a)) * 2.2 * scale;
+          flash
+            ..moveTo(muzzle.dx + side.dx, muzzle.dy + side.dy)
+            ..lineTo(tip.dx, tip.dy)
+            ..lineTo(muzzle.dx - side.dx, muzzle.dy - side.dy)
+            ..close();
+        }
+        canvas.drawPath(flash, Paint()..color = const Color(0xFFFFE08A).withValues(alpha: alpha));
+        canvas.drawCircle(muzzle, 3.5 * scale, Paint()..color = Colors.white.withValues(alpha: alpha));
+      }
+      // The casing, thrown up and in, falling and tumbling.
+      if (t < .9) {
+        final at = Offset(
+          edge + dir * (8 * scale + t * 45 * scale),
+          y - 70 * scale * t + 190 * scale * t * t,
+        );
+        canvas.save();
+        canvas.translate(at.dx, at.dy);
+        canvas.rotate(dir * t * 22);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(Rect.fromCenter(center: Offset.zero, width: 2.4 * scale, height: 6 * scale), Radius.circular(.8 * scale)),
+          Paint()..color = brass.withValues(alpha: t < .7 ? 1 : (.9 - t) / .2),
+        );
+        canvas.restore();
+      }
+    }
+  }
+
   /// A string of coloured bulbs hanging along the top, twinkling.
   void _lights(Canvas canvas, Size size) {
     final scale = (size.width / 360).clamp(.3, 1.4).toDouble();
@@ -698,6 +1148,7 @@ class _Frame extends CustomPainter {
       old.time != time ||
       old.roll != roll ||
       old.face != face ||
+      old.seed != seed ||
       old.colors != colors ||
       old.glow != glow ||
       old.decor != decor;
