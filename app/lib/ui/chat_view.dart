@@ -12,7 +12,8 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/rendering.dart' show RenderAbstractViewport, RenderMetaData;
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, RenderMetaData, SliverMultiBoxAdaptorParentData;
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart' show openFiles;
 import 'package:flutter/services.dart';
@@ -4434,8 +4435,18 @@ class _MessageRowState extends State<_MessageRow> {
   double _top(BuildContext overlay) {
     final row = context.findRenderObject();
     final into = overlay.findRenderObject();
-    if (row is! RenderBox || into is! RenderBox || !row.hasSize) return double.infinity;
+    if (row is! RenderBox || into is! RenderBox || !row.hasSize || !_placed(row)) return double.infinity;
     return into.globalToLocal(row.localToGlobal(Offset.zero)).dy;
+  }
+
+  /// Whether a row has its place in the chat's list. When a new message moves the rows along, a row can be built
+  /// again before the list has placed it, and asking where it is on screen then fails.
+  static bool _placed(RenderObject row) {
+    for (RenderObject? at = row; at != null; at = at.parent) {
+      final data = at.parentData;
+      if (data is SliverMultiBoxAdaptorParentData) return data.layoutOffset != null;
+    }
+    return true;
   }
 
   /// A mouse wheel notch over the hover bar scrolls the chat, as it would over the message itself.
