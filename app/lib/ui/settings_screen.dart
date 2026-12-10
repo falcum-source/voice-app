@@ -1,4 +1,5 @@
 // Settings, split up like the dashboard's: a short list of sections, each opening its own page.
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
@@ -38,6 +39,7 @@ import 'dialogs.dart';
 import 'glass_window.dart';
 import 'theme.dart';
 import 'voice_input_settings.dart';
+import 'window_frame.dart' show CloseToTray;
 
 Color get _pageColor => railColor;
 Color get _cardColor => Appearance.instance.glassy ? panelColor : const Color(0xFF1B1C21);
@@ -75,6 +77,7 @@ class SettingsScreen extends StatelessWidget {
           ),
           SettingsNavRow(icon: Icons.speed_rounded, title: 'Performance', onTap: () => open(const PerformanceScreen())),
           if (canStartWithWindows) const _StartWithWindowsTile(),
+          if (CloseToTray.available) const _CloseToTrayTile(),
         ]),
         const SizedBox(height: 8),
         // Which build this is, to tell us when something's wrong (selectable, to copy).
@@ -119,6 +122,29 @@ class _StartWithWindowsTileState extends State<_StartWithWindowsTile> {
       } else {
         showError(context, 'Windows didn’t allow this. Try again, or turn it on in Task Manager → Startup apps.');
       }
+    },
+  );
+}
+
+/// The close button hides the app in the system tray instead of quitting (window_frame.dart). On unless turned off.
+class _CloseToTrayTile extends StatefulWidget {
+  const _CloseToTrayTile();
+  @override
+  State<_CloseToTrayTile> createState() => _CloseToTrayTileState();
+}
+
+class _CloseToTrayTileState extends State<_CloseToTrayTile> {
+  bool on = CloseToTray.on;
+
+  @override
+  Widget build(BuildContext context) => SwitchListTile(
+    secondary: const Icon(Icons.move_to_inbox_outlined),
+    title: const Text('Close to the system tray'),
+    subtitle: Text('The close button keeps $appName running in the tray. Quit from its icon there.'),
+    value: on,
+    onChanged: (value) {
+      setState(() => on = value);
+      unawaited(CloseToTray.set(value));
     },
   );
 }
