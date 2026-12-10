@@ -20,6 +20,11 @@ void Install();
 void Start(flutter::BinaryMessenger* messenger);
 void Stop();
 
+// The message loop has ended (main.cpp): the app is closing. No more freeze checks (nothing answers the window from
+// here on, and shutting down can take a few seconds), and a crash from here on is marked as while closing: sent to
+// the server, but not shown as "closed unexpectedly" at the next start.
+void Exiting();
+
 // Watches for |window| freezing (crash_windows.cpp, "Freezes"); call once it's made.
 void Watch(HWND window);
 

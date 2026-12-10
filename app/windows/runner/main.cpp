@@ -67,6 +67,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::TranslateMessage(&msg);
     ::DispatchMessage(&msg);
   }
+  // Quitting (window_manager's destroy only ends this loop; the window and the engine are taken down from here).
+  crash::Exiting();
 
   ::CoUninitialize();
   return EXIT_SUCCESS;

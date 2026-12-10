@@ -31,6 +31,7 @@ char library[64] = "usual";         // the WebRTC library that ran (webrtc_libra
 DWORD main_thread = 0;
 volatile LONG full_screen = 0;
 volatile LONG crashing = 0;
+volatile LONG exiting = 0;          // the message loop has ended (Exiting)
 LPTOP_LEVEL_EXCEPTION_FILTER previous = nullptr;
 std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel;
 
@@ -174,7 +175,9 @@ void Write(EXCEPTION_POINTERS* info) {
   const int64_t at = NowMs();
 
   used = 0;
-  Add("at=%lld\nreason=%s\ndescription=", static_cast<long long>(at), CodeName(record.ExceptionCode));
+  Add("at=%lld\nreason=%s\n", static_cast<long long>(at), CodeName(record.ExceptionCode));
+  if (exiting) Add("closing=1\n");
+  Add("description=");
   // One line: what, where, on which thread.
   if (record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record.NumberParameters >= 2) {
     const ULONG_PTR kind = record.ExceptionInformation[0];
@@ -184,7 +187,7 @@ void Write(EXCEPTION_POINTERS* info) {
     Add("Exception 0x%08lx in ", record.ExceptionCode);
   }
   AddPlace(process, address);
-  Add(", thread %s\n", thread[0] ? thread : "unnamed");
+  Add(", thread %s%s\n", thread[0] ? thread : "unnamed", exiting ? ", while closing" : "");
 
   Add("Exception: 0x%08lx (%s)\nAt: ", record.ExceptionCode, CodeName(record.ExceptionCode));
   AddPlace(process, address);
@@ -221,6 +224,7 @@ void OnAbort(int) {
 
 struct Found {
   int64_t at = 0;
+  bool closing = false;  // while the app was closing (Exiting)
   std::string reason, description, trace;
 };
 
@@ -258,13 +262,17 @@ void OwnReports(int64_t since, std::vector<Found>* out) {
     Found f;
     f.at = at;
     size_t pos = 0;
-    // "at=", "reason=" and "description=" lines, then the rest.
-    for (int line = 0; line < 3 && pos < text.size(); line++) {
+    // "at=", "reason=", maybe "closing=1", and "description=" lines, then the rest.
+    for (int line = 0; line < 4 && pos < text.size(); line++) {
       const size_t end = (std::min)(text.find('\n', pos), text.size());
       const std::string l = text.substr(pos, end - pos);
       if (l.rfind("reason=", 0) == 0) f.reason = l.substr(7);
-      if (l.rfind("description=", 0) == 0) f.description = l.substr(12);
+      if (l.rfind("closing=", 0) == 0) f.closing = true;
       pos = end + 1;
+      if (l.rfind("description=", 0) == 0) {
+        f.description = l.substr(12);
+        break;
+      }
     }
     if (pos < text.size()) f.trace = text.substr(pos);
     out->push_back(std::move(f));
@@ -467,7 +475,7 @@ void DumpFreeze(const char* kind, const char* what) {
     AddStack(process, thread ? thread : GetCurrentThread(), t.context, Priority(t) < 4 ? 30 : 8);
     if (thread) CloseHandle(thread);
   }
-  Save(at);
+  if (!exiting) Save(at);  // the app started closing while this was written: not a freeze
 }
 
 DWORD WINAPI WatchThread(LPVOID) {
@@ -483,7 +491,7 @@ DWORD WINAPI WatchThread(LPVOID) {
     // Back from a pause of this thread itself (a debugger): nothing to judge from this round.
     const bool paused = now - last_round > 4000;
     last_round = now;
-    if (paused || !watched) continue;
+    if (paused || !watched || exiting) continue;
     DWORD_PTR answer = 0;
     const bool window_answers =
         SendMessageTimeoutW(watched, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 3000, &answer) != 0;
@@ -503,6 +511,7 @@ DWORD WINAPI WatchThread(LPVOID) {
       kind = "FREEZE_DRAWING";
       what = "the window stopped being drawn";
     }
+    if (exiting) continue;  // the loop ended while this round waited on the window: closing, not frozen
     if (!kind) {
       reported = false;
     } else if (!reported) {
@@ -579,6 +588,7 @@ void Start(flutter::BinaryMessenger* messenger) {
         for (const auto& r : reports) {
           list.push_back(flutter::EncodableValue(flutter::EncodableMap{
               {flutter::EncodableValue("at"), flutter::EncodableValue(r.at)},
+              {flutter::EncodableValue("closing"), flutter::EncodableValue(r.closing)},
               {flutter::EncodableValue("reason"), flutter::EncodableValue(r.reason)},
               {flutter::EncodableValue("description"), flutter::EncodableValue(r.description)},
               {flutter::EncodableValue("trace"), flutter::EncodableValue(r.trace)},
@@ -594,6 +604,11 @@ void Start(flutter::BinaryMessenger* messenger) {
 
 void Stop() {
   channel = nullptr;
+  watched = nullptr;
+}
+
+void Exiting() {
+  InterlockedExchange(&exiting, 1);
   watched = nullptr;
 }
 

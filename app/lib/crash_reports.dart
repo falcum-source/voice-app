@@ -30,6 +30,9 @@ class CrashReports {
       await prefs.setInt('crashCheckedAt', now);
       final reports = [for (final r in found?['reports'] as List? ?? const []) Map<String, dynamic>.from(r as Map)];
       if (found == null || reports.isEmpty) return null;
+      // A crash while the app was already closing (quit from the tray or the close button) is sent to us, but the
+      // person saw it close as they asked, so it isn't shown as "closed unexpectedly".
+      final shown = reports.where((r) => r['closing'] != true).toList();
       final device = found['device'] as String?;
       final os = found['os'] as String?;
       unawaited(
@@ -47,7 +50,8 @@ class CrashReports {
         ..writeln('$appName crash report')
         ..writeln('App: ${appVersion.isEmpty ? 'dev' : appVersion} ($platform)')
         ..writeln('${windows ? 'Computer' : 'Phone'}: $device, $os');
-      for (final r in reports) {
+      if (shown.isEmpty) return null;
+      for (final r in shown) {
         final at = DateTime.fromMillisecondsSinceEpoch((r['at'] as num).toInt());
         final froze = '${r['reason']}'.startsWith('FREEZE');
         text
