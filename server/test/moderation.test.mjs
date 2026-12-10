@@ -403,3 +403,38 @@ test('a refused profile picture is kept for the admins, who block it or let them
   assert.equal(again.status, 400);
   assert.match((await again.json()).error, /removed by Destinova’s moderators/);
 });
+
+test('a flagged profile picture can be kept, and a blocked one unblocked', async () => {
+  const mod = (await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body.token;
+  const [jon, kai] = [await person('pfpjon'), await person('pfpkai')];
+  verdicts.set(6, { explicit: 0.58, sexy: 0.11, verdict: 'review' });
+  verdicts.set(7, { explicit: 0.6, sexy: 0, verdict: 'review' });
+  const put = (who, bytes) => fetch(base + '/api/me/avatar', { method: 'PUT', headers: { authorization: 'Bearer ' + who.token, 'content-type': 'image/png' }, body: bytes });
+  const avatarOf = who => fetch(`${base}/api/avatars/${encodeURIComponent(who.username)}`, { headers: { authorization: 'Bearer ' + mod } });
+  const reports = async () => (await api('GET', '/api/admin/reports?all=1', { token: mod })).body.reports;
+  const open = async who => (await reports()).find(r => r.target.id === who.id && !r.resolvedAt);
+
+  // Kept: it stays up, and putting it up again isn't flagged again.
+  assert.equal((await put(jon, picture(6))).status, 200);
+  const jonReport = await open(jon);
+  assert.equal(jonReport.profilePicture, true);
+  await api('POST', `/api/admin/reports/${jonReport.id}/resolve`, { token: mod, body: { keepPicture: true } });
+  assert.equal((await reports()).find(r => r.id === jonReport.id).action, 'let them keep the profile picture');
+  assert.equal((await avatarOf(jon)).status, 200);
+  assert.equal((await put(jon, picture(6))).status, 200);
+  assert.equal(await open(jon), undefined);
+
+  // Blocked by mistake, then unblocked: put back up, and allowed again.
+  assert.equal((await put(kai, picture(7))).status, 200);
+  const kaiReport = await open(kai);
+  await api('POST', `/api/admin/reports/${kaiReport.id}/resolve`, { token: mod, body: { removePicture: true } });
+  assert.equal((await avatarOf(kai)).status, 404);
+  assert.equal((await reports()).find(r => r.id === kaiReport.id).pictureBlocked, true);
+  await api('POST', `/api/admin/reports/${kaiReport.id}/resolve`, { token: mod, body: { keepPicture: true } });
+  const after = (await reports()).find(r => r.id === kaiReport.id);
+  assert.equal(after.pictureBlocked, false);
+  assert.match(after.action, /^removed the profile picture, blocked the picture; later unblocked the picture, let them keep the profile picture$/);
+  assert.equal((await avatarOf(kai)).status, 200);
+  assert.equal((await put(kai, picture(7))).status, 200);
+  assert.equal(await open(kai), undefined);
+});

@@ -45,7 +45,7 @@ import 'poll_view.dart';
 import 'message_search.dart' show showMessageSearch, isFindKey;
 import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
-import 'home_screen.dart' show MembersButton;
+import 'home_screen.dart' show MembersButton, channelIcon;
 import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'snowfall.dart';
@@ -1004,6 +1004,25 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
   }
 
+  /// After sending: down to the newest messages. What's left of a mouse wheel glide (or a touchpad still moving) would
+  /// stop the slide on the way, so the glide is dropped and, if the slide is cut short anyway, it jumps the rest.
+  /// From far up it jumps straight there.
+  void _toBottom() {
+    if (!scroll.hasClients) return;
+    PacedBinding.stopWheels();
+    final position = scroll.position;
+    if (position.pixels <= 0) return;
+    if (position.pixels > position.viewportDimension * 3) {
+      scroll.jumpTo(0);
+      return;
+    }
+    unawaited(
+      scroll.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut).then((_) {
+        if (mounted && scroll.hasClients && scroll.offset > 0) scroll.jumpTo(0);
+      }),
+    );
+  }
+
   Future<void> _submit() async {
     final words = _withTokens(input.text.trim());
     final pictures = editing == null ? [...attached] : <OutgoingPicture>[];
@@ -1043,9 +1062,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       return;
     }
     chat.typingChanged(false);
-    if (scroll.hasClients && scroll.offset > 0) {
-      unawaited(scroll.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut));
-    }
+    _toBottom();
     widget.state.usedEmojis(emojisIn(words));
     // Custom emojis used count as recent too (on this device): the server's own, and those from elsewhere.
     widget.state.noteEmojis([
@@ -1350,7 +1367,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         : chat.kind == 'group'
         ? state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[]
         : const <User>[];
-    return everyone.where((p) => p.id != chat.myId).toList();
+    return everyone.toList(); // yourself included: you can @mention yourself
   }
 
   static final _typedMention = RegExp(r'(?:^|\s)@([A-Za-z0-9_.]*)$');
@@ -1388,6 +1405,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     for (final m in chat.messages.reversed) {
       rank.putIfAbsent(m.username.toLowerCase(), () => rank.length);
     }
+    // You're listed too, but don't jump to the top just because you talked here last.
+    final me = _people.where((p) => p.id == chat.myId).firstOrNull;
+    if (me != null) rank.remove(me.username.toLowerCase());
     int order(User a, User b) {
       final starts =
           (_starts(b, typed) ? 1 : 0) - (_starts(a, typed) ? 1 : 0);
@@ -5624,8 +5644,23 @@ class _ForwardDialogState extends State<_ForwardDialog> {
             if (channels.isNotEmpty) _ForwardHeading(server.name),
             for (final c in channels)
               ListTile(
-                leading: const CircleAvatar(radius: 17, child: Icon(Icons.tag, size: 18)),
-                title: Text('#${c.name}', overflow: TextOverflow.ellipsis),
+                // The server's picture and name on each channel, so it's clear where it is once its heading has
+                // scrolled away (servers often have channels with the same names).
+                leading: ServerAvatar(server.id, server.name, icon: server.icon, size: 34),
+                // The channel's own icon (# for a normal one, its kind's for tickets, updates and so on), as in the
+                // channel list, so two channels with the same name can be told apart.
+                title: Row(
+                  children: [
+                    Icon(channelIcon(c), size: 16, color: mutedText),
+                    const SizedBox(width: 4),
+                    Expanded(child: Text(c.name, overflow: TextOverflow.ellipsis)),
+                  ],
+                ),
+                subtitle: Text(
+                  server.name,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: mutedText),
+                ),
                 onTap: () => Navigator.pop(context, (c.id, '#${c.name} in ${server.name}')),
               ),
           ];
