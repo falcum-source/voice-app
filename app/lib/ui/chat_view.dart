@@ -5889,14 +5889,8 @@ class _EmojiButtonState extends State<_EmojiButton> {
           padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
         ),
         menuChildren: [_QuickEmojis(group: widget.group, onPick: widget.onPick, onMore: _more)],
-        builder: (context, controller, _) => OutlinedButton(
+        builder: (context, controller, _) => _SmoothCircleButton(
           onPressed: () => controller.isOpen ? controller.close() : controller.open(),
-          style: OutlinedButton.styleFrom(
-            padding: EdgeInsets.zero,
-            shape: const CircleBorder(),
-            side: const BorderSide(color: _theirBorder),
-            foregroundColor: accent,
-          ),
           child: const Icon(Icons.sentiment_satisfied_alt_outlined, size: 22),
         ),
       ),
@@ -6274,24 +6268,98 @@ class _RoundButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) => SnowLedge(
     radius: 21,
-    child: SizedBox(
-    width: 42,
-    height: 42,
     child: Tooltip(
       message: tooltip,
-      child: OutlinedButton(
-        onPressed: onPressed,
-        style: OutlinedButton.styleFrom(
-          padding: EdgeInsets.zero,
-          shape: const CircleBorder(),
-          side: const BorderSide(color: _theirBorder),
-          foregroundColor: accent,
-        ),
-        child: Icon(icon, size: 22),
-      ),
-    ),
+      child: _SmoothCircleButton(onPressed: onPressed, child: Icon(icon, size: 22)),
     ),
   );
+}
+
+/// A 42-pixel round button (the composer's +, GIF and emoji buttons) whose fill and ring are painted with a soft
+/// one-pixel edge, so the circle looks smooth even where the renderer draws round shapes without antialiasing
+/// (they came out jagged on Windows).
+class _SmoothCircleButton extends StatefulWidget {
+  const _SmoothCircleButton({required this.onPressed, required this.child});
+  final VoidCallback? onPressed;
+  final Widget child;
+
+  @override
+  State<_SmoothCircleButton> createState() => _SmoothCircleButtonState();
+}
+
+class _SmoothCircleButtonState extends State<_SmoothCircleButton> {
+  final states = WidgetStatesController();
+
+  @override
+  void dispose() {
+    states.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 42,
+    height: 42,
+    child: ValueListenableBuilder<Set<WidgetState>>(
+      valueListenable: states,
+      builder: (context, s, child) {
+        final disabled = widget.onPressed == null;
+        // The same shades the app's outlined buttons use, with their hover and press tints folded in.
+        var fill = Colors.white.withValues(alpha: disabled ? .05 : .11);
+        if (!disabled && s.contains(WidgetState.pressed)) {
+          fill = Color.alphaBlend(Colors.black.withValues(alpha: .14), fill);
+        } else if (!disabled && (s.contains(WidgetState.hovered) || s.contains(WidgetState.focused))) {
+          fill = Colors.white.withValues(alpha: .18);
+        }
+        return CustomPaint(
+          painter: _SmoothCirclePainter(fill: fill, ring: _theirBorder, ratio: MediaQuery.devicePixelRatioOf(context)),
+          child: child,
+        );
+      },
+      child: OutlinedButton(
+        onPressed: widget.onPressed,
+        statesController: states,
+        style: OutlinedButton.styleFrom(
+          padding: EdgeInsets.zero,
+          minimumSize: const Size(42, 42),
+          shape: const CircleBorder(),
+          side: BorderSide.none,
+          backgroundColor: Colors.transparent,
+          disabledBackgroundColor: Colors.transparent,
+          overlayColor: Colors.transparent,
+          foregroundColor: accent,
+        ),
+        child: widget.child,
+      ),
+    ),
+  );
+}
+
+class _SmoothCirclePainter extends CustomPainter {
+  const _SmoothCirclePainter({required this.fill, required this.ring, required this.ratio});
+  final Color fill, ring;
+  final double ratio; // device pixels per logical pixel
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final r = size.shortestSide / 2;
+    final px = 1 / ratio; // one device pixel
+    final outer = r + px; // the gradient reaches a pixel past the edge, so the edge fades over one pixel
+    double at(double d) => (d / outer).clamp(0.0, 1.0);
+    const ringWidth = 1.0;
+    final clear = ring.withValues(alpha: 0);
+    // A square painted with a radial gradient: squares need no antialiasing, and the gradient's steps make the
+    // circle's edge (and the ring's inner edge) one smooth pixel wide.
+    final shader = RadialGradient(
+      colors: [fill, fill, ring, ring, clear],
+      stops: [0, at(r - ringWidth - px / 2), at(r - ringWidth + px / 2), at(r - px / 2), at(r + px / 2)],
+    ).createShader(Rect.fromCircle(center: center, radius: outer));
+    canvas.drawRect(Rect.fromCircle(center: center, radius: outer), Paint()..shader = shader);
+  }
+
+  @override
+  bool shouldRepaint(_SmoothCirclePainter old) => old.fill != fill || old.ring != ring || old.ratio != ratio;
 }
 
 /// Where to forward a message: your DMs and group chats, then the channels of each of your servers (those you can
