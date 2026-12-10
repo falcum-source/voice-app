@@ -342,13 +342,16 @@ class _ChatActions extends StatelessWidget {
 /// The channel's pinned messages, newest pin first, with Unpin for whoever may.
 Future<void> showPins(BuildContext context, AppState state, ChannelChat chat) => showAppDialog<void>(
   context: context,
-  builder: (context) => _PinsDialog(state: state, chat: chat),
+  builder: (_) => _PinsDialog(state: state, chat: chat, outer: context),
 );
 
 class _PinsDialog extends StatefulWidget {
-  const _PinsDialog({required this.state, required this.chat});
+  const _PinsDialog({required this.state, required this.chat, required this.outer});
   final AppState state;
   final ChannelChat chat;
+
+  /// The chat's context: tells there when a pinned message is too far back to reach.
+  final BuildContext outer;
 
   @override
   State<_PinsDialog> createState() => _PinsDialogState();
@@ -389,6 +392,13 @@ class _PinsDialogState extends State<_PinsDialog> {
     }
   }
 
+  /// Closes the list and scrolls the chat to the pinned message, lighting it up (as a search result does).
+  Future<void> _open(ChatMessage m) async {
+    Navigator.pop(context);
+    final reached = await widget.chat.focusOn(m.id, m.seq);
+    if (!reached && widget.outer.mounted) showMessage(widget.outer, 'That message is too far back to scroll to.');
+  }
+
   @override
   Widget build(BuildContext context) {
     final list = pins;
@@ -414,6 +424,7 @@ class _PinsDialogState extends State<_PinsDialog> {
                   final words = m.text.isNotEmpty ? plainMarkdown(m.text) : m.attachmentPreview;
                   return ListTile(
                     contentPadding: EdgeInsets.zero,
+                    onTap: () => unawaited(_open(m)),
                     leading: Avatar(m.username, size: 32),
                     title: Text(
                       '${widget.chat.isServer ? widget.state.group?.nameOf(m.username) ?? shownName(m.username) : shownName(m.username)}'
@@ -652,6 +663,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   // Typing while nothing else takes the keys (say after clicking a message) types into the message box, as if it
   // had been clicked first.
   bool _typedAnywhere(KeyEvent event) {
+    if (_isFind(event) && _hasKeyboard && mounted && !_isTickets) {
+      // Ctrl+F: the search, dropped down from the top right of the chat (the newest chat on screen takes it).
+      if (_open.lastOrNull != this || !(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+      final box = context.findRenderObject() as RenderBox?;
+      final corner = box != null && box.hasSize ? box.localToGlobal(Offset(box.size.width - 8, 52)) : null;
+      unawaited(showMessageSearch(context, widget.state, chat, corner: corner));
+      return true;
+    }
     if (!_hasKeyboard || event is! KeyDownEvent || focus.hasFocus || !mounted || _isTickets) return false;
     // The mute and deafen shortcuts mute and deafen; they don't start a message.
     if (context.getInheritedWidgetOfExactType<AppScope>()?.state.voice.isToggleShortcut(event) ?? false) return false;
@@ -684,6 +703,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final current = FocusManager.instance.primaryFocus?.context;
     return current != null &&
         (current.widget is EditableText || current.findAncestorWidgetOfExactType<EditableText>() != null);
+  }
+
+  static bool _isFind(KeyEvent event) {
+    final keys = HardwareKeyboard.instance;
+    return event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.keyF &&
+        (keys.isControlPressed || keys.isMetaPressed) &&
+        !keys.isAltPressed &&
+        !keys.isShiftPressed;
   }
 
   static bool _isPaste(KeyEvent event) {
@@ -2638,8 +2666,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                                   banner.title,
                                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: accent),
                                 ),
-                                Text(
-                                  banner.text,
+                                Text.rich(
+                                  TextSpan(children: withCustomEmojis(banner.text, _group, 16)),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontSize: 13, color: mutedText),
@@ -3077,8 +3105,8 @@ class _UpdatePostState extends State<_UpdatePost> {
   }
 }
 
-/// A server's notice that someone joined (green arrow in), left (grey arrow out) or was muted (red), or a line of the
-/// audit log.
+/// A server's notice that someone joined (green arrow in), left (grey arrow out), was muted (red) or pinned a message
+/// (pushpin), or a line of the audit log.
 class _Notice extends StatelessWidget {
   const _Notice(this.message, {required this.api, this.group, this.onPerson, super.key});
   final ChatMessage message;
@@ -3097,18 +3125,25 @@ class _Notice extends StatelessWidget {
     if (message.kind == 'level') return _LevelUpNotice(message);
     final joined = message.kind == 'join';
     final muted = message.kind == 'mute';
+    final pinned = message.kind == 'pin';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Icon(
-            muted ? Icons.volume_off_rounded : (joined ? Icons.login_rounded : Icons.logout_rounded),
+            muted
+                ? Icons.volume_off_rounded
+                : pinned
+                ? Icons.push_pin_rounded
+                : (joined ? Icons.login_rounded : Icons.logout_rounded),
             size: 18,
-            color: muted ? Colors.redAccent : (joined ? speakingGreen : mutedText),
+            color: muted ? Colors.redAccent : (pinned ? Colors.amber : (joined ? speakingGreen : mutedText)),
           ),
           const SizedBox(width: 8),
-          Flexible(child: _text(TextStyle(color: joined ? Colors.white : mutedText, fontWeight: FontWeight.w600))),
+          Flexible(
+            child: _text(TextStyle(color: joined || pinned ? Colors.white : mutedText, fontWeight: FontWeight.w600)),
+          ),
           const SizedBox(width: 8),
           Text(
             TimeOfDay.fromDateTime(message.at).format(context),
@@ -4182,8 +4217,12 @@ class _ReplyQuote extends StatelessWidget {
             fallback: ink.withValues(alpha: .85),
             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
           ),
-          Text(
-            reply.deleted ? 'Message deleted' : plainMarkdown(reply.text),
+          Text.rich(
+            TextSpan(
+              children: reply.deleted
+                  ? [const TextSpan(text: 'Message deleted')]
+                  : withCustomEmojis(plainMarkdown(reply.text, keepEmojis: true), group, 16),
+            ),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(

@@ -235,8 +235,18 @@ List<MdSpan> _parseInline(String text) {
 }
 
 /// The words without their marks, for previews and notifications ("**hi**" → "hi"); custom emojis (<:name:id>) as
-/// :name:.
-String plainMarkdown(String words) {
+/// :name:. With [keepEmojis], emoji codes (<:name:id> and :name:) stay as they are, for showing them as pictures.
+String plainMarkdown(String words, {bool keepEmojis = false}) {
+  if (keepEmojis) {
+    // Set the codes aside while the marks come off, so underscores in their names aren't taken for italics.
+    final codes = <String>[];
+    final hidden = words.replaceAllMapped(
+      RegExp(r'<:[A-Za-z0-9_]{2,32}:[A-Za-z0-9-]{8,64}>|:[A-Za-z0-9_]{2,32}:'),
+      (m) => '\uE000${(codes..add(m[0]!)).length - 1}\uE001',
+    );
+    if (codes.isEmpty) return plainMarkdown(words);
+    return plainMarkdown(hidden).replaceAllMapped(RegExp('\uE000(\\d+)\uE001'), (m) => codes[int.parse(m[1]!)]);
+  }
   final text = words.contains('<:')
       ? words.replaceAllMapped(RegExp(r'<:([A-Za-z0-9_]{2,32}):[A-Za-z0-9-]{8,64}>'), (m) => ':${m[1]}:')
       : words;
