@@ -27,6 +27,7 @@ import 'dialogs.dart';
 import 'dms_view.dart';
 import 'friends_view.dart';
 import 'inbox_view.dart';
+import 'font_choices.dart' show nameStyleOf;
 import 'levels_view.dart';
 import 'loading.dart';
 import 'message_search.dart' show showMessageSearch, isFindKey, SearchShortcut, SearchResults, TwoThumbSwipeDown;
@@ -1882,7 +1883,7 @@ class _CategoryHeader extends StatelessWidget {
           );
           if (name != null) state.setGroup(await state.api.renameCategory(category.id, name));
         case 'private':
-          final chosen = await showAppDialog<({List<String>? roles})>(
+          final chosen = await showAppDialog<({List<String>? roles, List<String>? join})>(
             context: context,
             builder: (_) => PrivacyDialog(group: group, title: category.name, category: true, roles: category.viewRoles),
           );
@@ -2634,6 +2635,11 @@ class _RoomTile extends StatelessWidget {
             onTap: current
                 ? state.closeChannel
                 : () async {
+                    // Only some roles can join it: say so instead of trying.
+                    if (!room.canJoin) {
+                      showError(context, 'You can’t join ${room.name}: only some roles can.');
+                      return;
+                    }
                     // A full room: say so straight away instead of asking "Join …?" first (people who can move
                     // members may still go in, as on the server).
                     if (room.userLimit > 0 &&
@@ -2675,7 +2681,7 @@ class _RoomTile extends StatelessWidget {
                       style: TextStyle(fontWeight: FontWeight.w600, color: current ? Colors.white : mutedText),
                     ),
                   ),
-                  if (room.viewRoles != null)
+                  if (room.viewRoles != null || room.joinRoles != null || !room.canJoin)
                     const Padding(
                       padding: EdgeInsets.only(right: 4),
                       child: Icon(Icons.lock_outline, size: 14, color: mutedText),
@@ -2775,7 +2781,8 @@ class _RoomTile extends StatelessWidget {
     );
     if (!canDrag) return tile;
     return DragTarget<_DraggedPerson>(
-      onWillAcceptWithDetails: (d) => d.data.fromRoomId != room.id && (d.data.id == me || canMoveOthers),
+      onWillAcceptWithDetails: (d) =>
+          d.data.fromRoomId != room.id && ((d.data.id == me && room.canJoin) || (d.data.id != me && canMoveOthers)),
       onAcceptWithDetails: (d) async {
         try {
           if (d.data.id == me) {
@@ -2973,7 +2980,13 @@ Future<void> roomMenu(BuildContext context, AppState state, Group group, VoiceRo
           ListTile(
             leading: const Icon(Icons.lock_outline),
             title: const Text('Who can see and join'),
-            subtitle: Text(room.viewRoles == null ? 'Everyone' : 'Private', style: const TextStyle(color: mutedText)),
+            subtitle: Text(
+              [
+                room.viewRoles == null ? 'Everyone sees it' : 'Private',
+                if (room.joinRoles != null) 'only some roles join',
+              ].join(', '),
+              style: const TextStyle(color: mutedText),
+            ),
             onTap: () => Navigator.pop(context, 'private'),
           ),
           ListTile(
@@ -2997,18 +3010,19 @@ Future<void> roomMenu(BuildContext context, AppState state, Group group, VoiceRo
       final name = await askText(context, title: 'Rename room', label: 'Room name', initial: room.name, action: 'Save');
       if (name != null) await state.api.renameRoom(room.id, name);
     } else if (choice == 'private') {
-      final chosen = await showAppDialog<({List<String>? roles})>(
+      final chosen = await showAppDialog<({List<String>? roles, List<String>? join})>(
         context: context,
         builder: (_) => PrivacyDialog(
           group: group,
           title: room.name,
           category: false,
           roles: room.viewRoles,
+          join: room.joinRoles,
           inside: categoryIn(group, room.categoryId),
         ),
       );
       if (chosen == null) return;
-      await state.api.setRoomAccess(room.id, chosen.roles);
+      await state.api.setRoomAccess(room.id, chosen.roles, chosen.join);
     } else if (choice == 'limit') {
       final value = await askText(
         context,
@@ -3687,10 +3701,11 @@ class UserBar extends StatelessWidget {
                               mainAxisAlignment: MainAxisAlignment.center,
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
+                                // In the font you picked for your name, as everyone sees it.
                                 Text(
                                   shownName(name),
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontWeight: FontWeight.w700),
+                                  style: nameStyleOf(name, const TextStyle(fontWeight: FontWeight.w700)),
                                 ),
                                 if (!voice.connected && custom != null && !custom.expired)
                                   CustomStatusLine(custom, style: const TextStyle(fontSize: 11, color: mutedText))

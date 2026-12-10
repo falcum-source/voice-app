@@ -1,6 +1,6 @@
 // Telling you something's new: a sound and a notification (when the app isn't in front) for a DM, a group chat
 // message, an @mention or a reply to you in a server, each as you chose in Settings → Notifications (by default a
-// sound for each); the unread number on the Windows taskbar button and in the website's
+// sound for each); the ringtone while someone calls you; the unread number on the Windows taskbar button and in the website's
 // tab, and a flashing taskbar button. Servers you muted stay quiet and out of the number. Do not disturb keeps it all
 // quiet but the number. Your choices and muted servers follow your account (see settings_sync.dart); whether this
 // device shows notifications at all is kept on the device.
@@ -58,6 +58,7 @@ class Alerts extends ChangeNotifier {
     notificationsOn =
         _prefs.getBool('alerts.notifications') ?? !kIsWeb; // the website asks first (see setNotifications)
     Sounds.instance.voiceSounds = _prefs.getBool('alerts.voiceSounds') ?? true;
+    Sounds.instance.ringSound = _prefs.getBool('alerts.ringSound') ?? true;
     Sounds.instance.setAlertVolume(_prefs.getDouble('alerts.soundVolume') ?? 1);
     try {
       _applyJson(jsonDecode(_prefs.getString('alerts.choices') ?? '{}') as Map<String, dynamic>);
@@ -164,7 +165,17 @@ class Alerts extends ChangeNotifier {
     _changed();
   }
 
-  /// How loud message and mention sounds are, from 0.1 to 1. Saved by [saveSoundVolume] once the slider is let go.
+  /// Whether a call to you rings.
+  Future<void> setRingSound(bool on) async {
+    Sounds.instance.ringSound = on;
+    await _prefs.setBool('alerts.ringSound', on);
+    _changed();
+  }
+
+  /// Someone's calling you ([on]) or no longer is: the ringtone plays meanwhile, unless you're in do not disturb.
+  void calling(bool on) => Sounds.instance.calling(on && !quiet());
+
+  /// How loud message, mention and call sounds are, from 0.1 to 1. Saved by [saveSoundVolume] once the slider is let go.
   double get soundVolume => Sounds.instance.alertVolume;
   void setSoundVolume(double volume) {
     Sounds.instance.setAlertVolume(volume);
@@ -197,6 +208,7 @@ class Alerts extends ChangeNotifier {
     'choices': {for (final kind in AlertKind.values) kind.name: _choices[kind]!.toJson()},
     'muted': _muted.toList(),
     'voice': Sounds.instance.voiceSounds,
+    'ring': Sounds.instance.ringSound,
     'volume': Sounds.instance.alertVolume,
     'replyPing': replyPing,
   };
@@ -206,6 +218,7 @@ class Alerts extends ChangeNotifier {
     _applyJson(json);
     unawaited(_prefs.setString('alerts.choices', jsonEncode(toJson())));
     unawaited(_prefs.setBool('alerts.voiceSounds', Sounds.instance.voiceSounds));
+    unawaited(_prefs.setBool('alerts.ringSound', Sounds.instance.ringSound));
     unawaited(_prefs.setDouble('alerts.soundVolume', Sounds.instance.alertVolume));
     _updateCount();
     notifyListeners();
@@ -231,6 +244,7 @@ class Alerts extends ChangeNotifier {
         ..addAll(muted.whereType<String>());
     }
     if (json['voice'] is bool) Sounds.instance.voiceSounds = json['voice'] as bool;
+    if (json['ring'] is bool) Sounds.instance.ringSound = json['ring'] as bool;
     if (json['volume'] is num) Sounds.instance.setAlertVolume((json['volume'] as num).toDouble());
     if (json['replyPing'] is bool) replyPing = json['replyPing'] as bool;
   }
@@ -243,9 +257,11 @@ class Alerts extends ChangeNotifier {
     _muted.clear();
     replyPing = true;
     Sounds.instance.voiceSounds = true;
+    Sounds.instance.ringSound = true;
     Sounds.instance.setAlertVolume(1);
     unawaited(_prefs.remove('alerts.choices'));
     unawaited(_prefs.remove('alerts.voiceSounds'));
+    unawaited(_prefs.remove('alerts.ringSound'));
     unawaited(_prefs.remove('alerts.soundVolume'));
     notifyListeners();
   }
@@ -393,10 +409,12 @@ class Alerts extends ChangeNotifier {
         final c = choice(d.isGroup ? AlertKind.groupChat : AlertKind.dm);
         // Who sent it, with their name and picture; in a group chat, the chat's name goes with it.
         final from = d.lastMine ? null : d.lastFrom;
+        // A call starting ("started a call"): the ringtone is its sound, without the message sound on top.
+        final rings = d.lastKind == 'call' && Sounds.instance.ringSound;
         unawaited(
           _tell(
             ping: false,
-            sound: c.sound,
+            sound: c.sound && !rings,
             notify: c.notify,
             title: from == null ? d.title : d.lastFromName ?? shownName(from),
             body: sentText(d.lastText ?? 'New message'),

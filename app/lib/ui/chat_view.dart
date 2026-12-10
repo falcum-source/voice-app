@@ -48,7 +48,8 @@ import 'poll_view.dart';
 import 'message_search.dart' show showMessageSearch, isFindKey;
 import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
-import 'home_screen.dart' show MembersButton, channelIcon;
+import 'home_screen.dart' show MembersButton, channelIcon, openChannel;
+import 'font_choices.dart' show nameStyleOf;
 import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'snowfall.dart';
@@ -167,6 +168,8 @@ class _ChannelTitle extends StatelessWidget {
   const _ChannelTitle(this.chat);
   final ChannelChat chat;
 
+  static const _titleStyle = TextStyle(fontWeight: FontWeight.w700, fontSize: 17);
+
   @override
   Widget build(BuildContext context) {
     if (chat.kind == 'dm') {
@@ -183,6 +186,7 @@ class _ChannelTitle extends StatelessWidget {
             context,
             Avatar(other.username, size: 32, status: state.statusOf(other), statusRing: surfaceColor),
             custom: custom,
+            person: other.username,
           );
         },
       );
@@ -190,7 +194,8 @@ class _ChannelTitle extends StatelessWidget {
     return _row(context, null);
   }
 
-  Widget _row(BuildContext context, Widget? picture, {CustomStatus? custom}) => Row(
+  /// [person]: in a DM, the other person's username (their name shows in the font they picked for it).
+  Widget _row(BuildContext context, Widget? picture, {CustomStatus? custom, String? person}) => Row(
     children: [
       if (picture != null)
         picture
@@ -214,7 +219,7 @@ class _ChannelTitle extends StatelessWidget {
               chat.channelName,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+              style: person == null ? _titleStyle : nameStyleOf(person, _titleStyle),
             ),
             if (custom != null) CustomStatusLine(custom),
           ],
@@ -557,7 +562,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   void Function()? _stopBrowserPictures;
 
   /// People to @mention for what's typed after the @ before the cursor, most likely first; [picked] is highlighted.
-  /// What's being typed could be: people (after @) or the server's emojis (after :).
+  /// What's being typed could be: people (after @), the server's channels (after #) or its emojis (after :).
   List<Object> suggestions = [];
   int picked = 0;
   int? _mentionAt;
@@ -963,7 +968,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
-    // While @ or : suggestions show: up and down pick one, Enter or Tab puts it in, Escape hides them.
+    // While @, # or : suggestions show: up and down pick one, Enter or Tab puts it in, Escape hides them.
     if (suggestions.isNotEmpty) {
       if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
         final step = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
@@ -1405,14 +1410,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   // ---------- @mentions ----------
-  /// Who can be mentioned here: the server's members, or the group chat's (not in a one-to-one DM).
+  /// Who can be mentioned here: the server's members, or the DM's or group chat's people.
   List<User> get _people {
     final state = widget.state;
     final everyone = chat.isServer
         ? state.group?.members ?? const <User>[]
-        : chat.kind == 'group'
-        ? state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[]
-        : const <User>[];
+        : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[];
     return everyone.toList(); // yourself included: you can @mention yourself
   }
 
@@ -1433,7 +1436,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ? _typedMention.firstMatch(input.text.substring(0, selection.baseOffset))
         : null;
     if (match == null) {
-      _findEmoji(selection);
+      if (!_findChannel(selection)) _findEmoji(selection);
       return;
     }
     final typed = match[1]!.toLowerCase();
@@ -1495,6 +1498,35 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       for (final p in people) if (!rank.containsKey(p.username.toLowerCase())) p,
     ].take(6).toList();
     if (picked >= suggestions.length) picked = 0;
+  }
+
+  static final _typedChannel = RegExp(r'(?:^|\s)#([^\s#]*)$');
+
+  /// Looks for a # being typed just before the cursor in a server, and lists its text channels it could be: names
+  /// starting with what's typed first, then names with it anywhere, in the server's own order.
+  bool _findChannel(TextSelection selection) {
+    final group = _group;
+    final match = group != null && selection.isValid && selection.isCollapsed && editing == null
+        ? _typedChannel.firstMatch(input.text.substring(0, selection.baseOffset))
+        : null;
+    if (match == null) return false;
+    final typed = match[1]!.toLowerCase();
+    final at = selection.baseOffset - typed.length - 1;
+    if (at != _mentionAt) picked = 0;
+    _mentionAt = at;
+    if (at == _dismissedAt) {
+      suggestions = [];
+      return true;
+    }
+    final found = group!.channels.where((c) => c.name.toLowerCase().contains(typed)).toList();
+    // Stable: the server's order is kept within each group.
+    final starting = [for (final c in found) if (c.name.toLowerCase().startsWith(typed)) c];
+    suggestions = [
+      ...starting,
+      for (final c in found) if (!c.name.toLowerCase().startsWith(typed)) c,
+    ].take(8).toList();
+    if (picked >= suggestions.length) picked = 0;
+    return true;
   }
 
   static final _typedEmoji = RegExp(r'(?:^|\s):([A-Za-z0-9_+\-]{2,32})$');
@@ -1849,6 +1881,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     User person => _mention(person.handle),
     Role role => _mention(role.name),
     _PingAll all => _mention(all.name),
+    TextChannel channel => _putText('#${channel.name} '),
     CustomEmoji emoji => _putEmoji(emoji),
     _NamedEmoji emoji => _putStandard(emoji.emoji),
     _Command command => _putCommand(command),
@@ -3054,6 +3087,24 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       ),
                     ],
                   ),
+                  TextChannel channel => Row(
+                    children: [
+                      SizedBox.square(
+                        dimension: 28,
+                        child: Center(child: Icon(channelIcon(channel), size: 20, color: mutedText)),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          channel.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      if (channel.id == chat.channelId)
+                        const Text('here', style: TextStyle(fontSize: 12, color: mutedText)),
+                    ],
+                  ),
                   _NamedEmoji emoji => Row(
                     children: [
                       SizedBox.square(
@@ -3880,7 +3931,8 @@ class _Notice extends StatelessWidget {
     }
     // The tappable parts, in order: the person's name (their card) and, in a pin line, "pinned" (the pinned messages).
     final parts = <(int, int, VoidCallback, TextStyle)>[
-      if (at >= 0) (at, at + name.length, open!, style.copyWith(fontWeight: FontWeight.w800)),
+      // (the name in the font they picked for it)
+      if (at >= 0) (at, at + name.length, open!, nameStyleOf(message.username, style.copyWith(fontWeight: FontWeight.w800))!),
       if (pinsAt >= 0 && (at < 0 || pinsAt >= at + name.length || pinsAt + pinWord.length <= at))
         (pinsAt, pinsAt + pinWord.length, onPins!, style.copyWith(fontWeight: FontWeight.w800, decoration: TextDecoration.underline)),
     ]..sort((a, b) => a.$1.compareTo(b.$1));
@@ -3968,7 +4020,7 @@ class _AuditLine extends StatelessWidget {
                     children: [
                       TextSpan(
                         text: group?.nameOf(message.username) ?? shownName(message.username),
-                        style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white),
+                        style: nameStyleOf(message.username, const TextStyle(fontWeight: FontWeight.w700, color: Colors.white)),
                       ),
                       TextSpan(text: ' ${message.text}'),
                     ],
@@ -4034,7 +4086,7 @@ class _CallNotice extends StatelessWidget {
                   children: [
                     TextSpan(
                       text: message.mine ? 'You' : shownName(message.username),
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+                      style: nameStyleOf(message.username, const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
                     ),
                     TextSpan(text: ' ${message.text}'),
                   ],
@@ -5053,6 +5105,7 @@ class _ReplyQuote extends StatelessWidget {
         children: [
           MemberName(
             reply.username == null ? 'Reply' : (reply.mine ? 'You' : reply.username!),
+            fontOf: reply.username,
             group: group,
             userId: group?.members.where((u) => u.username == reply.username).firstOrNull?.id ?? '',
             fallback: ink.withValues(alpha: .85),
@@ -5098,9 +5151,9 @@ class _LinkText extends StatefulWidget {
 }
 
 class _LinkTextState extends State<_LinkText> {
-  // Links, and @mentions (usernames are letters, numbers, dots and underscores).
+  // Links, @mentions (usernames are letters, numbers, dots and underscores) and #channels.
   static final _links = RegExp(
-    r'https?://[^\s<>"]+[^\s<>".,;:!?)\]]|(?<![\w@])@[A-Za-z0-9_.]*[A-Za-z0-9_]',
+    r'https?://[^\s<>"]+[^\s<>".,;:!?)\]]|(?<![\w@])@[A-Za-z0-9_.]*[A-Za-z0-9_]|(?<![\w#&/])#[^\s#<>]+',
     caseSensitive: false,
   );
   final _taps = <TapGestureRecognizer>[];
@@ -5116,10 +5169,16 @@ class _LinkTextState extends State<_LinkText> {
   /// Spoilers tapped open, by line and spoiler.
   final _revealed = <String>{};
 
+  /// Drop-downs (">>> Title") opened, by their place among the message's blocks.
+  final _opened = <int>{};
+
   @override
   void didUpdateWidget(_LinkText old) {
     super.didUpdateWidget(old);
-    if (old.text != widget.text) _revealed.clear();
+    if (old.text != widget.text) {
+      _revealed.clear();
+      _opened.clear();
+    }
   }
 
   @override
@@ -5167,6 +5226,7 @@ class _LinkTextState extends State<_LinkText> {
                 ),
                 child: Text.rich(TextSpan(style: style, children: lines(l))),
               ),
+              MdFold(:final title, lines: final l) => _fold(i, title, l, lines(l), style),
               MdCode(:final code) => Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -5181,6 +5241,38 @@ class _LinkTextState extends State<_LinkText> {
                 ),
               ),
             },
+          ),
+      ],
+    );
+  }
+
+  /// A drop-down: a button like the update posts' "Bug fixes (4)", with its lines under it once pressed. [spans] are
+  /// made even while it's shut, so the spoilers after it keep their numbers when it opens.
+  Widget _fold(int block, String title, List<MdLine> inside, List<InlineSpan> spans, TextStyle style) {
+    final open = _opened.contains(block);
+    final points = inside.where((l) => l.bullet != null).length;
+    final name = parseInline(title).map((s) => s.text).join();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: OutlinedButton.icon(
+            onPressed: inside.isEmpty ? null : () => setState(() => open ? _opened.remove(block) : _opened.add(block)),
+            icon: Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18),
+            label: Text(points > 0 ? '$name ($points)' : name),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: accent,
+              side: BorderSide(color: accent.withValues(alpha: .45)),
+              visualDensity: VisualDensity.compact,
+            ),
+          ),
+        ),
+        if (open)
+          Padding(
+            padding: const EdgeInsets.only(left: 6, top: 2),
+            child: Text.rich(TextSpan(style: style, children: spans)),
           ),
       ],
     );
@@ -5233,6 +5325,32 @@ class _LinkTextState extends State<_LinkText> {
     for (final match in _links.allMatches(text)) {
       if (match.start > at) spans.addAll(_words(text.substring(at, match.start)));
       final url = match[0]!;
+      if (url.startsWith('#')) {
+        // A #channel of this server (the longest name it starts with, so "#general." links #general); else words.
+        final channel = _channelIn(url.substring(1));
+        if (channel == null) {
+          spans.addAll(_words(url));
+        } else {
+          final tap = TapGestureRecognizer()..onTap = () => _openChannel(channel);
+          _taps.add(tap);
+          spans.add(
+            TextSpan(
+              text: '#${channel.name}',
+              recognizer: tap,
+              mouseCursor: SystemMouseCursors.click,
+              style: TextStyle(
+                color: accent,
+                fontWeight: FontWeight.w700,
+                background: Paint()..color = accent.withValues(alpha: .14),
+              ),
+            ),
+          );
+          final rest = url.substring(channel.name.length + 1);
+          if (rest.isNotEmpty) spans.addAll(_words(rest));
+        }
+        at = match.end;
+        continue;
+      }
       if (url.startsWith('@')) {
         if (!widget.tags.contains(url.substring(1).toLowerCase())) {
           spans.addAll(_words(url));
@@ -5287,6 +5405,29 @@ class _LinkTextState extends State<_LinkText> {
   }
 
   List<InlineSpan> _words(String words) => withCustomEmojis(words, widget.group, 22);
+
+  /// The server's text channel [after] (what follows a #) names: the longest channel name it starts with, ending
+  /// where a word does.
+  TextChannel? _channelIn(String after) {
+    final chat = widget.chat;
+    final group = widget.group;
+    if (group == null || chat == null || !chat.isServer) return null;
+    final lower = after.toLowerCase();
+    TextChannel? best;
+    for (final c in group.channels) {
+      final name = c.name.toLowerCase();
+      if (name.isEmpty || !lower.startsWith(name)) continue;
+      if (lower.length > name.length && RegExp(r'[\w-]').hasMatch(lower[name.length])) continue;
+      if (best == null || name.length > best.name.length) best = c;
+    }
+    return best;
+  }
+
+  void _openChannel(TextChannel channel) {
+    final state = AppScope.of(context);
+    if (state.chat?.channelId == channel.id) return;
+    openChannel(context, state, channel);
+  }
 }
 
 /// Who an @mention in [chat] names: someone in this server or group chat, in the DM, a friend, or you (by the

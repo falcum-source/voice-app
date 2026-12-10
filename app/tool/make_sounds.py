@@ -44,7 +44,8 @@ def room(x, wet=0.12):
     return pad + wet * r
 
 def chime(notes, gap, wet=0.12, tail=None, shimmer=0, **kw):
-    parts = [note(f, **kw) for f in notes]
+    # a step can be several notes struck together: (C4, G4)
+    parts = [sum(note(g, **kw) for g in (f if isinstance(f, tuple) else (f,))) for f in notes]
     n = int(R * gap * (len(notes) - 1)) + len(parts[0])
     out = np.zeros(n)
     for k, p in enumerate(parts):
@@ -64,6 +65,14 @@ def chime(notes, gap, wet=0.12, tail=None, shimmer=0, **kw):
     out = out[:keep]
     f = min(int(R * 0.08), keep // 3); out[-f:] *= np.cos(np.linspace(0, np.pi / 2, f)) ** 2
     out = out / np.sqrt((out ** 2).mean()) * 0.075  # a bit quieter than the old sounds' 0.085: these are brighter
+    return out / max(1, np.abs(out).max() / 0.6)
+
+def ringtone(notes, gap, times=2, apart=0.62, rest=1.1, **kw):
+    # the phrase a few times, then a rest: the file is played in a loop while a call rings
+    one = chime(notes, gap, **kw)
+    out = np.zeros(int(R * (apart * (times - 1) + rest)) + len(one))
+    for k in range(times):
+        o = int(R * apart * k); out[o:o + len(one)] += one
     return out / max(1, np.abs(out).max() / 0.6)
 
 def save(path, x):
@@ -104,3 +113,7 @@ save(f'{out}/stream_start.wav', chime([C4, E4, G4, C5], 0.055, decay=0.13))
 save(f'{out}/stream_end.wav', chime([C5, G4, E4, C4], 0.055, decay=0.13))
 save(f'{out}/viewer_join.wav', chime([E5, A5], 0.05, decay=0.09, bright=0.8))
 save(f'{out}/viewer_leave.wav', chime([A5, E5], 0.05, decay=0.09, bright=0.8))
+
+# Someone's calling you (same for every theme): two notes together, low then a step up, twice over, in the same low
+# register as the join chime so it's as deep and full as the rest; then a rest. Looped until you answer or decline.
+save(f'{out}/ring.wav', ringtone([(C4, G4), (E4, C5), (C4, G4), (E4, C5)], 0.13, apart=0.72, dur=0.7, decay=0.2, bright=1.3))

@@ -133,3 +133,54 @@ test('private voice rooms and categories', async () => {
   assert.equal(open.categories.find(c => c.id === staff).name, 'Team');
   assert.equal(open.rooms.length, 3);
 });
+
+test('who can see a voice room and who can join it are set apart', async () => {
+  const [ana, ben, cy, mod] = [await person('pjana'), await person('pjben'), await person('pjcy'), await person('pjmod')];
+  let group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Stage' } })).body.group;
+  for (const who of [ben, cy, mod]) await api('POST', '/api/groups/join', { token: who.token, body: { code: group.inviteCode } });
+  group = (await api('POST', `/api/groups/${group.id}/roles`, { token: ana.token, body: { name: 'Speakers' } })).body.group;
+  group = (await api('POST', `/api/groups/${group.id}/roles`, { token: ana.token, body: { name: 'Movers', permissions: ['move'] } })).body.group;
+  const speakers = group.roles.find(r => r.name === 'Speakers').id;
+  const movers = group.roles.find(r => r.name === 'Movers').id;
+  await api('PUT', `/api/groups/${group.id}/members/${ben.id}/roles`, { token: ana.token, body: { roleIds: [speakers] } });
+  await api('PUT', `/api/groups/${group.id}/members/${mod.id}/roles`, { token: ana.token, body: { roleIds: [movers] } });
+  const lobby = group.rooms[0];
+  group = (await api('POST', `/api/groups/${group.id}/rooms`, { token: ana.token, body: { name: 'Stage' } })).body.group;
+  const stage = group.rooms.find(r => r.name === 'Stage');
+
+  // Everyone sees it, only Speakers join it.
+  assert.equal((await api('PATCH', `/api/rooms/${stage.id}`, { token: ben.token, body: { joinRoles: [] } })).status, 403);
+  put(stage.id, cy.id); // Cy got in before (a pass fetched earlier): taken out
+  const made = await api('PATCH', `/api/rooms/${stage.id}`, { token: ana.token, body: { joinRoles: [speakers, 'nonsense'] } });
+  assert.equal(made.status, 200);
+  assert.deepEqual(removed.at(-1), ['room_' + stage.id, cy.id]);
+  const mine = made.body.group.rooms.find(r => r.id === stage.id);
+  assert.deepEqual(mine.joinRoles, [speakers]);
+  assert.equal(mine.viewRoles, null);
+  assert.equal(mine.canJoin, undefined);
+
+  const forCy = (await detail(group, cy)).rooms.find(r => r.id === stage.id);
+  assert.equal(forCy.canJoin, false);
+  assert.equal(forCy.joinRoles, undefined);
+  assert.equal((await detail(group, ben)).rooms.find(r => r.id === stage.id).canJoin, undefined);
+  assert.equal((await api('POST', `/api/rooms/${stage.id}/token`, { token: cy.token, body: {} })).status, 403);
+  assert.equal((await api('POST', `/api/rooms/${stage.id}/token`, { token: ben.token, body: {} })).status, 200);
+  assert.equal((await api('POST', `/api/rooms/${stage.id}/token`, { token: ana.token, body: {} })).status, 200);
+
+  // Somebody already in with an old pass is taken out when the app says it joined.
+  put(stage.id, cy.id);
+  assert.equal((await api('POST', `/api/rooms/${stage.id}/joined`, { token: cy.token, body: {} })).status, 403);
+  assert.deepEqual(removed.at(-1), ['room_' + stage.id, cy.id]);
+
+  // Nobody is moved into a room they can't join.
+  put(lobby.id, cy.id);
+  const move = await api('POST', `/api/groups/${group.id}/members/${cy.id}/move`, { token: mod.token, body: { roomId: stage.id } });
+  assert.equal(move.status, 403);
+
+  // Losing the role takes you out; open to all who see it again lets anyone in.
+  put(stage.id, ben.id);
+  await api('PUT', `/api/groups/${group.id}/members/${ben.id}/roles`, { token: ana.token, body: { roleIds: [] } });
+  assert.deepEqual(removed.at(-1), ['room_' + stage.id, ben.id]);
+  await api('PATCH', `/api/rooms/${stage.id}`, { token: ana.token, body: { joinRoles: null } });
+  assert.equal((await api('POST', `/api/rooms/${stage.id}/token`, { token: cy.token, body: {} })).status, 200);
+});

@@ -16,6 +16,7 @@ class Desktop {
   static void Function(int which)? _onToggleKey;
   static void Function()? _onPerfGraphClosed;
   static void Function()? _onTrayQuit;
+  static void Function()? _onTrayCheckUpdates;
 
   // What the Windows side sends: push to talk going down or up, the performance graph window closed.
   static void _listen() => _channel.setMethodCallHandler((call) async {
@@ -23,6 +24,7 @@ class Desktop {
     if (call.method == 'toggleKey') _onToggleKey?.call((call.arguments as num?)?.toInt() ?? -1);
     if (call.method == 'perfGraphClosed') _onPerfGraphClosed?.call();
     if (call.method == 'trayQuit') _onTrayQuit?.call();
+    if (call.method == 'trayCheckUpdates') _onTrayCheckUpdates?.call();
   });
 
   static Future<T?> _call<T>(String method, [Map<String, Object?>? args]) async {
@@ -78,12 +80,19 @@ class Desktop {
   }
 
   /// Puts the app's icon in the system tray ([tooltip] when hovered) or takes it away (windows/runner/tray.cpp).
-  /// Clicking it brings the window back; [onQuit] hears Quit in its menu.
-  static Future<void> setTray({required bool on, required String tooltip, void Function()? onQuit}) async {
+  /// Clicking it brings the window back; [onQuit] hears Quit in its menu, [onCheckUpdates] Check for updates (the
+  /// menu has it only when given; the window comes forward first).
+  static Future<void> setTray({
+    required bool on,
+    required String tooltip,
+    void Function()? onQuit,
+    void Function()? onCheckUpdates,
+  }) async {
     if (!available) return;
     _onTrayQuit = onQuit;
+    _onTrayCheckUpdates = onCheckUpdates;
     _listen();
-    await _call('tray', {'on': on, 'tooltip': tooltip});
+    await _call('tray', {'on': on, 'tooltip': tooltip, 'checkUpdates': onCheckUpdates != null});
   }
 
   /// Hides the window into the system tray (the icon is put there if it isn't yet).
@@ -190,6 +199,10 @@ class Desktop {
     }
     return null;
   }
+
+  /// The fonts installed on this computer, by family name (windows/runner/fonts.cpp). Empty where they can't be listed.
+  static Future<List<String>> installedFonts() async =>
+      [...?(await _call<List<Object?>>('installedFonts'))?.whereType<String>()];
 
   /// The processor's name and the graphics cards' ({processor, graphicsCards}).
   static Future<Map<Object?, Object?>?> machine() => _call<Map<Object?, Object?>>('machine');

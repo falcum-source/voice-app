@@ -1,6 +1,7 @@
 // Markdown in chat messages, the way chat apps do it:
 //   **bold**  *italic* or _italic_  __underline__  ~~strikethrough~~  ||spoiler||  `code`
 //   ```code block```  > quote  # heading (also ## and ###)  - list (also * and 1.)
+//   >>> Title  a drop-down: a button with the title that shows the lines under it (up to a blank line) when pressed
 // A backslash keeps a mark as it is (\*not italic\*). Web addresses are never formatted inside.
 // The words sent stay as typed: only how they show changes (older apps show the marks).
 
@@ -21,6 +22,13 @@ class MdCode extends MdBlock {
 
 class MdQuote extends MdBlock {
   const MdQuote(this.lines);
+  final List<MdLine> lines;
+}
+
+/// A drop-down (">>> Title"): a button named [title] that shows [lines] when pressed.
+class MdFold extends MdBlock {
+  const MdFold(this.title, this.lines);
+  final String title;
   final List<MdLine> lines;
 }
 
@@ -67,6 +75,7 @@ bool hasMarkdown(String text) => _markdownChars.hasMatch(text);
 final _markdownChars = RegExp(r'[*_~`|\\>#]|^\s*([-*]|\d+\.) ', multiLine: true);
 
 final _fence = RegExp(r'^\s*```');
+final _fold = RegExp(r'^>>>\s*(\S.*)$');
 final _heading = RegExp(r'^(#{1,3}) +(.+)$');
 final _bullet = RegExp(r'^( *)[-*] +(.*)$');
 final _numbered = RegExp(r'^( *)(\d{1,3})\. +(.*)$');
@@ -137,6 +146,24 @@ List<MdBlock> _parseBlocks(String text) {
       flush();
       blocks.add(MdCode(code.join('\n')));
       i = j;
+      continue;
+    }
+    final fold = _fold.firstMatch(raw);
+    if (fold != null) {
+      // A drop-down holds the lines under it, up to a blank line, a code block or the next drop-down.
+      flush();
+      final inside = <MdLine>[];
+      var j = i + 1;
+      while (j < lines.length &&
+          lines[j].trim().isNotEmpty &&
+          !_fold.hasMatch(lines[j]) &&
+          !_fence.hasMatch(lines[j])) {
+        inside.add(_line(lines[j]));
+        j++;
+      }
+      blocks.add(MdFold(fold[1]!.trim(), inside));
+      if (j < lines.length && lines[j].trim().isEmpty) j++; // the blank line that ends it
+      i = j - 1;
       continue;
     }
     if (raw.startsWith('> ') || raw == '>') {
@@ -255,6 +282,11 @@ String plainMarkdown(String words, {bool keepEmojis = false}) {
       .map(
         (b) => switch (b) {
           MdCode(:final code) => code,
+          MdFold(:final title, :final lines) => [
+            parseInline(title).map((s) => s.text).join(),
+            for (final l in lines)
+              '${l.bullet == null ? '' : '${l.bullet} '}${parseInline(l.text).map((s) => s.text).join()}',
+          ].join('\n'),
           MdWords(:final lines) || MdQuote(:final lines) =>
             lines
                 .map((l) => '${l.bullet == null ? '' : '${l.bullet} '}${parseInline(l.text).map((s) => s.text).join()}')
