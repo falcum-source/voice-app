@@ -13,7 +13,7 @@ import { codeEmail } from './mail.mjs';
 import { createMedia } from './media.mjs';
 import { createPieces } from './pieces.mjs';
 import { createChat, isEmoji, readsEncrypted, viewer, viewerPlatform } from './chat.mjs';
-import { muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunishment } from './word-filter.mjs';
+import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunishment } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
 import { createCops } from './cops.mjs';
@@ -327,7 +327,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const CUSTOM_EMOJI_TOKEN = /^<:[A-Za-z0-9_]{2,32}:[A-Za-z0-9-]{8,64}>$/;
   for (const u of db.prepare(`SELECT id, custom_status, custom_status_emoji, custom_status_until FROM users
     WHERE custom_status IS NOT NULL OR custom_status_emoji IS NOT NULL`).all()) {
-    customStatuses.set(u.id, { text: u.custom_status, emoji: u.custom_status_emoji, until: u.custom_status_until });
+    // One set before the filter (below) with swearing or a slur in it loses its text (the emoji stays).
+    let text = u.custom_status;
+    if (text && hasProfanity(text)) {
+      text = null;
+      db.prepare('UPDATE users SET custom_status = NULL WHERE id = ?').run(u.id);
+      if (!u.custom_status_emoji) continue;
+    }
+    customStatuses.set(u.id, { text, emoji: u.custom_status_emoji, until: u.custom_status_until });
   }
   const customStatusOf = userId => {
     const set = customStatuses.get(userId);
@@ -1169,7 +1176,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (shown !== before) presenceChanged(req.user.id);
     return { away: req.body.away, status: shown };
   }));
-  // Your custom status: up to 60 characters of text and/or one emoji (an ordinary one, or a custom one as <:name:id>:
+  // Your custom status: up to 60 characters of text (no swearing or slurs) and/or one emoji (an ordinary one, or a custom one as <:name:id>:
   // yours or a server's), clearing itself after `clearAfter` minutes if given (up to 30 days). Neither text nor emoji
   // clears it.
   app.put('/api/me/custom-status', auth, limiter(60, 600e3, req => req.user.id), route(req => {
@@ -1177,6 +1184,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const text = clean(req.body.text);
     const emoji = clean(req.body.emoji);
     if ([...text].length > 60) fail(400, 'A custom status can be up to 60 characters.');
+    // Shown everywhere you are, so the built-in profanity filter (word-filter.mjs) always applies to it.
+    if (hasProfanity(text)) fail(400, 'Your custom status can’t have swearing or slurs in it.');
     if (CUSTOM_EMOJI_TOKEN.test(emoji)) {
       const id = emoji.slice(emoji.lastIndexOf(':') + 1, -1);
       if (!eq.one.get(id) && !ueq.one.get(id)) fail(400, 'That emoji no longer exists.');

@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'api.dart';
+import 'ui/settled.dart';
 
 /// The pictures loaded lately, by id (the newest [_keep] of them, and no more than [_keepBytes] in all).
 class Pictures {
@@ -24,7 +25,7 @@ class Pictures {
   Future<Uint8List?> load(Api api, ChatPicture sent) {
     final id = sent.id;
     final had = _loaded.remove(id);
-    final picture = had ?? api.picture(sent).catchError((Object _) => null);
+    final picture = had ?? keepSettled(api.picture(sent).catchError((Object _) => null));
     _loaded[id] = picture;
     // A failed download is tried again next time.
     if (had == null) {
@@ -47,7 +48,7 @@ class Pictures {
   /// One you just sent: it's already here, so it needn't be downloaded.
   void put(String id, Uint8List bytes) {
     _loaded.remove(id);
-    _loaded[id] = Future.value(bytes);
+    _loaded[id] = keepSettled(Future.value(bytes));
     if (pictureType(bytes) == 'image/gif') _gifs.add(id);
     _sizes[id] = bytes.length;
     _trim();
