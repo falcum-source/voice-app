@@ -711,11 +711,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   // had been clicked first.
   bool _typedAnywhere(KeyEvent event) {
     if (isFindKey(event) && _hasKeyboard && mounted && !_isTickets) {
-      // Ctrl+F: the search, dropped down from the top right of the chat (the newest chat on screen takes it).
+      // The search shortcut (Ctrl+F unless changed): the search (the newest chat on screen takes it).
       if (_open.lastOrNull != this || !(ModalRoute.of(context)?.isCurrent ?? true)) return false;
-      final box = context.findRenderObject() as RenderBox?;
-      final corner = box != null && box.hasSize ? box.localToGlobal(Offset(box.size.width - 8, 52)) : null;
-      unawaited(showMessageSearch(context, widget.state, chat, corner: corner));
+      unawaited(showMessageSearch(context, widget.state, chat));
       return true;
     }
     if (!_hasKeyboard || event is! KeyDownEvent || focus.hasFocus || !mounted || _isTickets) return false;

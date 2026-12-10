@@ -88,8 +88,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _find(KeyEvent event) {
     if (!isFindKey(event) || !mounted || ChatView.anyOpen) return false;
     if (!(ModalRoute.of(context)?.isCurrent ?? true)) return false;
-    final width = MediaQuery.sizeOf(context).width;
-    unawaited(showMessageSearch(context, AppScope.of(context), null, corner: Offset(width - 8, 52)));
+    unawaited(showMessageSearch(context, AppScope.of(context), null));
     return true;
   }
 
