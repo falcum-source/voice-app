@@ -37,7 +37,7 @@ class _Slide extends GradientTransform {
 }
 
 /// Every sliding name moves along this one clock: one loop every 4 seconds.
-final _slideClock = SlowClock(const Duration(seconds: 4));
+final _slideClock = SlowClock(const Duration(seconds: 4), effect: true);
 
 /// [text] in a role's colours; plain (in [style]'s colour) with no role.
 class RoleName extends StatelessWidget {

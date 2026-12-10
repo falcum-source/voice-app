@@ -299,7 +299,7 @@ class StyledCard extends StatefulWidget {
 class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateMixin {
   // The loop (turning frame, snow, lights): a slow clock, not one frame per screen refresh (240 a second on gaming
   // monitors, each redrawing the blur behind the card).
-  final _turn = SlowClock(const Duration(seconds: 6));
+  final _turn = SlowClock(const Duration(seconds: 6), effect: true);
 
   /// What plays once each time the card opens (the die's roll, the slot machine's spin...), landing on [_face] (the
   /// die) or what [_seed] picks (the reels, the suit, the number).
