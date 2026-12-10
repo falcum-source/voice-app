@@ -224,6 +224,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     blockedEither: db.prepare('SELECT 1 FROM blocks WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)'),
     friendsOnlyBlocks: db.prepare(`SELECT 1 FROM users u WHERE u.id = ? AND u.dms_friends_only = 1
       AND NOT EXISTS (SELECT 1 FROM friends f WHERE f.user_id = ? AND f.friend_id = u.id)`),
+    // They take message requests (dms_friends_only 2), aren't friends with you, and declined your DM.
+    requestDeclined: db.prepare(`SELECT 1 FROM users u JOIN dm_requests r ON r.user_id = u.id AND r.group_id = ? AND r.state = 'declined'
+      WHERE u.id = ? AND u.dms_friends_only = 2 AND NOT EXISTS (SELECT 1 FROM friends f WHERE f.user_id = ? AND f.friend_id = u.id)`),
+    // Writing in a DM answers its request, if it was one.
+    acceptRequest: db.prepare(`INSERT INTO dm_requests (group_id, user_id, state) VALUES (?, ?, 'accepted')
+      ON CONFLICT (group_id, user_id) DO UPDATE SET state = 'accepted'`),
     setSlowMode: db.prepare('UPDATE channels SET slow_mode = ? WHERE id = ?'),
     // When someone last wrote in a channel (their own messages, not lines the server writes for them; deleted ones
     // count, so deleting a message doesn't get around slow mode).
@@ -291,6 +297,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // They only take messages from friends (Privacy & safety), and this person isn't one.
     if (group.kind === 'dm' && q.otherMembers.all(group.id, userId).some(o => q.friendsOnlyBlocks.get(o.user_id, userId))) {
       fail(403, 'This person only takes messages from friends.');
+    }
+    if (group.kind === 'dm') {
+      if (q.otherMembers.all(group.id, userId).some(o => q.requestDeclined.get(group.id, o.user_id, userId))) {
+        fail(403, 'This person didn’t accept your message request.');
+      }
+      q.acceptRequest.run(group.id, userId);
     }
   }
 

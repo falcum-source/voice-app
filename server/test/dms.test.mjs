@@ -123,3 +123,55 @@ test('Only friends can message you, when you choose that', async () => {
   await befriend(gus, fay);
   assert.equal((await api('POST', `/api/channels/${dm.channelId}/messages`, { token: gus.token, body: { text: 'friends now' } })).status, 200);
 });
+
+test('Message requests: DMs from people who aren’t friends wait until accepted', async () => {
+  const [ida, jo, kit, lu] = [await person('ida'), await person('jo'), await person('kit'), await person('lu')];
+  await befriend(ida, lu);
+  const server = (await api('POST', '/api/groups', { token: ida.token, body: { name: 'Squad' } })).body.group;
+  for (const p of [jo, kit]) await api('POST', '/api/groups/join', { token: p.token, body: { code: server.inviteCode } });
+  // A DM Ida already has stays as it is when she turns requests on.
+  const old = (await api('POST', '/api/dms', { token: kit.token, body: { userIds: [ida.id] } })).body.dm;
+  await api('POST', `/api/channels/${old.channelId}/messages`, { token: kit.token, body: { text: 'hey' } });
+
+  const set = await api('PUT', '/api/me/privacy', { token: ida.token, body: { dms: 'requests' } });
+  assert.deepEqual(set.body, { dms: 'requests', dmsFriendsOnly: false });
+  assert.equal((await api('GET', `/api/users/${ida.id}`, { token: jo.token })).body.messageRequests, true);
+
+  // Jo can still write; for Ida it's a request, not a DM.
+  const dm = (await api('POST', '/api/dms', { token: jo.token, body: { userIds: [ida.id] } })).body.dm;
+  let list = (await api('GET', '/api/dms', { token: ida.token })).body;
+  assert.deepEqual(list.requests, []); // nothing in it yet
+  assert.equal((await api('POST', `/api/channels/${dm.channelId}/messages`, { token: jo.token, body: { text: 'hi' } })).status, 200);
+  list = (await api('GET', '/api/dms', { token: ida.token })).body;
+  assert.deepEqual(list.requests.map(d => d.id), [dm.id]);
+  assert.ok(!list.dms.some(d => d.id === dm.id));
+  assert.ok(list.dms.some(d => d.id === old.id));
+  assert.ok((await api('GET', '/api/dms', { token: jo.token })).body.dms.some(d => d.id === dm.id));
+  // No calls until it's accepted.
+  assert.equal((await api('POST', `/api/dms/${dm.id}/call/token`, { token: jo.token, body: {} })).status, 403);
+  // Friends aren't requests.
+  const luDm = (await api('POST', '/api/dms', { token: lu.token, body: { userIds: [ida.id] } })).body.dm;
+  await api('POST', `/api/channels/${luDm.channelId}/messages`, { token: lu.token, body: { text: 'yo' } });
+  assert.ok((await api('GET', '/api/dms', { token: ida.token })).body.dms.some(d => d.id === luDm.id));
+
+  // Accepting moves it to her DMs.
+  assert.equal((await api('POST', `/api/dms/${dm.id}/request`, { token: ida.token, body: { accept: true } })).status, 200);
+  list = (await api('GET', '/api/dms', { token: ida.token })).body;
+  assert.ok(list.dms.some(d => d.id === dm.id));
+  assert.deepEqual(list.requests, []);
+  assert.equal((await api('POST', `/api/dms/${dm.id}/request`, { token: ida.token, body: { accept: true } })).status, 400);
+
+  // Declining hides it, and Kit can't write there anymore.
+  const kitNew = await person('kit2');
+  await api('POST', '/api/groups/join', { token: kitNew.token, body: { code: server.inviteCode } });
+  const spam = (await api('POST', '/api/dms', { token: kitNew.token, body: { userIds: [ida.id] } })).body.dm;
+  await api('POST', `/api/channels/${spam.channelId}/messages`, { token: kitNew.token, body: { text: 'buy' } });
+  assert.equal((await api('POST', `/api/dms/${spam.id}/request`, { token: ida.token, body: { accept: false } })).status, 200);
+  list = (await api('GET', '/api/dms', { token: ida.token })).body;
+  assert.ok(!list.dms.some(d => d.id === spam.id) && !list.requests.some(d => d.id === spam.id));
+  assert.equal((await api('POST', `/api/channels/${spam.channelId}/messages`, { token: kitNew.token, body: { text: 'buy?' } })).status, 403);
+
+  // Old apps still read and set the friends-only switch.
+  assert.deepEqual((await api('PUT', '/api/me/privacy', { token: ida.token, body: { dmsFriendsOnly: true } })).body, { dms: 'friends', dmsFriendsOnly: true });
+  assert.deepEqual((await api('PUT', '/api/me/privacy', { token: ida.token, body: { dms: 'open' } })).body, { dms: 'open', dmsFriendsOnly: false });
+});

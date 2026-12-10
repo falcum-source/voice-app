@@ -314,6 +314,31 @@ class AppState extends ChangeNotifier {
   /// Your DMs and group chats, newest first.
   List<DmChat> dms = [];
 
+  /// Message requests: DMs from people who aren't your friends, waiting until you accept them (Privacy & safety).
+  /// They're kept apart from [dms], so they don't count as unread or make a sound.
+  List<DmChat> dmRequests = [];
+
+  /// The DM or group chat with this channel, a message request included.
+  DmChat? dmWith(String channelId) =>
+      dms.where((d) => d.channelId == channelId).firstOrNull ??
+      dmRequests.where((d) => d.channelId == channelId).firstOrNull;
+
+  /// The message request open in [chat], if it's one.
+  DmChat? get openRequest => chat == null ? null : dmRequests.where((d) => d.channelId == chat!.channelId).firstOrNull;
+
+  /// Accepts or declines a message request; a declined one closes.
+  Future<void> answerDmRequest(DmChat dm, {required bool accept}) async {
+    await api.answerDmRequest(dm.id, accept: accept);
+    dmRequests = [for (final d in dmRequests) if (d.id != dm.id) d];
+    if (accept) {
+      _remember(dm.read());
+    } else if (chat?.channelId == dm.channelId) {
+      closeChannel(notify: false);
+    }
+    notifyListeners();
+    unawaited(loadDms().catchError((Object _) {}));
+  }
+
   /// The 5 emoji in your reactions bar: the ones you used last (reacting, or in messages), newest first, topped up
   /// with the usual ones until you've used 5. Kept on the server, so every device shows the same.
   List<String> recentEmojis = defaultEmojis;
@@ -1014,7 +1039,7 @@ class AppState extends ChangeNotifier {
     // is dropped, so it can't put back older unread counts (and play a new message's sound a second time).
     final ticket = ++_dmsAsked;
     final session = api.token;
-    final (loaded, raw) = await api.dms();
+    final (loaded, requests, raw) = await api.dms();
     if (ticket < _dmsShown || api.token != session) return;
     _dmsShown = ticket;
     final answer = '$session\n$raw';
@@ -1026,11 +1051,12 @@ class AppState extends ChangeNotifier {
       return;
     }
     dms = loaded;
+    dmRequests = requests;
     alerts.dmsLoaded(dms);
     _noteStatuses([for (final d in dms) ...d.members]);
     final open = chat;
     if (open != null && !open.isServer) {
-      final dm = dms.where((d) => d.channelId == open.channelId).firstOrNull;
+      final dm = dmWith(open.channelId);
       if (dm == null) {
         closeChannel(notify: false); // removed from the group chat
       } else {
