@@ -172,6 +172,16 @@ class PacedBinding extends WidgetsFlutterBinding {
   final _wheels = <int, _Wheel>{};
   bool _wheelFrame = false;
 
+  /// Drops what's left of any wheel glide, so it can't move a list on after this (e.g. sending a message brings the
+  /// chat to the bottom, and the rest of a glide would stop it on the way).
+  static void stopWheels() {
+    final binding = WidgetsBinding.instance;
+    if (binding is! PacedBinding) return;
+    for (final wheel in binding._wheels.values) {
+      wheel.left = Offset.zero;
+    }
+  }
+
   /// Takes a mouse wheel notch to glide; false to pass the event on as it is.
   bool _smoothWheel(PointerScrollEvent event) {
     if (event.kind != PointerDeviceKind.mouse || HardwareKeyboard.instance.isControlPressed) return false;

@@ -1004,6 +1004,25 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
   }
 
+  /// After sending: down to the newest messages. What's left of a mouse wheel glide (or a touchpad still moving) would
+  /// stop the slide on the way, so the glide is dropped and, if the slide is cut short anyway, it jumps the rest.
+  /// From far up it jumps straight there.
+  void _toBottom() {
+    if (!scroll.hasClients) return;
+    PacedBinding.stopWheels();
+    final position = scroll.position;
+    if (position.pixels <= 0) return;
+    if (position.pixels > position.viewportDimension * 3) {
+      scroll.jumpTo(0);
+      return;
+    }
+    unawaited(
+      scroll.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut).then((_) {
+        if (mounted && scroll.hasClients && scroll.offset > 0) scroll.jumpTo(0);
+      }),
+    );
+  }
+
   Future<void> _submit() async {
     final words = _withTokens(input.text.trim());
     final pictures = editing == null ? [...attached] : <OutgoingPicture>[];
@@ -1043,9 +1062,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       return;
     }
     chat.typingChanged(false);
-    if (scroll.hasClients && scroll.offset > 0) {
-      unawaited(scroll.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut));
-    }
+    _toBottom();
     widget.state.usedEmojis(emojisIn(words));
     // Custom emojis used count as recent too (on this device): the server's own, and those from elsewhere.
     widget.state.noteEmojis([
