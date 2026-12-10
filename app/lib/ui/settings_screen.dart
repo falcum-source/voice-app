@@ -2028,6 +2028,9 @@ class _NameEditor extends StatefulWidget {
 class _NameEditorState extends State<_NameEditor> {
   late final AppState state = AppScope.of(context);
   late final shown = TextEditingController(text: state.user?.displayName ?? '');
+  // The display name the field was last filled from, so a name that arrives later (the account still loading, or
+  // changed on another device) fills it too, unless you're already typing a new one.
+  late String? _shownFrom = state.user?.displayName;
   late final name = TextEditingController(text: state.user?.handle ?? '');
   late final tag = TextEditingController(text: _tagOf(state.user?.username ?? ''));
   bool savingShown = false, savingName = false;
@@ -2089,6 +2092,10 @@ class _NameEditorState extends State<_NameEditor> {
   @override
   Widget build(BuildContext context) {
     final user = AppScope.of(context).user;
+    if (user != null && user.displayName != _shownFrom) {
+      if (shown.text.trim() == (_shownFrom ?? '')) shown.text = user.displayName ?? '';
+      _shownFrom = user.displayName;
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2101,7 +2108,9 @@ class _NameEditorState extends State<_NameEditor> {
                 maxLength: 32,
                 decoration: InputDecoration(
                   labelText: 'Display name',
+                  // Without one, people see your username: show that in the empty field, not just the label.
                   hintText: user?.handle,
+                  floatingLabelBehavior: FloatingLabelBehavior.always,
                   counterText: '',
                 ),
                 onChanged: (_) => setState(() {}),
