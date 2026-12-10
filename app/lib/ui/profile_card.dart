@@ -571,7 +571,8 @@ class _ProfileCardState extends State<_ProfileCard> {
               builder: (context, box) {
                 final bannerHeight = ProfileBanner.heightFor(box.maxWidth);
                 return SizedBox(
-              height: bannerHeight + 44,
+              // Room for the whole picture: 84 + 2 × 5 ring, starting 46 above the banner's bottom edge.
+              height: bannerHeight + 52,
               child: Stack(
                 children: [
                   ProfileBanner(userId: person.id, username: person.username, look: p?.look, height: bannerHeight),
@@ -603,7 +604,10 @@ class _ProfileCardState extends State<_ProfileCard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  // The chips sit on the name's baseline, so they line up with it whatever its font.
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
                     children: [
                       // In a server, in their highest role's colours there, as in its member list and chat.
                       Flexible(
@@ -895,15 +899,22 @@ class _Chip extends StatelessWidget {
     margin: const EdgeInsets.only(right: 6),
     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
     decoration: BoxDecoration(color: (color ?? accent).withValues(alpha: .16), borderRadius: BorderRadius.circular(8)),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (icon != null) ...[Icon(icon, size: 13, color: color ?? accent), const SizedBox(width: 3)],
-        Text(
-          label,
-          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color ?? accent),
-        ),
-      ],
+    // One line of text (the icon inline, centred on it), so the chip's baseline is its label's.
+    child: Text.rich(
+      TextSpan(
+        children: [
+          if (icon != null)
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Padding(
+                padding: const EdgeInsets.only(right: 3),
+                child: Icon(icon, size: 13, color: color ?? accent),
+              ),
+            ),
+          TextSpan(text: label),
+        ],
+      ),
+      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color ?? accent),
     ),
   );
 }
