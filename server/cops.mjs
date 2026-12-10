@@ -3,8 +3,13 @@
 // one /search says it isn't set up. A token allows 60 calls a minute, so answers are kept for 5 minutes and shared.
 const API = 'https://default.prod.copsapi.criticalforce.fi/api/public/v2';
 const CACHE_MS = 5 * 60e3;
+// The API gives an account's age as the most it can be ('1y' is under a year), so it's said that way.
+const AGES = { '1w': 'under a week', '1m': 'under a month', '3m': 'under 3 months', '1y': 'under a year',
+  '2y': 'under 2 years', '3y': 'under 3 years', '4y': 'under 4 years', '5y+': '4+ years' };
 
-export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now } = {}) {
+export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, log = console } = {}) {
+  // Tokens are cops_ and 48 hex digits; say so at start if the one in the settings looks cut short or mistyped.
+  if (apiKey && !/^cops_[0-9a-f]{48}$/i.test(apiKey)) log.warn('COPS_API_KEY doesn’t look like a Critical Ops token (cops_ and 48 hex digits).');
   const cache = new Map(); // lower-cased username → { at, answer }
 
   const stats = s => ({ kills: s?.k ?? 0, deaths: s?.d ?? 0, assists: s?.a ?? 0, wins: s?.w ?? 0, losses: s?.l ?? 0 });
@@ -26,7 +31,7 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now } 
       id: basic.user_id,
       name: String(basic.name ?? ''),
       level: basic.player_level?.level ?? 0,
-      accountAge: p.account_age ?? null,
+      accountAge: p.account_age == null ? null : AGES[p.account_age] ?? String(p.account_age),
       banned: p.ban ? { permanent: p.ban.type === 0, daysLeft: p.ban.days_left ?? 0 } : null,
       clan: clan ? { name: String(clan.name ?? ''), tag: String(clan.tag ?? '') } : null,
       season: seasons.length ? seasons[seasons.length - 1].season : null,
@@ -48,7 +53,10 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now } 
     let answer;
     if (res.status === 404) answer = null;
     else if (res.status === 429) throw Object.assign(new Error('Critical Ops limit'), { busy: true });
-    else if (!res.ok) throw new Error(`Critical Ops answered ${res.status}`);
+    else if (res.status === 401) {
+      log.error('Critical Ops refused COPS_API_KEY (wrong, cut short or revoked): check it in this site’s settings.');
+      throw new Error('Critical Ops token refused');
+    } else if (!res.ok) throw new Error(`Critical Ops answered ${res.status}`);
     else answer = ((await res.json()) ?? []).map(shape)[0] ?? null;
     if (cache.size > 1000) cache.clear();
     cache.set(key, { at: now(), answer });
