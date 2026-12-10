@@ -22,7 +22,7 @@ const _durations = <(String, Duration?)>[
 
 /// Asks for a poll's question, options and settings, then starts it in [chat].
 Future<void> showPollDialog(BuildContext context, ChannelChat chat) =>
-    showDialog<void>(context: context, builder: (context) => _PollDialog(chat));
+    showAppDialog<void>(context: context, builder: (context) => _PollDialog(chat));
 
 class _PollDialog extends StatefulWidget {
   const _PollDialog(this.chat);

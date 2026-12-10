@@ -1018,7 +1018,7 @@ class _DeviceTile extends StatelessWidget {
         : input
         ? state.voice.inputId
         : state.voice.outputId;
-    final picked = await showDialog<(MediaDevice?,)>(
+    final picked = await showAppDialog<(MediaDevice?,)>(
       context: context,
       builder: (context) => SimpleDialog(
         title: Text(_title),

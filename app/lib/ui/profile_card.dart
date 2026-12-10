@@ -279,7 +279,7 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
       await state.reloadGroup();
     case 'mute':
       if (server == null) return;
-      final minutes = await showDialog<int>(
+      final minutes = await showAppDialog<int>(
         context: context,
         builder: (context) => SimpleDialog(
           title: Text('Mute $name for…'),
@@ -313,7 +313,7 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
     case 'move':
       if (server == null) return;
       final from = server.rooms.where((r) => r.inVoice.any((u) => u.id == person.id)).firstOrNull;
-      final to = await showDialog<VoiceRoom>(
+      final to = await showAppDialog<VoiceRoom>(
         context: context,
         builder: (context) => SimpleDialog(
           title: Text('Move $name to…'),

@@ -32,7 +32,7 @@ Future<void> toggleScreenShare(BuildContext context, VoiceController voice) asyn
 
 /// Opens [GoLiveDialog] and goes live with what's chosen (switching over if you're already live).
 Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
-  final choice = await showDialog<ShareChoice>(context: context, builder: (_) => GoLiveDialog(voice));
+  final choice = await showAppDialog<ShareChoice>(context: context, builder: (_) => GoLiveDialog(voice));
   if (choice == null) return;
   await voice.setScreenShare(
     true,
@@ -499,8 +499,10 @@ class LiveBadge extends StatelessWidget {
 /// The screens you watch, side by side (one fills the space), under who else is sharing (to watch too). While you're
 /// live, a bar says what you share, with Watch (your own stream as a tile), Change (what and how) and Stop.
 class SharedScreens extends StatelessWidget {
-  const SharedScreens(this.voice, {super.key});
+  const SharedScreens(this.voice, {super.key, this.inCallPanel = false});
   final VoiceController voice;
+  /// In a DM's call panel: each screen also gets a button to fill the panel with it ([screenFillsCallPanel]).
+  final bool inCallPanel;
 
   @override
   Widget build(BuildContext context) => ScreensOnView(child: _build(context));
@@ -574,7 +576,7 @@ class SharedScreens extends StatelessWidget {
               children: [
                 for (final (i, s) in shown.indexed) ...[
                   if (i > 0) const SizedBox(width: 10),
-                  Expanded(child: _ScreenTile(voice, s)),
+                  Expanded(child: _ScreenTile(voice, s, inCallPanel: inCallPanel)),
                 ],
               ],
             ),
@@ -654,10 +656,15 @@ class _LiveQualityButton extends StatelessWidget {
 /// How a shared screen is named on screen.
 String _screenTitle(SharedScreen screen) => screen.isYou ? 'Your stream' : '${shownName(screen.name)}’s screen';
 
+/// Whether the screens you watch fill a DM's call panel (who's in it and the call's buttons hidden), as a full screen
+/// inside the panel alone.
+final screenFillsCallPanel = ValueNotifier(false);
+
 class _ScreenTile extends StatelessWidget {
-  const _ScreenTile(this.voice, this.screen);
+  const _ScreenTile(this.voice, this.screen, {this.inCallPanel = false});
   final VoiceController voice;
   final SharedScreen screen;
+  final bool inCallPanel;
 
   @override
   // The tile takes the video's own shape (centred in its space), so there are no black bars beside or above it:
@@ -711,6 +718,20 @@ class _ScreenTile extends StatelessWidget {
               onPressed: () => screen.isYou ? voice.setWatchingOwnScreen(false) : voice.stopWatching(screen.id),
             ),
           ),
+          if (inCallPanel)
+            Positioned(
+              right: 54,
+              bottom: 6,
+              child: ValueListenableBuilder(
+                valueListenable: screenFillsCallPanel,
+                builder: (context, filled, _) => IconButton(
+                  tooltip: filled ? 'Back to the call panel' : 'Fill the call panel',
+                  style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                  icon: Icon(filled ? Icons.close_fullscreen_rounded : Icons.open_in_full_rounded, color: Colors.white),
+                  onPressed: () => screenFillsCallPanel.value = !filled,
+                ),
+              ),
+            ),
           Positioned(
             right: 6,
             bottom: 6,
