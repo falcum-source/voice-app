@@ -1111,8 +1111,8 @@ class DmCallPanel extends StatelessWidget {
                         Expanded(
                           child: Padding(
                             padding: const EdgeInsets.only(bottom: 12),
-                            // Its fill, full screen and sound buttons aren't on the stream: the call's row has them.
-                            child: SharedScreens(voice, inCallPanel: true, docked: docked),
+                            // Its fill, full screen, close and sound buttons are in the call's row, not on the stream.
+                            child: SharedScreens(voice, inCallPanel: true, docked: docked, closeInRow: true),
                           ),
                         )
                       else if (watching)
@@ -1120,7 +1120,7 @@ class DmCallPanel extends StatelessWidget {
                           padding: const EdgeInsets.only(bottom: 12),
                           child: SizedBox(
                             height: (screenHeight * .45).clamp(180.0, 520.0),
-                            child: SharedScreens(voice, inCallPanel: true, docked: docked),
+                            child: SharedScreens(voice, inCallPanel: true, docked: docked, closeInRow: true),
                           ),
                         )
                       // Watching none: only the notes (yours, and Watch for each other), as tall as they are, so
@@ -1218,8 +1218,8 @@ class DmCallPanel extends StatelessWidget {
                                 color: danger,
                                 onTap: voice.leave,
                               ),
-                              // The stream you watch: fill the panel with it, or full screen (as in the sliding
-                              // bar once it fills the panel), at the far right.
+                              // The stream you watch: fill the panel with it, full screen (as in the sliding bar
+                              // once it fills the panel) or stop watching, at the far right.
                               if (watching && docked != null) ...[
                                 Container(
                                   width: 1,
@@ -1239,6 +1239,14 @@ class DmCallPanel extends StatelessWidget {
                                   icon: Icons.fullscreen_rounded,
                                   label: 'Full screen',
                                   onTap: () => openScreen(context, voice, docked),
+                                ),
+                                const SizedBox(width: 12),
+                                _RoundButton(
+                                  small: true,
+                                  icon: Icons.close_rounded,
+                                  label: docked.isYou ? 'Hide your stream' : 'Stop watching',
+                                  onTap: () =>
+                                      docked.isYou ? voice.setWatchingOwnScreen(false) : voice.stopWatching(docked.id),
                                 ),
                               ],
                             ],
