@@ -3814,34 +3814,40 @@ class _MessageRowState extends State<_MessageRow> {
       ),
     );
 
-    final tools = MouseRegion(
-      onEnter: (_) => _hover(true),
-      onExit: (_) => _hover(false),
-      child: Material(
-        type: MaterialType.transparency,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
-          decoration: BoxDecoration(
-            color: const Color(0xFF1B1C20),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: _theirBorder),
-            boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 10, offset: Offset(0, 3))],
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (!m.deleted)
-                _ToolButton(
-                  Icons.sentiment_satisfied_outlined,
-                  'React',
-                  () => widget.onHold(m, bubbleKey, reactOnly: true),
-                ),
-              if (widget.onEdit != null) _ToolButton(Icons.edit_outlined, 'Edit', widget.onEdit!),
-              if (!m.deleted) _ToolButton(Icons.undo_rounded, 'Reply', widget.onReply),
-              if (!m.deleted) _ToolButton(Icons.redo_rounded, 'Forward', widget.onForward),
-              _ToolButton(Icons.delete_outline_rounded, 'Delete', widget.onDelete),
-              if (!m.mine && !m.deleted && m.kind == null) _ToolButton(Icons.flag_outlined, 'Report', widget.onReport),
-            ],
+    // The bar sits in the overlay, outside the chat's list, so a wheel or touchpad scroll over it reached nothing and
+    // the chat stopped scrolling while the pointer was on the bar. Pass those on to the list.
+    final tools = Listener(
+      onPointerSignal: (e) => _scrollList(context, e),
+      onPointerPanZoomUpdate: (e) => _panList(context, e),
+      child: MouseRegion(
+        onEnter: (_) => _hover(true),
+        onExit: (_) => _hover(false),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+            decoration: BoxDecoration(
+              color: const Color(0xFF1B1C20),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: _theirBorder),
+              boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 10, offset: Offset(0, 3))],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!m.deleted)
+                  _ToolButton(
+                    Icons.sentiment_satisfied_outlined,
+                    'React',
+                    () => widget.onHold(m, bubbleKey, reactOnly: true),
+                  ),
+                if (widget.onEdit != null) _ToolButton(Icons.edit_outlined, 'Edit', widget.onEdit!),
+                if (!m.deleted) _ToolButton(Icons.undo_rounded, 'Reply', widget.onReply),
+                if (!m.deleted) _ToolButton(Icons.redo_rounded, 'Forward', widget.onForward),
+                _ToolButton(Icons.delete_outline_rounded, 'Delete', widget.onDelete),
+                if (!m.mine && !m.deleted && m.kind == null) _ToolButton(Icons.flag_outlined, 'Report', widget.onReport),
+              ],
+            ),
           ),
         ),
       ),
@@ -3878,6 +3884,25 @@ class _MessageRowState extends State<_MessageRow> {
         child: _row(context, m, mine, bubble, time),
       ),
     );
+  }
+
+  /// A mouse wheel notch over the hover bar scrolls the chat, as it would over the message itself.
+  void _scrollList(BuildContext context, PointerSignalEvent event) {
+    if (event is! PointerScrollEvent) return;
+    final list = Scrollable.maybeOf(context);
+    if (list == null) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (e) {
+      final dy = (e as PointerScrollEvent).scrollDelta.dy;
+      list.position.pointerScroll(axisDirectionIsReversed(list.axisDirection) ? -dy : dy);
+    });
+  }
+
+  /// A touchpad swipe over the hover bar scrolls the chat too (the content follows the fingers).
+  void _panList(BuildContext context, PointerPanZoomUpdateEvent event) {
+    final list = Scrollable.maybeOf(context);
+    if (list == null) return;
+    final dy = event.localPanDelta.dy;
+    list.position.pointerScroll(axisDirectionIsReversed(list.axisDirection) ? dy : -dy);
   }
 
   /// Whether the sender's name shows above this message (the hover bar is then placed beside it).
