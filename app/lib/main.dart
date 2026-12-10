@@ -427,4 +427,12 @@ void hangUpOnExit(AppState state) {
     },
     onDetach: () => unawaited(state.leaveVoiceBeforeExit()),
   );
+  // iPhone and iPad: the app's window was closed (swiped away, or iPadOS closed it); the app quits once this answers
+  // (ios/Runner/SceneDelegate.swift).
+  if (isIOS) {
+    const MethodChannel('destinova/closing').setMethodCallHandler((call) async {
+      if (call.method == 'closing') await state.leaveVoiceBeforeExit();
+      return true;
+    });
+  }
 }

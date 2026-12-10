@@ -11,6 +11,8 @@ import UserNotifications
   private var pushChannel: FlutterMethodChannel?
   private var pendingTarget: String?
   private var deviceChannel: FlutterMethodChannel?
+  /// Tells Dart the app's window was closed, so it hangs up before the app quits (SceneDelegate.swift).
+  static var closingChannel: FlutterMethodChannel?
 
   /// A video's first frame, turned the way it's shown, at most [size] on its long side, as a JPEG.
   static func videoFrame(path: String, size: Int, done: @escaping (Data?) -> Void) {
@@ -98,6 +100,7 @@ import UserNotifications
         }
       }
       deviceChannel = channel
+      AppDelegate.closingChannel = FlutterMethodChannel(name: "destinova/closing", binaryMessenger: registrar.messenger())
       // Coming back to the app, or a screenshot (iOS takes its own picture of the app for both), could leave the
       // screen showing only the dark background until something on it changed: Dart draws a fresh frame then
       // (lib/device_heat.dart).
