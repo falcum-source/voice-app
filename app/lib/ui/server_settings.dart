@@ -15,6 +15,7 @@ import 'dialogs.dart';
 import 'emoji_picker.dart' show pickEmoji;
 import 'levels_view.dart';
 import 'my_emojis.dart' show pickEmojiPicture;
+import 'profile_card.dart' show actOnMember, memberActions;
 import 'role_name.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
@@ -51,10 +52,10 @@ class ServerSettingsScreen extends StatelessWidget {
               title: 'Soundboard',
               onTap: () => open(const _SoundboardSettings()),
             ),
-          if (group.can(ServerPermission.manageRoles)) ...[
+          if (group.can(ServerPermission.manageRoles))
             SettingsNavRow(icon: Icons.sell_outlined, title: 'Roles', onTap: () => open(const _RoleSettings())),
+          if (_MemberSettings.permissions.any(group.can))
             SettingsNavRow(icon: Icons.people_alt_outlined, title: 'Members', onTap: () => open(const _MemberSettings())),
-          ],
           if (group.can(ServerPermission.ban))
             SettingsNavRow(icon: Icons.gavel, title: 'Bans', onTap: () => open(const _BanSettings())),
           if (group.can(ServerPermission.mute))
@@ -83,10 +84,13 @@ class ServerSettingsScreen extends StatelessWidget {
 /// A server settings page: shown to the owner, and to people whose roles let them manage [permission] (with none given,
 /// any part of the server).
 class _ManagePage extends StatelessWidget {
-  const _ManagePage({required this.title, required this.sections, this.permission});
+  const _ManagePage({required this.title, required this.sections, this.permission, this.anyOf});
   final String title;
   final List<Widget> Function(AppState state, Group group) sections;
   final String? permission;
+
+  /// Instead of [permission]: any one of these is enough.
+  final List<String>? anyOf;
 
   @override
   Widget build(BuildContext context) {
@@ -96,7 +100,15 @@ class _ManagePage extends StatelessWidget {
       builder: () {
         final group = state.group;
         final permission = this.permission;
-        if (group == null || !(permission == null ? group.canManage : group.can(permission))) {
+        final anyOf = this.anyOf;
+        final allowed = group == null
+            ? false
+            : anyOf != null
+            ? anyOf.any(group.can)
+            : permission == null
+            ? group.canManage
+            : group.can(permission);
+        if (group == null || !allowed) {
           return const [
             Padding(
               padding: EdgeInsets.all(32),
@@ -569,19 +581,85 @@ class _RoleSettings extends StatelessWidget {
   }
 }
 
-/// Everyone in the server, and their roles.
-class _MemberSettings extends StatelessWidget {
+/// Everyone in the server, with a search: tap someone to give them roles, change their nickname, mute, move,
+/// disconnect, kick or ban them (what your roles allow, and only people below you).
+class _MemberSettings extends StatefulWidget {
   const _MemberSettings();
+
+  /// Any of these opens the page.
+  static const permissions = [
+    ServerPermission.manageRoles,
+    ServerPermission.kick,
+    ServerPermission.ban,
+    ServerPermission.mute,
+    ServerPermission.disconnect,
+    ServerPermission.move,
+    ServerPermission.manageNicknames,
+  ];
+
+  @override
+  State<_MemberSettings> createState() => _MemberSettingsState();
+}
+
+class _MemberSettingsState extends State<_MemberSettings> {
+  final search = TextEditingController();
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => _ManagePage(
     title: 'Members',
-    permission: ServerPermission.manageRoles,
-    sections: (state, group) => [
-      SettingsSection('Members — ${group.members.length} · tap someone to give them roles', [
-        for (final m in group.members) _MemberRow(state, group, m),
-      ]),
-    ],
+    anyOf: _MemberSettings.permissions,
+    sections: (state, group) {
+      final words = search.text.trim().toLowerCase();
+      final shown = words.isEmpty
+          ? group.members
+          : group.members
+                .where(
+                  (m) =>
+                      m.username.toLowerCase().contains(words) ||
+                      m.name.toLowerCase().contains(words) ||
+                      (group.nicknameOf(m.username)?.toLowerCase().contains(words) ?? false),
+                )
+                .toList();
+      return [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: TextField(
+            controller: search,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search),
+              hintText: 'Search members',
+              suffixIcon: search.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear',
+                      icon: const Icon(Icons.close),
+                      onPressed: () => setState(search.clear),
+                    ),
+            ),
+          ),
+        ),
+        SettingsSection(
+          words.isEmpty
+              ? 'Members — ${group.members.length} · tap someone to manage them'
+              : 'Found ${shown.length} of ${group.members.length}',
+          [
+            if (shown.isEmpty)
+              const ListTile(
+                title: Text('Nobody matches', style: TextStyle(color: mutedText)),
+              )
+            else
+              for (final m in shown) _MemberRow(state, group, m),
+          ],
+        ),
+      ];
+    },
   );
 }
 
@@ -2384,7 +2462,9 @@ class _MemberRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final roles = group.rolesOf(member);
     final me = state.user?.id ?? '';
-    final canPick = group.roles.isNotEmpty && (member.id == me || group.outranks(me, member.id));
+    final canPick = _canPickRoles;
+    final actions = memberActions(group, me, member.id);
+    final muted = member.muted;
     return ListTile(
       leading: Avatar(member.username, size: 36),
       title: Align(
@@ -2397,15 +2477,76 @@ class _MemberRow extends StatelessWidget {
           style: const TextStyle(fontWeight: FontWeight.w600),
         ),
       ),
-      subtitle: roles.isEmpty
+      subtitle: roles.isEmpty && !muted
           ? const Text('No roles', style: TextStyle(color: mutedText))
           : Padding(
               padding: const EdgeInsets.only(top: 4),
-              child: Wrap(spacing: 6, runSpacing: 4, children: [for (final r in roles) RoleChip(r)]),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [if (muted) _MutedChip(member.mutedUntil!), for (final r in roles) RoleChip(r)],
+              ),
             ),
-      trailing: !canPick ? null : const Icon(Icons.chevron_right, color: mutedText),
-      onTap: !canPick ? null : () => _pickRoles(context),
+      trailing: !canPick && actions.isEmpty ? null : const Icon(Icons.more_horiz, color: mutedText),
+      onTap: !canPick && actions.isEmpty ? null : () => _manage(context),
     );
+  }
+
+  bool get _canPickRoles {
+    final me = state.user?.id ?? '';
+    return group.can(ServerPermission.manageRoles) &&
+        group.roles.isNotEmpty &&
+        (member.id == me || group.outranks(me, member.id));
+  }
+
+  /// What you can do to them: their roles, and the moderation [memberActions] (from the newest copy of the server).
+  Future<void> _manage(BuildContext context) async {
+    final me = state.user?.id ?? '';
+    final canPick = _canPickRoles;
+    final actions = memberActions(group, me, member.id);
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+                child: Text(member.name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+              ),
+              ListTile(
+                leading: const Icon(Icons.person_outline),
+                title: const Text('View profile'),
+                onTap: () => Navigator.pop(context, 'profile'),
+              ),
+              if (canPick)
+                ListTile(
+                  leading: const Icon(Icons.sell_outlined),
+                  title: const Text('Roles…'),
+                  onTap: () => Navigator.pop(context, 'roles'),
+                ),
+              for (final a in actions)
+                ListTile(
+                  leading: Icon(a.icon, color: a.red ? danger : null),
+                  title: Text(a.label, style: TextStyle(color: a.red ? danger : null)),
+                  onTap: () => Navigator.pop(context, a.action),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked == null || !context.mounted) return;
+    switch (picked) {
+      case 'profile':
+        await personMenu(context, state, member, server: group);
+      case 'roles':
+        await _pickRoles(context);
+      default:
+        await actOnMember(context, state, state.group?.id == group.id ? state.group! : group, member, picked);
+    }
   }
 
   Future<void> _pickRoles(BuildContext context) async {
@@ -2465,6 +2606,33 @@ class _MemberRow extends StatelessWidget {
       if (context.mounted) showError(context, e);
     }
   }
+}
+
+/// "Muted until 14:30" in a small pill, in the member list.
+class _MutedChip extends StatelessWidget {
+  const _MutedChip(this.until);
+  final DateTime until;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+    decoration: BoxDecoration(
+      color: danger.withValues(alpha: .14),
+      borderRadius: BorderRadius.circular(10),
+      border: Border.all(color: danger.withValues(alpha: .5)),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.volume_off_outlined, size: 12, color: danger),
+        const SizedBox(width: 4),
+        Text(
+          'Muted until ${_MuteSettings._until(until)}',
+          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: danger),
+        ),
+      ],
+    ),
+  );
 }
 
 /// A role's name in a small pill of its colour.
@@ -2633,11 +2801,26 @@ Future<void> showMemberMenu(BuildContext context, AppState state, Group group, U
     }
   }
 
+  final actions = memberActions(group, me, person.id);
   final picked = await showMenu<String>(
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
     items: [
       const PopupMenuItem(value: 'profile', child: Text('View profile')),
+      if (actions.isNotEmpty) ...[
+        const PopupMenuDivider(),
+        for (final a in actions)
+          PopupMenuItem(
+            value: 'act:${a.action}',
+            child: Row(
+              children: [
+                Icon(a.icon, size: 18, color: a.red ? danger : null),
+                const SizedBox(width: 10),
+                Text(a.label, style: TextStyle(color: a.red ? danger : null)),
+              ],
+            ),
+          ),
+      ],
       if (showRoles) ...[
         const PopupMenuDivider(),
         _MenuBlock(
@@ -2690,7 +2873,13 @@ Future<void> showMemberMenu(BuildContext context, AppState state, Group group, U
       ],
     ],
   );
-  if (picked == 'profile' && context.mounted) await personMenu(context, state, person, server: group);
+  if (picked == null || !context.mounted) return;
+  if (picked == 'profile') {
+    await personMenu(context, state, person, server: group);
+  } else if (picked.startsWith('act:')) {
+    final fresh = state.group?.id == group.id ? state.group! : group;
+    await actOnMember(context, state, fresh, person, picked.substring(4));
+  }
 }
 
 /// A live block inside a popup menu: not a menu item, so it isn't greyed out and taps don't close the menu.

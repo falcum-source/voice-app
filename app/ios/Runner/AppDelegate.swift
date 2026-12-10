@@ -108,6 +108,10 @@ import UserNotifications
         }
       }
     }
+    // The call on the lock screen and in the Dynamic Island (CallActivityManager.swift, lib/call_activity.dart).
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DestinovaCallActivity") {
+      CallActivityManager.shared.start(messenger: registrar.messenger())
+    }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DestinovaPush") {
       let channel = FlutterMethodChannel(name: "destinova/push", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler { [weak self] call, result in

@@ -1,7 +1,8 @@
 <!-- id: 2026-12-10-roles -->
 ## Added
 - Role settings: add or remove a role's members, or give a role to everyone.
-- Save pictures and videos from chats to your phone.
+- Save pictures and videos from chats to your phone; hold a picture or GIF shown big to save or copy it.
+- Picture and GIF links open big.
 - Videos in chats show their first frame before you play them.
 - Search: # in front looks only among channels and * among servers, with a tip line on how @, # and * work.
 - The "pinned" line in a chat opens the pinned messages.

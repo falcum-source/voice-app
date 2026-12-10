@@ -812,7 +812,13 @@ jobs:
           # The app, its screen sharing extension (app/ios/Broadcast) and the extension that opens encrypted messages in
           # push notifications (app/ios/NotificationService). They share the app group group.com.destinovacall.app,
           # which is set up once on Apple's site (IPHONE_SETUP.md, steps 3b and 3c).
-          for id in com.destinovacall.app com.destinovacall.app.broadcast com.destinovacall.app.notifications; do
+          # The call's Live Activity on the lock screen (app/ios/CallActivity) needs no app group or capability, so its
+          # ID is registered here the first time instead of by hand.
+          if [ "$(app-store-connect bundle-ids list --bundle-id-identifier com.destinovacall.app.callactivity \
+              --strict-match-identifier --platform IOS --json | tr -d '[:space:]')" = "[]" ]; then
+            app-store-connect bundle-ids create com.destinovacall.app.callactivity --name "Destinova Call Activity" --platform IOS
+          fi
+          for id in com.destinovacall.app com.destinovacall.app.broadcast com.destinovacall.app.notifications com.destinovacall.app.callactivity; do
             app-store-connect fetch-signing-files "$id" --platform IOS --type IOS_APP_STORE \
               --certificate-key "@file:$RUNNER_TEMP/cert_key" --create
           done
@@ -825,8 +831,8 @@ jobs:
           links=false
           for f in "${profiles[@]}"; do
             security cms -D -i "$f" > "$RUNNER_TEMP/profile.plist"
-            if ! grep -q 'group.com.destinovacall.app' "$RUNNER_TEMP/profile.plist"; then
-              id=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/profile.plist" 2>/dev/null | cut -d. -f2- || true)
+            id=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/profile.plist" 2>/dev/null | cut -d. -f2- || true)
+            if [ "$id" != com.destinovacall.app.callactivity ] && ! grep -q 'group.com.destinovacall.app' "$RUNNER_TEMP/profile.plist"; then
               echo "Missing the app group: ${id:-$f}"
               missing="$missing ${id:-?}"
             fi
