@@ -14,6 +14,7 @@ add_executable(${BINARY_NAME} WIN32
   "links_windows.cpp"
   "main.cpp"
   "mic_chain_windows.cpp"
+  "overlay.cpp"
   "perf_graph.cpp"
   "tray.cpp"
   "usage.cpp"
@@ -45,7 +46,7 @@ target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 # usage.cpp: Windows' performance counters (GPU use) and the graphics cards' names.
 target_link_libraries(${BINARY_NAME} PRIVATE "pdh.lib" "dxgi.lib")
-# perf_graph.cpp: the performance graph window, drawn with GDI+.
+# perf_graph.cpp and overlay.cpp: the performance graph window and the in-game overlay, drawn with GDI+.
 target_link_libraries(${BINARY_NAME} PRIVATE "gdiplus.lib")
 # games.cpp: programs' own names (their version info).
 target_link_libraries(${BINARY_NAME} PRIVATE "version.lib")
