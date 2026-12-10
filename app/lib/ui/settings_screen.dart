@@ -1722,6 +1722,9 @@ class _ProfileState extends State<_Profile> {
             const SizedBox(height: 8),
             const _NameEditor(),
             const SizedBox(height: 24),
+            // Its own part under both names, not between them.
+            const _NameFontPicker(),
+            const SizedBox(height: 24),
             // A live preview of your profile card: the banner, your picture on it, your name and bio as you type it.
             const Text('PREVIEW', style: _label),
             const SizedBox(height: 8),
@@ -2130,8 +2133,6 @@ class _NameEditorState extends State<_NameEditor> {
           'username instead.',
           style: TextStyle(color: mutedText, fontSize: 12),
         ),
-        const SizedBox(height: 18),
-        const _NameFontPicker(),
         const SizedBox(height: 18),
         // Your username (your ID): name#1234, what friends add you with and @mentions use.
         Row(
