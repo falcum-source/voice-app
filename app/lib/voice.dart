@@ -1848,22 +1848,32 @@ class VoiceController extends ChangeNotifier {
     return takes;
   }
 
-  /// Set when the graphics card's H.265 encoder sent nothing (see [_checkH265Screen]): shares go out in H.264 until
-  /// the app is opened again. Your H.265 choice is kept.
+  /// Set when your screen didn't go out in H.265 (see [_checkH265Screen]): shares go out in H.264 until the app is
+  /// opened again. Your H.265 choice is kept.
   static bool _h265Failed = false;
+
+  /// Why H.265 was given up on (null while it wasn't): shown in the share picker and the performance report.
+  static String? h265Trouble;
 
   Timer? _h265Check;
 
-  /// Your screen going out in H.265: checked every couple of seconds until it's seen sending. While someone watches
-  /// (the copy is turned on), the encoder has to produce frames within a few seconds; if it doesn't, the same screen
-  /// is shared again in H.264, at the same quality.
+  /// Your screen going out in H.265: checked every couple of seconds for as long as it's shared. WebRTC starts the
+  /// encoder anew each time the screen gets its first viewer again, and any of those starts can fail: it then sends
+  /// VP8 made on the processor (which the voice server doesn't pass on for a stream announced as H.265, so viewers
+  /// see black), or, with our own library, the encoder's name says it isn't running and why. Either way, or when the
+  /// encoder has sent nothing a few seconds after the first viewer came, the same screen is shared again in H.264,
+  /// at the same quality.
   void _checkH265Screen(LocalVideoTrack track, ({String? sourceId, String? cameraId, String? label}) source) {
     _h265Check?.cancel();
     DateTime? onSince;
+    var worked = false;
+    var reading = false;
     _h265Check = Timer.periodic(const Duration(seconds: 2), (timer) async {
       final sender = track.sender;
       final stillLive = _room?.localParticipant?.videoTrackPublications.any((p) => identical(p.track, track)) ?? false;
       if (sender == null || !stillLive) return timer.cancel();
+      if (reading) return;
+      reading = true;
       try {
         final on = sender.parameters.encodings?.any((e) => e.active) ?? true;
         if (!on) {
@@ -1872,27 +1882,32 @@ class VoiceController extends ChangeNotifier {
         }
         onSince ??= DateTime.now();
         num frames = 0;
-        var inVp8 = false;
+        String? trouble;
         for (final r in await sender.getStats()) {
           if (r.type != 'outbound-rtp') continue;
-          // When the call doesn't take H.265, WebRTC sends the screen in VP8 instead, on the processor (a 1440p
-          // 60 fps screen in VP8 loads it heavily): that counts as not working, at once.
-          final encoder = (r.values['encoderImplementation'] as String? ?? '').toLowerCase();
-          if (encoder.contains('libvpx')) inVp8 = true;
+          final encoder = r.values['encoderImplementation'] as String? ?? '';
+          final name = encoder.toLowerCase();
+          if (name.contains('libvpx')) {
+            // A 1440p 60 fps screen in VP8 also loads the processor heavily.
+            trouble = 'the encoder didn’t start and the screen went out in VP8';
+          } else if (name.contains('not running')) {
+            trouble = encoder;
+          }
           // Windows' WebRTC gives stats numbers as text: read as a number only, this threw on every check, so a share
           // that went out in VP8 never switched to H.264.
           final n = r.values['framesEncoded'];
           frames += (n is num ? n : num.tryParse('$n')) ?? 0;
         }
-        if (frames > 0 && !inVp8) return timer.cancel(); // it works
-        if (!inVp8 && DateTime.now().difference(onSince!) < const Duration(seconds: 6)) return;
+        if (trouble == null) {
+          if (frames > 0) worked = true;
+          if (worked || DateTime.now().difference(onSince!) < const Duration(seconds: 6)) return;
+          trouble = 'the graphics card’s encoder sent nothing';
+        }
+        if (!timer.isActive) return; // shared anew or stopped while this was read
         timer.cancel();
-        debugPrint(
-          inVp8
-              ? 'Screen: H.265 was turned down and the screen went out in VP8; sharing in H.264 instead'
-              : 'Screen: the graphics card’s H.265 encoder sent nothing; sharing in H.264 instead',
-        );
+        debugPrint('Screen: H.265 isn’t working ($trouble); sharing in H.264 instead');
         _h265Failed = true;
+        h265Trouble = trouble;
         if (source.sourceId == null && source.cameraId == null) return;
         await setScreenShare(
           true,
@@ -1902,6 +1917,8 @@ class VoiceController extends ChangeNotifier {
         );
       } catch (e) {
         debugPrint('Screen check: $e');
+      } finally {
+        reading = false;
       }
     });
   }
