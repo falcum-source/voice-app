@@ -27,6 +27,7 @@ import 'dialogs.dart';
 import 'dms_view.dart';
 import 'friends_view.dart';
 import 'inbox_view.dart';
+import 'font_choices.dart' show nameStyleOf;
 import 'levels_view.dart';
 import 'loading.dart';
 import 'message_search.dart' show showMessageSearch, isFindKey, SearchShortcut, SearchResults, TwoThumbSwipeDown;
@@ -3687,10 +3688,11 @@ class UserBar extends StatelessWidget {
                               mainAxisAlignment: MainAxisAlignment.center,
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
+                                // In the font you picked for your name, as everyone sees it.
                                 Text(
                                   shownName(name),
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontWeight: FontWeight.w700),
+                                  style: nameStyleOf(name, const TextStyle(fontWeight: FontWeight.w700)),
                                 ),
                                 if (!voice.connected && custom != null && !custom.expired)
                                   CustomStatusLine(custom, style: const TextStyle(fontSize: 11, color: mutedText))

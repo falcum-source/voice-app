@@ -46,6 +46,7 @@ import 'message_search.dart' show showMessageSearch, isFindKey;
 import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
 import 'home_screen.dart' show MembersButton, channelIcon;
+import 'font_choices.dart' show nameStyleOf;
 import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'snowfall.dart';
@@ -164,6 +165,8 @@ class _ChannelTitle extends StatelessWidget {
   const _ChannelTitle(this.chat);
   final ChannelChat chat;
 
+  static const _titleStyle = TextStyle(fontWeight: FontWeight.w700, fontSize: 17);
+
   @override
   Widget build(BuildContext context) {
     if (chat.kind == 'dm') {
@@ -180,6 +183,7 @@ class _ChannelTitle extends StatelessWidget {
             context,
             Avatar(other.username, size: 32, status: state.statusOf(other), statusRing: surfaceColor),
             custom: custom,
+            person: other.username,
           );
         },
       );
@@ -187,7 +191,8 @@ class _ChannelTitle extends StatelessWidget {
     return _row(context, null);
   }
 
-  Widget _row(BuildContext context, Widget? picture, {CustomStatus? custom}) => Row(
+  /// [person]: in a DM, the other person's username (their name shows in the font they picked for it).
+  Widget _row(BuildContext context, Widget? picture, {CustomStatus? custom, String? person}) => Row(
     children: [
       if (picture != null)
         picture
@@ -211,7 +216,7 @@ class _ChannelTitle extends StatelessWidget {
               chat.channelName,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+              style: person == null ? _titleStyle : nameStyleOf(person, _titleStyle),
             ),
             if (custom != null) CustomStatusLine(custom),
           ],
@@ -3463,7 +3468,8 @@ class _Notice extends StatelessWidget {
     }
     // The tappable parts, in order: the person's name (their card) and, in a pin line, "pinned" (the pinned messages).
     final parts = <(int, int, VoidCallback, TextStyle)>[
-      if (at >= 0) (at, at + name.length, open!, style.copyWith(fontWeight: FontWeight.w800)),
+      // (the name in the font they picked for it)
+      if (at >= 0) (at, at + name.length, open!, nameStyleOf(message.username, style.copyWith(fontWeight: FontWeight.w800))!),
       if (pinsAt >= 0 && (at < 0 || pinsAt >= at + name.length || pinsAt + pinWord.length <= at))
         (pinsAt, pinsAt + pinWord.length, onPins!, style.copyWith(fontWeight: FontWeight.w800, decoration: TextDecoration.underline)),
     ]..sort((a, b) => a.$1.compareTo(b.$1));
@@ -3551,7 +3557,7 @@ class _AuditLine extends StatelessWidget {
                     children: [
                       TextSpan(
                         text: group?.nameOf(message.username) ?? shownName(message.username),
-                        style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white),
+                        style: nameStyleOf(message.username, const TextStyle(fontWeight: FontWeight.w700, color: Colors.white)),
                       ),
                       TextSpan(text: ' ${message.text}'),
                     ],
@@ -3617,7 +3623,7 @@ class _CallNotice extends StatelessWidget {
                   children: [
                     TextSpan(
                       text: message.mine ? 'You' : shownName(message.username),
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+                      style: nameStyleOf(message.username, const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
                     ),
                     TextSpan(text: ' ${message.text}'),
                   ],
@@ -4583,6 +4589,7 @@ class _ReplyQuote extends StatelessWidget {
         children: [
           MemberName(
             reply.username == null ? 'Reply' : (reply.mine ? 'You' : reply.username!),
+            fontOf: reply.username,
             group: group,
             userId: group?.members.where((u) => u.username == reply.username).firstOrNull?.id ?? '',
             fallback: ink.withValues(alpha: .85),
