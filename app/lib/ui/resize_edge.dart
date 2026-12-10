@@ -1,5 +1,5 @@
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Wraps [child] with a thin grab area on its right edge ([Axis.horizontal]) or bottom edge ([Axis.vertical]):
 /// dragging it resizes, a double-click resets to the default. The resize cursor shows on hover.
