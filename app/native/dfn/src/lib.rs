@@ -6,8 +6,13 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use df::tract::{DfParams, DfTract, RuntimeParams};
 use ndarray::{ArrayView2, ArrayViewMut2};
 
-// The models, from DeepFilterNet's repository (fetched by build-ios.sh at a fixed commit, checksums checked there).
+// The models, from DeepFilterNet's repository (fetched by build-ios.sh and build-apps.sh at a fixed commit, checksums
+// checked there): built in for the iPhone (the "embedded-models" feature, on by default). The Windows and Android apps
+// build without it (build-apps.sh) and hand a model's file to dfn_create_from_model instead, so the 44 MB of models
+// aren't in each processor's copy of the library.
+#[cfg(feature = "embedded-models")]
 static STANDARD: &[u8] = include_bytes!("../vendor/DeepFilterNet/models/DeepFilterNet3_onnx.tar.gz");
+#[cfg(feature = "embedded-models")]
 static LOW_LATENCY: &[u8] = include_bytes!("../vendor/DeepFilterNet/models/DeepFilterNet3_ll_onnx.tar.gz");
 
 pub struct Dfn {
@@ -16,8 +21,7 @@ pub struct Dfn {
     scratch_out: Vec<f32>,
 }
 
-fn create(model: c_int, atten_lim_db: f32) -> Option<Box<Dfn>> {
-    let bytes = if model == 1 { LOW_LATENCY } else { STANDARD };
+fn create(bytes: &[u8], atten_lim_db: f32) -> Option<Box<Dfn>> {
     let params = DfParams::from_bytes(bytes).ok()?;
     let rp = RuntimeParams::default_with_ch(1)
         .with_atten_lim(atten_lim_db)
@@ -30,9 +34,25 @@ fn create(model: c_int, atten_lim_db: f32) -> Option<Box<Dfn>> {
 
 /// A new DeepFilterNet: model 0 standard, 1 low latency. atten_lim_db: how far noise may be turned down (100: all the
 /// way). Takes a while (the model is set up): not on the audio thread. NULL if it failed.
+#[cfg(feature = "embedded-models")]
 #[no_mangle]
 pub extern "C" fn dfn_create(model: c_int, atten_lim_db: f32) -> *mut Dfn {
-    match catch_unwind(|| create(model, atten_lim_db)) {
+    let bytes = if model == 1 { LOW_LATENCY } else { STANDARD };
+    match catch_unwind(|| create(bytes, atten_lim_db)) {
+        Ok(Some(d)) => Box::into_raw(d),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+/// A new DeepFilterNet from a model's file (DeepFilterNet3_onnx.tar.gz or DeepFilterNet3_ll_onnx.tar.gz, read into
+/// memory: [len] bytes at [bytes], which may be freed afterwards). As dfn_create otherwise.
+#[no_mangle]
+pub extern "C" fn dfn_create_from_model(bytes: *const u8, len: usize, atten_lim_db: f32) -> *mut Dfn {
+    if bytes.is_null() || len == 0 {
+        return std::ptr::null_mut();
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+    match catch_unwind(|| create(bytes, atten_lim_db)) {
         Ok(Some(d)) => Box::into_raw(d),
         _ => std::ptr::null_mut(),
     }

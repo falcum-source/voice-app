@@ -6,25 +6,37 @@
 
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
+#include <windows.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <vector>
 
 #include "../../native/mic_chain.h"
+#include "../../native/mic_cleanup.h"
 #include "../../native/mic_denoise.h"
 
 namespace {
 
-// Runs on the voice engine's audio thread, after its own clean-up and before the sound is sent. Only this file touches
-// the microphone this way; it doesn't touch the window (see CLAUDE.md, the see-through window).
+// Runs on the voice engine's audio thread, after its own clean-up and before the sound is sent: the app's own noise
+// suppression (native/mic_cleanup.h, as the iPhone app's: the "set" call), then the sound chain (native/mic_chain.h).
+// Only this file touches the microphone this way; it doesn't touch the window (see CLAUDE.md, the see-through window).
 class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing {
  public:
   MicChainProcessor() : settings_(mic_chain_defaults()) {
     mic_denoise_init(&denoise_);
-    mic_denoise_set(&denoise_, 2);  // two passes, as the website's "normal"
+    mic_denoise_set(&denoise_, 1);  // once: the 2025 RNNoise model does worse run twice
+  }
+
+  // The noise suppression's strength and noise removal (lib/audio_mode.dart, setAppMicCleanup).
+  void SetCleanup(int strength, int engine, const std::string& model_dir) {
+    cleanup_.Set(strength, engine, model_dir);
   }
 
   void SetSettings(const MicChainSettings& settings) {
@@ -61,7 +73,9 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
       mic_chain_init(&chain_, rate, 32768, &settings_);
       ready_ = true;
     }
-    Settle(buffer, num_frames);
+    // The app's own noise suppression, when it's on, also keeps out the hiss while the engine learns (its noise
+    // removal needs no learning, and its gate starts closed), so the settling below is only for when it's off.
+    if (!cleanup_.Process(buffer, num_frames)) Settle(buffer, num_frames);
     mic_chain_process(&chain_, buffer, num_frames);
   }
 
@@ -75,10 +89,10 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
   // The engine starts its clean-up over (Initialize/Reset above) when the speakers start or change: when someone
   // joins your call, when you join one, or when you pick other speakers/headphones; and a newly opened microphone
   // (Settle, from Dart) starts it over too. Its noise suppression and echo cancelling then know nothing about your
-  // room and let a loud hiss through for about two seconds while they learn. RNNoise (native/mic_denoise.h, the
-  // website's and iPhone's noise suppression) needs no learning, so for those first 2 seconds it cleans the sound
-  // instead, with a gate that only opens for what it hears as voice (so the hiss and the join chime stay out), and
-  // over the next 0.5 s the engine's own clean-up takes over again. The track stays on throughout: turning it off
+  // room and let a loud hiss through for about two seconds while they learn. With the app's own noise suppression off,
+  // RNNoise (native/mic_denoise.h, the website's and the apps' noise suppression) needs no learning, so for those
+  // first 2 seconds it cleans the sound instead, with a gate that only opens for what it hears as voice (so the hiss
+  // and the join chime stay out), and over the next 0.5 s the engine's own clean-up takes over again. The track stays on throughout: turning it off
   // stops the engine's learning, and the hiss came once it was back on. By the clock, so a muted microphone (whose
   // sound isn't processed) doesn't keep it for later.
   static constexpr double kDenoiseSeconds = 2.0;
@@ -92,6 +106,7 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
   static constexpr int kGateHoldBlocks = 25;
 
   void SettleLocked() {
+    cleanup_.Reset();  // starts fresh too, its gate closed
     const bool was_settling = settle_until_ > Clock::now();
     settle_until_ = Clock::now() + std::chrono::duration_cast<Clock::duration>(
                                        std::chrono::duration<double>(kDenoiseSeconds + kHandOverSeconds));
@@ -148,12 +163,34 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
   Clock::time_point last_sound_{}, opened_until_{};
   static constexpr std::chrono::milliseconds kBreak{300};
   MicDenoise denoise_{};
+  MicCleanup cleanup_;
   float raw_[MIC_DENOISE_MAX_BLOCK] = {};
   float gate_ = 0;
   int gate_hold_ = 0;
   int voice_blocks_ = 0;
   float band_low_ = 0, band_high_ = 0;
 };
+
+// Reads a file for native/mic_cleanup.h (DeepFilterNet's models): its path is UTF-8, which Windows takes as wide
+// characters (a user folder's name may have letters outside the local code page).
+bool ReadFileUtf8(const std::string& path, std::vector<unsigned char>* bytes) {
+  const int length = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+  if (length <= 0) return false;
+  std::wstring wide(static_cast<size_t>(length), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &wide[0], length);
+  wide.resize(static_cast<size_t>(length) - 1);
+  std::ifstream in(wide, std::ios::binary);
+  if (!in) return false;
+  bytes->assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  return !bytes->empty();
+}
+
+std::string Text(const flutter::EncodableMap& map, const char* key) {
+  auto it = map.find(flutter::EncodableValue(key));
+  if (it == map.end()) return std::string();
+  if (auto* s = std::get_if<std::string>(&it->second)) return *s;
+  return std::string();
+}
 
 MicChainProcessor* g_processor = nullptr;
 void* g_attached_to = nullptr;
@@ -192,10 +229,25 @@ bool Attach() {
 }  // namespace
 
 void StartMicChain(flutter::BinaryMessenger* messenger) {
+  MicCleanup::SetFileReader(ReadFileUtf8);
   if (!g_processor) g_processor = new MicChainProcessor();  // kept for the app's life: the engine holds on to it
   g_channel = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       messenger, "destinova/mic", &flutter::StandardMethodCodec::GetInstance());
   g_channel->SetMethodCallHandler([](const auto& call, auto result) {
+    if (call.method_name() == "set") {
+      // The noise suppression: {"strength": 0 to 3, "engine": 0 to 2, "modelDir": DeepFilterNet's models' folder, once
+      // they're fetched} (lib/audio_mode.dart).
+      int strength = 0, engine = 0;
+      std::string model_dir;
+      if (const auto* map = std::get_if<flutter::EncodableMap>(call.arguments())) {
+        strength = static_cast<int>(Number(*map, "strength", 0));
+        engine = static_cast<int>(Number(*map, "engine", 0));
+        model_dir = Text(*map, "modelDir");
+      }
+      g_processor->SetCleanup(strength, engine, model_dir);
+      result->Success(flutter::EncodableValue(Attach()));
+      return;
+    }
     if (call.method_name() == "settle") {
       g_processor->Settle();
       result->Success(flutter::EncodableValue(Attach()));

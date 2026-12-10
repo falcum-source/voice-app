@@ -391,9 +391,9 @@ class VoiceSettings extends StatelessWidget {
               boost: processing.inputVolume,
               onBoost: (v) => state.setMicProcessing(processing.copyWith(inputVolume: v)),
             ),
-          // The browser version and the iPhone app have their own clean-up (RNNoise; on the iPhone DeepFilterNet too)
-          // with strengths; the other apps' built-in one is only on or off.
-          if (kIsWeb || isIOS)
+          // The browser version and the iPhone, Windows and Android apps have their own clean-up (RNNoise; in the apps
+          // DeepFilterNet too) with strengths; any other app's built-in one is only on or off.
+          if (kIsWeb || isIOS || isAndroid || Desktop.available)
             ListTile(
               leading: const Icon(Icons.graphic_eq),
               title: const Text('Noise suppression'),
@@ -408,6 +408,11 @@ class VoiceSettings extends StatelessWidget {
                       3 when isIOS =>
                         'Strong: also takes out button clicks, taps on the screen and a finger sliding over it. Speak '
                             'up a little if words get cut.',
+                      3 when Desktop.available =>
+                        'Strong: also takes out key presses and mouse clicks. Speak up a little if words get cut.',
+                      3 when isAndroid =>
+                        'Strong: also takes out button clicks and taps on the screen. Speak up a little if words get '
+                            'cut.',
                       3 => 'Strong: also keeps out loud typing and clicks. Speak up a little if words get cut.',
                       _ => 'Normal: takes out fans, hiss and typing, and stays silent between your words.',
                     }),
@@ -424,17 +429,19 @@ class VoiceSettings extends StatelessWidget {
                       onSelectionChanged: (picked) =>
                           state.setMicProcessing(processing.copyWith(noiseStrength: picked.first)),
                     ),
-                    // iPhone: which noise removal does it (ios/Runner/MicCleanup.m).
-                    if (isIOS && processing.noiseSuppression) ...[
+                    // The apps: which noise removal does it (ios/Runner/MicCleanup.m, native/mic_cleanup.h). On
+                    // Windows and Android, DeepFilterNet's model is downloaded the first time (noise_models.dart).
+                    if (!kIsWeb && processing.noiseSuppression) ...[
                       const SizedBox(height: 16),
                       Text('Noise removal', style: Theme.of(context).textTheme.titleSmall),
                       const SizedBox(height: 4),
                       Text(switch (processing.noiseEngine) {
-                        1 => 'Speed: RNNoise. Less work for your phone and less delay, but noise under your voice '
-                            'stays while you talk.',
-                        2 => 'Test: DeepFilterNet’s low-latency model with a light RNNoise pass after it, to try out.',
+                        1 => 'Speed: RNNoise. Less work for your ${isPhone ? 'phone' : 'computer'} and less delay, '
+                            'but noise under your voice stays while you talk.',
+                        2 => 'Test: DeepFilterNet’s low-latency model with a light RNNoise pass after it, to try out.'
+                            '${isIOS ? '' : ' Downloaded the first time (36 MB).'}',
                         _ => 'Standard: DeepFilterNet 3. Cleans noise out from under your voice too, with a little more '
-                            'delay.',
+                            'delay.${isIOS ? '' : ' Downloaded the first time (8 MB); Speed until then.'}',
                       }),
                       const SizedBox(height: 10),
                       SegmentedButton<int>(
@@ -461,7 +468,7 @@ class VoiceSettings extends StatelessWidget {
               title: const Text('Noise suppression'),
               subtitle: const Text(
                 'Filters out background noise like fans, keyboards, hiss and hum. The app’s voice engine only offers it '
-                'on or off; the website and the iPhone app also have strengths.',
+                'on or off; the website and the other apps also have strengths.',
               ),
             ),
           // iPhone: Apple's Voice Isolation, for calls without headphones (call mode).

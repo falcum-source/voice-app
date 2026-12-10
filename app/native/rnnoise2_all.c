@@ -1,7 +1,8 @@
 // RNNoise 0.2 with the 2025 model (xiph/rnnoise 70f1d25, model rnnoise_data-0a8755f8, its "little" size: as good as
-// the full one on our test clip at half the work), in one file: the iPhone app builds it as ios/Runner/RNNoise.c.
-// Used through native/mic_denoise.h, as the older RNNoise in rnnoise/ (rnnoise_all.c, still used by Windows) is: same
-// functions, so only one of the two goes into an app. Sources in rnnoise2/ are unchanged from upstream.
+// the full one on our test clip at half the work), in one file: the iPhone app builds it as ios/Runner/RNNoise.c, the
+// Windows app as windows/runner/rnnoise.c, the Android app in android/app/src/main/cpp/CMakeLists.txt. Used through
+// native/mic_denoise.h, as the older RNNoise in rnnoise/ (rnnoise_all.c, now only in tests) is: same functions, so only
+// one of the two goes into an app. Sources in rnnoise2/ are unchanged from upstream.
 #define _USE_MATH_DEFINES
 #include <math.h>
 #ifndef M_PI
