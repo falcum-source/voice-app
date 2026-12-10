@@ -44,7 +44,8 @@ def room(x, wet=0.12):
     return pad + wet * r
 
 def chime(notes, gap, wet=0.12, tail=None, shimmer=0, **kw):
-    parts = [note(f, **kw) for f in notes]
+    # a step can be several notes struck together: (C4, G4)
+    parts = [sum(note(g, **kw) for g in (f if isinstance(f, tuple) else (f,))) for f in notes]
     n = int(R * gap * (len(notes) - 1)) + len(parts[0])
     out = np.zeros(n)
     for k, p in enumerate(parts):
@@ -113,5 +114,6 @@ save(f'{out}/stream_end.wav', chime([C5, G4, E4, C4], 0.055, decay=0.13))
 save(f'{out}/viewer_join.wav', chime([E5, A5], 0.05, decay=0.09, bright=0.8))
 save(f'{out}/viewer_leave.wav', chime([A5, E5], 0.05, decay=0.09, bright=0.8))
 
-# Someone's calling you (same for every theme): up and back down, twice, then a rest; looped until you answer or decline.
-save(f'{out}/ring.wav', ringtone([C5, E5, G5, E5], 0.1, decay=0.16, bright=1.3))
+# Someone's calling you (same for every theme): two notes together, low then a step up, twice over, in the same low
+# register as the join chime so it's as deep and full as the rest; then a rest. Looped until you answer or decline.
+save(f'{out}/ring.wav', ringtone([(C4, G4), (E4, C5), (C4, G4), (E4, C5)], 0.13, apart=0.72, dur=0.7, decay=0.2, bright=1.3))
