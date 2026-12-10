@@ -2014,7 +2014,13 @@ class VoiceController extends ChangeNotifier {
       try {
         if (await _wantsH265(now) == live) return;
         debugPrint('Screen: sharing again in ${live ? 'H.264: someone watching can’t play H.265' : 'H.265'}');
-        await setScreenShare(true, sourceId: source.sourceId, cameraId: source.cameraId, label: source.label);
+        await setScreenShare(
+          true,
+          sourceId: source.sourceId,
+          cameraId: source.cameraId,
+          label: source.label,
+          window: source.window,
+        );
       } catch (e) {
         debugPrint('Screen codec: $e');
       }
