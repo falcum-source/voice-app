@@ -118,5 +118,12 @@ Future<bool> confirmJoinVoice(BuildContext context, AppState state, String roomN
 
 /// Someone's profile card (see profile_card.dart). [server]: the server they were clicked in, whose owner can remove or
 /// ban them from it; [groupChat]: the group chat they were clicked in, whose owner can remove them.
-Future<void> personMenu(BuildContext context, AppState state, User person, {Group? server, DmChat? groupChat}) =>
-    showProfile(context, state, person, server: server, groupChat: groupChat);
+/// [above]: the box it was opened from, for the card to open up out of (your bar at the bottom).
+Future<void> personMenu(
+  BuildContext context,
+  AppState state,
+  User person, {
+  Group? server,
+  DmChat? groupChat,
+  Rect? above,
+}) => showProfile(context, state, person, server: server, groupChat: groupChat, above: above);

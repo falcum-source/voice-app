@@ -33,11 +33,21 @@ const testerBadgeColor = Color(0xFF2EC4B6);
 const _section = TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8);
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-/// Shows the card: a dialog on a PC or tablet, a sheet from the bottom on a phone.
-Future<void> showProfile(BuildContext context, AppState state, User person, {Group? server, DmChat? groupChat}) async {
+/// Shows the card: a dialog on a PC or tablet, a sheet from the bottom on a phone. With [above] (the box it was opened
+/// from, e.g. your bar at the bottom), on a PC or tablet it opens up out of that box instead, sitting just on top of it.
+Future<void> showProfile(
+  BuildContext context,
+  AppState state,
+  User person, {
+  Group? server,
+  DmChat? groupChat,
+  Rect? above,
+}) async {
   final wide = MediaQuery.sizeOf(context).width >= 820;
   final card = _ProfileCard(state: state, person: person, server: server, groupChat: groupChat);
-  final next = wide
+  final next = wide && above != null
+      ? await _showAbove<_After>(context, above, card)
+      : wide
       ? await showAppDialog<_After>(
           context: context,
           builder: (context) => Dialog(
@@ -80,6 +90,61 @@ Future<void> showProfile(BuildContext context, AppState state, User person, {Gro
   } catch (e) {
     if (context.mounted) showError(context, e);
   }
+}
+
+/// The card opening upwards out of [from]: its bottom left corner on [from]'s top left, growing up from there. Clicking
+/// anywhere else (or Escape) closes it.
+Future<T?> _showAbove<T>(BuildContext context, Rect from, Widget card) {
+  final screen = MediaQuery.sizeOf(context);
+  const gap = 6.0, width = 360.0;
+  final left = math.max(8.0, math.min(from.left, screen.width - width - 8));
+  final bottom = screen.height - from.top + gap;
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: 'Close',
+    barrierColor: Colors.transparent,
+    transitionDuration: const Duration(milliseconds: 200),
+    pageBuilder: (context, _, _) => Stack(
+      children: [
+        Positioned(
+          left: left,
+          bottom: bottom,
+          width: width,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: math.max(200.0, math.min(640.0, screen.height - bottom - 16))),
+            child: Material(
+              // The card paints its own box; this only rounds and shadows it.
+              color: Colors.transparent,
+              clipBehavior: Clip.antiAlias,
+              elevation: 12,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              child: card,
+            ),
+          ),
+        ),
+      ],
+    ),
+    transitionBuilder: (context, animation, _, child) {
+      final grow = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+      return FadeTransition(
+        opacity: CurvedAnimation(parent: animation, curve: const Interval(0, .6)),
+        child: AnimatedBuilder(
+          animation: grow,
+          builder: (context, child) => Transform.translate(
+            offset: Offset(0, 12 * (1 - grow.value)),
+            child: Transform.scale(
+              alignment: Alignment.bottomLeft,
+              scaleX: .92 + .08 * grow.value,
+              scaleY: .6 + .4 * grow.value,
+              child: child,
+            ),
+          ),
+          child: child,
+        ),
+      );
+    },
+  );
 }
 
 /// On a phone, the card's sheet: pulling down when its contents are at the top moves the whole card (frame and glow
