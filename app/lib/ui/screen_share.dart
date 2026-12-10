@@ -11,7 +11,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart' show shownName;
+import '../desktop.dart';
 import '../hevc_extension.dart';
+import '../page_title.dart' show setPageFullScreen;
 import '../track_volume.dart' show maxPersonVolume;
 import '../voice.dart';
 import 'snowfall.dart' show SnowShield;
@@ -657,21 +659,26 @@ class _ScreenTile extends StatelessWidget {
   final SharedScreen screen;
 
   @override
-  Widget build(BuildContext context) => SnowShield(child: ClipRRect(
+  // The tile takes the video's own shape (centred in its space), so there are no black bars beside or above it:
+  // the renderer sizes itself to the video once it knows its shape (autoCenter off), and the Stack follows it.
+  Widget build(BuildContext context) => SnowShield(child: Center(child: ClipRRect(
     borderRadius: BorderRadius.circular(12),
     child: ColoredBox(
       color: Colors.black,
       child: Stack(
         children: [
-          Positioned.fill(
-            child: GestureDetector(
-              onDoubleTap: () => openScreen(context, voice, screen),
-              onSecondaryTapUp: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
-              onLongPressStart: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
-              child: ScreensOnView.hidden(context)
-                  ? const SizedBox.expand()
-                  : VideoTrackRenderer(screen.track, fit: VideoViewFit.contain),
-            ),
+          GestureDetector(
+            onDoubleTap: () => openScreen(context, voice, screen),
+            onSecondaryTapUp: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
+            onLongPressStart: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
+            child: ScreensOnView.hidden(context)
+                ? const SizedBox.expand()
+                : VideoTrackRenderer(
+                    screen.track,
+                    fit: VideoViewFit.contain,
+                    autoCenter: false,
+                    placeholderBuilder: (_) => const SizedBox.expand(),
+                  ),
           ),
           if (!screen.isYou) Positioned(left: 6, top: 6, child: StreamVolumeButton(voice, screen.id)),
           Positioned(
@@ -716,7 +723,7 @@ class _ScreenTile extends StatelessWidget {
         ],
       ),
     ),
-  ));
+  )));
 }
 
 /// The sound button on someone's stream: a click mutes it (or turns it back on), and while the pointer is on it a
@@ -1030,10 +1037,56 @@ void openVideo(
     context,
     MaterialPageRoute<void>(
       fullscreenDialog: true,
-      builder: (_) => _FullScreen(voice, track, title, stillShown: stillShown, mirror: mirror, stream: stream),
+      builder: (_) => _TrueFullScreen(
+        child: _FullScreen(voice, track, title, stillShown: stillShown, mirror: mirror, stream: stream),
+      ),
     ),
   ),
 );
+
+/// While it's shown, the app is truly full screen: the Windows window covers the whole monitor (taskbar included),
+/// the website asks the browser for full screen, and phones hide their status and navigation bars.
+class _TrueFullScreen extends StatefulWidget {
+  const _TrueFullScreen({required this.child});
+  final Widget child;
+
+  @override
+  State<_TrueFullScreen> createState() => _TrueFullScreenState();
+}
+
+class _TrueFullScreenState extends State<_TrueFullScreen> {
+  static bool get _phone =>
+      !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
+
+  @override
+  void initState() {
+    super.initState();
+    _set(true);
+  }
+
+  @override
+  void dispose() {
+    _set(false);
+    super.dispose();
+  }
+
+  void _set(bool on) {
+    if (kIsWeb) {
+      setPageFullScreen(on);
+    } else if (Desktop.available) {
+      unawaited(Desktop.fullScreen(on));
+    } else if (_phone) {
+      unawaited(
+        on
+            ? SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky)
+            : SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
 
 class _FullScreen extends StatelessWidget {
   const _FullScreen(this.voice, this.track, this.title, {required this.stillShown, this.mirror = false, this.stream});

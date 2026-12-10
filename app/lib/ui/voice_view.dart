@@ -19,6 +19,7 @@ import 'profile_card.dart' show MemberAction, actOnMember, memberActions;
 import 'role_name.dart';
 import 'screen_share.dart';
 import 'theme.dart';
+import 'resize_edge.dart';
 import 'swipe_back.dart';
 
 /// The room you're talking in: everyone as a tile that lights up when they speak, and the call controls.
@@ -825,7 +826,7 @@ Future<void> showStreamHealth(BuildContext context, VoiceController voice) => sh
                 line('Picture', '${h.width ?? '?'}x${h.height ?? '?'}'),
                 line('Frame rate', '${h.fps?.round() ?? '?'} of ${h.targetFps} fps'),
                 if (h.kbps != null)
-                  line('Bitrate', '${_mbps(h.kbps!)}${h.targetKbps == null ? '' : ' (up to ${_mbps(h.targetKbps!.toDouble())})'}'),
+                  line('Bitrate', '${_mbps(h.kbps!)} now${h.targetKbps == null ? '' : ', limit ${_mbps(h.targetKbps!.toDouble())}'}'),
                 line(
                   'Encoded on',
                   switch (h.onGraphicsCard) {
@@ -846,6 +847,7 @@ Future<void> showStreamHealth(BuildContext context, VoiceController voice) => sh
               if (h?.advice case final advice?) ...[const SizedBox(height: 12), Text(advice)],
               const SizedBox(height: 12),
               const Text(
+                'The bitrate goes up with movement on screen; a still screen needs less. '
                 'Checked every 5 seconds, from the copy your viewers get the most of.',
                 style: TextStyle(color: mutedText, fontSize: 12),
               ),
@@ -1004,209 +1006,167 @@ class DmCallPanel extends StatelessWidget {
           for (final m in voice.members)
             if (m.camera != null) m.id: m,
       };
+      // Dragged taller or shorter at its bottom edge (double-click: back to fitting what's in it). With a height set,
+      // the shared screens (or, without them, the people and their cameras) take the room.
+      final screenHeight = MediaQuery.sizeOf(context).height;
+      final minHeight = inIt && voice.screens.isNotEmpty ? 260.0 : 170.0;
+      final height = state.dmCallHeight?.clamp(minHeight, (screenHeight * .8).clamp(minHeight, double.infinity));
+      final cameraHeight = height == null ? 120.0 : (height - 150).clamp(90.0, 480.0);
+      final people0 = Wrap(
+        alignment: WrapAlignment.center,
+        spacing: 18,
+        runSpacing: 10,
+        children: [for (final p in people) _callPerson(context, state, voice, inIt, p, cameras[p.id], cameraHeight)],
+      );
       return AnimatedSize(
-        duration: const Duration(milliseconds: 200),
+        duration: state.resizingDmCall ? Duration.zero : const Duration(milliseconds: 200),
         curve: Curves.easeOut,
         alignment: Alignment.topCenter,
         child: !show
             ? const SizedBox(width: double.infinity)
-            : Container(
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-                decoration: BoxDecoration(
-                  color: railColor,
-                  border: const Border(bottom: BorderSide(color: Colors.black26)),
+            : ResizeEdge(
+                axis: Axis.vertical,
+                onResize: (h) => state.setDmCallHeight(
+                  h.clamp(minHeight, (screenHeight * .8).clamp(minHeight, double.infinity)),
+                  resizing: true,
                 ),
-                child: Column(
-                  children: [
-                    // Screens shared in this call.
-                    if (inIt && voice.screens.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: SizedBox(
-                          // A screen you watch (yours too) is big; otherwise only the notes (yours, and Watch for
-                          // each other).
-                          height: voice.screens.any((s) => s.isYou ? voice.watchingOwnScreen : voice.isWatching(s.id))
-                              ? (MediaQuery.sizeOf(context).height * .45).clamp(180.0, 520.0)
-                              : 56.0 * voice.screens.length,
-                          child: SharedScreens(voice),
-                        ),
-                      ),
-                    Wrap(
-                      alignment: WrapAlignment.center,
-                      spacing: 18,
-                      runSpacing: 10,
-                      children: [
-                        for (final p in people)
-                          GestureDetector(
-                            // Someone's camera opens bigger; otherwise their profile (with mute and volume while
-                            // they're in your call).
-                            onTap: cameras[p.id] != null
-                                ? () => openCamera(context, voice, cameras[p.id]!)
-                                : () => personMenu(
-                                    context,
-                                    state,
-                                    User(p.id, p.name),
-                                    server: state.group?.id == voice.groupId ? state.group : null,
-                                  ),
-                            // Right-click or hold someone in your call to mute them for you or set their volume.
-                            onSecondaryTapDown: !voice.connected || !inIt || p.id == state.user?.id
-                                ? null
-                                : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
-                            onLongPressStart: !voice.connected || !inIt || p.id == state.user?.id
-                                ? null
-                                : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
-                            child: SizedBox(
-                              width: cameras.containsKey(p.id) ? 160 : 72,
-                              child: Column(
-                                children: [
-                                  Stack(
-                                    clipBehavior: Clip.none,
-                                    children: [
-                                      Opacity(
-                                        opacity: state.isBlocked(p.id) ? .35 : 1,
-                                        child: cameras[p.id] == null
-                                            ? Avatar(p.name, size: 56, speaking: p.speaking)
-                                            : _CallCamera(voice, cameras[p.id]!),
-                                      ),
-                                      if (p.muted || p.deafened)
-                                        Positioned(
-                                          right: -4,
-                                          bottom: -4,
-                                          child: CircleAvatar(
-                                            radius: 11,
-                                            backgroundColor: railColor,
-                                            child: Icon(p.deafened ? Icons.headset_off : Icons.mic_off, size: 14, color: danger),
-                                          ),
-                                        ),
-                                      if (p.sharing) const Positioned(left: -6, top: -4, child: LiveBadge(small: true)),
-                                      if (inIt && voice.isMutedForMe(p.id))
-                                        Positioned(
-                                          right: -4,
-                                          top: -4,
-                                          child: CircleAvatar(
-                                            radius: 11,
-                                            backgroundColor: railColor,
-                                            child: const Icon(Icons.volume_off_rounded, size: 14, color: danger),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    shownName(p.name),
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                      color: p.speaking ? speakingGreen : null,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
+                onDone: () {
+                  state.setDmCallHeight(state.dmCallHeight);
+                  state.saveLayoutSizes();
+                },
+                onReset: () {
+                  state.setDmCallHeight(null);
+                  state.saveLayoutSizes();
+                },
+                child: Container(
+                  width: double.infinity,
+                  height: height,
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                  decoration: BoxDecoration(
+                    color: railColor,
+                    border: const Border(bottom: BorderSide(color: Colors.black26)),
+                  ),
+                  child: Column(
+                    children: [
+                      // Screens shared in this call.
+                      if (inIt && voice.screens.isNotEmpty && height != null)
+                        Expanded(
+                          child: Padding(padding: const EdgeInsets.only(bottom: 12), child: SharedScreens(voice)),
+                        )
+                      else if (inIt && voice.screens.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: SizedBox(
+                            // A screen you watch (yours too) is big; otherwise only the notes (yours, and Watch for
+                            // each other).
+                            height: voice.screens.any((s) => s.isYou ? voice.watchingOwnScreen : voice.isWatching(s.id))
+                                ? (MediaQuery.sizeOf(context).height * .45).clamp(180.0, 520.0)
+                                : 56.0 * voice.screens.length,
+                            child: SharedScreens(voice),
                           ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    if (inIt)
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          if (voice.connecting || voice.reconnecting)
-                            Text(
-                              voice.connecting ? 'Connecting…' : 'Reconnecting…',
-                              style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.w600),
-                            )
-                          else ...[
-                            const Icon(Icons.phone_in_talk_rounded, size: 16, color: speakingGreen),
-                            const SizedBox(width: 6),
-                            const Text(
-                              'In call',
-                              style: TextStyle(color: speakingGreen, fontWeight: FontWeight.w700),
-                            ),
-                            if (voice.since != null) ...[
-                              const Text('  ·  ', style: TextStyle(color: mutedText)),
-                              Elapsed(voice.since!, style: const TextStyle(color: mutedText)),
-                            ],
-                            const SizedBox(width: 10),
-                            ConnectionSignal(voice, size: 16),
-                          ],
-                        ],
-                      )
-                    else
-                      Text(
-                        people.length == 1
-                            ? '${shownName(people.first.name)} is in a call'
-                            : '${people.length} people are in a call',
-                        style: const TextStyle(color: mutedText),
-                      ),
-                    const SizedBox(height: 10),
-                    if (inIt)
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
+                        ),
+                      if (height != null && !(inIt && voice.screens.isNotEmpty))
+                        Expanded(
+                          child: Center(child: SingleChildScrollView(child: people0)),
+                        )
+                      else
+                        people0,
+                      const SizedBox(height: 10),
+                      if (inIt)
+                        Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            _RoundButton(
-                              small: true,
-                              icon: voice.micLive ? Icons.mic : Icons.mic_off,
-                              label: voice.serverMuted
-                                  ? 'Muted by a moderator'
-                                  : voice.micLive
-                                  ? 'Mute'
-                                  : 'Unmute',
-                              active: !(voice.micLive),
-                              onTap: voice.toggleMic,
-                            ),
-                            const SizedBox(width: 12),
-                            _RoundButton(
-                              small: true,
-                              icon: voice.deafened ? Icons.headset_off : Icons.headset,
-                              label: voice.deafened ? 'Undeafen' : 'Deafen',
-                              active: voice.deafened,
-                              onTap: voice.toggleDeafen,
-                            ),
-                            if (isPhone) ...[
-                              const SizedBox(width: 12),
-                              const _AudioRouteButton(small: true),
+                            if (voice.connecting || voice.reconnecting)
+                              Text(
+                                voice.connecting ? 'Connecting…' : 'Reconnecting…',
+                                style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.w600),
+                              )
+                            else ...[
+                              const Icon(Icons.phone_in_talk_rounded, size: 16, color: speakingGreen),
+                              const SizedBox(width: 6),
+                              const Text(
+                                'In call',
+                                style: TextStyle(color: speakingGreen, fontWeight: FontWeight.w700),
+                              ),
+                              if (voice.since != null) ...[
+                                const Text('  ·  ', style: TextStyle(color: mutedText)),
+                                Elapsed(voice.since!, style: const TextStyle(color: mutedText)),
+                              ],
+                              const SizedBox(width: 10),
+                              ConnectionSignal(voice, size: 16),
                             ],
-                            if (voice.connected) ...[
-                              const SizedBox(width: 12),
-                              _CameraButton(voice, small: true),
-                            ],
-                            if (VoiceController.canShareScreen && voice.connected) ...[
+                          ],
+                        )
+                      else
+                        Text(
+                          people.length == 1
+                              ? '${shownName(people.first.name)} is in a call'
+                              : '${people.length} people are in a call',
+                          style: const TextStyle(color: mutedText),
+                        ),
+                      const SizedBox(height: 10),
+                      if (inIt)
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              _RoundButton(
+                                small: true,
+                                icon: voice.micLive ? Icons.mic : Icons.mic_off,
+                                label: voice.serverMuted
+                                    ? 'Muted by a moderator'
+                                    : voice.micLive
+                                    ? 'Mute'
+                                    : 'Unmute',
+                                active: !(voice.micLive),
+                                onTap: voice.toggleMic,
+                              ),
                               const SizedBox(width: 12),
                               _RoundButton(
                                 small: true,
-                                icon: voice.sharingScreen ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded,
-                                label: voice.sharingScreen ? 'Stop sharing' : 'Share your screen',
-                                active: voice.sharingScreen,
-                                onTap: () => toggleScreenShare(context, voice),
+                                icon: voice.deafened ? Icons.headset_off : Icons.headset,
+                                label: voice.deafened ? 'Undeafen' : 'Deafen',
+                                active: voice.deafened,
+                                onTap: voice.toggleDeafen,
+                              ),
+                              if (isPhone) ...[const SizedBox(width: 12), const _AudioRouteButton(small: true)],
+                              if (voice.connected) ...[const SizedBox(width: 12), _CameraButton(voice, small: true)],
+                              if (VoiceController.canShareScreen && voice.connected) ...[
+                                const SizedBox(width: 12),
+                                _RoundButton(
+                                  small: true,
+                                  icon: voice.sharingScreen
+                                      ? Icons.stop_screen_share_rounded
+                                      : Icons.screen_share_rounded,
+                                  label: voice.sharingScreen ? 'Stop sharing' : 'Share your screen',
+                                  active: voice.sharingScreen,
+                                  onTap: () => toggleScreenShare(context, voice),
+                                ),
+                              ],
+                              const SizedBox(width: 12),
+                              _RoundButton(
+                                small: true,
+                                icon: Icons.call_end,
+                                label: 'Hang up',
+                                color: danger,
+                                onTap: voice.leave,
                               ),
                             ],
-                            const SizedBox(width: 12),
-                            _RoundButton(
-                              small: true,
-                              icon: Icons.call_end,
-                              label: 'Hang up',
-                              color: danger,
-                              onTap: voice.leave,
-                            ),
-                          ],
+                          ),
+                        )
+                      else
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(backgroundColor: speakingGreen, foregroundColor: Colors.black),
+                          onPressed: () => state.callDm(dm).then((_) {
+                            if (context.mounted && state.voice.error != null) showError(context, state.voice.error!);
+                          }),
+                          icon: const Icon(Icons.call),
+                          label: const Text('Join call'),
                         ),
-                      )
-                    else
-                      FilledButton.icon(
-                        style: FilledButton.styleFrom(backgroundColor: speakingGreen, foregroundColor: Colors.black),
-                        onPressed: () => state.callDm(dm).then((_) {
-                          if (context.mounted && state.voice.error != null) showError(context, state.voice.error!);
-                        }),
-                        icon: const Icon(Icons.call),
-                        label: const Text('Join call'),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
       );
@@ -1214,16 +1174,93 @@ class DmCallPanel extends StatelessWidget {
   );
 }
 
+typedef _CallPerson = ({String id, String name, bool speaking, bool muted, bool deafened, bool sharing});
+
+/// One person in [DmCallPanel]: their round picture, or their camera ([cameraHeight] tall) while it's on.
+Widget _callPerson(
+  BuildContext context,
+  AppState state,
+  VoiceController voice,
+  bool inIt,
+  _CallPerson p,
+  VoiceMember? camera,
+  double cameraHeight,
+) => GestureDetector(
+  // Someone's camera opens bigger; otherwise their profile (with mute and volume while
+  // they're in your call).
+  onTap: camera != null
+      ? () => openCamera(context, voice, camera)
+      : () => personMenu(
+          context,
+          state,
+          User(p.id, p.name),
+          server: state.group?.id == voice.groupId ? state.group : null,
+        ),
+  // Right-click or hold someone in your call to mute them for you or set their volume.
+  onSecondaryTapDown: !voice.connected || !inIt || p.id == state.user?.id
+      ? null
+      : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
+  onLongPressStart: !voice.connected || !inIt || p.id == state.user?.id
+      ? null
+      : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
+  child: SizedBox(
+    width: camera != null ? cameraHeight * 4 / 3 : 72,
+    child: Column(
+      children: [
+        Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Opacity(
+              opacity: state.isBlocked(p.id) ? .35 : 1,
+              child: camera == null
+                  ? Avatar(p.name, size: 56, speaking: p.speaking)
+                  : _CallCamera(voice, camera, height: cameraHeight),
+            ),
+            if (p.muted || p.deafened)
+              Positioned(
+                right: -4,
+                bottom: -4,
+                child: CircleAvatar(
+                  radius: 11,
+                  backgroundColor: railColor,
+                  child: Icon(p.deafened ? Icons.headset_off : Icons.mic_off, size: 14, color: danger),
+                ),
+              ),
+            if (p.sharing) const Positioned(left: -6, top: -4, child: LiveBadge(small: true)),
+            if (inIt && voice.isMutedForMe(p.id))
+              Positioned(
+                right: -4,
+                top: -4,
+                child: CircleAvatar(
+                  radius: 11,
+                  backgroundColor: railColor,
+                  child: const Icon(Icons.volume_off_rounded, size: 14, color: danger),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          shownName(p.name),
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.speaking ? speakingGreen : null),
+        ),
+      ],
+    ),
+  ),
+);
+
 /// Someone's camera in a DM or group call, in place of their round picture: wider, ringed green while they talk.
 class _CallCamera extends StatelessWidget {
-  const _CallCamera(this.voice, this.member);
+  const _CallCamera(this.voice, this.member, {this.height = 120});
   final VoiceController voice;
   final VoiceMember member;
+  final double height;
 
   @override
   Widget build(BuildContext context) => Container(
-    width: 160,
-    height: 120,
+    width: height * 4 / 3,
+    height: height,
     decoration: BoxDecoration(
       borderRadius: BorderRadius.circular(12),
       border: Border.all(color: member.speaking ? speakingGreen : Colors.transparent, width: 2),

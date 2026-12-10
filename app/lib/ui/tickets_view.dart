@@ -43,7 +43,7 @@ String get _platform => kIsWeb
     : isAndroid
     ? 'Android'
     : isIOS
-    ? 'iPhone'
+    ? 'iOS'
     : switch (defaultTargetPlatform) {
         TargetPlatform.windows => 'Windows',
         TargetPlatform.macOS => 'Mac',

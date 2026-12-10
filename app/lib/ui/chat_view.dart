@@ -1869,14 +1869,24 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (message.pending || message.failed || heldId != null) return;
     final box = bubbleKey.currentContext?.findRenderObject() as RenderBox?;
     if (box == null || !box.attached) return;
-    final rect = box.localToGlobal(Offset.zero) & box.size;
+    // Measured from the page layer the held message is shown on, not the window: on a PC the title bar (and on the
+    // website the download bar) sits above it, and the message would be lifted out that much lower.
+    final navigator = Navigator.of(context);
+    final layer = navigator.overlay?.context.findRenderObject() ?? navigator.context.findRenderObject();
+    final rect = box.localToGlobal(Offset.zero, ancestor: layer) & box.size;
     unawaited(HapticFeedback.mediumImpact());
     final canDeleteForAll = _canDeleteForAll(message);
     final actions = <_HoldAction>[
       if (!reactOnly) ...[
         if (!message.deleted) _HoldAction.reply,
         if (!message.deleted) _HoldAction.forward,
-        if (message.text.isNotEmpty) isLoneGifLink(message.text) ? _HoldAction.copyGif : _HoldAction.copy,
+        if (message.text.isNotEmpty)
+          isLoneGifLink(message.text)
+              ? _HoldAction.copyGif
+              // An invite or friend link shows as its card alone, so this is how to get the link itself.
+              : isLoneAppLink(message.text, chat.api)
+              ? _HoldAction.copyLink
+              : _HoldAction.copy,
         if (_copyablePicture(message)) _HoldAction.copyPicture,
         if (_savableMedia(message).isNotEmpty) _HoldAction.saveMedia,
         if (!message.deleted && (isLoneGifLink(message.text) || _gifPicture(message) != null)) _HoldAction.favouriteGif,
@@ -1927,6 +1937,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         case _HoldAction.forward:
           await _forward(message);
         case _HoldAction.copy:
+        case _HoldAction.copyLink:
         case _HoldAction.copyGif:
           // A GIF is copied as its link: pasted in a chat here (or Discord) it's the same GIF, still moving.
           await Clipboard.setData(ClipboardData(text: message.text.trim()));
@@ -4890,6 +4901,7 @@ enum _HoldAction {
   reply('Reply', Icons.undo_rounded),
   forward('Forward', Icons.redo_rounded),
   copy('Copy', Icons.copy_rounded),
+  copyLink('Copy link', Icons.link_rounded),
   copyGif('Copy GIF', Icons.gif_box_outlined),
   copyPicture('Copy image', Icons.image_outlined),
   saveMedia('Download', Icons.download_rounded),
@@ -4937,8 +4949,10 @@ class _HoldLayer extends StatelessWidget {
   static const _gap = 10.0;
 
   @override
-  Widget build(BuildContext context) {
-    final screen = MediaQuery.sizeOf(context);
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, c) => _build(context, c.biggest));
+
+  // [screen]: the page layer's size, which on a PC is the window less its title bar.
+  Widget _build(BuildContext context, Size screen) {
     final padding = MediaQuery.paddingOf(context);
     final top0 = padding.top + 12, bottom0 = screen.height - padding.bottom - 12;
     final barH = reactions == null ? 0.0 : _barHeight + _gap;
@@ -4981,15 +4995,23 @@ class _HoldLayer extends StatelessWidget {
       type: MaterialType.transparency,
       child: Stack(
         children: [
-          // The chat behind, dimmed and blurred. A tap here puts the message back.
+          // The chat behind, blurred and lightly dimmed. A tap here puts the message back. Its colours are made a
+          // little richer (as on an iPhone): a heavy black wash over the blur turned it grey and muddy.
           Positioned.fill(
             child: GestureDetector(
               onTap: () => Navigator.pop(context),
               child: AnimatedBuilder(
                 animation: animation,
                 builder: (context, _) => BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 10 * animation.value, sigmaY: 10 * animation.value),
-                  child: ColoredBox(color: Colors.black.withValues(alpha: .45 * animation.value)),
+                  filter: ImageFilter.compose(
+                    outer: _saturate(1 + .6 * animation.value),
+                    inner: ImageFilter.blur(
+                      sigmaX: 10 * animation.value,
+                      sigmaY: 10 * animation.value,
+                      tileMode: TileMode.mirror,
+                    ),
+                  ),
+                  child: ColoredBox(color: Colors.black.withValues(alpha: .2 * animation.value)),
                 ),
               ),
             ),
@@ -6149,4 +6171,16 @@ class _ReactionsSheetState extends State<_ReactionsSheet> {
       },
     );
   }
+}
+
+/// A colour filter that makes colours [s] times as saturated (1: as they are).
+ColorFilter _saturate(double s) {
+  const r = .2126, g = .7152, b = .0722;
+  final i = 1 - s;
+  return ColorFilter.matrix([
+    r * i + s, g * i, b * i, 0, 0, //
+    r * i, g * i + s, b * i, 0, 0,
+    r * i, g * i, b * i + s, 0, 0,
+    0, 0, 0, 1, 0,
+  ]);
 }

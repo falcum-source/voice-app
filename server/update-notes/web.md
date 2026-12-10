@@ -1,13 +1,26 @@
-<!-- id: 2026-12-10-search -->
+<!-- id: 2026-12-10-fonts -->
 ## Added
-- Right-click someone in voice to move them or disconnect them (if your role allows it).
+- Pin DMs and group chats to the top of Home (hold or right-click a chat).
+- Custom fonts: pick the app's font, and a font for your name that everyone sees.
+- Mark all as read clears every server, DM and group chat at once.
+- Drag the edge of the channels/DMs column, or the DM call panel, to resize it (double-click to reset).
+- Sounds when a stream starts or ends, and when someone starts or stops watching yours.
+- Viewer count in the call panel and stream health on the live bar.
+- Invite cards show the server's icon and online and member counts; hold or right-click to copy the link.
+- Forwarding shows each channel's server and icon.
 
 ## Fixed
-- Notification sounds are clearer, with less bass and no hiss at the end.
-- New-message notifications no longer arrive late.
-- Mutual servers and friends on profile cards are drop-downs.
-- Softer shadow under the search.
+- Sending a message always brings the chat down to the newest messages.
+- Middle-click scrolling works like Chrome's.
+- Zoomed pictures can't be dragged off screen.
+- Tapping "pinned" in a pin line goes to the pinned message.
+- Joining a server starts with its older messages read, and the inbox only shows tags from after you joined.
+- You can @mention yourself.
+- Smoother background glow, without hard bands.
+- /search shows rank name and this season's ranked K/D.
 
 ## To test
-- Moving and disconnecting someone from the voice room.
-- The new notification sounds.
+- Pinning chats and Mark all as read.
+- App and name fonts.
+- Resizing the side column.
+- Stream sounds and the viewer count.

@@ -1,7 +1,7 @@
 // Records that a platform's build has gone out, for its update post (see server/server.mjs and chat.mjs shareUpdate).
 // Run by the deploy jobs once that platform's build is published:
 //   node update-build.mjs <update-builds.json> <web|windows|android|ios> <version> <update-notes.md> [<from.json>]
-// Sets that platform's entry ({ id, version, text } from the notes that build was made with) in update-builds.json,
+// Sets that platform's entry ({ id, version, text, build } from the notes that build was made with) in update-builds.json,
 // keeping the other platforms' (taken from <from.json> when given, e.g. the deploy branch's copy before it's replaced).
 // Without notes (no file, or no <!-- id: ... --> line) the platform's entry is left as it was.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -16,7 +16,10 @@ try { if (existsSync(from)) builds = JSON.parse(readFileSync(from, 'utf8')) ?? {
 const file = existsSync(notesFile) ? readFileSync(notesFile, 'utf8') : '';
 const id = /^\s*<!--\s*id:\s*(.+?)\s*-->/.exec(file)?.[1];
 const text = file.replace(/^\s*<!--[\s\S]*?-->/, '').trim();
-if (id && text) builds[platform] = { id, version, text };
+// The build number (the run number the apps are built with): an app's post only reaches apps with that build or a
+// newer one (see server/chat.mjs viewerHasBuild). The website's has none.
+const build = Number.parseInt(process.env.UPDATE_BUILD || process.env.GITHUB_RUN_NUMBER || '', 10);
+if (id && text) builds[platform] = { id, version, text, ...(platform !== 'web' && Number.isSafeInteger(build) && { build }) };
 else console.log(`No update notes in ${notesFile}: ${platform}'s entry stays as it was.`);
 writeFileSync(out, JSON.stringify(builds, null, 2) + '\n');
 console.log(`${platform}: ${builds[platform] ? `${builds[platform].id} (${builds[platform].version})` : 'none'}`);

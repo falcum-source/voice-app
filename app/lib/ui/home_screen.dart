@@ -38,6 +38,7 @@ import 'server_settings.dart';
 import 'settings_screen.dart';
 import 'screen_share.dart' show LiveBadge;
 import 'snowfall.dart';
+import 'resize_edge.dart';
 import 'theme.dart';
 import 'swipe_back.dart';
 import 'voice_view.dart';
@@ -156,13 +157,20 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-/// The channels' and members' widths beside the chat (PC/tablet): narrower on a tablet or a small window.
-double _channelsWidth(double width) => width < 1200 ? 220 : 264;
+/// The channels' and members' widths beside the chat (PC/tablet): narrower on a tablet or a small window. The
+/// channels / DMs column can be dragged wider or narrower at its right edge ([AppState.channelsWidth]), keeping room
+/// for the chat.
+double _defaultChannelsWidth(double width) => width < 1200 ? 220 : 264;
+double _maxChannelsWidth(double width) => (width - 72 - 420).clamp(_minChannelsWidth, 520.0);
+const _minChannelsWidth = 180.0;
+double _channelsWidth(double width, AppState state) =>
+    (state.channelsWidth ?? _defaultChannelsWidth(width)).clamp(_minChannelsWidth, _maxChannelsWidth(width));
 double _membersWidth(double width) => width < 1200 ? 210 : 232;
 
 /// True when the chat would be too narrow with the member list beside it (a tablet held upright): the member list
 /// then slides over the chat instead.
-bool membersOverChat(double width) => width - 72 - _channelsWidth(width) - _membersWidth(width) < 480;
+bool membersOverChat(double width, AppState state) =>
+    width - 72 - _channelsWidth(width, state) - _membersWidth(width) < 480;
 
 class _WideLayout extends StatelessWidget {
   const _WideLayout(this.state);
@@ -174,42 +182,51 @@ class _WideLayout extends StatelessWidget {
     final inThisGroup = state.voice.connected && state.voice.groupId == group?.id;
     final width = MediaQuery.sizeOf(context).width;
     final membersWidth = _membersWidth(width);
-    final over = membersOverChat(width);
+    final over = membersOverChat(width, state);
     final membersOpen = over ? state.membersOver : state.showMembers;
     // The servers and the channels, with the call and you at the bottom across both (so there's no empty corner
     // beside them).
-    final side = SizedBox(
-      width: 72 + _channelsWidth(width),
-      child: Column(
-        children: [
-          Expanded(
-            child: Row(
-              children: [
-                GroupRail(state),
-                Expanded(
-                  child: ColoredBox(
-                    color: panelColor,
-                    child: Column(
-                      children: [
-                        Expanded(
-                          child: state.showFriends
-                              ? HomeSidebar(state)
-                              : _belowStatusBar(
-                                  group == null
-                                      ? (state.starting ? const LoadingChannels() : const SizedBox())
-                                      : RoomsPanel(state, group),
-                                ),
-                        ),
-                      ],
+    final side = ResizeEdge(
+      axis: Axis.horizontal,
+      onResize: (w) => state.setChannelsWidth((w - 72).clamp(_minChannelsWidth, _maxChannelsWidth(width))),
+      onDone: state.saveLayoutSizes,
+      onReset: () {
+        state.setChannelsWidth(null);
+        state.saveLayoutSizes();
+      },
+      child: SizedBox(
+        width: 72 + _channelsWidth(width, state),
+        child: Column(
+          children: [
+            Expanded(
+              child: Row(
+                children: [
+                  GroupRail(state),
+                  Expanded(
+                    child: ColoredBox(
+                      color: panelColor,
+                      child: Column(
+                        children: [
+                          Expanded(
+                            child: state.showFriends
+                                ? HomeSidebar(state)
+                                : _belowStatusBar(
+                                    group == null
+                                        ? (state.starting ? const LoadingChannels() : const SizedBox())
+                                        : RoomsPanel(state, group),
+                                  ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
-          UserBar(state),
-        ],
+            if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
+            UserBar(state),
+          ],
+        ),
       ),
     );
     final main = state.showFriends
@@ -355,7 +372,7 @@ class MembersButton extends StatelessWidget {
     builder: (context, _) {
       final width = MediaQuery.sizeOf(context).width;
       final wide = width >= 820;
-      final over = membersOverChat(width);
+      final over = membersOverChat(width, state);
       final shown = wide && (over ? state.membersOver : state.showMembers);
       return IconButton(
         tooltip: !wide ? 'Members' : (shown ? 'Hide members' : 'Show members'),
@@ -3612,6 +3629,13 @@ class UserBar extends StatelessWidget {
   const UserBar(this.state, {super.key});
   final AppState state;
 
+  /// Where the bar is on the screen, for your profile card to open up out of it.
+  static Rect? _barBox(BuildContext context) {
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return null;
+    return box.localToGlobal(Offset.zero) & box.size;
+  }
+
   @override
   Widget build(BuildContext context) {
     final voice = state.voice;
@@ -3646,6 +3670,7 @@ class UserBar extends StatelessWidget {
                             state,
                             state.user!,
                             server: state.showFriends ? null : state.group,
+                            above: _barBox(context),
                           ),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 4),

@@ -1869,6 +1869,8 @@ class Api {
       ..headers['x-e2ee'] = '1'
       // Which app this is, for the platform roles (see the server's app.mjs).
       ..headers['x-platform'] = platformName
+      // Its build, so an update's post only shows once this app has that build (see the server's chat.mjs).
+      ..headers['x-app-build'] = '${const int.fromEnvironment('APP_BUILD')}'
       ..headers.addAll({if (token != null) 'authorization': 'Bearer $token'});
     if (body != null) request.body = jsonEncode(body);
     late http.Response response;

@@ -79,7 +79,9 @@ class AppState extends ChangeNotifier {
       ..favorites = (() => favoriteEmojis)
       ..applyFavorites = _applyFavorites
       ..serverFolders = (() => serverLayout.toJson())
-      ..applyServerFolders = _applyServerLayout;
+      ..applyServerFolders = _applyServerLayout
+      ..pinnedDms = (() => pinnedDms)
+      ..applyPinnedDms = _applyPinnedDms;
     alerts.addListener(notifyListeners); // muting a server shows on its icon
   }
 
@@ -123,18 +125,23 @@ class AppState extends ChangeNotifier {
     unawaited(state.alerts.start());
     ChatCache.prefs = prefs;
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
-    iphoneFixesOn = (prefs.getStringList('iphoneFixes') ?? const []).toSet();
+    // Hidden for now (showIphoneFixes): none is used, and the saved ones stay saved.
+    iphoneFixesOn = showIphoneFixes ? (prefs.getStringList('iphoneFixes') ?? const []).toSet() : <String>{};
     state.askBeforeJoining = prefs.getBool('askBeforeJoining') ?? true;
     state.emojiHistory = prefs.getStringList('emojiHistory') ?? [];
     state.favoriteEmojis = prefs.getStringList('favoriteEmojis') ?? [];
+    state.pinnedDms = prefs.getStringList('pinnedDms') ?? [];
     try {
       state.serverLayout = ServerLayout.fromJson(jsonDecode(prefs.getString('serverFolders') ?? '[]'));
     } catch (_) {}
     state.voice.windowsEcho = prefs.getBool('windowsEcho') ?? true;
     state.voice.processing = MicProcessing(
       // Before there were strengths, noise suppression was only on or off.
-      noiseStrength: prefs.getInt('noiseStrength') ?? ((prefs.getBool('noiseSuppression') ?? true) ? 2 : 0),
-      noiseEngine: (prefs.getInt('noiseEngine') ?? 0).clamp(0, 2),
+      // The phone and Windows apps' strength is fixed for now (noiseLocked), and the iPhone's noise removal.
+      noiseStrength: noiseLocked
+          ? lockedNoiseStrength
+          : prefs.getInt('noiseStrength') ?? ((prefs.getBool('noiseSuppression') ?? true) ? 2 : 0),
+      noiseEngine: noiseLocked && isIOS ? lockedIphoneNoiseEngine : (prefs.getInt('noiseEngine') ?? 0).clamp(0, 2),
       // Off with headphones, on without (VoiceController.checkHeadphones); in the Windows app a setting.
       echoCancellation: Desktop.available ? state.voice.windowsEcho : !state.voice.headphones,
       // Automatic mic volume used to be on for everyone; now it starts off (it made microphones hiss).
@@ -164,6 +171,8 @@ class AppState extends ChangeNotifier {
     );
     state.downloadBarClosed = prefs.getBool('downloadBarClosed') ?? false;
     state.showMembers = prefs.getBool('showMembers') ?? true;
+    state.channelsWidth = prefs.getDouble('channelsWidth');
+    state.dmCallHeight = prefs.getDouble('dmCallHeight');
     state.voice.inputId = prefs.getString('micDevice');
     state.voice.cameraId = prefs.getString('cameraDevice');
     // How loud each person plays for you, by user id.
@@ -474,6 +483,30 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The DMs and group chats (their ids) you pinned to the top of your messages, newest pin first. Kept on your
+  /// account, so every device has the same ones.
+  List<String> pinnedDms = [];
+  static const maxPinnedDms = 50;
+  bool isDmPinned(DmChat dm) => pinnedDms.contains(dm.id);
+
+  /// Pins [dm] to the top of your messages, or unpins it. Gives whether it's pinned now.
+  bool togglePinDm(DmChat dm) {
+    final adding = !isDmPinned(dm);
+    if (adding && pinnedDms.length >= maxPinnedDms) throw 'You can pin up to $maxPinnedDms chats. Unpin one first.';
+    _applyPinnedDms(adding ? [dm.id, ...pinnedDms] : [...pinnedDms.where((id) => id != dm.id)]);
+    settingsSync.pinnedDmsChanged();
+    return adding;
+  }
+
+  /// The pinned conversations you're still in, newest pin first.
+  List<DmChat> get pinnedDmChats => [for (final id in pinnedDms) ?dms.where((d) => d.id == id).firstOrNull];
+
+  void _applyPinnedDms(List<String> ids) {
+    pinnedDms = [...ids.toSet()].take(maxPinnedDms).toList();
+    unawaited(_prefs.setStringList('pinnedDms', pinnedDms));
+    notifyListeners();
+  }
+
   void _applyFavorites(List<String> emojis) {
     favoriteEmojis = [...emojis.toSet()].take(maxFavoriteEmojis).toList();
     unawaited(_prefs.setStringList('favoriteEmojis', favoriteEmojis));
@@ -533,6 +566,32 @@ class AppState extends ChangeNotifier {
     showMembers = !showMembers;
     notifyListeners();
     await _prefs.setBool('showMembers', showMembers);
+  }
+
+  /// The width of the channels / DMs column (PC/tablet), dragged at its right edge; null for the default.
+  double? channelsWidth;
+
+  /// The height of the call panel at the top of a DM or group chat, dragged at its bottom edge; null to fit what's in
+  /// it. [resizingDmCall] is true while it's being dragged (it then follows the mouse without animating).
+  double? dmCallHeight;
+  bool resizingDmCall = false;
+
+  void setChannelsWidth(double? width) {
+    channelsWidth = width;
+    notifyListeners();
+  }
+
+  void setDmCallHeight(double? height, {bool resizing = false}) {
+    dmCallHeight = height;
+    resizingDmCall = resizing;
+    notifyListeners();
+  }
+
+  /// Keeps the dragged sizes for next time (after a drag, or a double-click back to the default).
+  Future<void> saveLayoutSizes() async {
+    final w = channelsWidth, h = dmCallHeight;
+    await (w == null ? _prefs.remove('channelsWidth') : _prefs.setDouble('channelsWidth', w));
+    await (h == null ? _prefs.remove('dmCallHeight') : _prefs.setDouble('dmCallHeight', h));
   }
 
   /// On a tablet (too narrow for the chat with the member list beside it), the member list slides over the chat
@@ -812,6 +871,8 @@ class AppState extends ChangeNotifier {
     unawaited(_prefs.remove('favoriteEmojis'));
     serverLayout = ServerLayout();
     unawaited(_prefs.remove('serverFolders'));
+    pinnedDms = [];
+    unawaited(_prefs.remove('pinnedDms'));
     showFriends = false;
     _lastDmId = null;
     alerts.clear();
@@ -842,9 +903,13 @@ class AppState extends ChangeNotifier {
     // The switch moves at once; reopening the microphone with the new settings (in a call) can take a while, or hang.
     final applying = voice.setProcessing(next);
     notifyListeners();
-    await _prefs.setInt('noiseStrength', next.noiseStrength);
-    await _prefs.setInt('noiseEngine', next.noiseEngine);
-    await _prefs.setBool('noiseSuppression', next.noiseSuppression);
+    // Fixed in the phone and Windows apps for now: keep the person's own choice saved for when it's a setting again.
+    // Windows and Android still choose their noise removal.
+    if (!noiseLocked) {
+      await _prefs.setInt('noiseStrength', next.noiseStrength);
+      await _prefs.setBool('noiseSuppression', next.noiseSuppression);
+    }
+    if (!(noiseLocked && isIOS)) await _prefs.setInt('noiseEngine', next.noiseEngine);
     await _prefs.setBool('autoGain.v2', next.autoGain);
     await _prefs.setDouble('micVolume', next.inputVolume);
     await _prefs.setDouble('micLevelTarget', next.levelTarget);

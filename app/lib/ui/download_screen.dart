@@ -57,7 +57,7 @@ class _DownloadBarState extends State<DownloadBar> {
                     children: [
                       Flexible(
                         child: Text(
-                          narrow ? 'Get the Destinova app' : 'Get Destinova for Windows, Android and iPhone',
+                          narrow ? 'Get the Destinova app' : 'Get Destinova for Windows, Android and iOS',
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                         ),
@@ -184,13 +184,13 @@ class _DownloadScreenState extends State<DownloadScreen> {
                     ),
                     _PlatformCard(
                       icon: Icons.phone_iphone,
-                      name: 'iPhone',
+                      name: 'iOS',
                       detail: 'Beta, through Apple’s TestFlight app.',
-                      button: 'Join the iPhone beta',
+                      button: 'Join the iOS beta',
                       onDownload: () => launchUrl(Uri.parse(testFlightUrl)),
                       steps: const [
                         'On your iPhone, install TestFlight from the App Store (it’s Apple’s free app for beta apps).',
-                        'Open this page on your iPhone and tap Join the iPhone beta.',
+                        'Open this page on your iPhone and tap Join the iOS beta.',
                         'In TestFlight, tap Accept, then Install.',
                         'Open Destinova from your home screen and sign in.',
                         'Had the beta before? In TestFlight, open Destinova, tap Stop Testing, then join again with the button.',

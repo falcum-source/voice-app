@@ -30,6 +30,7 @@ import 'headphones.dart';
 import 'mic_chain.dart';
 import 'noise_filter.dart';
 import 'phone_audio.dart';
+import 'screen_sound_room.dart';
 import 'sounds.dart';
 import 'track_volume.dart';
 
@@ -671,7 +672,8 @@ class VoiceController extends ChangeNotifier {
       final kbps = prefs.getInt('screenKbps');
       screenKbps = screenBitrates.contains(kbps) ? kbps : null;
       shareScreenSound = prefs.getBool('screenSound') ?? true;
-      pushToTalk = prefs.getBool('pttOn') ?? false;
+      // The phone apps have no input mode setting for now (phoneInputMode): always voice activity.
+      pushToTalk = (phoneInputMode || !isPhone) && (prefs.getBool('pttOn') ?? false);
       talkReleaseDelay = prefs.getBool('pttDelay') ?? true;
       final code = prefs.getInt('pttKey');
       talkKey = code == null || code == 0 ? null : TalkKey(code, prefs.getString('pttKeyName') ?? 'Key $code');
@@ -2555,26 +2557,26 @@ class VoiceController extends ChangeNotifier {
 
   Room _newRoom() {
     final filter = newNoiseFilter(strength: processing.noiseStrength, chain: processing.chain);
-    final room = Room(
-      roomOptions: RoomOptions(
-        defaultAudioCaptureOptions: processing.captureOptions(deviceId: _micId, filter: filter),
-        defaultAudioOutputOptions: AudioOutputOptions(deviceId: outputId),
-        defaultAudioPublishOptions: const AudioPublishOptions(dtx: true),
-        // Shared screens: each viewer gets them at the size they're shown, and nothing while they aren't on screen
-        // (another page open, the app in the background), which keeps the voice service's data use down.
-        adaptiveStream: true,
-        dynacast: true,
-        // The iPhone's shared screen (see setScreenShare), which LiveKit publishes itself: 1080p at 30 fps at most.
-        defaultScreenShareCaptureOptions: ScreenShareCaptureOptions(
-          useiOSBroadcastExtension: _iPhone,
-          maxFrameRate: 30,
-          params: _phoneScreen,
-        ),
-        defaultVideoPublishOptions: _iPhone
-            ? _iPhonePublish
-            : VideoPublishOptions(screenShareEncoding: _phoneScreen.encoding),
+    final roomOptions = RoomOptions(
+      defaultAudioCaptureOptions: processing.captureOptions(deviceId: _micId, filter: filter),
+      defaultAudioOutputOptions: AudioOutputOptions(deviceId: outputId),
+      defaultAudioPublishOptions: const AudioPublishOptions(dtx: true),
+      // Shared screens: each viewer gets them at the size they're shown, and nothing while they aren't on screen
+      // (another page open, the app in the background), which keeps the voice service's data use down.
+      adaptiveStream: true,
+      dynacast: true,
+      // The iPhone's shared screen (see setScreenShare), which LiveKit publishes itself: 1080p at 30 fps at most.
+      defaultScreenShareCaptureOptions: ScreenShareCaptureOptions(
+        useiOSBroadcastExtension: _iPhone,
+        maxFrameRate: 30,
+        params: _phoneScreen,
       ),
+      defaultVideoPublishOptions: _iPhone
+          ? _iPhonePublish
+          : VideoPublishOptions(screenShareEncoding: _phoneScreen.encoding),
     );
+    // A shared screen's sound goes out as stereo music (screen_sound_room.dart).
+    final room = roomWithStereoScreenSound(roomOptions);
     if (filter != null) _filters[room] = filter;
     return room;
   }
@@ -3144,8 +3146,10 @@ class VoiceController extends ChangeNotifier {
         final stream = publication.source == TrackSource.screenShareAudio;
         final watched = !stream || (_watching.contains(person.identity) && !streamMuted(person.identity));
         // The voice service sends a stream's sound from the moment you join until it hears it's turned off, which
-        // played half a second of it before you chose to watch: silence it here right away too.
-        if (stream) publication.track?.mediaStreamTrack.enabled = listen && watched;
+        // played half a second of it before you chose to watch: silence it here right away too (and by its volume,
+        // see [_applyVolumes]). Not on the iPhone: there a stream's sound switched off this way stayed silent once
+        // you watched, though it played on Windows; it stays on and only its volume silences it.
+        if (stream) publication.track?.mediaStreamTrack.enabled = _iPhone || (listen && watched);
         if (listen && watched) {
           publication.enable();
         } else {
@@ -3275,8 +3279,11 @@ class VoiceController extends ChangeNotifier {
       for (final publication in person.audioTrackPublications) {
         final track = publication.track;
         if (track == null) continue;
+        // A stream's sound plays only while you watch it (see [_applyListening]).
         final own = publication.source == TrackSource.screenShareAudio
-            ? (streamMuted(person.identity) ? 0.0 : streamVolumeOf(person.identity))
+            ? (streamMuted(person.identity) || !_watching.contains(person.identity)
+                  ? 0.0
+                  : streamVolumeOf(person.identity))
             : volumeOf(person.identity);
         unawaited(setTrackVolume(track, own * all).catchError((Object e) => debugPrint('Volume: $e')));
       }

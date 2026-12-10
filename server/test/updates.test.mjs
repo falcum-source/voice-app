@@ -108,18 +108,50 @@ test('each platform gets its own post, once its build is out, and notes already 
   await wait();
   await wait();
   assert.deepEqual(await posts(), ['Destinova 0.1.4', 'Destinova 0.1.5-test.9 on the web', 'Destinova 0.1.5-test.9 for Windows',
-    'Destinova 0.1.5-test.9 for Android', 'Destinova 0.1.5 for iPhone']);
+    'Destinova 0.1.5-test.9 for Android', 'Destinova 0.1.5 for iOS']);
 
   // Each app only sees the post for its own build (and posts not for one platform); an older app that doesn't say
   // which it is sees them all. The same for what's unread.
   const seen = async (platform, headers = { 'x-platform': platform }) => (await (await fetch(`${base}/api/channels/${channel}/messages`,
     { headers: { authorization: 'Bearer ' + ana.token, ...headers } })).json()).messages.filter(m => m.kind === 'update').map(m => m.text.split('\n')[0]);
   assert.deepEqual(await seen('windows'), ['Destinova 0.1.4', 'Destinova 0.1.5-test.9 for Windows']);
-  assert.deepEqual(await seen('ios'), ['Destinova 0.1.4', 'Destinova 0.1.5 for iPhone']);
+  assert.deepEqual(await seen('ios'), ['Destinova 0.1.4', 'Destinova 0.1.5 for iOS']);
   assert.deepEqual(await seen('web', { 'user-agent': 'Mozilla/5.0' }), ['Destinova 0.1.4', 'Destinova 0.1.5-test.9 on the web']);
   const unread = async platform => (await (await fetch(`${base}/api/groups/${group.id}`,
     { headers: { authorization: 'Bearer ' + ana.token, 'x-platform': platform } })).json()).group.channels.find(c => c.id === channel).unread;
   assert.equal(await unread('android'), 2);
   assert.equal(await unread('macos'), 5);
+  server.closeAllConnections(); server.close();
+});
+
+test("an app's update post only reaches apps that have that build, with its unread count; the website's reaches all", async () => {
+  const db = openDatabase(':memory:');
+  const builds = [{ id: 'b', version: '0.1.6', text: 'New', platform: 'ios', build: 500 },
+    { id: 'b', version: '0.1.6', text: 'New', platform: 'web', build: 500 }];
+  const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000, updateNotes: () => builds,
+    adminEmails: ['bld@example.com'] }).listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const call = async (path, { token, body, headers = {} } = {}) => (await fetch(base + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }), ...headers },
+    ...(body && { body: JSON.stringify(body) }),
+  })).json();
+  const ana = await call('/api/signup', { body: { email: 'bld@example.com', username: 'bldana', password: 'password123' } });
+  const group = (await call('/api/groups', { token: ana.token, body: { name: 'News' } })).group;
+  const channel = (await call(`/api/groups/${group.id}/channels`, { token: ana.token, body: { name: 'updates', kind: 'updates' } })).channel.id;
+  const seen = async headers => (await call(`/api/channels/${channel}/messages`, { token: ana.token, headers })).messages
+    .filter(m => m.kind === 'update').map(m => m.text.split('\n')[0]);
+  const unread = async headers => (await call(`/api/groups/${group.id}`, { token: ana.token, headers })).group.channels
+    .find(c => c.id === channel).unread;
+
+  // An iPhone still on an older build (or one that doesn't say its build) doesn't see it yet; with the build, it does.
+  assert.deepEqual(await seen({ 'x-platform': 'ios', 'x-app-build': '499' }), []);
+  assert.equal(await unread({ 'x-platform': 'ios', 'x-app-build': '499' }), 0);
+  assert.deepEqual(await seen({ 'x-platform': 'ios' }), []);
+  assert.deepEqual(await seen({ 'x-platform': 'ios', 'x-app-build': '500' }), ['Destinova 0.1.6 for iOS']);
+  assert.equal(await unread({ 'x-platform': 'ios', 'x-app-build': '501' }), 1);
+  // The website's post has no build: every browser sees it.
+  assert.deepEqual(await seen({ 'x-platform': 'web', 'x-app-build': '1' }), ['Destinova 0.1.6 on the web']);
   server.closeAllConnections(); server.close();
 });
