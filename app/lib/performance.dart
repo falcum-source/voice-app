@@ -950,6 +950,8 @@ class PerformanceRecorder extends ChangeNotifier {
       'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on (${look.snowQuality})' : 'off'}',
     );
     b.writeln('Sharing settings: ${_shareSettings(voice)}');
+    final h265Trouble = VoiceController.h265Trouble;
+    if (h265Trouble != null) b.writeln('H.265 given up on until the app is opened again: $h265Trouble');
     final serverCodecs = voice.serverVideoCodecs;
     if (serverCodecs != null) b.writeln('Voice server takes: $serverCodecs');
     final webrtc = WebRtcLibrary.reportLine;
