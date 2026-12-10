@@ -384,7 +384,7 @@ class AppScope extends InheritedWidget {
 /// Hangs up voice when the app closes, so you don't stay in the room for everyone else:
 /// the Windows close button, quitting on Mac/Linux, and the phone app being closed.
 void hangUpOnExit(AppState state) {
-  unawaited(runBeforeWindowCloses(state.leaveVoiceBeforeExit));
+  unawaited(runBeforeWindowCloses(state.prefs, state.leaveVoiceBeforeExit));
   AppLifecycleListener(
     onExitRequested: () async {
       await state.leaveVoiceBeforeExit();

@@ -13,6 +13,7 @@ add_executable(${BINARY_NAME} WIN32
   "main.cpp"
   "mic_chain_windows.cpp"
   "perf_graph.cpp"
+  "tray.cpp"
   "usage.cpp"
   "utils.cpp"
   "webrtc_library.cpp"
