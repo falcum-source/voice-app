@@ -105,6 +105,7 @@ class ChannelChat extends ChangeNotifier {
   ChatMessage? get firstUnread => unreadAllLoaded ? messages.where(_unseen).firstOrNull : null;
 
   String? _mark;
+  String? _lastPage; // the newest page from the server as last applied
   bool _closed = false;
   int _readSent = 0;
   DateTime _typingSent = DateTime.fromMillisecondsSinceEpoch(0);
@@ -163,6 +164,16 @@ class ChannelChat extends ChangeNotifier {
   }
 
   void _apply(ChannelPage page, {bool fromCache = false}) {
+    // The check every 25 seconds mostly finds nothing new: then nothing changes, nothing is saved and nothing is
+    // redrawn (each redraw rebuilds the whole chat).
+    if (!fromCache && page.raw != null) {
+      final text = jsonEncode(page.raw);
+      if (loaded && text == _lastPage) {
+        _mark = page.mark;
+        return;
+      }
+      _lastPage = text;
+    }
     channelName = page.name;
     kind = page.kind;
     chatId = page.chatId ?? chatId;
@@ -231,7 +242,7 @@ class ChannelChat extends ChangeNotifier {
   /// view rather than by scrolling, so not again straight after a failure.
   Future<void> loadOlder({bool auto = false}) async {
     if (loadingOlder || !more || !loaded) return;
-    if (auto && _olderFailed != null && DateTime.now().difference(_olderFailed!) < const Duration(seconds: 15)) return;
+    if (auto && _olderFailed != null && DateTime.now().difference(_olderFailed!) < const Duration(minutes: 1)) return;
     final first = messages.where((m) => m.seq > 0).firstOrNull;
     if (first == null) return;
     loadingOlder = true;
@@ -320,6 +331,7 @@ class ChannelChat extends ChangeNotifier {
     List<OutgoingPicture> morePictures = const [],
     OutgoingFile? file,
   }) async {
+    _lastPage = null; // the server's next answer is applied even if it looks the same as before
     final words = text.trim();
     if (words.isEmpty && picture == null && file == null) return;
     final temp = ChatMessage(
@@ -350,6 +362,7 @@ class ChannelChat extends ChangeNotifier {
   }
 
   Future<void> retry(ChatMessage failed) async {
+    _lastPage = null; // the server's next answer is applied even if it looks the same as before
     failed
       ..failed = false
       ..failReason = null
@@ -424,6 +437,7 @@ class ChannelChat extends ChangeNotifier {
 
   /// Its removed picture or video was appealed: it says so, and can't be appealed again.
   void appealed(ChatMessage failed) {
+    _lastPage = null; // the server's next answer is applied even if it looks the same as before
     failed
       ..appealId = null
       ..failReason = 'appeal sent. If it’s let through, you’ll get an email and can try again.';
@@ -431,6 +445,7 @@ class ChannelChat extends ChangeNotifier {
   }
 
   void discard(ChatMessage failed) {
+    _lastPage = null; // the server's next answer is applied even if it looks the same as before
     messages = [...messages]..remove(failed);
     notifyListeners();
   }
@@ -446,6 +461,7 @@ class ChannelChat extends ChangeNotifier {
 
   /// One reaction each: picking the one you already have takes it off.
   Future<void> react(ChatMessage message, String emoji) async {
+    _lastPage = null; // the server's next answer is applied even if it looks the same as before
     final before = message.reactions;
     final taking = message.myReaction == emoji;
     final next = <Reaction>[];
@@ -473,6 +489,7 @@ class ChannelChat extends ChangeNotifier {
   }
 
   Future<void> edit(ChatMessage message, String text) async {
+    _lastPage = null; // the server's next answer is applied even if it looks the same as before
     final before = (message.text, message.editedAt);
     final words = text.trim();
     if (words.isEmpty || words == message.text) return;
@@ -493,6 +510,7 @@ class ChannelChat extends ChangeNotifier {
 
   /// Pins or unpins [message]; shown at once, put back if it fails.
   Future<void> setPinned(ChatMessage message, bool pinned) async {
+    _lastPage = null; // the server's next answer is applied even if it looks the same as before
     message.pinned = pinned;
     notifyListeners();
     try {
@@ -511,6 +529,7 @@ class ChannelChat extends ChangeNotifier {
     bool multi = false,
     Duration? duration,
   }) async {
+    _lastPage = null; // the server's next answer is applied even if it looks the same as before
     final sent = await api.createPoll(
       channelId,
       question: question,
@@ -562,6 +581,7 @@ class ChannelChat extends ChangeNotifier {
   /// allowed) or, picked already, takes it back. Shown at once, put back if it fails. Votes on one poll go one at a
   /// time, the newest picks last, so the server ends up with what you see.
   Future<void> votePoll(ChatMessage message, int option) async {
+    _lastPage = null; // the server's next answer is applied even if it looks the same as before
     final id = message.id;
     final shown = _shown(id) ?? message;
     final poll = shown.poll;
@@ -597,11 +617,13 @@ class ChannelChat extends ChangeNotifier {
 
   /// Ends [message]'s poll now.
   Future<void> endPoll(ChatMessage message) async {
+    _lastPage = null; // the server's next answer is applied even if it looks the same as before
     message.poll = await api.endPoll(message.id) ?? message.poll;
     if (!_closed) notifyListeners();
   }
 
   Future<void> delete(ChatMessage message, {required bool forEveryone}) async {
+    _lastPage = null; // the server's next answer is applied even if it looks the same as before
     await api.deleteMessage(message.id, forEveryone: forEveryone);
     // Gone from the chat, for you and (for everyone) everyone else.
     messages = [...messages]..remove(message);
