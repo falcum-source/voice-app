@@ -1,6 +1,7 @@
 // Sharing your screen in a call, and watching the screens others share: the button, the shared screens, and a
 // full-screen view (zoom with the mouse wheel or by pinching).
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -87,7 +88,13 @@ class GoLiveDialog extends StatefulWidget {
 enum _ShareKind { screen, window, camera }
 
 class _GoLiveDialogState extends State<GoLiveDialog> {
-  late ScreenQuality _quality = widget.voice.screenQuality;
+  late ScreenQuality _picked = widget.voice.screenQuality;
+
+  /// Sharing a screen in the Windows app, nothing above your biggest screen's size is offered (a 1080p screen can't
+  /// go out at 1440p); a window or camera goes out at most at its own size once live (see VoiceController._sentAt).
+  double? get _screenHeight => _kind == _ShareKind.screen ? VoiceController.biggestScreen : null;
+
+  ScreenQuality get _quality => VoiceController.fitting(_picked, _screenHeight);
   late bool _sound = widget.voice.shareScreenSound;
   late bool _h265 = widget.voice.shareInH265;
   bool _canH265 = false;
@@ -260,9 +267,17 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             const SizedBox(height: 8),
             SegmentedButton<ScreenQuality>(
               showSelectedIcon: false,
-              segments: [for (final q in ScreenQuality.values) ButtonSegment(value: q, label: Text(q.label))],
+              segments: [
+                for (final q in ScreenQuality.values)
+                  ButtonSegment(
+                    value: q,
+                    label: Text(q.label),
+                    enabled: !VoiceController.tallerThan(q, _screenHeight),
+                    tooltip: VoiceController.tallerThan(q, _screenHeight) ? 'Bigger than your screen' : null,
+                  ),
+              ],
               selected: {_quality},
-              onSelectionChanged: (picked) => setState(() => _quality = picked.first),
+              onSelectionChanged: (picked) => setState(() => _picked = picked.first),
             ),
             const SizedBox(height: 6),
             Text(
@@ -634,6 +649,7 @@ class _LiveQualityButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final current = voice.liveScreenQuality;
+    final source = voice.liveSourceHeight;
     final hint = TextStyle(fontSize: 12, color: Theme.of(context).hintColor);
     Widget check(bool on) => SizedBox(width: 26, child: on ? const Icon(Icons.check_rounded, size: 18) : null);
     return PopupMenuButton<Object>(
@@ -647,12 +663,17 @@ class _LiveQualityButton extends StatelessWidget {
         for (final q in ScreenQuality.values)
           PopupMenuItem<Object>(
             value: q,
+            // Not above the size of what you share (a 1080p screen can't go out at 1440p).
+            enabled: q == current || !VoiceController.tallerThan(q, source),
             child: Row(
               children: [
                 check(q == current),
                 Text(q.label),
                 const SizedBox(width: 12),
-                Text('~${_uploadMbps(voice, q)} Mbit/s', style: hint),
+                Text(
+                  VoiceController.tallerThan(q, source) ? 'Bigger than what you share' : '~${_uploadMbps(voice, q)} Mbit/s',
+                  style: hint,
+                ),
               ],
             ),
           ),
@@ -1322,6 +1343,14 @@ class _CallDockState extends State<CallDock> {
   bool _chatOpen = false;
   /// Shrunk to a small pill in its corner (tap it to bring the box back).
   bool _chatSmall = false;
+  /// Where you dragged the box (or its pill): its bottom-left corner, as distance from the left and from the bottom.
+  /// None: its corner away from the bar. Kept while this stream is open.
+  Offset? _chatAt;
+  /// Where it is on screen now (kept inside the stream); dragging moves it from there.
+  Offset _chatShownAt = Offset.zero;
+
+  void _dragChat(DragUpdateDetails d) =>
+      setState(() => _chatAt = Offset(_chatShownAt.dx + d.delta.dx, _chatShownAt.dy - d.delta.dy));
   DmChat? _dm;
 
   @override
@@ -1450,7 +1479,7 @@ class _CallDockState extends State<CallDock> {
   // Your DMs in a small box shaped like a phone, in a corner over the stream: your conversations, and one opened in
   // it (Back to the list). Opening one opens it in the app too, so it's there once full screen closes. Minimize
   // shrinks it to a pill (who you're texting, and unread messages); tapping that brings the box back.
-  Widget _chatBox(BuildContext context, Size room) {
+  Widget _chatBox(BuildContext context, Size box) {
     final state = AppScope.of(context);
     return CallbackShortcuts(
       bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => setState(() => _chatSmall = true)},
@@ -1462,8 +1491,8 @@ class _CallDockState extends State<CallDock> {
           final showing = dm != null && chat != null && chat.channelId == dm.channelId ? chat : null;
           if (_chatSmall) return _chatPill(state, showing == null ? null : dm);
           return Container(
-            width: room.width < 400 ? room.width - 24 : 350,
-            height: (room.height - 40).clamp(200.0, 640.0),
+            width: box.width,
+            height: box.height,
             decoration: BoxDecoration(
               color: const Color(0xF0111215),
               border: Border.all(color: Colors.white.withValues(alpha: .12), width: 1.5),
@@ -1474,7 +1503,12 @@ class _CallDockState extends State<CallDock> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Container(
+                // Its top bar moves the box around the stream.
+                MouseRegion(
+                  cursor: SystemMouseCursors.move,
+                  child: GestureDetector(
+                    onPanUpdate: _dragChat,
+                    child: Container(
                   height: 56,
                   padding: const EdgeInsets.only(left: 6, right: 4, top: 4),
                   decoration: BoxDecoration(
@@ -1521,6 +1555,8 @@ class _CallDockState extends State<CallDock> {
                       ),
                     ],
                   ),
+                    ),
+                  ),
                 ),
                 Expanded(
                   child: showing != null
@@ -1545,7 +1581,10 @@ class _CallDockState extends State<CallDock> {
   // The chat box minimized: who you're texting (or Messages), and how many messages you haven't read.
   Widget _chatPill(AppState state, DmChat? dm) {
     final unread = state.dmUnread;
-    return Material(
+    // Dragged, it moves (with the box it opens into); tapped, it opens.
+    return GestureDetector(
+      onPanUpdate: _dragChat,
+      child: Material(
       color: const Color(0xF0111215),
       shape: StadiumBorder(side: BorderSide(color: Colors.white.withValues(alpha: .12), width: 1.5)),
       elevation: 6,
@@ -1589,7 +1628,22 @@ class _CallDockState extends State<CallDock> {
           ),
         ),
       ),
+    ),
     );
+  }
+
+  // The chat box where it goes: where you dragged it, or its corner; as tall as fits above that, up to a phone's.
+  Widget _placedChatBox(BuildContext context, FullScreenControlsSide side, BoxConstraints size) {
+    final width = size.maxWidth < 400 ? size.maxWidth - 24 : 350.0;
+    final low = side == FullScreenControlsSide.bottom && size.maxWidth < 1400 ? 120.0 : 20.0;
+    final wanted = _chatAt ?? Offset(side == FullScreenControlsSide.right ? 20 : size.maxWidth - 20 - width, low);
+    final at = Offset(
+      wanted.dx.clamp(0.0, math.max(0.0, size.maxWidth - width)),
+      wanted.dy.clamp(0.0, math.max(0.0, size.maxHeight - 260)),
+    );
+    _chatShownAt = at;
+    final height = (size.maxHeight - at.dy - 20).clamp(200.0, 640.0);
+    return Positioned(left: at.dx, bottom: at.dy, child: _chatBox(context, Size(width, height)));
   }
 
   // Who's streaming (picture, name, LIVE), or the page's title for a camera or your own stream: under each other in
@@ -1766,23 +1820,10 @@ class _CallDockState extends State<CallDock> {
             child: Stack(
               children: [
                 Positioned.fill(child: widget.child),
-                // Your DMs in a box like a phone's, in the bottom corner away from the bar: bottom left when the bar
-                // is on the right, bottom right beside the dock (above it in a narrow window).
-                if (widget.chat && _chatOpen)
-                  Positioned(
-                    left: side == FullScreenControlsSide.right ? 20 : null,
-                    right: side == FullScreenControlsSide.right ? null : 20,
-                    bottom: side == FullScreenControlsSide.bottom && size.maxWidth < 1400 ? 120 : 20,
-                    child: SafeArea(
-                      child: _chatBox(
-                        context,
-                        Size(
-                          size.maxWidth,
-                          size.maxHeight - (side == FullScreenControlsSide.bottom && size.maxWidth < 1400 ? 120 : 20),
-                        ),
-                      ),
-                    ),
-                  ),
+                // Your DMs in a box like a phone's, at first in the bottom corner away from the bar: bottom left
+                // when the bar is on the right, bottom right beside the dock (above it in a narrow window).
+                // Dragged by its top bar (or its pill), it stays where you put it, kept inside the stream.
+                if (widget.chat && _chatOpen) _placedChatBox(context, side, size),
                 if (side == FullScreenControlsSide.right)
                   Positioned(
                     right: 20,
