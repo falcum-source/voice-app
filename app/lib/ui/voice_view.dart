@@ -799,7 +799,7 @@ class StreamViewersRow extends StatelessWidget {
 }
 
 /// Your stream's details, kept up to date while open: what's sent, whether it keeps up, and what helps.
-Future<void> showStreamHealth(BuildContext context, VoiceController voice) => showDialog<void>(
+Future<void> showStreamHealth(BuildContext context, VoiceController voice) => showAppDialog<void>(
   context: context,
   builder: (context) => ValueListenableBuilder<StreamHealth?>(
     valueListenable: voice.screenHealth,

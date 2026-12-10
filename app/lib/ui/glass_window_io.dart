@@ -47,6 +47,18 @@ Future<void> setSeeThrough(bool on, {String style = 'clear'}) async {
   if (!canSeeThrough || (on == _on && style == _style)) return;
   _on = on;
   _style = style;
+  await _send();
+}
+
+/// Sends the glass to the window again as it's set now. At startup window_manager (title bar, colour, show, focus)
+/// and the first frames can drop what was set before them, so the window opened without its blur until something
+/// (e.g. clicking another window) put it back.
+Future<void> reapplySeeThrough() async {
+  if (canSeeThrough && _on) await _send();
+}
+
+Future<void> _send() async {
+  final on = _on, style = _style;
   final build = _build;
   final (accent, tint, backdrop, extend) = !on
       ? (0, 0, 1, false)
