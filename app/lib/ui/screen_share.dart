@@ -12,12 +12,16 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../api.dart' show shownName;
+import '../api.dart' show DmChat, shownName;
 import '../desktop.dart';
 import '../hevc_extension.dart';
+import '../main.dart' show AppScope;
+import '../state.dart' show AppState;
 import '../page_title.dart' show setPageFullScreen;
 import '../track_volume.dart' show maxPersonVolume;
 import '../voice.dart';
+import 'chat_view.dart' show ChatView;
+import 'dms_view.dart' show DmAvatar, DmList, newMessage;
 import 'snowfall.dart' show SnowShield;
 import 'stream_stats.dart';
 import 'theme.dart';
@@ -1234,6 +1238,7 @@ class _FullScreen extends StatelessWidget {
           voice,
           title: title,
           stream: stream,
+          chat: true,
           child: Stack(
             children: [
               Positioned.fill(
@@ -1304,8 +1309,12 @@ class CallDock extends StatefulWidget {
     this.closeLabel = 'Close full screen',
     this.closeIcon = Icons.close_rounded,
     this.onFullScreen,
+    this.chat = false,
   });
   final VoiceController voice;
+  /// A chat button that opens your DMs in a panel beside the stream (on a stream watched full screen; a DM's call
+  /// panel has its chat beside it already).
+  final bool chat;
   final String title;
   /// The bar's close button (none: it closes the page it's on).
   final VoidCallback? onClose;
@@ -1329,6 +1338,11 @@ class _CallDockState extends State<CallDock> {
   bool _shown = true;
   bool _onDock = false;
   Timer? _hide;
+  /// The DMs panel beside the stream is open, and the conversation open in it (none: the list).
+  bool _chatOpen = false;
+  /// Shrunk to a small pill in its corner (tap it to bring the box back).
+  bool _chatSmall = false;
+  DmChat? _dm;
 
   @override
   void initState() {
@@ -1407,6 +1421,196 @@ class _CallDockState extends State<CallDock> {
       ),
     ),
   );
+
+  // Opens or closes your DMs beside the stream; its badge counts the messages you haven't read.
+  Widget _chatButton(BuildContext context) {
+    final state = AppScope.of(context);
+    return ListenableBuilder(
+      listenable: state,
+      builder: (context, _) {
+        final unread = state.dmUnread;
+        return Badge(
+          isLabelVisible: unread > 0 && (!_chatOpen || _chatSmall),
+          label: Text(unread > 99 ? '99+' : '$unread'),
+          backgroundColor: danger,
+          textColor: Colors.white,
+          offset: const Offset(-2, 2),
+          child: Tooltip(
+            message: _chatOpen && !_chatSmall ? 'Close messages' : 'Messages',
+            child: Material(
+              color: _chatOpen && !_chatSmall ? Colors.white : cardColor,
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: () => setState(() {
+                  // Shrunk: brings the box back; otherwise opens or closes it.
+                  if (_chatOpen && _chatSmall) {
+                    _chatSmall = false;
+                  } else {
+                    _chatOpen = !_chatOpen;
+                    _chatSmall = false;
+                  }
+                }),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Icon(
+                    Icons.chat_bubble_rounded,
+                    size: 26,
+                    color: _chatOpen && !_chatSmall ? Colors.black : Colors.white,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  // Your DMs in a small box shaped like a phone, in a corner over the stream: your conversations, and one opened in
+  // it (Back to the list). Opening one opens it in the app too, so it's there once full screen closes. Minimize
+  // shrinks it to a pill (who you're texting, and unread messages); tapping that brings the box back.
+  Widget _chatBox(BuildContext context, Size room) {
+    final state = AppScope.of(context);
+    return CallbackShortcuts(
+      bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => setState(() => _chatSmall = true)},
+      child: ListenableBuilder(
+        listenable: state,
+        builder: (context, _) {
+          final dm = _dm;
+          final chat = state.chat;
+          final showing = dm != null && chat != null && chat.channelId == dm.channelId ? chat : null;
+          if (_chatSmall) return _chatPill(state, showing == null ? null : dm);
+          return Container(
+            width: room.width < 400 ? room.width - 24 : 350,
+            height: (room.height - 40).clamp(200.0, 640.0),
+            decoration: BoxDecoration(
+              color: const Color(0xF0111215),
+              border: Border.all(color: Colors.white.withValues(alpha: .12), width: 1.5),
+              borderRadius: BorderRadius.circular(28),
+              boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  height: 56,
+                  padding: const EdgeInsets.only(left: 6, right: 4, top: 4),
+                  decoration: BoxDecoration(
+                    border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: .08))),
+                  ),
+                  child: Row(
+                    children: [
+                      if (showing != null) ...[
+                        IconButton(
+                          tooltip: 'All messages',
+                          icon: const Icon(Icons.arrow_back_rounded),
+                          onPressed: () => setState(() => _dm = null),
+                        ),
+                        DmAvatar(dm!, myId: state.user?.id ?? '', size: 28),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            dm.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ] else ...[
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Text('Messages', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                        ),
+                        IconButton(
+                          tooltip: 'New message or group chat',
+                          icon: const Icon(Icons.edit_square, size: 20),
+                          onPressed: () => newMessage(context, state),
+                        ),
+                      ],
+                      IconButton(
+                        tooltip: 'Minimize',
+                        icon: const Icon(Icons.minimize_rounded),
+                        onPressed: () => setState(() => _chatSmall = true),
+                      ),
+                      IconButton(
+                        tooltip: 'Close messages',
+                        icon: const Icon(Icons.close_rounded),
+                        onPressed: () => setState(() => _chatOpen = false),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: showing != null
+                      ? ChatView(state, showing, showHeader: false, key: ObjectKey(showing))
+                      : DmList(
+                          state,
+                          showHeader: false,
+                          onOpen: (dm) {
+                            state.openDmChat(dm);
+                            setState(() => _dm = dm);
+                          },
+                        ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // The chat box minimized: who you're texting (or Messages), and how many messages you haven't read.
+  Widget _chatPill(AppState state, DmChat? dm) {
+    final unread = state.dmUnread;
+    return Material(
+      color: const Color(0xF0111215),
+      shape: StadiumBorder(side: BorderSide(color: Colors.white.withValues(alpha: .12), width: 1.5)),
+      elevation: 6,
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: () => setState(() => _chatSmall = false),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (dm != null)
+                DmAvatar(dm, myId: state.user?.id ?? '', size: 28)
+              else
+                const Padding(padding: EdgeInsets.all(4), child: Icon(Icons.chat_bubble_rounded, size: 20)),
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 160),
+                child: Text(
+                  dm?.title ?? 'Messages',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+              if (unread > 0) ...[
+                const SizedBox(width: 8),
+                Badge(
+                  label: Text(unread > 99 ? '99+' : '$unread'),
+                  backgroundColor: danger,
+                  textColor: Colors.white,
+                ),
+              ],
+              IconButton(
+                tooltip: 'Close messages',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.close_rounded, size: 18),
+                onPressed: () => setState(() => _chatOpen = false),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   // Who's streaming (picture, name, LIVE), or the page's title for a camera or your own stream: under each other in
   // the bar on the right, beside each other in the dock at the bottom.
@@ -1490,6 +1694,7 @@ class _CallDockState extends State<CallDock> {
             mainAxisSize: MainAxisSize.min,
             children: [
               _barButton(widget.closeIcon, widget.closeLabel, widget.onClose ?? () => Navigator.maybePop(context)),
+              if (widget.chat) ...[const SizedBox(height: 10), _chatButton(context)],
               if (widget.onFullScreen != null) ...[
                 const SizedBox(height: 10),
                 _barButton(Icons.fullscreen_rounded, 'Full screen', widget.onFullScreen!),
@@ -1544,8 +1749,9 @@ class _CallDockState extends State<CallDock> {
                 ],
                 _divider(upright: true),
                 CallControls(voice),
-                // Close (back to the call panel) and full screen at the far right.
+                // Messages, Close (back to the call panel) and full screen at the far right.
                 _divider(upright: true),
+                if (widget.chat) ...[_chatButton(context), const SizedBox(width: 16)],
                 _barButton(widget.closeIcon, widget.closeLabel, widget.onClose ?? () => Navigator.maybePop(context)),
                 if (widget.onFullScreen != null) ...[
                   const SizedBox(width: 16),
@@ -1580,6 +1786,23 @@ class _CallDockState extends State<CallDock> {
             child: Stack(
               children: [
                 Positioned.fill(child: widget.child),
+                // Your DMs in a box like a phone's, in the bottom corner away from the bar: bottom left when the bar
+                // is on the right, bottom right beside the dock (above it in a narrow window).
+                if (widget.chat && _chatOpen)
+                  Positioned(
+                    left: side == FullScreenControlsSide.right ? 20 : null,
+                    right: side == FullScreenControlsSide.right ? null : 20,
+                    bottom: side == FullScreenControlsSide.bottom && size.maxWidth < 1400 ? 120 : 20,
+                    child: SafeArea(
+                      child: _chatBox(
+                        context,
+                        Size(
+                          size.maxWidth,
+                          size.maxHeight - (side == FullScreenControlsSide.bottom && size.maxWidth < 1400 ? 120 : 20),
+                        ),
+                      ),
+                    ),
+                  ),
                 if (side == FullScreenControlsSide.right)
                   Positioned(
                     right: 20,
