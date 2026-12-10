@@ -1735,6 +1735,26 @@ class VoiceController extends ChangeNotifier {
   bool get sharingScreen =>
       _room?.localParticipant?.videoTrackPublications.any((p) => p.source == TrackSource.screenShareVideo) ?? false;
 
+  /// What the voice server asks your shared screen to send right now, per codec (it asks for another codec when a
+  /// viewer can't play the one the screen is shared in), and the extra codecs this app has started for it. For the
+  /// performance report; null when you share nothing.
+  String? get screenCodecsAsked {
+    for (final p in _room?.localParticipant?.videoTrackPublications ?? const <LocalTrackPublication<LocalVideoTrack>>[]) {
+      if (p.source != TrackSource.screenShareVideo) continue;
+      final track = p.track;
+      if (track == null) continue;
+      final asked = [
+        // ignore: invalid_use_of_internal_member
+        for (final c in track.subscribedCodecs)
+          '${c.codec} ${c.qualities.any((q) => q.enabled) ? [for (final q in c.qualities) if (q.enabled) q.quality.name.toLowerCase()].join('+') : 'off'}',
+      ];
+      final extra = track.simulcastCodecs.keys.toList();
+      return '${asked.isEmpty ? 'nothing yet' : asked.join(', ')}; '
+          'extra codecs started: ${extra.isEmpty ? 'none' : extra.join(', ')}';
+    }
+    return null;
+  }
+
   /// Phones: your shared screen's sound is going out, mixed into the microphone's stream (a phone's voice engine
   /// sends one recorded stream; see setScreenSound). The microphone then stays on while you share (see [_applyMic]).
   bool _screenSoundOn = false;
