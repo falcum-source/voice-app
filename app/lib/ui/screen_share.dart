@@ -1376,14 +1376,15 @@ class _CallDockState extends State<CallDock> {
   bool _chatOpen = false;
   /// Shrunk to a small pill in its corner (tap it to bring the box back).
   bool _chatSmall = false;
-  /// Where you dragged the box (or its pill): its bottom-left corner, as distance from the left and from the bottom.
-  /// None: its corner away from the bar. Kept while this stream is open.
+  /// Where you dragged the box (or its pill): its top-left corner. None: its corner away from the bar. Kept while this
+  /// stream is open.
   Offset? _chatAt;
   /// Where it is on screen now (kept inside the stream); dragging moves it from there.
   Offset _chatShownAt = Offset.zero;
 
   void _dragChat(DragUpdateDetails d) =>
-      setState(() => _chatAt = Offset(_chatShownAt.dx + d.delta.dx, _chatShownAt.dy - d.delta.dy));
+      // Every move adds up, also several before the next frame (else the box falls behind the mouse).
+      setState(() => _chatAt = _chatShownAt += d.delta);
   DmChat? _dm;
 
   @override
@@ -1665,18 +1666,29 @@ class _CallDockState extends State<CallDock> {
     );
   }
 
-  // The chat box where it goes: where you dragged it, or its corner; as tall as fits above that, up to a phone's.
+  // The chat box where it goes: where you dragged it (it moves with the mouse, its size stays), or its corner; kept
+  // wholly on the stream. Minimized, its pill sits where the box's bottom was, so it opens back into the same place.
   Widget _placedChatBox(BuildContext context, FullScreenControlsSide side, BoxConstraints size) {
     final width = size.maxWidth < 400 ? size.maxWidth - 24 : 350.0;
+    final height = math.min(size.maxHeight, (size.maxHeight - 40).clamp(200.0, 640.0));
     final low = side == FullScreenControlsSide.bottom && size.maxWidth < 1400 ? 120.0 : 20.0;
-    final wanted = _chatAt ?? Offset(side == FullScreenControlsSide.right ? 20 : size.maxWidth - 20 - width, low);
+    final wanted =
+        _chatAt ??
+        Offset(
+          side == FullScreenControlsSide.right ? 20 : size.maxWidth - 20 - width,
+          size.maxHeight - low - height,
+        );
     final at = Offset(
       wanted.dx.clamp(0.0, math.max(0.0, size.maxWidth - width)),
-      wanted.dy.clamp(0.0, math.max(0.0, size.maxHeight - 260)),
+      wanted.dy.clamp(0.0, math.max(0.0, size.maxHeight - height)),
     );
     _chatShownAt = at;
-    final height = (size.maxHeight - at.dy - 20).clamp(200.0, 640.0);
-    return Positioned(left: at.dx, bottom: at.dy, child: _chatBox(context, Size(width, height)));
+    const pillHeight = 54.0;
+    return Positioned(
+      left: at.dx,
+      top: _chatSmall ? at.dy + height - pillHeight : at.dy,
+      child: _chatBox(context, Size(width, height)),
+    );
   }
 
   // Who's streaming (picture, name, LIVE), or the page's title for a camera or your own stream: under each other in
