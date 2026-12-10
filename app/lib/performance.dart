@@ -76,6 +76,13 @@ class WatchedStream {
     this.dropped = 0,
     this.lost = 0,
     this.freezes = 0,
+    this.codec,
+    this.packets,
+    this.framesIn,
+    this.framesDecoded,
+    this.keyFrames,
+    this.keyFrameRequests,
+    this.arriving = true,
   });
 
   final String name;
@@ -90,6 +97,22 @@ class WatchedStream {
   final int dropped;
   final int lost;
   final int freezes;
+
+  /// The codec it comes in (e.g. "H265"), as agreed with the voice server.
+  final String? codec;
+
+  /// Packets and whole frames that came in, and frames decoded, since the reading before: where a stream stays black,
+  /// these show whether nothing arrives, frames arrive but aren't put together, or the decoder makes nothing of them.
+  final int? packets;
+  final int? framesIn;
+  final int? framesDecoded;
+
+  /// Key frames decoded, and key frames asked for from the sharer (PLI), since watching started.
+  final int? keyFrames;
+  final int? keyFrameRequests;
+
+  /// False when you watch this stream but no video comes in for it at all (no stats from WebRTC).
+  final bool arriving;
 }
 
 class PerfSample {
@@ -243,6 +266,8 @@ class PerformanceRecorder extends ChangeNotifier {
     events.clear();
     _lastEncoder.clear();
     _lastDecoder.clear();
+    _lastArriving.clear();
+    _lastWatchedCodec.clear();
     _lastLimit.clear();
     _lastSending.clear();
     _wasSharing = null;
@@ -359,6 +384,8 @@ class PerformanceRecorder extends ChangeNotifier {
   final _lastEncoder = <String, String>{};
   final _lastCodec = <String, String>{};
   final _lastDecoder = <String, String>{};
+  final _lastArriving = <String, bool>{};
+  final _lastWatchedCodec = <String, String>{};
   final _lastLimit = <String, String>{};
   final _lastSending = <String, bool>{};
   bool? _wasSharing;
@@ -398,6 +425,7 @@ class PerformanceRecorder extends ChangeNotifier {
       ({int? width, int? height, double? fps})? captured;
       final sent = <SentCopy>[];
       final watched = <WatchedStream>[];
+      final arriving = <String>{};
       final seen = <String, Map<String, Object?>>{};
       // Senders left over from an earlier share (their track is gone) have no media source; where the stats name
       // sources at all, they're skipped, so they don't show as extra paused copies.
@@ -446,7 +474,9 @@ class PerformanceRecorder extends ChangeNotifier {
         } else if (r.type == 'inbound-rtp') {
           final name = watchedNames[v['trackIdentifier']];
           if (name == null) continue;
+          arriving.add(v['trackIdentifier'] as String);
           final frames = _delta(r.id, v, 'framesDecoded');
+          final mime = byId[v['codecId']]?.values['mimeType'] as String?;
           final decodeSeconds = _delta(r.id, v, 'totalDecodeTime');
           final bytesPerMs = _rate(r.id, v, 'bytesReceived', ms);
           watched.add(
@@ -461,10 +491,19 @@ class PerformanceRecorder extends ChangeNotifier {
               dropped: max(0, _delta(r.id, v, 'framesDropped')?.round() ?? 0),
               lost: max(0, _delta(r.id, v, 'packetsLost')?.round() ?? 0),
               freezes: _int(v['freezeCount']) ?? 0,
+              codec: mime?.split('/').last,
+              packets: _delta(r.id, v, 'packetsReceived')?.round(),
+              framesIn: _delta(r.id, v, 'framesReceived')?.round(),
+              framesDecoded: frames?.round(),
+              keyFrames: _int(v['keyFramesDecoded']),
+              keyFrameRequests: _int(v['pliCount']),
             ),
           );
           seen[r.id] = v;
         }
+      }
+      for (final e in watchedNames.entries) {
+        if (!arriving.contains(e.key)) watched.add(WatchedStream(name: e.value, arriving: false));
       }
       _before
         ..clear()
@@ -619,6 +658,16 @@ class PerformanceRecorder extends ChangeNotifier {
       ..clear()
       ..addAll(names);
     for (final w in s.watched) {
+      if (_lastArriving[w.name] != w.arriving) {
+        if (!w.arriving) _event(s.time, '${w.name}: no video arriving');
+        if (w.arriving && _lastArriving[w.name] == false) _event(s.time, '${w.name}: video arriving');
+        _lastArriving[w.name] = w.arriving;
+      }
+      final codec = w.codec;
+      if (codec != null && _lastWatchedCodec[w.name] != codec) {
+        _event(s.time, '${w.name}: comes in $codec');
+        _lastWatchedCodec[w.name] = codec;
+      }
       final decoder = w.decoder;
       if (decoder == null || decoder.isEmpty) continue;
       final before = _lastDecoder[w.name];
@@ -697,9 +746,16 @@ class PerformanceRecorder extends ChangeNotifier {
     ].join(', ');
   }
 
-  static String streamLine(WatchedStream w) => [
+  static String streamLine(WatchedStream w) => !w.arriving
+      ? '${w.name}: no video arriving'
+      : [
     '${w.name}: ${_size(w.width, w.height)} ${_fps(w.fps)}',
     if (w.kbps != null) _kbps(w.kbps),
+    if (w.codec != null) w.codec!,
+    // Nothing shown: where it stops between the voice server and the screen.
+    if (w.framesDecoded == 0)
+      '${w.packets ?? '?'} packets in, ${w.framesIn ?? '?'} frames in, none decoded'
+          '${w.keyFrameRequests == null ? '' : ', ${w.keyFrameRequests} key frames asked for'}',
     'decoded on ${codecPlace(w.decoder)}',
     if (w.decodeMs != null) _ms(w.decodeMs),
     if (w.dropped > 0) '${w.dropped} frames dropped',
@@ -955,14 +1011,26 @@ class PerformanceRecorder extends ChangeNotifier {
         for (final w in s.watched) w.name,
     };
     for (final name in names) {
-      final streams = [for (final s in list) ...s.watched.where((w) => w.name == name)];
+      final all = [for (final s in list) ...s.watched.where((w) => w.name == name)];
+      final streams = all.where((w) => w.arriving).toList();
+      if (streams.isEmpty) {
+        b.writeln('  Watching $name: no video arrived in any reading');
+        continue;
+      }
+      final last = streams.last;
+      final notDecoded = streams.where((w) => w.framesDecoded == 0).length;
       final fps = _stats(streams.map((w) => w.fps));
       final ms = _stats(streams.map((w) => w.decodeMs));
       final dropped = streams.fold(0, (a, w) => a + w.dropped);
       b.writeln(
         '  Watching $name: ${_size(streams.last.width, streams.last.height)}, ${fps?.avg.round() ?? '?'} fps average'
         '${ms == null ? '' : ', ${ms.avg.toStringAsFixed(1)} ms per frame to decode'}'
-        ', decoded on ${codecPlace(streams.last.decoder)}, $dropped frames dropped, ${streams.last.freezes} freezes',
+        ', decoded on ${codecPlace(last.decoder)}, $dropped frames dropped, ${last.freezes} freezes'
+        '${last.codec == null ? '' : ', in ${last.codec}'}'
+        '${last.keyFrames == null ? '' : ', ${last.keyFrames} key frames decoded'}'
+        '${last.keyFrameRequests == null ? '' : ', ${last.keyFrameRequests} key frames asked for'}'
+        '${notDecoded == 0 ? '' : ', nothing decoded in $notDecoded of ${streams.length} readings'}'
+        '${streams.length < all.length ? ', no video arriving in ${all.length - streams.length} readings' : ''}',
       );
     }
     b.writeln();
