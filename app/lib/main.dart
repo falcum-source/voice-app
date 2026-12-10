@@ -32,6 +32,7 @@ import 'ui/middle_click_scroll.dart';
 import 'ui/mini_player.dart';
 import 'ui/snowfall.dart';
 import 'ui/theme.dart';
+import 'ui/update_check.dart';
 import 'ui/voice_view.dart' show openCurrentCall;
 import 'ui/window_active.dart';
 import 'ui/window_frame.dart';
@@ -94,6 +95,8 @@ void launch(AppState state) {
   Timer(const Duration(seconds: 10), WebRtcLibrary.confirmStarted);
   // Windows: if it's set to open when Windows starts, the entry points at this copy of the app.
   refreshStartWithWindows();
+  // Windows: "Check for updates" in the tray icon's menu.
+  if (hasCustomTitleBar) CloseToTray.setCheckUpdates(app.checkForUpdates);
   // Android: says so when voice stopped in the background because Android limits the app there.
   watchBackgroundLimits(state, app.showBackgroundLimitWarning);
   // Android: if the app closed unexpectedly last time, says so, with the report to copy (and sends it to us).
@@ -254,6 +257,16 @@ class DestinovaApp extends StatelessWidget {
     final context = _navigator.currentState?.overlay?.context;
     if (context != null) unawaited(showAndroidUpdate(context, update, path));
   });
+
+  /// Windows: "Check for updates" from the tray icon's menu (one at a time).
+  void checkForUpdates() {
+    final context = _navigator.currentState?.overlay?.context;
+    if (context == null || _checkingUpdates) return;
+    _checkingUpdates = true;
+    unawaited(checkForUpdatesNow(context, state).whenComplete(() => _checkingUpdates = false));
+  }
+
+  static bool _checkingUpdates = false;
 
   void showBackgroundLimitWarning() => WidgetsBinding.instance.addPostFrameCallback((_) {
     final context = _navigator.currentState?.overlay?.context;
