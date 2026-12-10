@@ -14,7 +14,7 @@ import '../api.dart';
 import '../audio_mode.dart';
 import '../desktop.dart';
 import '../font_file.dart' show maxOwnFontBytes;
-import '../voice.dart' show ScreenQuality, VoiceController;
+import '../voice.dart' show MicProcessing, ScreenQuality, VoiceController;
 import '../avatars.dart';
 import '../crash_reports.dart';
 import '../banners.dart';
@@ -393,10 +393,11 @@ class VoiceSettings extends StatelessWidget {
               boost: processing.inputVolume,
               onBoost: (v) => state.setMicProcessing(processing.copyWith(inputVolume: v)),
             ),
-          // The phone apps' noise suppression is fixed for now (noiseLocked): Normal, and the Test noise removal on the
-          // iPhone. The browser version and the iPhone app have their own clean-up (RNNoise; on the iPhone
-          // DeepFilterNet too) with strengths; the Windows app's built-in one is only on or off.
-          if (!noiseLocked && (kIsWeb || isIOS))
+          // The phone and Windows apps' strength is fixed for now (noiseLocked): Normal. The iPhone's noise removal is
+          // fixed too (Test); on Windows and Android it's a choice (below). Unlocked, the browser version and those
+          // apps have their own clean-up (RNNoise; in the apps DeepFilterNet too) with strengths; any other app's
+          // built-in one is only on or off.
+          if (!noiseLocked && (kIsWeb || isIOS || isAndroid || Desktop.available))
             ListTile(
               leading: const Icon(Icons.graphic_eq),
               title: const Text('Noise suppression'),
@@ -411,6 +412,11 @@ class VoiceSettings extends StatelessWidget {
                       3 when isIOS =>
                         'Strong: also takes out button clicks, taps on the screen and a finger sliding over it. Speak '
                             'up a little if words get cut.',
+                      3 when Desktop.available =>
+                        'Strong: also takes out key presses and mouse clicks. Speak up a little if words get cut.',
+                      3 when isAndroid =>
+                        'Strong: also takes out button clicks and taps on the screen. Speak up a little if words get '
+                            'cut.',
                       3 => 'Strong: also keeps out loud typing and clicks. Speak up a little if words get cut.',
                       _ => 'Normal: takes out fans, hiss and typing, and stays silent between your words.',
                     }),
@@ -427,31 +433,22 @@ class VoiceSettings extends StatelessWidget {
                       onSelectionChanged: (picked) =>
                           state.setMicProcessing(processing.copyWith(noiseStrength: picked.first)),
                     ),
-                    // iPhone: which noise removal does it (ios/Runner/MicCleanup.m).
-                    if (isIOS && processing.noiseSuppression) ...[
-                      const SizedBox(height: 16),
-                      Text('Noise removal', style: Theme.of(context).textTheme.titleSmall),
-                      const SizedBox(height: 4),
-                      Text(switch (processing.noiseEngine) {
-                        1 => 'Speed: RNNoise. Less work for your phone and less delay, but noise under your voice '
-                            'stays while you talk.',
-                        2 => 'Test: DeepFilterNet’s low-latency model with a light RNNoise pass after it, to try out.',
-                        _ => 'Standard: DeepFilterNet 3. Cleans noise out from under your voice too, with a little more '
-                            'delay.',
-                      }),
-                      const SizedBox(height: 10),
-                      SegmentedButton<int>(
-                        showSelectedIcon: false,
-                        segments: const [
-                          ButtonSegment(value: 0, label: Text('Standard')),
-                          ButtonSegment(value: 1, label: Text('Speed')),
-                          ButtonSegment(value: 2, label: Text('Test')),
-                        ],
-                        selected: {processing.noiseEngine},
-                        onSelectionChanged: (picked) =>
-                            state.setMicProcessing(processing.copyWith(noiseEngine: picked.first)),
-                      ),
-                    ],
+                    if (!kIsWeb && processing.noiseSuppression) _NoiseRemovalChoice(state, processing),
+                  ],
+                ),
+              ),
+            )
+          else if (noiseLocked && !isIOS)
+            ListTile(
+              leading: const Icon(Icons.graphic_eq),
+              title: const Text('Noise suppression'),
+              subtitle: Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Normal: takes out fans, hiss and typing, and stays silent between your words.'),
+                    _NoiseRemovalChoice(state, processing),
                   ],
                 ),
               ),
@@ -464,7 +461,7 @@ class VoiceSettings extends StatelessWidget {
               title: const Text('Noise suppression'),
               subtitle: const Text(
                 'Filters out background noise like fans, keyboards, hiss and hum. The app’s voice engine only offers it '
-                'on or off; the website and the iOS app also have strengths.',
+                'on or off; the website and the other apps also have strengths.',
               ),
             ),
           // iPhone: Apple's Voice Isolation, for calls without headphones (call mode).
@@ -2593,4 +2590,42 @@ class _IphoneMicModeTileState extends State<_IphoneMicModeTile> with WidgetsBind
       },
     );
   }
+}
+
+/// The apps' choice of noise removal (ios/Runner/MicCleanup.m, native/mic_cleanup.h): Standard (DeepFilterNet 3),
+/// Speed (RNNoise) or Test. Windows and Android download DeepFilterNet's model the first time (noise_models.dart).
+class _NoiseRemovalChoice extends StatelessWidget {
+  const _NoiseRemovalChoice(this.state, this.processing);
+
+  final AppState state;
+  final MicProcessing processing;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const SizedBox(height: 16),
+      Text('Noise removal', style: Theme.of(context).textTheme.titleSmall),
+      const SizedBox(height: 4),
+      Text(switch (processing.noiseEngine) {
+        1 => 'Speed: RNNoise. Less work for your ${isPhone ? 'phone' : 'computer'} and less delay, but noise under '
+            'your voice stays while you talk.',
+        2 => 'Test: DeepFilterNet’s low-latency model with a light RNNoise pass after it, to try out.'
+            '${isIOS ? '' : ' Downloaded the first time (36 MB).'}',
+        _ => 'Standard: DeepFilterNet 3. Cleans noise out from under your voice too, with a little more delay.'
+            '${isIOS ? '' : ' Downloaded the first time (8 MB); Speed until then.'}',
+      }),
+      const SizedBox(height: 10),
+      SegmentedButton<int>(
+        showSelectedIcon: false,
+        segments: const [
+          ButtonSegment(value: 0, label: Text('Standard')),
+          ButtonSegment(value: 1, label: Text('Speed')),
+          ButtonSegment(value: 2, label: Text('Test')),
+        ],
+        selected: {processing.noiseEngine},
+        onSelectionChanged: (picked) => state.setMicProcessing(processing.copyWith(noiseEngine: picked.first)),
+      ),
+    ],
+  );
 }

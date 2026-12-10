@@ -13,8 +13,9 @@ import java.util.Arrays;
 import java.util.Map;
 
 /**
- * Runs {@link MicChain} on the microphone, after the voice engine's own clean-up and before it's sent (the
- * "destinova/mic" channel's "chain" call, from lib/mic_chain.dart, sets it up and changes it). Then, while you share
+ * Runs the app's own noise suppression ({@link MicCleanupNative}; the "destinova/mic" channel's "set" call, from
+ * lib/audio_mode.dart) and then {@link MicChain} on the microphone, after the voice engine's own clean-up and before
+ * it's sent (the channel's "chain" call, from lib/mic_chain.dart, sets the chain up and changes it). Then, while you share
  * your screen, mixes in its sound ({@link ScreenSound}; "screenSound"), with your voice silenced while you're muted
  * ("voice": the microphone stays on to carry the screen's sound).
  */
@@ -33,6 +34,17 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
     new MethodChannel(messenger, "destinova/mic").setMethodCallHandler((call, result) -> {
       try {
         switch (call.method) {
+          case "set": {
+            // The noise suppression: {"strength": 0 to 3, "engine": 0 to 2, "modelDir": DeepFilterNet's models'
+            // folder, once they're fetched}.
+            final Map<String, Object> map = call.arguments();
+            final int strength = map == null ? 0 : (int) num(map, "strength", 0);
+            final int engine = map == null ? 0 : (int) num(map, "engine", 0);
+            final Object dir = map == null ? null : map.get("modelDir");
+            MicCleanupNative.setCleanup(strength, engine, dir instanceof String ? (String) dir : "");
+            result.success(shared.attach());
+            break;
+          }
           case "chain":
             shared.set(call.arguments());
             result.success(shared.attach());
@@ -125,6 +137,7 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
   private static final long BREAK_NANOS = 300_000_000L;
 
   private void settleLocked() {
+    MicCleanupNative.startOver(); // the noise suppression starts fresh too, its gate closed
     settleUntil = System.nanoTime() + SILENT_NANOS + FADE_NANOS;
     settling = true;
   }
@@ -179,8 +192,15 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
       final FloatBuffer samples = buffer.order(ByteOrder.nativeOrder()).asFloatBuffer();
       if (samples.capacity() < numFrames) return;
       samples.get(block, 0, numFrames);
+      // The app's own noise suppression, when it's on, also keeps out the hiss while the engine learns (its noise
+      // removal needs no learning, and its gate starts closed), so your voice isn't held back then.
+      final boolean cleaned = MicCleanupNative.clean(block, numFrames);
       chain.process(block, numFrames);
-      settle(numFrames);
+      if (cleaned) {
+        settling = false;
+      } else {
+        settle(numFrames);
+      }
       if (!voice) Arrays.fill(block, 0, numFrames, 0f);
       screenSound.mixInto(block, numFrames, (int) rate);
       samples.position(0);

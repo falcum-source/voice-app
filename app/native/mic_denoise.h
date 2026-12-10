@@ -7,12 +7,12 @@
 // RNNoise itself works on 10 ms at 48 kHz, so other rates are brought up to 48 kHz and back. No delay is added on top
 // of RNNoise's own.
 //
-// The RNNoise source: native/rnnoise/ (xiph/rnnoise 1cbdbcf, BSD, see native/rnnoise/COPYING), built from
-// native/rnnoise_all.c (the Windows app), or the 2025 one in native/rnnoise2/, built from native/rnnoise2_all.c (the
-// iPhone app). Same functions.
+// The RNNoise source: the 2025 one in native/rnnoise2/, built from native/rnnoise2_all.c (all the apps), or the older
+// native/rnnoise/ (xiph/rnnoise 1cbdbcf, BSD, see native/rnnoise/COPYING), from native/rnnoise_all.c (now only in
+// tests). Same functions.
 //
-// Another cleaner can run first on each 48 kHz frame (mic_denoise_set_filter): the iPhone's DeepFilterNet
-// (native/dfn). RNNoise then either runs after it on the sound, or only listens to say whether it's a voice (vad).
+// Another cleaner can run first on each 48 kHz frame (mic_denoise_set_filter): the apps' DeepFilterNet (native/dfn;
+// ios/Runner/MicCleanup.m, native/mic_cleanup.h). RNNoise then either runs after it on the sound, or only listens to say whether it's a voice (vad).
 //
 // Plain C (C99) and C++. Not thread safe: the caller keeps strength changes and processing apart.
 #ifndef DESTINOVA_MIC_DENOISE_H

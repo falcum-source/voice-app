@@ -54,6 +54,14 @@ android {
         }
     }
 
+    // The app's own microphone clean-up (src/main/cpp, app/native/mic_cleanup.h). DeepFilterNet's models for it aren't
+    // in the APK: it fetches them from the site when they're first needed (lib/noise_models_io.dart).
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
+    }
+
     // Every published APK must be signed with the same permanent key: Android only installs an update over the
     // app when the signatures match. The GitHub build passes it in (secrets ANDROID_KEYSTORE and
     // ANDROID_KEYSTORE_PASSWORD, see .github/workflows/build.yml). Without it (your own computer, pull requests)
