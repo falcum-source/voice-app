@@ -138,7 +138,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     recentEmojis: db.prepare('SELECT emoji FROM recent_emojis WHERE user_id = ? ORDER BY used_at DESC LIMIT ?'),
     dropOldEmojis: db.prepare(`DELETE FROM recent_emojis WHERE user_id = ? AND emoji NOT IN
       (SELECT emoji FROM recent_emojis WHERE user_id = ? ORDER BY used_at DESC LIMIT 20)`),
-    insertMessage: db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, enc, forwarded) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    insertMessage: db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, enc, forwarded, no_reply_ping) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     memberNames: db.prepare('SELECT u.id, u.username FROM members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ?'),
     insertPicture: db.prepare('INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, video) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     insertAttachment: db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, kind, name,
@@ -184,13 +184,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         AND t.number > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = t.user_id) LIMIT 100)) AS n
       FROM channels c WHERE c.group_id = @group`),
-    // Unread messages that might be for you: naming @you, or replying to one of yours (checked exactly in `forMe`).
-    mentionsOf: db.prepare(`SELECT m.channel_id, m.text, r.user_id AS reply_user, u.username,
+    // Unread messages that might be for you: naming @you, or replying to one of yours with its ping on (checked exactly in `forMe`).
+    mentionsOf: db.prepare(`SELECT m.channel_id, m.text, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user, u.username,
       EXISTS (SELECT 1 FROM message_pings p WHERE p.message_id = m.id AND p.user_id = ?) AS role_ping FROM messages m
       JOIN channels c ON c.id = m.channel_id LEFT JOIN messages r ON r.id = m.reply_to LEFT JOIN users u ON u.id = m.user_id
       WHERE c.group_id = ? AND m.user_id != ? AND m.deleted = 0
         AND m.seq > COALESCE((SELECT seq FROM channel_reads cr WHERE cr.channel_id = m.channel_id AND cr.user_id = ?), 0)
-        AND (r.user_id = ? OR m.text LIKE '%@' || ? || '%' OR role_ping)
+        AND ((r.user_id = ? AND m.no_reply_ping = 0) OR m.text LIKE '%@' || ? || '%' OR role_ping)
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
       ORDER BY m.seq DESC LIMIT 500`),
     usernameOf: db.prepare('SELECT username FROM users WHERE id = ?'),
@@ -478,6 +478,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       reactions: row.deleted ? [] : reactions.get(row.id) ?? [],
       ...(row.kind && { kind: row.kind }),
       ...(row.forwarded && !row.deleted && { forwarded: true }),
+      ...(row.reply_to && row.no_reply_ping && { replyPing: false }),
       // Sent by someone whose role has "No link previews": apps show its links without cards.
       ...(row.no_embeds && !row.deleted && { noEmbeds: true }),
       ...(row.pinned_at && !row.deleted && { pinned: true }),
@@ -608,7 +609,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // Channel names like Discord's: lower case, with dashes instead of spaces.
   const channelName = value => text(value, { max: 32, name: 'Channel name' }).toLowerCase().replace(/[\s#]+/g, '-').replace(/^-+|-+$/g, '') || fail(400, 'Choose a channel name.');
 
-  // Who a new server message pings: those it @names and whoever it replies to, if they can see the channel.
+  // Who a new server message pings: those it @names and whoever it replies to (unless `replyTo` is null because the
+  // reply's ping is off), if they can see the channel.
   // With `tagged`, the ones it @names (or tags through a role) are added to that set; the rest only get a reply.
   function pingedBy(channel, group, senderId, words, replyTo, extra = [], tagged = null) {
     const ids = new Set(extra);
@@ -661,14 +663,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   const INBOX_BATCH = 300;
   const inboxGroups = db.prepare(`SELECT g.id, g.name FROM groups g JOIN members m ON m.group_id = g.id
     WHERE m.user_id = ? AND g.kind = 'server' ORDER BY m.joined_at`);
-  const inboxRows = db.prepare(`SELECT m.*, u.username, r.user_id AS reply_user,
+  const inboxRows = db.prepare(`SELECT m.*, u.username, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user,
       EXISTS (SELECT 1 FROM message_pings p WHERE p.message_id = m.id AND p.user_id = @me) AS role_ping,
       m.seq > COALESCE((SELECT seq FROM channel_reads cr WHERE cr.channel_id = m.channel_id AND cr.user_id = @me), 0) AS is_unread
     FROM messages m JOIN users u ON u.id = m.user_id LEFT JOIN messages r ON r.id = m.reply_to
     WHERE m.channel_id IN (SELECT value FROM json_each(@channels)) AND m.seq < @before AND m.user_id != @me
       AND m.deleted = 0 AND m.enc IS NULL AND m.kind IS NULL
       AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform())
-      AND (r.user_id = @me OR m.text LIKE '%@' || @name || '%' OR role_ping)
+      AND ((r.user_id = @me AND m.no_reply_ping = 0) OR m.text LIKE '%@' || @name || '%' OR role_ping)
       AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id)
       AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = @me AND h.message_id = m.id)
     ORDER BY m.seq DESC LIMIT ${INBOX_BATCH}`);
@@ -992,12 +994,15 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         if (!original || original.channel_id !== channel.id) fail(404, 'The message you replied to is gone.');
         replyTo = original.id;
       }
+      // `replyPing: false`: a reply that doesn't ping the person it answers (older apps leave it out: it pings).
+      const noReplyPing = req.body.replyPing === false;
       const id = randomUUID();
       // Everyone in a role it @mentions, or @everyone / @here (for those allowed, see rolePings in app.mjs), who can see the channel.
       const roleTagged = enc || group.kind !== 'server' ? []
         : rolePings(group, req.user, words).filter(uid => uid !== req.user.id && access(channel, group, uid).view);
       transaction(() => {
-        q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now(), picture?.id ?? null, enc, req.body.forwarded === true ? 1 : 0);
+        q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now(), picture?.id ?? null, enc, req.body.forwarded === true ? 1 : 0,
+          replyTo && noReplyPing ? 1 : 0);
         if (noEmbeds) q.setNoEmbeds.run(1, id);
         for (const uid of roleTagged) q.notePing.run(id, uid);
         if (picture) q.attachPicture.run(picture.id);
@@ -1019,7 +1024,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       } else {
         // In a server, whoever it pings hears about it at once (their app shows the mention and plays its sound).
         const tagged = new Set();
-        const pinged = pingedBy(channel, group, req.user.id, words, replyTo, roleTagged, tagged);
+        const pinged = pingedBy(channel, group, req.user.id, words, noReplyPing ? null : replyTo, roleTagged, tagged);
         onPing(pinged);
         if (pinged.length) onMessage({ group, channel, sender: req.user, words, enc, picture: Boolean(picture), pinged, tagged });
       }
@@ -1436,7 +1441,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       // What apps from before polls show: the question and the options, and that updating lets them vote.
       const standIn = `📊 Poll: ${question}\n${given.map((o, i) => `${i + 1}. ${o}`).join('\n')}\nUpdate Destinova to vote.`;
       transaction(() => {
-        q.insertMessage.run(id, channel.id, req.user.id, standIn, null, at, null, null, 0);
+        q.insertMessage.run(id, channel.id, req.user.id, standIn, null, at, null, null, 0, 0);
         pq.insert.run(id, question, JSON.stringify(given), req.body?.multi === true ? 1 : 0, duration ? at + duration * 1000 : null);
         q.markRead.run(channel.id, req.user.id, q.message.get(id).seq, at);
       });

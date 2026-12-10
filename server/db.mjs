@@ -478,6 +478,10 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'forwarded')) {
     db.exec('ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0');
   }
+  // A reply sent with its ping off (the @ in the reply bar): the person it answers isn't pinged.
+  if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'no_reply_ping')) {
+    db.exec('ALTER TABLE messages ADD COLUMN no_reply_ping INTEGER NOT NULL DEFAULT 0');
+  }
   // Pinned messages: when (pinned_at; NULL when not pinned) and by whom.
   if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'pinned_at')) {
     db.exec('ALTER TABLE messages ADD COLUMN pinned_at INTEGER');

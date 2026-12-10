@@ -81,6 +81,16 @@ class Alerts extends ChangeNotifier {
   /// Notifications from the system (Windows, Android or the browser) while the app isn't in front.
   bool notificationsOn = false;
 
+  /// Whether your replies in servers ping the person they answer, to begin with (the @ in the reply bar changes it
+  /// for one reply). Follows your account.
+  bool replyPing = true;
+
+  void setReplyPing(bool on) {
+    if (replyPing == on) return;
+    replyPing = on;
+    _changed();
+  }
+
   /// Opens what a notification was about: `dm:ID` or `group:ID`.
   void Function(String target)? onOpen;
 
@@ -184,6 +194,7 @@ class Alerts extends ChangeNotifier {
     'muted': _muted.toList(),
     'voice': Sounds.instance.voiceSounds,
     'volume': Sounds.instance.alertVolume,
+    'replyPing': replyPing,
   };
 
   /// Takes on the choices saved on your account.
@@ -217,6 +228,7 @@ class Alerts extends ChangeNotifier {
     }
     if (json['voice'] is bool) Sounds.instance.voiceSounds = json['voice'] as bool;
     if (json['volume'] is num) Sounds.instance.setAlertVolume((json['volume'] as num).toDouble());
+    if (json['replyPing'] is bool) replyPing = json['replyPing'] as bool;
   }
 
   /// Signed out: the next account starts from the defaults (its own come from its settings).
@@ -225,6 +237,7 @@ class Alerts extends ChangeNotifier {
       ..clear()
       ..addAll(_defaultChoices);
     _muted.clear();
+    replyPing = true;
     Sounds.instance.voiceSounds = true;
     Sounds.instance.setAlertVolume(1);
     unawaited(_prefs.remove('alerts.choices'));

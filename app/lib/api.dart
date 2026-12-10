@@ -1132,7 +1132,11 @@ class ChatMessage {
     this.pinned = false,
     this.poll,
     this.pingedMe = false,
+    this.replyPing = true,
   });
+
+  /// A reply that pings the person it answers (off: sent with the reply bar's @ off).
+  bool replyPing;
 
   /// It pinged you through a role it @mentions, or @everyone / @here (shown like an @you).
   final bool pingedMe;
@@ -1263,6 +1267,7 @@ class ChatMessage {
     voice: json['voice'] == null ? null : ChatVoice.fromJson(json['voice'] as Map<String, dynamic>),
     kind: json['kind'] as String?,
     forwarded: json['forwarded'] == true,
+    replyPing: json['replyPing'] != false,
     noEmbeds: json['noEmbeds'] == true,
     pinned: json['pinned'] == true,
     poll: json['poll'] == null ? null : Poll.fromJson(json['poll'] as Map<String, dynamic>),
@@ -2750,6 +2755,7 @@ class Api {
     String? pictureId,
     List<String> morePictureIds = const [],
     bool forwarded = false,
+    bool replyPing = true,
     String? fallback,
   }) async {
     final lock = await _lockFor(channelId);
@@ -2767,6 +2773,7 @@ class Api {
         'enc': lock.$2.$2,
       },
       'replyTo': ?replyTo,
+      if (replyTo != null && !replyPing) 'replyPing': false,
       'pictureId': ?pictureId,
       if (morePictureIds.isNotEmpty) 'morePictureIds': morePictureIds,
       if (forwarded) 'forwarded': true,

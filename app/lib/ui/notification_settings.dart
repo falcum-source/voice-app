@@ -157,6 +157,20 @@ class _NotificationSettingsState extends State<NotificationSettings> {
               subtitle: Text('Never make a sound or a notification: the channel just lights up.'),
             ),
           ]),
+          SettingsSection('Replies', [
+            SwitchListTile(
+              value: alerts.replyPing,
+              secondary: const Icon(Icons.alternate_email),
+              title: const Text('Ping when I reply'),
+              subtitle: const Text(
+                'Your replies in servers ping the person you answer. The @ in the reply bar changes it for one reply.',
+              ),
+              onChanged: (on) {
+                alerts.setReplyPing(on);
+                _refresh();
+              },
+            ),
+          ]),
           SettingsSection('Voice', [
             SwitchListTile(
               value: Sounds.instance.voiceSounds,

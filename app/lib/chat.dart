@@ -327,6 +327,7 @@ class ChannelChat extends ChangeNotifier {
   Future<void> send(
     String text, {
     ChatMessage? replyTo,
+    bool replyPing = true,
     OutgoingPicture? picture,
     List<OutgoingPicture> morePictures = const [],
     OutgoingFile? file,
@@ -354,6 +355,7 @@ class ChannelChat extends ChangeNotifier {
       pending: true,
       outgoing: picture,
       outgoingFile: file,
+      replyPing: replyPing,
     );
     if (picture != null) temp.more = [for (final p in morePictures) temp.part(outgoing: p)];
     messages = [...messages, temp];
@@ -394,6 +396,7 @@ class ChannelChat extends ChangeNotifier {
         channelId,
         temp.text,
         replyTo: replyId,
+        replyPing: temp.replyPing,
         pictureId: temp.picture?.id ?? temp.file?.id ?? temp.voice?.id,
         morePictureIds: [for (final part in temp.more) part.picture!.id],
         fallback: outgoingFile?.fallback,
