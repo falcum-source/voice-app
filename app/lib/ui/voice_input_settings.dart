@@ -139,6 +139,53 @@ Widget toggleKeysSection(BuildContext context, VoiceController voice) {
   ]);
 }
 
+/// The Windows app's shortcut that opens your messages over a game (game_overlay.dart's GameChat), and closes them.
+Widget gameChatKeyTile(BuildContext context, VoiceController voice) => ListenableBuilder(
+  listenable: voice,
+  builder: (context, _) {
+    final key = voice.chatKey;
+    return ListTile(
+      leading: const Icon(Icons.chat_bubble_outline_rounded),
+      title: const Text('Messages over a game'),
+      subtitle: const Text('Opens your messages in a small box over the game you’re playing. Press it again to close.'),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          OutlinedButton(
+            onPressed: () async {
+              final dialog = showAppDialog<void>(
+                context: context,
+                barrierDismissible: false,
+                builder: (context) => const _PressAKey(mouseToo: true, combo: true),
+              );
+              final got = await Desktop.captureKey(combo: true);
+              if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
+              await dialog;
+              if (got == null) return;
+              final picked = ToggleKey(got.$1, got.$2, got.$3);
+              // The same shortcut can't also mute or deafen.
+              for (final deafen in [false, true]) {
+                final other = deafen ? voice.deafenKey : voice.muteKey;
+                if (other != null && other.code == picked.code && other.mods == picked.mods) {
+                  await voice.setToggleKey(deafen: deafen, key: null);
+                }
+              }
+              await voice.setChatKey(picked);
+            },
+            child: Text(key?.label ?? 'Set a key'),
+          ),
+          if (key != null)
+            IconButton(
+              tooltip: 'Remove shortcut',
+              onPressed: () => voice.setChatKey(null),
+              icon: const Icon(Icons.close),
+            ),
+        ],
+      ),
+    );
+  },
+);
+
 /// The shortcut that opens the search (Ctrl+F unless changed): messages in the open chat, or "@" and a name to
 /// message someone. Only while the app is in front.
 Widget searchKeySection(BuildContext context, VoiceController voice) => SettingsSection('Search', [
@@ -214,6 +261,8 @@ Future<void> _recordToggleKey(BuildContext context, VoiceController voice, {requ
   if (other != null && other.code == picked.code && other.mods == picked.mods) {
     await voice.setToggleKey(deafen: !deafen, key: null);
   }
+  final chat = voice.chatKey;
+  if (chat != null && chat.code == picked.code && chat.mods == picked.mods) await voice.setChatKey(null);
   await voice.setToggleKey(deafen: deafen, key: picked);
 }
 

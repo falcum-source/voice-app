@@ -3,6 +3,7 @@
 #include <dwmapi.h>
 #include <flutter/standard_method_codec.h>
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -156,6 +157,16 @@ bool FlutterWindow::OnCreate() {
         const std::string& method = call.method_name();
         if (method == "badge") {
           result->Success(flutter::EncodableValue(desktop::SetBadge(GetHandle(), static_cast<int>(IntArgument(args, "count")))));
+        } else if (method == "foregroundOurs") {
+          // Whether the window in front is one of the app's own (a file picker or a dialog counts).
+          DWORD process = 0;
+          HWND front = GetForegroundWindow();
+          if (front) GetWindowThreadProcessId(front, &process);
+          result->Success(flutter::EncodableValue(front != nullptr && process == GetCurrentProcessId()));
+        } else if (method == "gameChat") {
+          result->Success(flutter::EncodableValue(SetGameChat(BoolArgument(args, "on"),
+                                                              static_cast<int>(IntArgument(args, "width")),
+                                                              static_cast<int>(IntArgument(args, "height")))));
         } else if (method == "fullScreen") {
           SetFullScreen(BoolArgument(args, "on"));
           result->Success();
@@ -173,6 +184,7 @@ bool FlutterWindow::OnCreate() {
           result->Success();
         } else if (method == "toggleKeys") {
           desktop::SetToggleKeys(static_cast<int>(IntArgument(args, "mute")), static_cast<int>(IntArgument(args, "deafen")),
+                                 static_cast<int>(IntArgument(args, "chat")),
                                  [this](int which) {
                                    if (desktop_channel_) {
                                      desktop_channel_->InvokeMethod("toggleKey",
@@ -435,6 +447,106 @@ void FlutterWindow::SetFullScreen(bool on) {
   ReapplyGlass();
 }
 
+namespace {
+
+UINT MonitorDpi(HMONITOR monitor) {
+  using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+  static const auto get_dpi = [] {
+    HMODULE shcore = LoadLibraryW(L"shcore.dll");
+    return shcore ? reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor")) : nullptr;
+  }();
+  UINT x = 96, y = 96;
+  if (get_dpi && SUCCEEDED(get_dpi(monitor, 0 /* MDT_EFFECTIVE_DPI */, &x, &y)) && x > 0) return x;
+  return 96;
+}
+
+// Brings [window] in front of the game with the keyboard. Windows only lets the app in front (or the one that had
+// the last input) do that, and the shortcut's key went to the game: joining the game's input for a moment lets it.
+void TakeForeground(HWND window) {
+  HWND front = GetForegroundWindow();
+  const DWORD own = GetCurrentThreadId();
+  const DWORD theirs = front ? GetWindowThreadProcessId(front, nullptr) : 0;
+  const bool joined = theirs && theirs != own && AttachThreadInput(theirs, own, TRUE);
+  BringWindowToTop(window);
+  SetForegroundWindow(window);
+  if (joined) AttachThreadInput(theirs, own, FALSE);
+  if (GetForegroundWindow() != window) {
+    // Still refused: a tap of Alt counts as input of ours.
+    INPUT alt[2] = {};
+    alt[0].type = alt[1].type = INPUT_KEYBOARD;
+    alt[0].ki.wVk = alt[1].ki.wVk = VK_MENU;
+    alt[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, alt, sizeof(INPUT));
+    SetForegroundWindow(window);
+  }
+}
+
+}  // namespace
+
+bool FlutterWindow::SetGameChat(bool on, int width, int height) {
+  HWND window = GetHandle();
+  if (!window || full_screen_) return false;
+  if (on) {
+    if (game_chat_) {
+      TakeForeground(window);
+      return true;
+    }
+    HWND game = GetForegroundWindow();
+    placement_before_game_chat_.length = sizeof(WINDOWPLACEMENT);
+    if (!GetWindowPlacement(window, &placement_before_game_chat_)) return false;
+    MONITORINFO monitor = {sizeof(MONITORINFO)};
+    HMONITOR on_monitor = MonitorFromWindow(game ? game : window, MONITOR_DEFAULTTONEAREST);
+    if (!GetMonitorInfo(on_monitor, &monitor)) return false;
+    visible_before_game_chat_ = IsWindowVisible(window) != FALSE;
+    game_window_ = game == window ? nullptr : game;
+    game_chat_ = true;  // from here, its size and place aren't remembered for the next launch
+    const UINT dpi = MonitorDpi(on_monitor);
+    const RECT& r = monitor.rcMonitor;
+    const int margin = MulDiv(24, dpi, 96);
+    const int w = (std::min)(MulDiv(width, dpi, 96), static_cast<int>(r.right - r.left) - 2 * margin);
+    const int h = (std::min)(MulDiv(height, dpi, 96), static_cast<int>(r.bottom - r.top) - 2 * margin);
+    int x = r.right - margin - w, y = r.top + (r.bottom - r.top - h) / 2;
+    if (game_chat_moved_) {
+      x = r.left + game_chat_offset_.x;
+      y = r.top + game_chat_offset_.y;
+    }
+    x = (std::max)(static_cast<int>(r.left), (std::min)(x, static_cast<int>(r.right) - w));
+    y = (std::max)(static_cast<int>(r.top), (std::min)(y, static_cast<int>(r.bottom) - h));
+    if (IsIconic(window) || IsZoomed(window)) ShowWindow(window, SW_RESTORE);
+    SetWindowPos(window, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
+    GetWindowRect(window, &game_chat_opened_);
+    TakeForeground(window);
+    ReapplyGlass();
+    return true;
+  }
+  if (!game_chat_) return false;
+  // Where it was dragged to, for next time (only once it's been moved: until then it opens on the right of any screen).
+  RECT box;
+  MONITORINFO monitor = {sizeof(MONITORINFO)};
+  if (GetWindowRect(window, &box) && !EqualRect(&box, &game_chat_opened_) &&
+      GetMonitorInfo(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) {
+    game_chat_moved_ = true;
+    game_chat_offset_ = {box.left - monitor.rcMonitor.left, box.top - monitor.rcMonitor.top};
+  }
+  SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  WINDOWPLACEMENT back = placement_before_game_chat_;
+  if (!visible_before_game_chat_) {
+    back.showCmd = SW_HIDE;
+  } else if (back.showCmd == SW_SHOWMINIMIZED) {
+    back.showCmd = SW_SHOWMINNOACTIVE;
+  } else if (back.showCmd != SW_SHOWMAXIMIZED) {
+    back.showCmd = SW_SHOWNOACTIVATE;
+  }
+  game_chat_ = false;
+  SetWindowPlacement(window, &back);
+  if (!visible_before_game_chat_) tray::HideWindow(window);  // back in the tray
+  // The game gets the keyboard back (the app is in front now, so Windows lets it).
+  if (game_window_ && IsWindow(game_window_)) SetForegroundWindow(game_window_);
+  game_window_ = nullptr;
+  ReapplyGlass();
+  return true;
+}
+
 void FlutterWindow::OnDestroy() {
   perf_graph::Close();
   overlay::Close();
@@ -460,8 +572,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (full_screen_ && message == WM_NCCALCSIZE && wparam) return 0;
 
   // Remembered for the next launch (before the plugins, which may keep some of these messages to themselves); not
-  // the full screen size.
-  if (!full_screen_ && (message == WM_WINDOWPOSCHANGED || message == WM_SIZE || message == WM_EXITSIZEMOVE)) {
+  // the full screen size or the in-game chat's.
+  if (!full_screen_ && !game_chat_ &&
+      (message == WM_WINDOWPOSCHANGED || message == WM_SIZE || message == WM_EXITSIZEMOVE)) {
     desktop::PlacementChanged(hwnd);
   }
 
