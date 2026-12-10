@@ -133,6 +133,9 @@ turn:
 ${turn_tls:-  domain: $VOICE}
 room:
   empty_timeout: 300
+  # A shared screen's sound plays in step with its picture: viewers get both as one stream (the apps name it
+  # "screen"; see app/lib/screen_sound_room.dart). Without it the sound ran ahead of the picture.
+  sync_streams: true
   # LiveKit's own list, plus H.265 (not on by default): without it a screen shared in H.265 went out in VP8 on the
   # sharer's processor instead.
   enabled_codecs:
