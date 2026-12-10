@@ -44,8 +44,13 @@ test('pinning in a server: moderators only, listed newest first, gone when delet
   assert.equal((await api('GET', `/api/channels/${general}/pins`, { token: cy.token })).status, 404);
   const page = (await api('GET', `/api/channels/${general}/messages`, { token: ben.token })).body.messages;
   assert.equal(page.find(m => m.id === one.id).pinned, true);
+  const notices = page.filter(m => m.kind === 'pin');
+  assert.equal(notices.length, 2);
+  assert.equal(notices[0].text, 'pana pinned a message.');
 
   await api('POST', `/api/messages/${two.id}/pin`, { token: ana.token, body: { pinned: false } });
+  const after = (await api('GET', `/api/channels/${general}/messages`, { token: ben.token })).body.messages;
+  assert.equal(after.filter(m => m.kind === 'pin').length, 2, 'unpinning posts nothing');
   await api('DELETE', `/api/messages/${one.id}`, { token: ben.token });
   assert.deepEqual((await api('GET', `/api/channels/${general}/pins`, { token: ana.token })).body.messages, []);
 });
@@ -58,4 +63,6 @@ test('anyone in a DM can pin', async () => {
   const sent = (await api('POST', `/api/channels/${dm.channelId}/messages`, { token: dan.token, body: { text: 'remember this' } })).body.message;
   assert.equal((await api('POST', `/api/messages/${sent.id}/pin`, { token: eve.token, body: {} })).status, 200);
   assert.equal((await api('GET', `/api/channels/${dm.channelId}/pins`, { token: dan.token })).body.messages[0].text, 'remember this');
+  const page = (await api('GET', `/api/channels/${dm.channelId}/messages`, { token: dan.token })).body.messages;
+  assert.equal(page.find(m => m.kind === 'pin')?.text, 'peve pinned a message.');
 });

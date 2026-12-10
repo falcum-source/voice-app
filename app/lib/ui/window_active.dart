@@ -2,7 +2,11 @@
 // stop while it isn't: each moving frame redraws the whole window, which costs CPU while you're in a game.
 import 'dart:async';
 
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -87,6 +91,9 @@ class PacedBinding extends WidgetsFlutterBinding {
 
   /// How long after the last mouse move, scroll or key frames keep coming at full rate.
   static const _inputGrace = Duration(milliseconds: 600);
+
+  /// After a scroll, longer: a list flung with the touchpad glides on for a while, and should glide at full rate.
+  static const _scrollGrace = Duration(milliseconds: 2500);
   static const _calmGap = Duration(microseconds: 1000000 ~/ calmFps);
 
   /// Uses it instead of Flutter's own binding (on Windows only). Called first thing in main.
@@ -101,7 +108,7 @@ class PacedBinding extends WidgetsFlutterBinding {
 
   final _clock = Stopwatch()..start();
   Duration _lastFrame = Duration.zero;
-  Duration _lastInput = Duration.zero;
+  Duration _fullUntil = Duration.zero;
   Timer? _held;
 
   @override
@@ -117,13 +124,78 @@ class PacedBinding extends WidgetsFlutterBinding {
 
   @override
   void handlePointerEvent(PointerEvent event) {
-    _touched();
+    final scrolling = event is PointerSignalEvent || event is PointerPanZoomUpdateEvent || event is PointerPanZoomEndEvent;
+    _touched(scrolling ? _scrollGrace : _inputGrace);
+    if (event is PointerScrollEvent && _smoothWheel(event)) return;
     super.handlePointerEvent(event);
   }
 
+  // Smooth mouse wheel. Flutter moves a list a whole notch (about 60 pixels) in one frame, which looks jumpy. Here a
+  // notch glides instead: each frame passes on part of what's left (quickly at first, then easing out, about a fifth
+  // of a second in all), and notches that come while it glides add to it, so spinning the wheel fast goes further.
+  // Touchpads already glide (Windows sends them as pan/zoom, not wheel notches). With Ctrl held the wheel zooms, so
+  // it's left as it is.
+  static const _wheelEase = 0.055; // seconds: how quickly a notch is used up (the time to go ~63% of the way)
+
+  final _wheels = <int, _Wheel>{};
+  bool _wheelFrame = false;
+
+  /// Takes a mouse wheel notch to glide; false to pass the event on as it is.
+  bool _smoothWheel(PointerScrollEvent event) {
+    if (event.kind != PointerDeviceKind.mouse || HardwareKeyboard.instance.isControlPressed) return false;
+    final wheel = _wheels.putIfAbsent(event.device, _Wheel.new);
+    final left = wheel.left;
+    // The other way, or over somewhere else: start again from this notch.
+    final turned = left.dx * event.scrollDelta.dx < 0 || left.dy * event.scrollDelta.dy < 0;
+    final moved = wheel.event != null && (wheel.event!.position - event.position).distance > 40;
+    wheel.left = turned || moved ? event.scrollDelta : left + event.scrollDelta;
+    wheel.event = event;
+    if (!_wheelFrame) {
+      _wheelFrame = true;
+      _lastWheelFrame = null;
+      SchedulerBinding.instance.scheduleFrameCallback(_glide);
+    }
+    return true;
+  }
+
+  Duration? _lastWheelFrame;
+
+  void _glide(Duration now) {
+    // The first frame after a notch moves by one 144th of a second's share, so it starts at once.
+    final dt = _lastWheelFrame == null ? 1 / 144 : (now - _lastWheelFrame!).inMicroseconds / 1e6;
+    _lastWheelFrame = now;
+    final share = 1 - math.exp(-dt.clamp(0, 0.1) / _wheelEase);
+    for (final id in _wheels.keys.toList()) {
+      final wheel = _wheels[id]!;
+      var step = wheel.left * share;
+      if ((wheel.left - step).distance < 0.5) step = wheel.left; // the last bit
+      wheel.left -= step;
+      final from = wheel.event!;
+      if (wheel.left == Offset.zero) _wheels.remove(id);
+      if (step == Offset.zero) continue;
+      _touched(_scrollGrace);
+      super.handlePointerEvent(PointerScrollEvent(
+        viewId: from.viewId,
+        timeStamp: from.timeStamp,
+        kind: from.kind,
+        device: from.device,
+        position: from.position,
+        scrollDelta: step,
+        embedderId: from.embedderId,
+      ));
+    }
+    if (_wheels.isEmpty) {
+      _wheelFrame = false;
+    } else {
+      SchedulerBinding.instance.scheduleFrameCallback(_glide);
+    }
+  }
+
   /// Something you did: a frame held back comes at once, and frames come at full rate for a moment.
-  void _touched() {
-    _lastInput = _clock.elapsed;
+  void _touched([Duration grace = _inputGrace]) {
+    // A short grace doesn't cut a longer one still running (moving the mouse while a list glides).
+    final until = _clock.elapsed + grace;
+    if (until > _fullUntil) _fullUntil = until;
     if (_held != null) {
       _held!.cancel();
       _held = null;
@@ -142,7 +214,7 @@ class PacedBinding extends WidgetsFlutterBinding {
     if (hasScheduledFrame || !framesEnabled || _held != null) return;
     final now = _clock.elapsed;
     final wait = _calmGap - (now - _lastFrame);
-    if (wait <= Duration.zero || now - _lastInput < _inputGrace) {
+    if (wait <= Duration.zero || now < _fullUntil) {
       super.scheduleFrame();
       return;
     }
@@ -151,4 +223,10 @@ class PacedBinding extends WidgetsFlutterBinding {
       super.scheduleFrame();
     });
   }
+}
+
+/// A mouse wheel's notches still to glide through: what's left to scroll, and the last notch (where it was).
+class _Wheel {
+  Offset left = Offset.zero;
+  PointerScrollEvent? event;
 }

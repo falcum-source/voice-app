@@ -1228,6 +1228,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           const whose = message.user_id === req.user.id ? 'their own message' : `a message by ${shownName(q.usernameOf.get(message.user_id)?.username ?? 'someone')}`;
           audit(group.id, req.user.id, `${pinned ? 'pinned' : 'unpinned'} ${whose} in #${channel.name}`);
         }
+        // A line in the chat, like "ana joined": who pinned a message (not when one is unpinned).
+        if (pinned) postNotice(channel.id, req.user.id, 'pin', `${shownName(req.user.username)} pinned a message.`);
         bump(channel.id);
       }
       return { message: shape([q.message.get(message.id)], req.user.id, readsEncrypted(req))[0] };
@@ -1736,8 +1738,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     bump(message.channel_id);
   }
 
-  // A line of its own in a chat rather than a message: someone joined or left a server ('join' / 'leave'), or a call
-  // started in a DM or group chat ('call'). Gives the message's id.
+  // A line of its own in a chat rather than a message: someone joined or left a server ('join' / 'leave'), pinned a
+  // message ('pin'), or a call started in a DM or group chat ('call'). Gives the message's id.
   function postNotice(channelId, userId, kind, words, { picture = null, max = MAX_TEXT, platform = null } = {}) {
     const channel = channelId && q.channel.get(channelId);
     if (!channel || !words) return null;

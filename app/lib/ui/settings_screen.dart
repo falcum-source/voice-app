@@ -1503,20 +1503,24 @@ class _ProfileState extends State<_Profile> {
                 'How your profile card looks to everyone who opens it.',
                 style: TextStyle(color: mutedText, fontSize: 13),
               ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 10,
-                children: [
-                  for (final style in cardStyles)
-                    CardStyleSample(
-                      style: style,
-                      banner: ProfileBanner.colorOf(name, look),
-                      selected: cardStyleOf(look.cardStyle) == style,
-                      onTap: () => _setCardStyle(style),
-                    ),
-                ],
-              ),
+              for (final (group, styles) in cardStyleGroups) ...[
+                const SizedBox(height: 12),
+                Text(group, style: const TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 10,
+                  children: [
+                    for (final style in styles)
+                      CardStyleSample(
+                        style: style,
+                        banner: ProfileBanner.colorOf(name, look),
+                        selected: cardStyleOf(look.cardStyle) == style,
+                        onTap: () => _setCardStyle(style),
+                      ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 24),
               const Text('ABOUT ME', style: _label),
               const SizedBox(height: 8),

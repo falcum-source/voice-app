@@ -13,9 +13,12 @@ import 'window_active.dart';
 enum CardDecor { none, snow, lights, lightning, smoke, fire, water, dice }
 
 class CardStyle {
-  const CardStyle(this.id, this.name, {this.colors, this.frame, this.turning = false, this.glow = false, this.fromBanner = false, this.decor = CardDecor.none});
+  const CardStyle(this.id, this.name, this.group, {this.colors, this.frame, this.turning = false, this.glow = false, this.fromBanner = false, this.decor = CardDecor.none});
   final String id;
   final String name;
+
+  /// The class it's listed under in the picker (Basic, Framed, Christmas...); see [cardStyleGroups].
+  final String group;
 
   /// The background, top to bottom; null: the app's own panel colour.
   final List<Color>? colors;
@@ -62,16 +65,17 @@ const _rainbow = [
 ];
 
 const cardStyles = [
-  CardStyle('plain', 'Plain'),
-  CardStyle('banner', 'Banner colour', fromBanner: true),
-  CardStyle('midnight', 'Midnight', colors: [Color(0xFF1B2140), Color(0xFF07080F)]),
-  CardStyle('sunset', 'Sunset', colors: [Color(0xFF7A2E4A), Color(0xFF2B1236)]),
-  CardStyle('ocean', 'Ocean', colors: [Color(0xFF0E4D64), Color(0xFF0A1A2F)]),
-  CardStyle('forest', 'Forest', colors: [Color(0xFF1E4D2B), Color(0xFF0B1A10)]),
-  CardStyle('sakura', 'Sakura', colors: [Color(0xFF6E3550), Color(0xFF26141F)], frame: [Color(0xFFFFB7D5), Color(0xFFFFE3EF)]),
+  CardStyle('plain', 'Plain', 'Basic'),
+  CardStyle('banner', 'Banner colour', 'Basic', fromBanner: true),
+  CardStyle('midnight', 'Midnight', 'Basic', colors: [Color(0xFF1B2140), Color(0xFF07080F)]),
+  CardStyle('sunset', 'Sunset', 'Basic', colors: [Color(0xFF7A2E4A), Color(0xFF2B1236)]),
+  CardStyle('ocean', 'Ocean', 'Basic', colors: [Color(0xFF0E4D64), Color(0xFF0A1A2F)]),
+  CardStyle('forest', 'Forest', 'Basic', colors: [Color(0xFF1E4D2B), Color(0xFF0B1A10)]),
+  CardStyle('sakura', 'Sakura', 'Framed', colors: [Color(0xFF6E3550), Color(0xFF26141F)], frame: [Color(0xFFFFB7D5), Color(0xFFFFE3EF)]),
   CardStyle(
     'gold',
     'Gold',
+    'Framed',
     colors: [Color(0xFF2A2210), Color(0xFF0F0C06)],
     frame: [Color(0xFFFFE39A), Color(0xFFB8860B), Color(0xFFFFF4CF), Color(0xFFB8860B), Color(0xFFFFE39A)],
     turning: true,
@@ -79,23 +83,25 @@ const cardStyles = [
   CardStyle(
     'neon',
     'Neon',
+    'Framed',
     colors: [Color(0xFF12051F), Color(0xFF05020A)],
     frame: [Color(0xFF00F0FF), Color(0xFFFF00E5), Color(0xFF00F0FF)],
     turning: true,
     glow: true,
   ),
-  CardStyle('holo', 'Holo', colors: [Color(0xFF1C1A2E), Color(0xFF0C0B14)], frame: _rainbow, turning: true, glow: true),
+  CardStyle('holo', 'Holo', 'Framed', colors: [Color(0xFF1C1A2E), Color(0xFF0C0B14)], frame: _rainbow, turning: true, glow: true),
   CardStyle(
     'ember',
     'Ember',
+    'Framed',
     colors: [Color(0xFF3A1206), Color(0xFF120503)],
     frame: [Color(0xFFFF4500), Color(0xFFFFB347), Color(0xFFFF4500)],
     turning: true,
     glow: true,
   ),
-  // Christmas.
   CardStyle(
     'christmas',
+    'Christmas',
     'Christmas',
     colors: [Color(0xFF8E1B24), Color(0xFF2A0709)],
     frame: [Color(0xFFFFD36B), Color(0xFFB8860B), Color(0xFFFFF1C4), Color(0xFFB8860B), Color(0xFFFFD36B)],
@@ -105,6 +111,7 @@ const cardStyles = [
   CardStyle(
     'evergreen',
     'Evergreen',
+    'Christmas',
     colors: [Color(0xFF1F5A34), Color(0xFF07160C)],
     frame: [Color(0xFFE53935), Color(0xFFFFD36B), Color(0xFFE53935)],
     turning: true,
@@ -114,6 +121,7 @@ const cardStyles = [
   CardStyle(
     'candy-cane',
     'Candy cane',
+    'Christmas',
     colors: [Color(0xFF3A1016), Color(0xFF12060A)],
     frame: [..._candy, ..._candy, ..._candy, ..._candy, ..._candy, ..._candy, Color(0xFFE8263A)],
     turning: true,
@@ -121,15 +129,16 @@ const cardStyles = [
   CardStyle(
     'gingerbread',
     'Gingerbread',
+    'Christmas',
     colors: [Color(0xFF6B3E1E), Color(0xFF26140A)],
     frame: [Color(0xFFFFFFFF), Color(0xFFF3E6D8), Color(0xFFFFFFFF)],
     decor: CardDecor.lights,
   ),
-  // Winter.
-  CardStyle('snowfall', 'Snowfall', colors: [Color(0xFF233A63), Color(0xFF0A1122)], decor: CardDecor.snow),
+  CardStyle('snowfall', 'Snowfall', 'Winter', colors: [Color(0xFF233A63), Color(0xFF0A1122)], decor: CardDecor.snow),
   CardStyle(
     'frost',
     'Frost',
+    'Winter',
     colors: [Color(0xFF3F6E8C), Color(0xFF101E2B)],
     frame: [Color(0xFFBFEFFF), Color(0xFFFFFFFF), Color(0xFF7FCBEA), Color(0xFFFFFFFF), Color(0xFFBFEFFF)],
     turning: true,
@@ -139,35 +148,38 @@ const cardStyles = [
   CardStyle(
     'aurora',
     'Aurora',
+    'Winter',
     colors: [Color(0xFF0B2A2E), Color(0xFF060A14)],
     frame: [Color(0xFF3DFFB0), Color(0xFF2FC4FF), Color(0xFFA66BFF), Color(0xFF2FC4FF), Color(0xFF3DFFB0)],
     turning: true,
     glow: true,
   ),
-  // Elements.
   CardStyle(
     'storm',
     'Storm',
+    'Elements',
     colors: [Color(0xFF2A3050), Color(0xFF0A0C16)],
     frame: [Color(0xFFB9C8FF), Color(0xFF5F6CFF), Color(0xFFFFFFFF), Color(0xFF5F6CFF), Color(0xFFB9C8FF)],
     turning: true,
     glow: true,
     decor: CardDecor.lightning,
   ),
-  CardStyle('smoke', 'Smoke', colors: [Color(0xFF3A3A42), Color(0xFF101013)], decor: CardDecor.smoke),
+  CardStyle('smoke', 'Smoke', 'Elements', colors: [Color(0xFF3A3A42), Color(0xFF101013)], decor: CardDecor.smoke),
   CardStyle(
     'inferno',
     'Inferno',
+    'Elements',
     colors: [Color(0xFF4A1606), Color(0xFF140402)],
     frame: [Color(0xFFFF2A00), Color(0xFFFFB000), Color(0xFFFF2A00)],
     turning: true,
     glow: true,
     decor: CardDecor.fire,
   ),
-  CardStyle('waves', 'Waves', colors: [Color(0xFF125C7C), Color(0xFF061628)], decor: CardDecor.water),
+  CardStyle('waves', 'Waves', 'Elements', colors: [Color(0xFF125C7C), Color(0xFF061628)], decor: CardDecor.water),
   CardStyle(
     'dice',
     'Lucky dice',
+    'Games',
     colors: [Color(0xFF1E5A34), Color(0xFF0A1E12)],
     frame: [Color(0xFFFFFFFF), Color(0xFFE8E8E8), Color(0xFFFFFFFF)],
     decor: CardDecor.dice,
@@ -175,6 +187,11 @@ const cardStyles = [
 ];
 
 const _candy = [Color(0xFFE8263A), Color(0xFFE8263A), Color(0xFFFFFFFF), Color(0xFFFFFFFF)];
+
+/// The classes of styles, in the order the picker shows them, each with its styles.
+final List<(String, List<CardStyle>)> cardStyleGroups = [
+  for (final group in {for (final s in cardStyles) s.group}) (group, [for (final s in cardStyles) if (s.group == group) s]),
+];
 
 /// The style called [id]; Plain for none or one this app doesn't know.
 CardStyle cardStyleOf(String? id) => cardStyles.firstWhere((s) => s.id == id, orElse: () => cardStyles.first);
