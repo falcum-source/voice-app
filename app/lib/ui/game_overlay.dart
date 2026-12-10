@@ -206,6 +206,9 @@ class GameChat extends ChangeNotifier {
           open = false;
           notifyListeners();
         }
+        // Drawn again at the box's size, also when the window came from the tray.
+        WidgetsBinding.instance.scheduleForcedFrame();
+        Timer(const Duration(milliseconds: 150), WidgetsBinding.instance.scheduleForcedFrame);
       }
     } finally {
       _busy = false;

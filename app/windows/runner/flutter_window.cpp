@@ -545,11 +545,18 @@ bool FlutterWindow::SetGameChat(bool on, int width, int height) {
     }
     x = (std::max)(static_cast<int>(r.left), (std::min)(x, static_cast<int>(r.right) - w));
     y = (std::max)(static_cast<int>(r.top), (std::min)(y, static_cast<int>(r.bottom) - h));
-    if (IsIconic(window) || IsZoomed(window)) ShowWindow(window, SW_RESTORE);
+    // Shown with ShowWindow first (minimized or in the tray): Flutter only draws again once it hears the window is
+    // shown, which SetWindowPos alone doesn't tell it (the box stayed blank).
+    if (IsIconic(window) || IsZoomed(window)) {
+      ShowWindow(window, SW_RESTORE);
+    } else if (!IsWindowVisible(window)) {
+      ShowWindow(window, SW_SHOWNA);
+    }
     SetWindowPos(window, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
     GetWindowRect(window, &game_chat_opened_);
     TakeForeground(window);
     ReapplyGlass();
+    if (flutter_controller_) flutter_controller_->ForceRedraw();
     return true;
   }
   if (!game_chat_) return false;
