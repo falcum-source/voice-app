@@ -181,12 +181,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       ON CONFLICT(channel_id, user_id) DO UPDATE SET seq = MAX(seq, excluded.seq), at = excluded.at WHERE excluded.seq > seq`),
     readSeq: db.prepare('SELECT seq FROM channel_reads WHERE channel_id = ? AND user_id = ?'),
     // Unread: messages by others after the newest one you've seen (not deleted, not from someone you blocked).
+    // Ones you deleted for yourself don't count either: the chat never loads them, so reading it can't mark them read.
     // Your own messages aren't unread, except an update's notes: they're posted in the server owner's name, and the
     // owner should see them light up too.
     unread: db.prepare(`SELECT c.id, (SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND (m.user_id != @me OR m.kind = 'update')
         AND m.deleted = 0 AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
         AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform())
-        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id) LIMIT 100))
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id)
+        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = @me AND h.message_id = m.id) LIMIT 100))
       -- A tickets channel has no messages: tickets others opened since you last looked at its list are its unread.
       + (SELECT COUNT(*) FROM (SELECT 1 FROM tickets t WHERE c.kind = 'tickets' AND t.channel_id = c.id AND t.user_id != @me
         AND t.number > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
