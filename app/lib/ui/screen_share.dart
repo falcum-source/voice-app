@@ -1846,11 +1846,37 @@ class _CallDockState extends State<CallDock> {
       wanted.dy.clamp(0.0, math.max(0.0, size.maxHeight - height)),
     );
     _chatShownAt = at;
-    const pillHeight = 54.0;
+    // It grows out of (and shrinks back into) its bottom corner nearer the edge, fading: when it opens or closes, and
+    // between the box and its pill. Where nothing is drawn, clicks go through to the stream.
+    final corner = at.dx + width / 2 > size.maxWidth / 2 ? Alignment.bottomRight : Alignment.bottomLeft;
+    final pillCorner = Alignment(-1, corner.y); // the pill sits at the box's bottom left
     return Positioned(
       left: at.dx,
-      top: _chatSmall ? at.dy + height - pillHeight : at.dy,
-      child: _chatBox(context, Size(width, height)),
+      top: at.dy,
+      width: width,
+      height: height,
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 240),
+        reverseDuration: const Duration(milliseconds: 160),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        layoutBuilder: (current, previous) =>
+            Stack(alignment: Alignment.bottomLeft, children: [...previous, ?current]),
+        transitionBuilder: (child, animation) => FadeTransition(
+          opacity: animation,
+          child: ScaleTransition(
+            scale: Tween(begin: .82, end: 1.0).animate(animation),
+            alignment: child.key == const ValueKey('pill') ? pillCorner : corner,
+            child: child,
+          ),
+        ),
+        child: !_chatOpen
+            ? const SizedBox.shrink(key: ValueKey('closed'))
+            : KeyedSubtree(
+                key: ValueKey(_chatSmall ? 'pill' : 'box'),
+                child: _chatBox(context, Size(width, height)),
+              ),
+      ),
     );
   }
 
@@ -2031,7 +2057,7 @@ class _CallDockState extends State<CallDock> {
                 // Your DMs in a box like a phone's, at first in the bottom corner away from the bar: bottom left
                 // when the bar is on the right, bottom right beside the dock (above it in a narrow window).
                 // Dragged by its top bar (or its pill), it stays where you put it, kept inside the stream.
-                if (widget.chat && _chatOpen) _placedChatBox(context, side, size),
+                if (widget.chat) _placedChatBox(context, side, size),
                 if (side == FullScreenControlsSide.right)
                   Positioned(
                     right: 20,
