@@ -2,6 +2,8 @@
 // stop while it isn't: each moving frame redraws the whole window, which costs CPU while you're in a game.
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// True while the app is in front with the keyboard (on a phone: open); false behind another window or minimized.
@@ -71,5 +73,82 @@ class SlowClock extends ChangeNotifier {
       _timer!.cancel();
       _timer = null;
     }
+  }
+}
+
+/// The Windows app's frames. Flutter draws a new frame whenever something moves, as often as the screen refreshes:
+/// 144 or 240 times a second on gaming monitors, and each frame redraws the whole window. While you move the mouse,
+/// scroll or type, frames still come at the screen's full rate, so the app feels as quick as it is. Otherwise frames
+/// the app asks for by itself (a loading spinner, a GIF, a toast sliding in, someone typing) come at most
+/// [calmFps] times a second, which looks just as smooth for those and uses a fraction of the processor.
+class PacedBinding extends WidgetsFlutterBinding {
+  /// Frames a second when nothing is being touched.
+  static const calmFps = 60;
+
+  /// How long after the last mouse move, scroll or key frames keep coming at full rate.
+  static const _inputGrace = Duration(milliseconds: 600);
+  static const _calmGap = Duration(microseconds: 1000000 ~/ calmFps);
+
+  /// Uses it instead of Flutter's own binding (on Windows only). Called first thing in main.
+  static void ensureInitialized() {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      PacedBinding._();
+    }
+    WidgetsFlutterBinding.ensureInitialized();
+  }
+
+  PacedBinding._();
+
+  final _clock = Stopwatch()..start();
+  Duration _lastFrame = Duration.zero;
+  Duration _lastInput = Duration.zero;
+  Timer? _held;
+
+  @override
+  void initInstances() {
+    super.initInstances();
+    HardwareKeyboard.instance.addHandler(_onKey);
+  }
+
+  bool _onKey(KeyEvent _) {
+    _touched();
+    return false;
+  }
+
+  @override
+  void handlePointerEvent(PointerEvent event) {
+    _touched();
+    super.handlePointerEvent(event);
+  }
+
+  /// Something you did: a frame held back comes at once, and frames come at full rate for a moment.
+  void _touched() {
+    _lastInput = _clock.elapsed;
+    if (_held != null) {
+      _held!.cancel();
+      _held = null;
+      super.scheduleFrame();
+    }
+  }
+
+  @override
+  void handleBeginFrame(Duration? rawTimeStamp) {
+    _lastFrame = _clock.elapsed;
+    super.handleBeginFrame(rawTimeStamp);
+  }
+
+  @override
+  void scheduleFrame() {
+    if (hasScheduledFrame || !framesEnabled || _held != null) return;
+    final now = _clock.elapsed;
+    final wait = _calmGap - (now - _lastFrame);
+    if (wait <= Duration.zero || now - _lastInput < _inputGrace) {
+      super.scheduleFrame();
+      return;
+    }
+    _held = Timer(wait, () {
+      _held = null;
+      super.scheduleFrame();
+    });
   }
 }

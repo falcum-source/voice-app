@@ -3,30 +3,25 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'theme.dart';
+import 'window_active.dart';
 
 /// Fades its child in and out.
-class Pulse extends StatefulWidget {
+class Pulse extends StatelessWidget {
   const Pulse({super.key, required this.child});
   final Widget child;
 
-  @override
-  State<Pulse> createState() => _PulseState();
-}
-
-class _PulseState extends State<Pulse> with SingleTickerProviderStateMixin {
-  late final _controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))
-    ..repeat(reverse: true);
+  // In and out every 1.8 seconds on a slow clock shared by all of them, not one frame per screen refresh.
+  static final _clock = SlowClock(const Duration(milliseconds: 1800));
 
   @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => FadeTransition(
-    opacity: Tween<double>(begin: .35, end: .8).animate(CurvedAnimation(parent: _controller, curve: Curves.easeInOut)),
-    child: widget.child,
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _clock,
+    builder: (context, child) {
+      final v = _clock.value;
+      final t = Curves.easeInOut.transform(v < .5 ? v * 2 : (1 - v) * 2);
+      return Opacity(opacity: .35 + .45 * t, child: child);
+    },
+    child: child,
   );
 }
 

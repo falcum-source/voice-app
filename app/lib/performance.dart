@@ -8,11 +8,13 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
 import 'api.dart';
 import 'app_usage.dart';
 import 'device_heat.dart';
 import 'ui/theme.dart' show Appearance;
+import 'ui/window_active.dart' show windowActive;
 import 'updater.dart' show appVersion;
 import 'voice.dart';
 import 'webrtc_library.dart';
@@ -96,10 +98,17 @@ class PerfSample {
     this.captured,
     this.sent = const [],
     this.watched = const [],
+    this.frames,
+    this.inFront,
   });
 
   final DateTime time;
   final AppUsage? usage;
+
+  /// Frames the app drew a second since the reading before (each redraws the whole window), and whether it was the
+  /// window you were using.
+  final double? frames;
+  final bool? inFront;
 
   /// Your shared screen as captured, before it's made into copies.
   final ({int? width, int? height, double? fps})? captured;
@@ -301,6 +310,9 @@ class PerformanceRecorder extends ChangeNotifier {
   void _update() {
     final run = recording || _viewers > 0;
     if (run && _timer == null) {
+      _framesSince = Stopwatch()..start();
+      _frameCount = 0;
+      SchedulerBinding.instance.addTimingsCallback(_countFrames);
       unawaited(_sample());
       _timer = Timer.periodic(interval, (_) => unawaited(_sample()));
       if (machine == null) {
@@ -312,7 +324,22 @@ class PerformanceRecorder extends ChangeNotifier {
     } else if (!run && _timer != null) {
       _timer!.cancel();
       _timer = null;
+      SchedulerBinding.instance.removeTimingsCallback(_countFrames);
     }
+  }
+
+  // Frames drawn since the last reading.
+  int _frameCount = 0;
+  Stopwatch? _framesSince;
+  void _countFrames(List<FrameTiming> timings) => _frameCount += timings.length;
+
+  double? _framesPerSecond() {
+    final since = _framesSince;
+    if (since == null || since.elapsedMilliseconds < 500) return null;
+    final fps = _frameCount * 1000 / since.elapsedMilliseconds;
+    _frameCount = 0;
+    since.reset();
+    return fps;
   }
 
   // The totals of each stream at the reading before, for the change since (by stats id).
@@ -450,6 +477,8 @@ class PerformanceRecorder extends ChangeNotifier {
         captured: mine == null ? null : captured,
         sent: mine == null ? const [] : sent,
         watched: watched,
+        frames: _framesPerSecond(),
+        inFront: windowActive.value,
       );
       latest = sample;
       recent.add(sample);
@@ -695,6 +724,14 @@ class PerformanceRecorder extends ChangeNotifier {
         b.writeln('  App graphics memory: ${gpuMemory.avg.round()} MB average, ${gpuMemory.top.round()} MB highest');
       }
     }
+    final frames = _stats(list.map((s) => s.frames));
+    if (frames != null) {
+      final behind = list.where((s) => s.inFront == false).length;
+      b.writeln(
+        '  Frames drawn: ${frames.avg.round()} a second average, ${frames.top.round()} highest'
+        '${behind == 0 ? '' : '; not the window in use in $behind of ${list.length} readings'}',
+      );
+    }
     // iPhone and iPad: how hot iOS said the device was (from "hot" on, the app does less: device_heat.dart).
     final heats = list.map((s) => s.usage?.heat).whereType<int>().toList();
     if (heats.isNotEmpty) {
@@ -782,6 +819,8 @@ class PerformanceRecorder extends ChangeNotifier {
         }
         if (u.memoryMb != null) line.write(' | ${u.memoryMb!.round()} MB');
       }
+      if (s.frames != null) line.write(' | ${s.frames!.round()} frames/s');
+      if (s.inFront == false) line.write(' | behind');
       if (s.captured != null) {
         line.write(' | captured ${_size(s.captured!.width, s.captured!.height)} ${_fps(s.captured!.fps)}');
       }

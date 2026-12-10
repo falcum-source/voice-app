@@ -33,7 +33,8 @@ import 'ui/window_active.dart';
 import 'ui/window_frame.dart';
 
 Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+  // Windows: frames the app draws by itself come at most 60 times a second, not at the screen's 144 or 240.
+  PacedBinding.ensureInitialized();
   // Pictures already drawn are kept decoded for when they show again; Flutter keeps up to 100 MB of them. Less is
   // plenty (they're decoded at the size they're shown), and the app's memory stays lower.
   PaintingBinding.instance.imageCache.maximumSizeBytes = 40 << 20;

@@ -6,6 +6,7 @@ import 'dart:ui' show ImageFilter;
 import 'package:material_ui/material_ui.dart';
 
 import 'theme.dart';
+import 'window_active.dart';
 
 /// Something drawn over a card, moving: snow falling, a string of lights twinkling along the top, lightning striking,
 /// smoke drifting up, flames along the bottom, waves along the bottom, or a die that rolls each time the card opens.
@@ -190,8 +191,10 @@ class StyledCard extends StatefulWidget {
   State<StyledCard> createState() => _StyledCardState();
 }
 
-class _StyledCardState extends State<StyledCard> with TickerProviderStateMixin {
-  late final _turn = AnimationController(vsync: this, duration: const Duration(seconds: 6));
+class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateMixin {
+  // The loop (turning frame, snow, lights): a slow clock, not one frame per screen refresh (240 a second on gaming
+  // monitors, each redrawing the blur behind the card).
+  final _turn = SlowClock(const Duration(seconds: 6));
 
   /// The die's roll (Lucky dice): once each time the card opens, landing on [_face].
   late final _roll = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500));
@@ -200,14 +203,12 @@ class _StyledCardState extends State<StyledCard> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
-    _run();
     if (widget.style.decor == CardDecor.dice) _rollDie();
   }
 
   @override
   void didUpdateWidget(StyledCard old) {
     super.didUpdateWidget(old);
-    _run();
     if (widget.style.decor == CardDecor.dice && old.style.decor != CardDecor.dice) _rollDie();
   }
 
@@ -216,17 +217,8 @@ class _StyledCardState extends State<StyledCard> with TickerProviderStateMixin {
     _roll.forward(from: 0);
   }
 
-  void _run() {
-    if (widget.style.moving) {
-      if (!_turn.isAnimating) _turn.repeat();
-    } else {
-      _turn.stop();
-    }
-  }
-
   @override
   void dispose() {
-    _turn.dispose();
     _roll.dispose();
     super.dispose();
   }
@@ -252,7 +244,7 @@ class _StyledCardState extends State<StyledCard> with TickerProviderStateMixin {
     final frame = style.frame;
     if (frame == null && style.decor == CardDecor.none) return body;
     return AnimatedBuilder(
-      animation: Listenable.merge([_turn, _roll]),
+      animation: Listenable.merge([if (style.moving) _turn, _roll]),
       builder: (context, child) => CustomPaint(
         foregroundPainter: _Frame(
           frame,

@@ -4290,35 +4290,10 @@ class _TypingRow extends StatefulWidget {
   State<_TypingRow> createState() => _TypingRowState();
 }
 
-class _TypingRowState extends State<_TypingRow> with SingleTickerProviderStateMixin {
-  // Only runs while someone is typing: a running animation redraws the whole page every frame (very slow on phones).
-  late final dots = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100));
-
-  @override
-  void initState() {
-    super.initState();
-    _run();
-  }
-
-  @override
-  void didUpdateWidget(_TypingRow old) {
-    super.didUpdateWidget(old);
-    _run();
-  }
-
-  void _run() {
-    if (widget.names.isEmpty) {
-      dots.stop();
-    } else if (!dots.isAnimating) {
-      dots.repeat();
-    }
-  }
-
-  @override
-  void dispose() {
-    dots.dispose();
-    super.dispose();
-  }
+class _TypingRowState extends State<_TypingRow> {
+  // The bouncing dots: a slow clock shared by every chat (30 frames a second, only while they show), not one frame
+  // per screen refresh, as each frame redraws the whole window.
+  static final dots = SlowClock(const Duration(milliseconds: 1100));
 
   @override
   Widget build(BuildContext context) {
