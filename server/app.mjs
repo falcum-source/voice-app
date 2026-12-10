@@ -17,7 +17,7 @@ import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunis
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
 import { createCops } from './cops.mjs';
-import { fetchTemplate, planImport, templateCode } from './discord-import.mjs';
+import { fetchRoleIcon, fetchTemplate, planImport, templateCode } from './discord-import.mjs';
 import { legalRoutes } from './legal.mjs';
 import { appLinkRoutes } from './app-links.mjs';
 import { createModeration } from './moderation.mjs';
@@ -99,7 +99,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
 // before then counts as one of the app's testers.
 export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -439,7 +439,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     req.user = user;
     req.tokenHash = hashToken(token);
     seen(user.id);
-    notePlatform(user.id, platformOf(req));
+    notePlatform(user.id, platformOf(req), appBuildOf(req));
     next();
   }
 
@@ -462,8 +462,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   };
   const pq = {
     has: db.prepare('SELECT 1 FROM user_platforms WHERE user_id = ? AND platform = ?'),
-    note: db.prepare(`INSERT INTO user_platforms (user_id, platform, last_at) VALUES (?, ?, ?)
-      ON CONFLICT(user_id, platform) DO UPDATE SET last_at = excluded.last_at`),
+    note: db.prepare(`INSERT INTO user_platforms (user_id, platform, last_at, build, version) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, platform) DO UPDATE SET last_at = excluded.last_at,
+        build = coalesce(excluded.build, build), version = coalesce(excluded.version, version)`),
+    apps: db.prepare('SELECT platform, last_at, build, version FROM user_platforms WHERE user_id = ? ORDER BY last_at DESC'),
     groupsWithRoles: db.prepare(`SELECT DISTINCT r.group_id FROM roles r JOIN members m ON m.group_id = r.group_id
       WHERE m.user_id = ? AND r.platform IS NOT NULL`),
     roles: db.prepare('SELECT * FROM roles WHERE group_id = ? AND platform IS NOT NULL'),
@@ -485,14 +487,22 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       .run().changes;
     if (known) for (const { group_id } of db.prepare('SELECT DISTINCT group_id FROM roles WHERE platform IS NOT NULL').all()) syncPlatformRoles(group_id);
   }
-  const platformWritten = new Map(); // `user:platform` → when it was last written (at most once an hour each)
-  function notePlatform(userId, platform) {
+  // The app's build (x-app-build, the run number; 0 or missing for a build made by hand) and version name
+  // (x-app-version, e.g. 0.1.16 or 0.1.17-test.640; only newer apps send it), for the admins' look at who is on what.
+  const appBuildOf = req => {
+    const build = Number.parseInt(String(req.get('x-app-build') ?? ''), 10);
+    const version = String(req.get('x-app-version') ?? '').trim().slice(0, 40);
+    return { build: build > 0 ? build : null, version: /^[\w.+-]+$/.test(version) ? version : null };
+  };
+  const platformWritten = new Map(); // `user:platform` → { at, build, version } last written (once an hour, or on a new build)
+  function notePlatform(userId, platform, { build = null, version = null } = {}) {
     if (!platform) return;
     const key = `${userId}:${platform}`;
-    if (now() - (platformWritten.get(key) ?? 0) < 3600e3) return;
-    platformWritten.set(key, now());
+    const last = platformWritten.get(key);
+    if (last && now() - last.at < 3600e3 && last.build === build && last.version === version) return;
+    platformWritten.set(key, { at: now(), build, version });
     const first = !pq.has.get(userId, platform);
-    pq.note.run(userId, platform, now());
+    pq.note.run(userId, platform, now(), build, version);
     if (!first) return;
     for (const { group_id } of pq.groupsWithRoles.all(userId)) {
       syncPlatformRoles(group_id);
@@ -1503,6 +1513,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     try { template = await discordTemplate(code); } catch (e) { fail(400, e.message); }
     const plan = planImport(template, { channels: chat.MAX_CHANNELS, rooms: MAX_ROOMS, roles: MAX_ROLES, categories: MAX_CATEGORIES });
     const id = randomUUID();
+    // Role icons: an emoji comes as it is; a picture is fetched from Discord and checked like any role icon.
+    const icons = await Promise.all(plan.roles.map(async role => {
+      if (!role.iconHash) return role.emoji && isEmoji(role.emoji) ? { emoji: role.emoji } : null;
+      const bytes = await discordRoleIcon(role.id, role.iconHash);
+      const type = bytes && imageType(bytes);
+      if (!type) return null;
+      try { await moderation.checkPicture(bytes, type, req.user, { where: 'a role icon from a Discord import' }); } catch { return null; }
+      return { bytes, type };
+    }));
     transaction(() => {
       q.insertGroup.run(id, plan.name, req.user.id, inviteCode(), now());
       q.insertMember.run(id, req.user.id, now());
@@ -1510,6 +1529,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         const roleId = randomUUID();
         rq.insertRole.run(roleId, id, role.name, roleColor(role.color ?? 0x99aab5), i + 1, 0, now(), role.permissions.join(','), null, 0, 0, role.color ? 0 : 1,
           role.mentionable === false ? 0 : 1);
+        if (icons[i]?.emoji) rq.setIcon.run(icons[i].emoji, roleId);
+        else if (icons[i]) rq.putRoleIcon.run(roleId, icons[i].bytes, icons[i].type, now());
         return roleId;
       });
       if (plan.everyoneMentions) rq.saveEveryoneMentions.run(id, 1);
@@ -1535,7 +1556,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     });
     return {
       group: await groupDetail(q.group.get(id), req.user.id),
-      imported: { roles: plan.roles.length, channels: plan.channels.length, rooms: plan.rooms.length,
+      imported: { roles: plan.roles.length, roleIcons: icons.filter(Boolean).length,
+        roleIconsMissed: plan.roles.filter((role, i) => (role.iconHash || role.emoji) && !icons[i]).length, channels: plan.channels.length, rooms: plan.rooms.length,
         categories: plan.categories.length, skipped: plan.skipped },
     };
   }));
@@ -1939,6 +1961,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ...(serverJoinedAt && { serverJoinedAt }),
       ...(other.id !== me && friendsOnlyFor(me, other.id) && { friendsOnly: true }),
       ...(other.id !== me && !q.isFriend.get(me, other.id) && q.dmsFriendsOnly.get(other.id)?.on_ === 2 && { messageRequests: true }),
+      // For Destinova's owners and admins only: which app versions they last used, on which platform and when.
+      ...(moderation.isAdmin(req.user) && { apps: pq.apps.all(other.id)
+        .map(a => ({ platform: a.platform, lastAt: a.last_at, build: a.build ?? null, version: a.version ?? null })) }),
     };
   }));
 

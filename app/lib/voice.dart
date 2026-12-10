@@ -11,7 +11,15 @@ import 'package:flutter/widgets.dart'
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart'
     as rtc
-    show Helper, RTCRtpEncoding, RTCRtpSender, StatsReport, getRtpSenderCapabilities, navigator;
+    show
+        Helper,
+        RTCRtpCodecCapability,
+        RTCRtpEncoding,
+        RTCRtpSender,
+        StatsReport,
+        getRtpReceiverCapabilities,
+        getRtpSenderCapabilities,
+        navigator;
 import 'package:livekit_client/livekit_client.dart';
 // The iPhone's screen sharing (the system's "Start Broadcast"); not exported by the package.
 // ignore: implementation_imports
@@ -31,6 +39,7 @@ import 'mic_chain.dart';
 import 'noise_filter.dart';
 import 'phone_audio.dart';
 import 'screen_sound_room.dart';
+import 'shared_window.dart';
 import 'sounds.dart';
 import 'track_volume.dart';
 
@@ -1352,15 +1361,24 @@ class VoiceController extends ChangeNotifier {
   void _announce(LocalParticipant local, {bool again = false}) {
     final micOff = !micOn || serverMuted;
     final watching = _watching.toList()..sort();
+    final plays = _plays;
     final mine = '$micOff $deafened';
-    final key = '$mine ${watching.join(',')}';
+    final key = '$mine ${watching.join(',')} ${plays?.join(',')}';
     if (!again && _announced[local] == key) return;
     final micChanged = _announced[local]?.startsWith('$mine ') != true;
     _announced[local] = key;
     unawaited(
       local
           .publishData(
-            utf8.encode(jsonEncode({'micOff': micOff, 'deafened': deafened, 'watching': watching})),
+            utf8.encode(
+              jsonEncode({
+                'micOff': micOff,
+                'deafened': deafened,
+                'watching': watching,
+                // The video codecs this app plays (see _plays), for whoever shares a screen with you watching.
+                'plays': ?plays,
+              }),
+            ),
             reliable: true,
             topic: _stateTopic,
           )
@@ -1377,10 +1395,122 @@ class VoiceController extends ChangeNotifier {
   }
 
   static const _stateTopic = 'voice-state';
+
+  /// The video codecs this app plays ("h264", "h265", "av1", …), as WebRTC lists them; null until read (once, at the
+  /// first call). Told to the room with what you watch (see [_announce]), so someone sharing a screen in H.265 knows
+  /// whether everyone watching can play it (see [_watchersPlay]). The Windows app lists what its graphics card
+  /// can also encode, which is what plays there without loading the processor.
+  static List<String>? _plays;
+  static Future<void>? _playsRead;
+
+  Future<void> _readPlays() => _playsRead ??= () async {
+    try {
+      final caps = await rtc.getRtpReceiverCapabilities('video');
+      const notCodecs = {'rtx', 'red', 'ulpfec', 'flexfec-03'};
+      _plays = {
+        for (final c in caps.codecs ?? const <rtc.RTCRtpCodecCapability>[])
+          if (c.mimeType.toLowerCase().startsWith('video/')) c.mimeType.toLowerCase().substring(6),
+      }.where((c) => !notCodecs.contains(c) && !_wontPlay.contains(c)).toList()..sort();
+    } catch (e) {
+      debugPrint('Video codecs played: $e');
+      _plays = const [];
+    }
+    _announceWatching();
+  }();
+
+  /// Codecs this app said it plays but that showed nothing here (see [_checkWatchedPlays]): left out of [_plays]
+  /// until the app is opened again.
+  static final _wontPlay = <String>{};
+
+  /// For the performance report: why a codec was given up on for watching, if one was.
+  static String? playTrouble;
+
+  Timer? _playCheck;
+  final _playStuck = <String, ({int packets, int times})>{};
+  final _playFine = <String>{};
+
+  /// A watched H.265 screen that arrives but never shows a frame (a WebRTC library or graphics driver whose decoder
+  /// doesn't work): after 6 seconds of that, this app tells the room it doesn't play H.265, and the sharer's app
+  /// changes to H.264 (see [_checkScreenCodec]). Stops once every watched one has shown a frame.
+  void _checkWatchedPlays() {
+    if (_playCheck != null || _wontPlay.contains('h265') || _watchedIn('h265').isEmpty) return;
+    var reading = false;
+    _playCheck = Timer.periodic(const Duration(seconds: 2), (timer) async {
+      if (reading) return;
+      final watched = _watchedIn('h265');
+      final todo = watched.where((p) => !_playFine.contains(p.sid)).toList();
+      if (todo.isEmpty || _wontPlay.contains('h265')) {
+        timer.cancel();
+        if (_playCheck == timer) _playCheck = null;
+        _playStuck.clear();
+        if (watched.isEmpty) _playFine.clear();
+        return;
+      }
+      reading = true;
+      try {
+        for (final pub in todo) {
+          final stats = await pub.track?.receiver?.getStats() ?? const <rtc.StatsReport>[];
+          final v = stats.where((r) => r.type == 'inbound-rtp' && r.values['kind'] == 'video').firstOrNull?.values;
+          if (v == null) continue;
+          num n(String key) => v[key] is num ? v[key] as num : num.tryParse('${v[key]}') ?? 0;
+          if (n('framesDecoded') > 0) {
+            _playFine.add(pub.sid);
+            _playStuck.remove(pub.sid);
+            continue;
+          }
+          // Only while it really arrives: the voice server sends nothing for a screen that isn't shown.
+          final before = _playStuck[pub.sid];
+          final packets = n('packetsReceived').toInt();
+          final times = packets > (before?.packets ?? 0) ? (before?.times ?? 0) + 1 : 0;
+          _playStuck[pub.sid] = (packets: packets, times: times);
+          if (times >= 3 && packets > 100) {
+            _wontPlay.add('h265');
+            playTrouble = 'H.265 arrived but never showed a frame here (${v['decoderImplementation'] ?? 'no decoder'}), '
+                'so this app asks for H.264 until it’s opened again';
+            debugPrint('Watching: $playTrouble');
+            _plays = _plays?.where((c) => c != 'h265').toList();
+            _announceWatching();
+            notifyListeners();
+            break;
+          }
+        }
+      } catch (e) {
+        debugPrint('Watched screens: $e');
+      } finally {
+        reading = false;
+      }
+    });
+  }
+
+  /// The screens you watch that are shared in [codec] ("h265").
+  List<RemoteTrackPublication> _watchedIn(String codec) {
+    final room = _room;
+    if (room == null) return const [];
+    return [
+      for (final person in room.remoteParticipants.values)
+        if (_watching.contains(person.identity))
+          for (final p in person.videoTrackPublications)
+            if (p.source == TrackSource.screenShareVideo && p.subscribed && p.mimeType.toLowerCase() == 'video/$codec') p,
+    ];
+  }
   final _announced = Expando<String>();
 
   /// What the others in the room said about themselves (see [_announce]), by id. Older apps say nothing.
-  final _peerStates = <String, ({bool micOff, bool deafened, Set<String> watching})>{};
+  final _peerStates = <String, ({bool micOff, bool deafened, Set<String> watching, Set<String>? plays})>{};
+
+  /// Whether everyone watching your shared screen plays [codec] ("h265"). Someone whose app doesn't say what it
+  /// plays (an older app) counts as not playing it.
+  bool _watchersPlay(String codec) {
+    final room = _room;
+    final me = room?.localParticipant?.identity;
+    if (room == null || me == null) return true;
+    for (final p in room.remoteParticipants.values) {
+      final state = _peerStates[p.identity];
+      if (state == null || !state.watching.contains(me)) continue;
+      if (!(state.plays?.contains(codec) ?? false)) return false;
+    }
+    return true;
+  }
 
   /// The others in the call watching your shared screen, by name. Only apps that say what they watch are counted
   /// (older ones say nothing).
@@ -1405,6 +1535,7 @@ class VoiceController extends ChangeNotifier {
         micOff: json['micOff'] == true,
         deafened: json['deafened'] == true,
         watching: {...?(json['watching'] as List?)?.whereType<String>()},
+        plays: json['plays'] is List ? {...(json['plays'] as List).whereType<String>()} : null,
       );
       // Someone started or stopped watching your stream: a light tick (not for people you blocked).
       final watchingNow = me != null && _peerStates[id]!.watching.contains(me);
@@ -1415,6 +1546,7 @@ class VoiceController extends ChangeNotifier {
           Sounds.instance.viewerLeft();
         }
       }
+      _checkScreenCodec();
       notifyListeners();
     } catch (_) {}
   }
@@ -1437,16 +1569,17 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// A stream started or ended in the room (yours or someone else's): its chime. Checked a moment after the change,
-  /// so switching what you share (off and straight back on) plays nothing. Someone leaving the room with a stream on
-  /// only plays the leave chime.
-  void _checkStreams(Room room) {
+  /// and an ended one once more two seconds later, so switching what you share or its codec (off and straight back
+  /// on) plays nothing. Someone leaving the room with a stream on only plays the leave chime.
+  void _checkStreams(Room room, {bool again = false}) {
     _liveCheck?.cancel();
-    _liveCheck = Timer(const Duration(milliseconds: 400), () {
+    _liveCheck = Timer(Duration(milliseconds: again ? 2000 : 400), () {
       if (_room != room || _live == null) return;
       final now = _liveNow(room);
       final started = now.difference(_live!).isNotEmpty;
       final here = {room.localParticipant?.identity, for (final p in room.remoteParticipants.values) p.identity};
       final ended = _live!.difference(now).any(here.contains);
+      if (ended && !started && !again) return _checkStreams(room, again: true);
       _live = now;
       if (started) {
         Sounds.instance.streamStarted();
@@ -1470,6 +1603,7 @@ class VoiceController extends ChangeNotifier {
   /// Watching someone's screen also plays its sound (see [_applyListening]).
   void watch(String id) {
     if (!_watching.add(id)) return;
+    _checkWatchedPlays();
     _announceWatching();
     _applyListening();
     notifyListeners();
@@ -1482,13 +1616,26 @@ class VoiceController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Forgets watching people who stopped sharing, so sharing again asks again.
+  /// Forgets watching people who stopped sharing, so sharing again asks again. Not at once: a screen that's shared
+  /// again within a few seconds (the sharer's app changing its codec or quality) keeps its viewers.
   void _forgetStoppedScreens() {
     final sharing = {for (final s in screens) s.id};
-    final before = _watching.length;
-    _watching.removeWhere((id) => !sharing.contains(id));
-    if (_watching.length != before) _announceWatching();
+    for (final id in _watching) {
+      if (sharing.contains(id)) {
+        _stoppedScreens.remove(id)?.cancel();
+        continue;
+      }
+      _stoppedScreens[id] ??= Timer(const Duration(seconds: 6), () {
+        _stoppedScreens.remove(id);
+        if (screens.any((s) => s.id == id) || !_watching.remove(id)) return;
+        _announceWatching();
+        _applyListening();
+        notifyListeners();
+      });
+    }
   }
+
+  final _stoppedScreens = <String, Timer>{};
 
   /// Whether you're talking: the same check that puts the green ring on you in the call.
   bool get youSpeaking {
@@ -1734,6 +1881,26 @@ class VoiceController extends ChangeNotifier {
   bool get sharingScreen =>
       _room?.localParticipant?.videoTrackPublications.any((p) => p.source == TrackSource.screenShareVideo) ?? false;
 
+  /// What the voice server asks your shared screen to send right now, per codec (it asks for another codec when a
+  /// viewer can't play the one the screen is shared in), and the extra codecs this app has started for it. For the
+  /// performance report; null when you share nothing.
+  String? get screenCodecsAsked {
+    for (final p in _room?.localParticipant?.videoTrackPublications ?? const <LocalTrackPublication<LocalVideoTrack>>[]) {
+      if (p.source != TrackSource.screenShareVideo) continue;
+      final track = p.track;
+      if (track == null) continue;
+      final asked = [
+        // ignore: invalid_use_of_internal_member
+        for (final c in track.subscribedCodecs)
+          '${c.codec} ${c.qualities.any((q) => q.enabled) ? [for (final q in c.qualities) if (q.enabled) q.quality.name.toLowerCase()].join('+') : 'off'}',
+      ];
+      final extra = track.simulcastCodecs.keys.toList();
+      return '${asked.isEmpty ? 'nothing yet' : asked.join(', ')}; '
+          'extra codecs started: ${extra.isEmpty ? 'none' : extra.join(', ')}';
+    }
+    return null;
+  }
+
   /// Phones: your shared screen's sound is going out, mixed into the microphone's stream (a phone's voice engine
   /// sends one recorded stream; see setScreenSound). The microphone then stays on while you share (see [_applyMic]).
   bool _screenSoundOn = false;
@@ -1794,9 +1961,71 @@ class VoiceController extends ChangeNotifier {
   int kbpsFor(ScreenQuality quality) => screenKbps ?? quality.kbps;
 
   /// Sharing your screen in H.265 instead of H.264 (the Windows app, where [canShareH265]); saved on this device.
-  /// Sharper at the same bitrate. Viewers who can't play H.265 get an H.264 copy, which your computer makes too
-  /// (only while one of them watches).
+  /// Sharper at the same bitrate. Only one stream ever goes out: while someone watches who can't play H.265, the
+  /// screen is shared in H.264 for everyone instead (see [_checkScreenCodec]).
   bool shareInH265 = false;
+
+  /// Whether a screen shared now would go out in H.265: you chose it, this computer, the voice server and everyone
+  /// watching can do it, and it didn't fail earlier.
+  Future<bool> _wantsH265(LocalParticipant local) async =>
+      shareInH265 && !_h265Failed && _serverTakesH265(local) && await canShareH265() && _watchersPlay('h265');
+
+  /// Whether your live screen goes out in H.265 (null: nothing shared, or not from this kind of device).
+  bool? _liveInH265;
+
+  /// For the performance report: why a screen you chose to share in H.265 goes out in H.264 now (null: it doesn't).
+  String? get screenCodecNote {
+    final room = _room;
+    final me = room?.localParticipant?.identity;
+    if (room == null || me == null || _liveInH265 != false || !shareInH265 || _h265Failed) return null;
+    final cant = [
+      for (final p in room.remoteParticipants.values)
+        if (_peerStates[p.identity] case final state? when state.watching.contains(me))
+          if (!(state.plays?.contains('h265') ?? false))
+            '${p.name.isEmpty ? 'someone' : p.name} (${state.plays == null ? 'an app from before this was told' : 'plays ${state.plays!.join(', ')}'})',
+    ];
+    if (cant.isEmpty) return 'Screen in H.264 for now: back to H.265 a little after the last viewer who couldn’t play it';
+    return 'Screen in H.264 while someone watches who can’t play H.265: ${cant.join('; ')}';
+  }
+  Timer? _codecSwitch;
+
+  /// Your live screen's codec follows who watches: H.264 at once when someone starts watching who can't play H.265
+  /// (they see nothing until then), and back to H.265 a while after the last of them stopped, so people coming and
+  /// going don't make it flip. Switching shares the same screen again (viewers keep watching, see
+  /// [_forgetStoppedScreens]); two streams side by side would cost the sharer more than H.264 alone.
+  void _checkScreenCodec() {
+    final live = _liveInH265;
+    final local = _room?.localParticipant;
+    if (live == null || local == null || !shareInH265 || _h265Failed) return;
+    final toH264 = live && !_watchersPlay('h265');
+    final toH265 = !live && _watchersPlay('h265');
+    if (!toH264 && !toH265) {
+      _codecSwitch?.cancel();
+      _codecSwitch = null;
+      return;
+    }
+    if (_codecSwitch != null) return;
+    _codecSwitch = Timer(toH264 ? const Duration(milliseconds: 300) : const Duration(seconds: 20), () async {
+      _codecSwitch = null;
+      final now = _room?.localParticipant;
+      final source = _liveSource;
+      if (now == null || source == null || _liveInH265 != live) return;
+      if (source.sourceId == null && source.cameraId == null) return;
+      try {
+        if (await _wantsH265(now) == live) return;
+        debugPrint('Screen: sharing again in ${live ? 'H.264: someone watching can’t play H.265' : 'H.265'}');
+        await setScreenShare(
+          true,
+          sourceId: source.sourceId,
+          cameraId: source.cameraId,
+          label: source.label,
+          window: source.window,
+        );
+      } catch (e) {
+        debugPrint('Screen codec: $e');
+      }
+    });
+  }
 
   Future<void> setShareInH265(bool on) async {
     shareInH265 = on;
@@ -2119,7 +2348,7 @@ class VoiceController extends ChangeNotifier {
 
   /// What your live screen was shared from (the Windows app's screen or window, or a camera), to share it again at a
   /// higher quality without asking (see [setLiveScreenQuality]).
-  ({String? sourceId, String? cameraId, String? label})? _liveSource;
+  ({String? sourceId, String? cameraId, String? label, bool window})? _liveSource;
 
   /// The quality your live screen goes out at (what you picked; the call's limit may lower it, see [screenLoweredTo]).
   ScreenQuality get liveScreenQuality => _liveQuality ?? screenQuality;
@@ -2131,12 +2360,53 @@ class VoiceController extends ChangeNotifier {
     return (height: q.height, fps: q.fps, kbps: kbpsFor(q));
   }
 
+  /// What your live screen goes out at before the call's limit: [_sharedAt], but never bigger than the picture
+  /// captured, so a 1080p screen (or a small window) picked at 1440p goes out at its own size, with the bitrate for
+  /// that size rather than 1440p's (a bitrate picked by hand stays as picked).
+  ({int height, int fps, int kbps}) get _sentAt {
+    final shared = _sharedAt;
+    final short = _sourceSize?.short;
+    if (isPhone || short == null || short + 8 >= shared.height) return shared;
+    final height = short.round();
+    if (screenKbps != null) return (height: height, fps: shared.fps, kbps: shared.kbps);
+    final preset = ScreenQuality.values.where((v) => v.height == height && v.fps == shared.fps).firstOrNull;
+    final kbps = preset?.kbps ?? (shared.kbps * height * height / (shared.height * shared.height)).round();
+    return (height: height, fps: shared.fps, kbps: kbps);
+  }
+
+  /// The short side of your live screen's captured picture in pixels, once it's known (see [_limitOwnScreen]).
+  double? get liveSourceHeight => sharingScreen ? _sourceSize?.short : null;
+
+  /// The short side of your biggest screen in pixels, in the Windows app (null on the website and phones, where it
+  /// isn't known): a screen can't go out above it, so the Go live dialog doesn't offer more.
+  static double? get biggestScreen {
+    if (kIsWeb || isPhone) return null;
+    double? most;
+    for (final d in WidgetsBinding.instance.platformDispatcher.displays) {
+      final short = min(d.size.width, d.size.height);
+      if (short > 0 && (most == null || short > most)) most = short;
+    }
+    return most;
+  }
+
+  /// Whether [q] is more than a picture [short] pixels tall needs (null: not known, so it fits): a lower quality at
+  /// the same frame rate already covers it (a 1080p screen or window can't go out at 1440p). What's picked still goes
+  /// out at most at the picture's own size (see [_sentAt]).
+  static bool tallerThan(ScreenQuality q, double? short) =>
+      short != null && ScreenQuality.values.any((v) => v.index < q.index && v.fps == q.fps && v.height + 8 >= short);
+
+  /// [q], or the best quality below it that fits a picture [short] pixels tall.
+  static ScreenQuality fitting(ScreenQuality q, double? short) => !tallerThan(q, short)
+      ? q
+      : ScreenQuality.values.lastWhere((v) => v.index < q.index && !tallerThan(v, short), orElse: () => ScreenQuality.values.first);
+
   bool _changingLiveQuality = false;
 
   void _forgetLiveQuality() {
     _liveQuality = null;
     _capturedQuality = null;
     _liveSource = null;
+    _liveInH265 = null;
   }
 
   /// Changes your live screen's quality (also your default), mostly without sharing it again, so viewers keep
@@ -2172,6 +2442,7 @@ class VoiceController extends ChangeNotifier {
           sourceId: source.sourceId,
           cameraId: source.cameraId,
           label: source.label,
+          window: source.window,
           quality: quality,
         );
         return;
@@ -2184,14 +2455,14 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  /// What your live screen actually goes out at, when the call's limit lowers it (see [ScreenLimit]); else null.
+  /// What your live screen actually goes out at, when the call's limit (see [ScreenLimit]) or the size of what you
+  /// share (see [_sentAt]) makes it lower than the quality picked; else null.
   String? get screenLoweredTo {
-    final shared = _sharedAt;
     if (!sharingScreen) return null;
-    final limit = screenLimit;
-    if (!limit.lowers(shared.height, shared.fps)) return null;
-    final height = min(shared.height, limit.height);
-    return '${height}p, ${min(shared.fps, limit.fps)} fps';
+    final shared = _sharedAt, sent = _sentAt, limit = screenLimit;
+    final height = min(sent.height, limit.height), fps = min(sent.fps, limit.fps);
+    if (height >= shared.height && fps >= shared.fps) return null;
+    return '${height}p, $fps fps';
   }
 
   // Keeping your live screen within the call's limit (see _limitOwnScreen).
@@ -2291,8 +2562,9 @@ class VoiceController extends ChangeNotifier {
       } catch (_) {}
     }
     final source = _sourceSize ?? _guessSourceSize(shared.height * base.scale);
+    final sent = _sentAt;
     final limit = screenLimit;
-    final maxShort = min(shared.height, limit.height).toDouble();
+    final maxShort = min(sent.height, limit.height).toDouble();
     // A phone's one copy also keeps its long side within 1080p's (a phone's screen is often bigger, up to 1440x3200,
     // which made Android's encoder fall behind and the picture choppy). The iPhone's one copy keeps its
     // full size: its H.264 encoder is handed the full frame whatever the copy's size, and wrote past a smaller copy's
@@ -2302,10 +2574,10 @@ class VoiceController extends ChangeNotifier {
         : base.scale *
             max(1.0, max(source.short / base.scale / maxShort, isPhone ? source.long / base.scale / (maxShort * 16 / 9) : 0));
     // The frame rate and bitrate of the quality it goes out at (see setLiveScreenQuality), within the limit.
-    final fps = min(isPhone ? base.fps ?? shared.fps : shared.fps, limit.fps);
+    final fps = min(isPhone ? base.fps ?? sent.fps : sent.fps, limit.fps);
     // A bitrate picked by hand (screenKbps) may go above the quality's own while yours is the only screen live.
     final kbps = min(
-      isPhone ? base.kbps ?? shared.kbps * 1000 : shared.kbps * 1000,
+      isPhone ? base.kbps ?? sent.kbps * 1000 : sent.kbps * 1000,
       (screenKbps != null && limit == ScreenLimit.none ? max(limit.kbps, screenKbps!) : limit.kbps) * 1000,
     );
     // The smaller copies keep their own height (720p, 360p) from the real picture: they were sized from the chosen
@@ -2383,9 +2655,11 @@ class VoiceController extends ChangeNotifier {
   /// smaller copies (720p and 360p) for viewers who show it small or have slow internet, in H.264 where it can be
   /// (see [_screenCodec]). Sharing again while live switches over.
   /// [withSound]: whether the screen's sound goes too (also becomes your default; see [shareScreenSound]).
+  /// [window]: [sourceId] is an app's window; closing that app ends the stream (see [_watchSharedWindow]).
   Future<void> setScreenShare(
     bool on, {
     String? sourceId,
+    bool window = false,
     String? cameraId,
     String? label,
     ScreenQuality? quality,
@@ -2419,6 +2693,7 @@ class VoiceController extends ChangeNotifier {
     await previous;
     try {
       if (_room?.localParticipant != local) return;
+      _watchSharedWindow(null);
       await _unpublishOwnScreens(local);
       if (!on) {
         sharingFrom = null;
@@ -2459,13 +2734,13 @@ class VoiceController extends ChangeNotifier {
           withSound: shareScreenSound,
         );
       }
-      final inH265 = shareInH265 && !_h265Failed && _serverTakesH265(local) && await canShareH265();
+      final inH265 = await _wantsH265(local);
       final codec = inH265 ? 'h265' : await _screenCodec();
       screenOnGraphicsCard = null;
       final sharedFps = isAndroid ? 30 : q.fps;
       if (!isPhone) {
         _liveQuality = _capturedQuality = q;
-        _liveSource = (sourceId: sourceId, cameraId: cameraId, label: label);
+        _liveSource = (sourceId: sourceId, cameraId: cameraId, label: label, window: window);
       }
       try {
         await local.publishVideoTrack(
@@ -2473,12 +2748,13 @@ class VoiceController extends ChangeNotifier {
           publishOptions: VideoPublishOptions(
             videoCodec: codec,
             // H.265 goes out as one full copy: Windows' H.265 encoder makes no smaller ones, and asked for them it
-            // sent nothing at all (the stream stayed black for everyone). Viewers who can't play H.265 get H.264,
-            // with its smaller copies, made only while one watches.
+            // sent nothing at all (the stream stayed black for everyone). While someone watches who can't play
+            // H.265, the screen is shared in H.264 instead, with its smaller copies.
             // Android also sends one copy, as the iPhone does: its hardware encoder made the full, 720p and 360p
             // copies one after another for every frame and fell behind, so the stream lagged for everyone.
             simulcast: !inH265 && !isAndroid,
-            backupVideoCodec: inH265 ? const BackupVideoCodec(codec: 'h264') : VideoPublishOptions.defualtBackupVideoCodec,
+            // No second codec beside H.265: the whole stream changes to H.264 instead (see _checkScreenCodec).
+            backupVideoCodec: inH265 ? const BackupVideoCodec(enabled: false) : VideoPublishOptions.defualtBackupVideoCodec,
             screenShareEncoding: isAndroid
                 ? _phoneScreen.encoding
                 : VideoEncoding(maxBitrate: kbpsFor(q) * 1000, maxFramerate: q.fps),
@@ -2518,7 +2794,10 @@ class VoiceController extends ChangeNotifier {
           }
         }
         sharingFrom = label;
+        if (window && sourceId != null && cameraId == null) _watchSharedWindow(sourceId);
         if (inH265) _checkH265Screen(track, (sourceId: sourceId, cameraId: cameraId, label: label));
+        _liveInH265 = isPhone ? null : inH265;
+        _checkScreenCodec();
         // Nothing else of yours goes out beside it (see _dropLostScreens).
         await _dropLostScreens(local);
         // At most what the call's limit allows (see ScreenLimit).
@@ -2542,6 +2821,27 @@ class VoiceController extends ChangeNotifier {
   }
 
   Future<void> _screenShareChange = Future.value();
+
+  /// While you share an app's window (Windows app): checks every second that the window is still open, and ends the
+  /// stream once the app is closed (else viewers would keep watching its last picture). Null stops checking.
+  void _watchSharedWindow(String? sourceId) {
+    _sharedWindowCheck?.cancel();
+    _sharedWindowCheck = null;
+    if (sourceId == null || sharedWindowOpen(sourceId) == null) return;
+    _sharedWindowCheck = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!sharingScreen) {
+        if (_room == null) timer.cancel();
+        return;
+      }
+      if (sharedWindowOpen(sourceId) != false) return;
+      timer.cancel();
+      if (_sharedWindowCheck == timer) _sharedWindowCheck = null;
+      debugPrint('Screen: the shared window was closed, ending the stream');
+      unawaited(setScreenShare(false));
+    });
+  }
+
+  Timer? _sharedWindowCheck;
 
   /// Takes down every screen (and screen sound) you publish. LiveKit's setScreenShareEnabled(false) takes down only
   /// the first, and only when it isn't muted, so a screen left over from an earlier share would stay up beside the
@@ -2872,6 +3172,7 @@ class VoiceController extends ChangeNotifier {
         // A shared screen arriving shows its Watch offer right away (it waited for the next unrelated redraw, up to
         // ~20 s when an H.265 share's H.264 copy for the browser came in a moment later than usual).
         ..on<TrackSubscribedEvent>((_) {
+          _checkWatchedPlays();
           _applyListening();
           notifyListeners();
         })
@@ -2892,6 +3193,7 @@ class VoiceController extends ChangeNotifier {
         })
         ..on<ParticipantDisconnectedEvent>((e) {
           _peerStates.remove(e.participant.identity);
+          _checkScreenCodec();
           _checkStreams(room);
           if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherLeft();
           if (_room == room) _checkAlone();
@@ -2952,6 +3254,7 @@ class VoiceController extends ChangeNotifier {
           if (serverMuted) unawaited(_stopCamera(e.participant as LocalParticipant).then((_) => notifyListeners()));
         });
       // The microphone is opened once in (by _applyMic, below), silent for its first moments: see _micSettle.
+      unawaited(_readPlays());
       try {
         await room.connect(pass.url, pass.token, connectOptions: _connectOptions);
       } on ConnectException catch (e) {
@@ -3088,6 +3391,17 @@ class VoiceController extends ChangeNotifier {
     _micStopped = false;
     serverMuted = false;
     _watching.clear();
+    for (final t in _stoppedScreens.values) {
+      t.cancel();
+    }
+    _stoppedScreens.clear();
+    _codecSwitch?.cancel();
+    _codecSwitch = null;
+    _liveInH265 = null;
+    _playCheck?.cancel();
+    _playCheck = null;
+    _playStuck.clear();
+    _playFine.clear();
     watchingOwnScreen = false;
     _live = null;
     _liveCheck?.cancel();
@@ -3111,6 +3425,7 @@ class VoiceController extends ChangeNotifier {
     reconnecting = false;
     unawaited(_keepAliveInBackground(false));
     if (isAndroid) unawaited(_stopScreenService());
+    _watchSharedWindow(null);
     if (_screenSoundOn) {
       _screenSoundOn = false;
       unawaited(setScreenSound(false));
@@ -3477,6 +3792,25 @@ class VoiceController extends ChangeNotifier {
     final person = _room?.remoteParticipants.values.where((p) => p.identity == userId).firstOrNull;
     final size = person?.videoTrackPublications.where((p) => p.source == TrackSource.screenShareVideo).firstOrNull?.dimensions;
     return size == null || size.width <= 0 || size.height <= 0 ? null : size;
+  }
+
+  /// Why someone's stream has only its full copy for you, so "Watch in" 720p and 360p can't lower it; null when it
+  /// has smaller copies (or that isn't known yet). H.265 goes out as one copy (viewers who can't play it get H.264,
+  /// which has them), and so does a phone's screen.
+  Future<String?> streamOneCopy(String userId) async {
+    final person = _room?.remoteParticipants.values.where((p) => p.identity == userId).firstOrNull;
+    final pub = person?.videoTrackPublications.where((p) => p.source == TrackSource.screenShareVideo).firstOrNull;
+    if (pub == null) return null;
+    final track = pub.track;
+    if (track != null) {
+      final arrival = await streamArrival(track);
+      final h265 = arrival?.codec == 'H265' && (arrival?.plays?.any((c) => c.toUpperCase() == 'H265') ?? false);
+      if (h265) return 'Shared in H.265, which comes as one copy: 720p and 360p look the same as Full';
+    }
+    if (!pub.simulcasted) {
+      return 'Shared as one copy only: 720p and 360p look the same as Full';
+    }
+    return null;
   }
 
   void setStreamView(String userId, StreamView view) {

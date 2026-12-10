@@ -768,7 +768,29 @@ Future<T?> showAppDialog<T>({
   builder: (context) => _blurBehind(context) ? BackdropFilter(filter: _blur, child: builder(context)) : builder(context),
 );
 
-final _blur = ImageFilter.blur(sigmaX: 14, sigmaY: 14);
+// Strong enough that words and names behind melt into smooth colour (one light blur left them as readable smudges),
+// with the colours made a little richer so the dark wash doesn't turn it grey and muddy. Two passes of a medium blur,
+// not one strong one: on Windows a single strong blur (sigma 32) is drawn from a much smaller copy of the screen and
+// came out as blocky squares; a sigma of 14 stays smooth there, and two of them blur as much as one of about 20.
+final _blur = ImageFilter.compose(
+  outer: saturate(1.4),
+  inner: ImageFilter.compose(
+    outer: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+    inner: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+  ),
+);
+
+/// A colour filter that makes colours [s] times as saturated (1: as they are).
+ColorFilter saturate(double s) {
+  const r = .2126, g = .7152, b = .0722;
+  final i = 1 - s;
+  return ColorFilter.matrix([
+    r * i + s, g * i, b * i, 0, 0, //
+    r * i, g * i + s, b * i, 0, 0,
+    r * i, g * i, b * i + s, 0, 0,
+    0, 0, 0, 1, 0,
+  ]);
+}
 
 /// Disposes [owned] (a dialog's text controllers) once [child] leaves the screen for good: for a dialog, after its
 /// closing animation. Not right after `await showDialog`, which returns as the dialog starts closing, while its

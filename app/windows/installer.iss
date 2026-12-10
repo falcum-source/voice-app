@@ -48,8 +48,10 @@ ChangesAssociations=yes
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
 
 [InstallDelete]
-; A test app's trial WebRTC library (runner/webrtc_library.h) comes only with the build that has it.
+; A test app's trial WebRTC libraries (runner/webrtc_library.h) come only with the build that has them.
 Type: filesandordirs; Name: "{app}\webrtc-trial"
+Type: filesandordirs; Name: "{app}\webrtc-trial-*"
+Type: files; Name: "{app}\webrtc-usual-test.txt"
 
 [Files]
 Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

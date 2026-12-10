@@ -37,6 +37,15 @@ class Desktop {
     }
   }
 
+  /// The size in pixels of the window a window source ([id], from the screen sharing list) shares; null when unknown.
+  static Future<({int width, int height})?> windowSize(String id) async {
+    final handle = int.tryParse(id);
+    if (handle == null) return null;
+    final size = await _call<List<Object?>>('windowSize', {'id': handle});
+    if (size == null || size.length < 2) return null;
+    return (width: (size[0] as num).toInt(), height: (size[1] as num).toInt());
+  }
+
   /// Shows [count] in a red dot on the taskbar button (none for 0).
   static Future<void> badge(int count) async {
     final problem = await _call<String>('badge', {'count': count});
@@ -155,6 +164,12 @@ class Desktop {
   /// screen sends the sound of the apps playing there, not this app's (native/flutter_webrtc), so mixers such as
   /// Elgato Wave Link that play your microphone and the call back on another device aren't heard twice.
   static Future<void> screenSoundDevice(String? id) => _call('screenSoundDevice', {'id': id ?? ''});
+
+  /// What a shared screen's sound takes now (which apps; for the performance report), null when none is shared.
+  static Future<String?> screenSoundStatus() async {
+    final status = await _call<String>('screenSoundStatus');
+    return status == null || status.isEmpty ? null : status;
+  }
 
   /// Windows' own "Communications" setting (what it does to other sounds when a call starts): 0 mutes them, 1 makes
   /// them 80% quieter (Windows' default), 2 50% quieter, 3 does nothing. Null where it can't be read.

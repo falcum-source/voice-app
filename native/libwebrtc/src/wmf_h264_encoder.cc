@@ -8,7 +8,6 @@
 #include <wmcodecdsp.h>
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
@@ -41,14 +40,6 @@ std::string HrStr(HRESULT hr) {
 }
 
 constexpr int kMaxEventsPerEncode = 256;
-// How long Encode may wait for its frame to come out of an asynchronous encoder: a third of a frame, at most this.
-constexpr int64_t kMaxOutputWaitUs = 6000;
-// An encoder whose frames don't come out within that this many times in a row keeps frames back (it needs the next
-// before giving out the last): waiting is turned off for it, and its frames go out on the next call as before.
-constexpr int kMaxLateOutputs = 5;
-#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
-#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
-#endif
 constexpr size_t kMaxPendingFrameTimings = 64;
 // NVIDIA's PCI vendor id, as Media Foundation reports it for a hardware encoder.
 constexpr wchar_t kNvidiaVendor[] = L"VEN_10DE";
@@ -138,7 +129,6 @@ WmfH264Encoder::WmfH264Encoder() = default;
 
 WmfH264Encoder::~WmfH264Encoder() {
   Release();
-  if (wait_timer_) CloseHandle(wait_timer_);
 }
 
 bool WmfH264Encoder::IsSupported(std::string* name) {
@@ -277,11 +267,6 @@ void WmfH264Encoder::ConfigureCodecApi() {
                 eAVEncCommonRateControlMode_CBR);
   SetCodecValue(api.Get(), CODECAPI_AVEncCommonMeanBitRate,
                 std::max<uint32_t>(target_bitrate_bps_, 100000));
-  // Room for a quarter second's worth in one frame: a sudden change (a new scene in a game, a key frame when someone
-  // starts watching) gets the bits to look sharp at once, instead of being squeezed into one frame's share and
-  // smearing for a moment. WebRTC's pacer spreads it out on the way.
-  SetCodecValue(api.Get(), CODECAPI_AVEncCommonBufferSize,
-                std::max<uint32_t>(target_bitrate_bps_, 100000) / 4);
   SetCodecBool(api.Get(), CODECAPI_AVLowLatencyMode, true);
   SetCodecValue(api.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
   // Key frames only when WebRTC asks (a viewer joins or loses packets), not every second or two: they are big.
@@ -305,8 +290,6 @@ int WmfH264Encoder::InitEncode(const VideoCodec* codec_settings,
   width_ = codec_settings->width & ~1;
   height_ = codec_settings->height & ~1;
   target_bitrate_bps_ = codec_settings->startBitrate * 1000;
-  encoder_bitrate_bps_ = target_bitrate_bps_;
-  window_start_us_ = -1;
   frame_rate_ = codec_settings->maxFramerate;
   if (frame_rate_ == 0) frame_rate_ = 30;
 
@@ -334,8 +317,6 @@ int WmfH264Encoder::InitEncode(const VideoCodec* codec_settings,
   ConfigureCodecApi();
 
   pending_input_requests_ = 0;
-  wait_for_output_ = true;
-  late_outputs_ = 0;
   frame_timing_.clear();
   last_timing_ = FrameTiming();
   sps_.clear();
@@ -524,7 +505,6 @@ void WmfH264Encoder::Deliver(const uint8_t* data, size_t size,
   bitstream_parser_.ParseBitstream(
       std::span<const uint8_t>(payload, payload_size));
   image.qp_ = bitstream_parser_.GetLastSliceQp().value_or(-1);
-  KeepBitrate(payload_size, image.qp_, timing.timestamp_us);
 
   CodecSpecificInfo info;
   info.codecType = kVideoCodecH264;
@@ -577,61 +557,7 @@ HRESULT WmfH264Encoder::EncodeAsync(const VideoFrame& frame) {
     if (hr == MF_E_NO_EVENTS_AVAILABLE) break;
     if (FAILED(hr)) return hr;
   }
-  if (wait_for_output_) return WaitForOutput(frame.timestamp_us() * 10);
   return S_OK;
-}
-
-// The graphics card has the frame encoded within a millisecond or two, but tells us so only after ProcessInput has
-// returned. Without waiting for it, each frame came out on the next Encode call: a whole frame later (the reports
-// showed 16.8 ms per frame at 60 fps even for the 360p copy), which every viewer saw as that much more delay.
-HRESULT WmfH264Encoder::WaitForOutput(LONGLONG sample_time) {
-  const int64_t budget_us = std::min<int64_t>(
-      kMaxOutputWaitUs, 1000000 / std::max<uint32_t>(frame_rate_, 1) / 3);
-  LARGE_INTEGER frequency, start, now;
-  QueryPerformanceFrequency(&frequency);
-  QueryPerformanceCounter(&start);
-  int serviced = 0;
-  while (frame_timing_.count(sample_time) != 0) {
-    HRESULT hr = PumpEvent(/*wait=*/false);
-    if (hr == MF_E_NO_EVENTS_AVAILABLE) {
-      QueryPerformanceCounter(&now);
-      const int64_t waited_us =
-          (now.QuadPart - start.QuadPart) * 1000000 / frequency.QuadPart;
-      if (waited_us >= budget_us) {
-        if (++late_outputs_ >= kMaxLateOutputs) {
-          wait_for_output_ = false;
-          RTC_LOG(LS_INFO) << name_
-                           << ": keeps frames back; not waiting for them";
-        }
-        return S_OK;  // it comes out on the next call
-      }
-      ShortWait();
-      continue;
-    }
-    if (FAILED(hr)) return hr;
-    if (++serviced > kMaxEventsPerEncode) return S_OK;
-  }
-  late_outputs_ = 0;
-  return S_OK;
-}
-
-// About a quarter of a millisecond; a plain Sleep(0)-like yield where there's no high-resolution timer.
-void WmfH264Encoder::ShortWait() {
-  if (!wait_timer_tried_) {
-    wait_timer_tried_ = true;
-    wait_timer_ = CreateWaitableTimerExW(
-        nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-        TIMER_ALL_ACCESS);
-  }
-  if (wait_timer_) {
-    LARGE_INTEGER due;
-    due.QuadPart = -2500;  // 0.25 ms, in 100 ns units (negative: from now)
-    if (SetWaitableTimer(wait_timer_, &due, 0, nullptr, nullptr, FALSE)) {
-      WaitForSingleObject(wait_timer_, 5);
-      return;
-    }
-  }
-  SwitchToThread();
 }
 
 int WmfH264Encoder::Encode(const VideoFrame& input_image,
@@ -694,72 +620,16 @@ void WmfH264Encoder::SetRates(const RateControlParameters& parameters) {
   }
   if (bps == 0 || bps == target_bitrate_bps_) return;  // 0: the layer is paused
   target_bitrate_bps_ = bps;
-  window_start_us_ = -1;
-  TellEncoderBitrate(bps);
   Microsoft::WRL::ComPtr<ICodecAPI> api;
   if (SUCCEEDED(encoder_.As(&api))) {
-    SetCodecValue(api.Get(), CODECAPI_AVEncCommonBufferSize, bps / 4);
-  }
-}
-
-void WmfH264Encoder::TellEncoderBitrate(uint32_t bps) {
-  encoder_bitrate_bps_ = bps;
-  Microsoft::WRL::ComPtr<ICodecAPI> api;
-  if (encoder_ && SUCCEEDED(encoder_.As(&api))) {
     SetCodecValue(api.Get(), CODECAPI_AVEncCommonMeanBitRate, bps);
   }
-}
-
-// Graphics card encoders share out the bitrate per frame at the frame rate they were set up with (60 fps), so when
-// fewer frames come (a game keeping the computer busy captures at 45-55 fps) they send less than WebRTC asks for and
-// the picture is softer than the bitrate allows. Every 2 seconds, what was really sent is measured: when it's short
-// while the picture is costly (a high QP, so not a still desktop that simply needs little), the encoder is asked for
-// more, up to half again; when it's over, for less. It always comes back to what WebRTC asked for when it can.
-void WmfH264Encoder::KeepBitrate(size_t bytes, int qp, int64_t time_us) {
-  if (target_bitrate_bps_ == 0 || encoder_bitrate_bps_ == 0) return;
-  if (window_start_us_ < 0 || time_us < window_start_us_) {
-    window_start_us_ = time_us;
-    window_bytes_ = 0;
-    window_qp_sum_ = 0;
-    window_qp_count_ = 0;
-    return;  // this frame starts the window: it was sent in the time before it
-  }
-  window_bytes_ += bytes;
-  if (qp >= 0) {
-    window_qp_sum_ += qp;
-    window_qp_count_++;
-  }
-  const int64_t span_us = time_us - window_start_us_;
-  if (span_us < 2000000) return;
-  const double target = static_cast<double>(target_bitrate_bps_);
-  const double sent = static_cast<double>(window_bytes_) * 8.0 * 1e6 / static_cast<double>(span_us);
-  const double ratio = sent / target;
-  const double average_qp =
-      window_qp_count_ > 0 ? static_cast<double>(window_qp_sum_) / window_qp_count_ : -1;
-  double next = encoder_bitrate_bps_;
-  if (ratio > 1.08) {
-    next = encoder_bitrate_bps_ * std::max(0.8, 1.0 / ratio);
-  } else if (ratio < 0.9 && average_qp > 24) {
-    next = encoder_bitrate_bps_ * std::min(1.25, 0.97 / std::max(ratio, 0.1));
-  } else if (average_qp >= 0 && average_qp <= 24 && encoder_bitrate_bps_ > target) {
-    next = (encoder_bitrate_bps_ + target) / 2;  // an easy picture: back towards what was asked
-  }
-  next = std::clamp(next, target * 0.7, target * 1.5);
-  const double change = std::abs(next - encoder_bitrate_bps_) / encoder_bitrate_bps_;
-  if (change > 0.03) TellEncoderBitrate(static_cast<uint32_t>(next));
-  window_start_us_ = time_us;
-  window_bytes_ = 0;
-  window_qp_sum_ = 0;
-  window_qp_count_ = 0;
 }
 
 VideoEncoder::EncoderInfo WmfH264Encoder::GetEncoderInfo() const {
   EncoderInfo info;
   info.implementation_name = "WMF_H264 (" + name_ + ")";
   info.is_hardware_accelerated = true;
-  // WebRTC drops frames itself when an encoder it doesn't trust sends more than asked, which showed as skipped
-  // frames after a sudden change; this one keeps to its bitrate (CBR, and KeepBitrate).
-  info.has_trusted_rate_controller = true;
   info.supports_native_handle = false;
   info.supports_simulcast = false;
   info.requested_resolution_alignment = 2;  // NV12 needs even sizes

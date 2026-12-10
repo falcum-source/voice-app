@@ -1,5 +1,9 @@
 // The website has no choice of WebRTC library (see webrtc_library.dart).
-String? trialName() => null;
+import 'webrtc_library.dart' show TrialLibrary;
+
+List<TrialLibrary> trials() => const [];
+
+String? usualTestNote() => null;
 
 String inUse() => 'usual';
 

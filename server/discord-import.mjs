@@ -34,6 +34,20 @@ export async function fetchTemplate(code) {
   return response.json();
 }
 
+/// A role's picture icon from Discord's CDN (a still PNG, 64 pixels): its bytes, or null if Discord doesn't give it.
+/// Templates number their roles 0, 1, 2…, not with the server's real role ids, so this tries the id the template has.
+export async function fetchRoleIcon(roleId, hash) {
+  try {
+    const response = await fetch(`https://cdn.discordapp.com/role-icons/${encodeURIComponent(roleId)}/${encodeURIComponent(hash)}.png?size=64`,
+      { signal: AbortSignal.timeout(5e3) });
+    if (!response.ok) return null;
+    const bytes = Buffer.from(await response.arrayBuffer());
+    return bytes.length && bytes.length <= 1024 * 1024 ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
 /// Destinova's permissions for a Discord role's.
 export function permissionsOf(bits) {
   const b = bigint(bits);
@@ -67,6 +81,9 @@ export function planImport(template, limits) {
     permissions: permissionsOf(r.permissions),
     // Whether anyone can @mention it (Discord's mentionable; left out: no).
     mentionable: r.mentionable === true,
+    // Its icon: an emoji (Discord's unicode_emoji) or a picture on Discord's CDN (icon: its hash), or neither.
+    emoji: typeof r.unicode_emoji === 'string' && r.unicode_emoji ? r.unicode_emoji : null,
+    iconHash: typeof r.icon === 'string' && /^(a_)?[0-9a-f]{32}$/.test(r.icon) ? r.icon : null,
   }));
   const roleIndex = new Map(ordered.map((r, i) => [r.id, i]));
 

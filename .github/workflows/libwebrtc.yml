@@ -16,6 +16,10 @@ on:
         description: 'The release it goes to. webrtc-win-h264 is the one the apps use (from main only). Another, e.g. webrtc-win-h264-next, is for trying changes from a branch: a test build takes it with build.yml''s "webrtc" input'
         type: string
         default: webrtc-win-h264
+      test:
+        description: 'What this library should fix or change, in a few plain words: test apps show it under its choice in Settings → Performance, so testers know what to try. Empty keeps the release''s last one'
+        type: string
+        default: ''
   push:
     branches: [main]
     paths: ['native/libwebrtc/**', '.github/workflows/libwebrtc.yml']
@@ -60,10 +64,16 @@ jobs:
             --work-dir 'C:\wb' --commit $env:WEBRTC_COMMIT --no-history
       - name: Publish
         shell: bash
-        env: { GH_TOKEN: '${{ github.token }}' }
+        env: { GH_TOKEN: '${{ github.token }}', TEST_NOTE: '${{ inputs.test }}' }
         run: |
           zip=$(ls /c/wb/_package/libwebrtc-win-x64-release.zip)
           notes="libwebrtc.dll for the Windows app: webrtc-sdk $WEBRTC_BUILD_REF plus hardware H.264 (native/libwebrtc), built from ${GITHUB_SHA::7}. Used by build.yml; not an app release."
+          # "To test:" is what test apps show for this library (add-webrtc-trial.ps1); kept from the last build unless given.
+          test="$TEST_NOTE"
+          if [ -z "$test" ]; then
+            test=$(gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json body --jq .body 2>/dev/null | sed -n 's/^To test: //p' | head -1)
+          fi
+          if [ -n "$test" ]; then notes="$notes"$'\n\n'"To test: $test"; fi
           if ! gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
               --title "WebRTC library for Windows (hardware H.264)" --notes "$notes"

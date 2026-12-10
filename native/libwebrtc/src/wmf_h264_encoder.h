@@ -54,11 +54,7 @@ class WmfH264Encoder : public VideoEncoder {
   HRESULT ProcessOutput();
   HRESULT PumpEvent(bool wait);
   HRESULT EncodeAsync(const VideoFrame& frame);
-  HRESULT WaitForOutput(LONGLONG sample_time);
-  void ShortWait();
   void Deliver(const uint8_t* data, size_t size, LONGLONG sample_time);
-  void KeepBitrate(size_t bytes, int qp, int64_t time_us);
-  void TellEncoderBitrate(uint32_t bps);
 
   struct FrameTiming {
     int64_t timestamp_us = 0;
@@ -73,12 +69,6 @@ class WmfH264Encoder : public VideoEncoder {
   int32_t height_ = 0;
   uint32_t target_bitrate_bps_ = 0;
   uint32_t frame_rate_ = 30;
-  // What the encoder is told to send, kept near what WebRTC asks for by what it really sends (see KeepBitrate).
-  uint32_t encoder_bitrate_bps_ = 0;
-  int64_t window_start_us_ = -1;
-  size_t window_bytes_ = 0;
-  int window_qp_sum_ = 0;
-  int window_qp_count_ = 0;
   bool initialized_ = false;
   bool mf_started_ = false;
   bool com_initialized_ = false;
@@ -91,13 +81,6 @@ class WmfH264Encoder : public VideoEncoder {
 
   bool is_async_ = false;
   int pending_input_requests_ = 0;
-  // Whether Encode waits (briefly) for the frame it was given to come out, rather than leaving it for the next call
-  // (see WaitForOutput); turned off for an encoder that keeps frames back.
-  bool wait_for_output_ = true;
-  int late_outputs_ = 0;
-  // A high-resolution waitable timer for the short waits (Windows 10 1803 and newer); null when there is none.
-  HANDLE wait_timer_ = nullptr;
-  bool wait_timer_tried_ = false;
   std::map<LONGLONG, FrameTiming> frame_timing_;
   FrameTiming last_timing_;
 
