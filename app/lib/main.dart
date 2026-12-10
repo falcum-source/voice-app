@@ -25,6 +25,7 @@ import 'webrtc_library.dart';
 import 'ui/app_links.dart' show OpenInAppBar, offerStartLinkInApp;
 import 'ui/auth_screen.dart';
 import 'ui/call_banner.dart';
+import 'ui/screen_share.dart' show FullScreenControls;
 import 'ui/download_screen.dart';
 import 'ui/home_screen.dart';
 import 'ui/middle_click_scroll.dart';
@@ -74,6 +75,7 @@ Future<void> main() async {
 /// Everything the app needs before it opens (quick: signed in, it opens on what was saved and loads the rest after).
 Future<AppState> prepare() async {
   final state = await AppState.load();
+  FullScreenControls.init(state.prefs);
   await Sounds.instance.init(); // before the audio engine, whose settings must win
   await state.roomSounds.init(); // the same
   await startAudioEngine(gameAudio: state.gameAudio);
