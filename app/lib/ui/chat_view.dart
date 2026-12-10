@@ -452,6 +452,17 @@ class ChatView extends StatefulWidget {
 
   /// Whether a chat is on screen (it takes Ctrl+F; with none, the main screen does).
   static bool get anyOpen => _ChatViewState._open.isNotEmpty;
+
+  /// The search for the newest chat on screen (a three-finger swipe down on a phone), as its Ctrl+F does. False when
+  /// no chat is on screen; true (doing nothing) when one is but something covers it, such as a dialog.
+  static bool openSearch() {
+    final newest = _ChatViewState._open.lastOrNull;
+    if (newest == null) return false;
+    if (newest.mounted && !newest._isTickets && (ModalRoute.of(newest.context)?.isCurrent ?? true)) {
+      unawaited(showMessageSearch(newest.context, newest.widget.state, newest.chat));
+    }
+    return true;
+  }
   final AppState state;
   final ChannelChat chat;
   final bool showHeader;
