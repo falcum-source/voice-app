@@ -1286,7 +1286,7 @@ class CallDock extends StatefulWidget {
 }
 
 class _CallDockState extends State<CallDock> {
-  static const _hideAfter = Duration(milliseconds: 2500);
+  static const _hideAfter = Duration(seconds: 1);
   /// How near the edge (in logical pixels) the mouse brings the controls back.
   static const _edgeZone = 140.0;
 
@@ -1324,11 +1324,11 @@ class _CallDockState extends State<CallDock> {
     ignoring: !_shown,
     child: AnimatedSlide(
       offset: _shown ? Offset.zero : away,
-      duration: const Duration(milliseconds: 220),
+      duration: const Duration(milliseconds: 160),
       curve: Curves.easeOutCubic,
       child: AnimatedOpacity(
         opacity: _shown ? 1 : 0,
-        duration: const Duration(milliseconds: 220),
+        duration: const Duration(milliseconds: 160),
         child: MouseRegion(
           onEnter: (_) {
             _onDock = true;
@@ -1540,35 +1540,38 @@ class _CallDockState extends State<CallDock> {
           onPointerDown: (e) {
             if (e.kind == PointerDeviceKind.touch) _show();
           },
-          child: Stack(
-            children: [
-              Positioned.fill(child: widget.child),
-              if (side == FullScreenControlsSide.right)
-                Positioned(
-                  right: 20,
-                  top: 0,
-                  bottom: 0,
-                  child: SafeArea(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      child: Center(
-                        // Smaller in a short window rather than running off it.
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: _sliding(const Offset(1.4, 0), _rightBar(context)),
+          // Clipped, so the controls sliding away stay inside the call's border (they slid over the message box).
+          child: ClipRect(
+            child: Stack(
+              children: [
+                Positioned.fill(child: widget.child),
+                if (side == FullScreenControlsSide.right)
+                  Positioned(
+                    right: 20,
+                    top: 0,
+                    bottom: 0,
+                    child: SafeArea(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        child: Center(
+                          // Smaller in a short window rather than running off it.
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: _sliding(const Offset(1.4, 0), _rightBar(context)),
+                          ),
                         ),
                       ),
                     ),
+                  )
+                else
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: SafeArea(child: Center(child: _sliding(const Offset(0, 1.6), _bottomDock(context)))),
                   ),
-                )
-              else
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: SafeArea(child: Center(child: _sliding(const Offset(0, 1.6), _bottomDock(context)))),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
