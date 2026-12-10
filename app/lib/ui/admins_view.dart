@@ -1,6 +1,7 @@
 // For Destinova's admins: who the admins are. The owners (set on the server) add people as admins and remove them;
 // an admin sees the statistics, moderation and crash reports like an owner, but can't make or remove admins.
-// Below them, the app's testers: any admin adds or removes them. Admins and testers can show a badge on their profile
+// Below them, the app's testers (everyone from before it went public, and whoever an admin adds): any admin adds or
+// removes them. Admins and testers can show a badge on their profile
 // card (Settings → Profile → Badges).
 import 'package:material_ui/material_ui.dart';
 
@@ -137,8 +138,9 @@ class _AdminsScreenState extends State<AdminsScreen> {
                   const Padding(
                     padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
                     child: Text(
-                      'Testers: the app’s testers. They (and admins) can show a badge on their profile card in '
-                      'Settings → Profile. Any admin can add or remove them.',
+                      'Testers: everyone who joined before Destinova went public, and anyone an admin adds. They (and '
+                      'admins) can show a badge on their profile card in Settings → Profile. Any admin can add or '
+                      'remove them.',
                       style: TextStyle(color: mutedText),
                     ),
                   ),

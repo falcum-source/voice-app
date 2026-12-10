@@ -92,7 +92,11 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null }) {
+// When Destinova went public (the Microsoft Store, 9 December 2026, midnight in Belgium): everyone with an account from
+// before then counts as one of the app's testers.
+export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
+
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -263,7 +267,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     putBanner: db.prepare(`INSERT INTO banners (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     dropBanner: db.prepare('DELETE FROM banners WHERE user_id = ?'),
-    profileOf: db.prepare('SELECT bio, banner_color, card_style, email, site_admin, app_tester, badges FROM users WHERE id = ?'),
+    profileOf: db.prepare('SELECT bio, banner_color, card_style, email, site_admin, app_tester, badges, created_at FROM users WHERE id = ?'),
     setBadges: db.prepare('UPDATE users SET badges = ? WHERE id = ?'),
     setCardStyle: db.prepare('UPDATE users SET card_style = ? WHERE id = ?'),
     setProfile: db.prepare('UPDATE users SET bio = ?, banner_color = ? WHERE id = ?'),
@@ -536,7 +540,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
   // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
-  const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner,
+  const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner, testersBefore,
     mediaDir: media.dir, evidenceDir: `${media.dir}-evidence` });
 
   function memberOfAny(req, groupId) {
@@ -1279,9 +1283,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ...(badges.length && { badges }) };
   }
   // Badges on the profile card: 'admin' for Destinova's admins (the owners and those they made admins; not a server's
-  // admins) and 'tester' for the app's testers (marked by an admin, Settings → Admins). Each shows only once they
-  // turn it on (PUT /api/me/badges), and only while they still are one.
-  const heldBadges = row => [...(moderation.isAdmin(row) ? ['admin'] : []), ...(row.app_tester === 1 ? ['tester'] : [])];
+  // admins) and 'tester' for the app's testers (everyone from before it went public, and whoever an admin adds in
+  // Settings → Admins). Each shows only once they turn it on (PUT /api/me/badges), and only while they still are one.
+  const heldBadges = row => [...(moderation.isAdmin(row) ? ['admin'] : []), ...(moderation.isTester(row) ? ['tester'] : [])];
   const shownBadges = row => {
     const chosen = String(row.badges ?? '').split(',');
     return heldBadges(row).filter(b => chosen.includes(b));

@@ -62,6 +62,9 @@ const app = createApp({
   legal: { name: env.LEGAL_NAME?.trim(), address: env.LEGAL_ADDRESS?.trim(), number: env.LEGAL_NUMBER?.trim(), email: env.LEGAL_EMAIL?.trim() },
   adminEmails: (env.ADMIN_EMAILS ?? '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean),
   trustProxy: env.TRUST_PROXY === '1',
+  // Everyone with an account from before Destinova went public is one of the app's testers (see moderation.mjs);
+  // TESTERS_BEFORE (a date, like 2026-12-09T00:00+01:00) moves that moment.
+  ...(env.TESTERS_BEFORE?.trim() && { testersBefore: Date.parse(env.TESTERS_BEFORE.trim()) }),
   // On the test site: the live site's address, so people can sign in there with their live account (see app.mjs).
   accountsFrom: env.ACCOUNTS_FROM?.trim() || null,
   // Join as a guest: on for the test site (it has ACCOUNTS_FROM) unless GUESTS=0; GUESTS=1 turns it on anywhere.
