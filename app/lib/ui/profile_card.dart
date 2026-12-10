@@ -19,6 +19,7 @@ import 'custom_status.dart';
 import 'dialogs.dart';
 import 'profile_banner.dart';
 import 'report_dialog.dart';
+import 'role_name.dart' show RoleName;
 import 'server_settings.dart' show RoleChip;
 import 'theme.dart';
 import 'voice_view.dart' show PersonVoiceControls;
@@ -544,9 +545,11 @@ class _ProfileCardState extends State<_ProfileCard> {
                 children: [
                   Row(
                     children: [
+                      // In a server, in their highest role's colours there, as in its member list and chat.
                       Flexible(
-                        child: Text(
+                        child: RoleName.of(
                           title,
+                          server?.topRoleOf(person.id),
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
                         ),
