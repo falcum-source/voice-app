@@ -1722,6 +1722,9 @@ class _ProfileState extends State<_Profile> {
             const SizedBox(height: 8),
             const _NameEditor(),
             const SizedBox(height: 24),
+            // Its own part under both names, not between them.
+            const _NameFontPicker(),
+            const SizedBox(height: 24),
             // A live preview of your profile card: the banner, your picture on it, your name and bio as you type it.
             const Text('PREVIEW', style: _label),
             const SizedBox(height: 8),
@@ -1998,7 +2001,10 @@ class _ProfileState extends State<_Profile> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(shownName(name), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+                Text(
+                  shownName(name),
+                  style: nameStyleOf(name, const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+                ),
                 // Always here, so the page doesn't jump as you start typing (the real card leaves it out when empty).
                 ...[
                   const SizedBox(height: 12),
@@ -2130,8 +2136,6 @@ class _NameEditorState extends State<_NameEditor> {
           'username instead.',
           style: TextStyle(color: mutedText, fontSize: 12),
         ),
-        const SizedBox(height: 18),
-        const _NameFontPicker(),
         const SizedBox(height: 18),
         // Your username (your ID): name#1234, what friends add you with and @mentions use.
         Row(
@@ -2369,32 +2373,38 @@ class _NameFontPickerState extends State<_NameFontPicker> {
     final state = AppScope.of(context);
     final user = state.user;
     if (user == null) return const SizedBox.shrink();
-    final current = nameFontById(nameFontOf(user.username))?.id;
-    Widget chip(String? id, String label, TextStyle? style) => ChoiceChip(
-      label: Text(label, style: style),
-      selected: current == id,
-      onSelected: saving != null || current == id ? null : (_) => _pick(state, id),
-    );
+    final current = nameFontById(nameFontOf(user.username))?.id ?? '';
+    const size = TextStyle(fontSize: 15);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text('NAME FONT', style: _label),
-        const SizedBox(height: 10),
-        // Your name as everyone will see it.
-        Text(
-          user.name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: nameStyleOf(user.username, const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
-        ),
-        const SizedBox(height: 10),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            chip(null, 'Default', null),
-            for (final font in nameFonts) chip(font.id, font.label, nameFontStyle(font.id, const TextStyle(fontSize: 14))),
-          ],
+        const SizedBox(height: 8),
+        // One closed list (each font written in itself); the preview below shows your name in the one picked.
+        InputDecorator(
+          decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 4)),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+              isExpanded: true,
+              borderRadius: BorderRadius.circular(10),
+              dropdownColor: dialogColor.withValues(alpha: 1),
+              menuMaxHeight: 380,
+              value: current,
+              items: [
+                const DropdownMenuItem(value: '', child: Text('Default', style: size)),
+                for (final font in nameFonts)
+                  DropdownMenuItem(
+                    value: font.id,
+                    child: Text(font.label, overflow: TextOverflow.ellipsis, style: nameFontStyle(font.id, size)),
+                  ),
+              ],
+              onChanged: saving != null
+                  ? null
+                  : (choice) {
+                      if (choice != null && choice != current) _pick(state, choice.isEmpty ? null : choice);
+                    },
+            ),
+          ),
         ),
         const SizedBox(height: 6),
         const Text(

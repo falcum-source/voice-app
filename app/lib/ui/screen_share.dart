@@ -830,7 +830,7 @@ class _StreamVolumeButtonState extends State<StreamVolumeButton> {
                                 child: Slider(
                                   value: muted ? 0 : volume,
                                   max: maxPersonVolume,
-                                  divisions: (maxPersonVolume * 20).round(),
+                                  divisions: (maxPersonVolume * 100).round(),
                                   onChanged: (v) => voice.setStreamVolume(id, v),
                                 ),
                               ),
@@ -991,7 +991,7 @@ Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedS
                         child: Slider(
                           value: muted ? 0 : volume,
                           max: maxPersonVolume,
-                          divisions: (maxPersonVolume * 20).round(),
+                          divisions: (maxPersonVolume * 100).round(),
                           onChanged: (v) => voice.setStreamVolume(id, v),
                         ),
                       ),
@@ -1414,7 +1414,7 @@ class _CallDockState extends State<CallDock> {
   Widget _volumeSlider(SharedScreen stream, bool muted, double volume) => Slider(
     value: muted ? 0 : volume,
     max: maxPersonVolume,
-    divisions: (maxPersonVolume * 20).round(),
+    divisions: (maxPersonVolume * 100).round(),
     onChanged: (v) {
       if (muted && v > 0) widget.voice.setStreamMuted(stream.id, false);
       widget.voice.setStreamVolume(stream.id, v);

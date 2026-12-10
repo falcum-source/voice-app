@@ -1403,7 +1403,7 @@ class PersonVoiceControls extends StatelessWidget {
                   child: Slider(
                     value: volume,
                     max: maxPersonVolume,
-                    divisions: (maxPersonVolume * 20).round(),
+                    divisions: (maxPersonVolume * 100).round(),
                     // Moving the volume while muted unmutes them.
                     onChanged: (v) {
                       if (muted) voice.setMutedForMe(id, false);
