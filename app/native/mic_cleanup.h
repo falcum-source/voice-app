@@ -28,7 +28,8 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
-#include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -69,8 +70,8 @@ class MicCleanup {
 
   bool on() const { return strength_.load() > 0; }
 
-  /// How the app reads a file (its whole path, UTF-8) into [bytes]: false if it can't. Plain fopen unless the app sets
-  /// its own (Windows, for paths outside the local code page). Set once at start.
+  /// How the app reads a file (its whole path, UTF-8) into [bytes]: false if it can't. Plain ifstream unless the app
+  /// sets its own (Windows, for paths outside the local code page). Set once at start.
   using FileReader = bool (*)(const std::string& path, std::vector<unsigned char>* bytes);
   static void SetFileReader(FileReader reader) { Reader().store(reader); }
   static const char* ModelFile(int model) {
@@ -242,19 +243,15 @@ class MicCleanup {
     std::string dir;                  // the models' folder
   };
 
-  static bool ReadFile(const std::string& path, std::vector<unsigned char>* bytes) {
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (f == nullptr) return false;
-    unsigned char chunk[65536];
-    size_t got;
-    while ((got = std::fread(chunk, 1, sizeof(chunk), f)) > 0) bytes->insert(bytes->end(), chunk, chunk + got);
-    const bool ok = std::ferror(f) == 0;
-    std::fclose(f);
-    return ok;
+  static bool ReadWhole(const std::string& path, std::vector<unsigned char>* bytes) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    bytes->assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return !in.bad();
   }
 
   static std::atomic<FileReader>& Reader() {
-    static std::atomic<FileReader> reader{ReadFile};
+    static std::atomic<FileReader> reader{ReadWhole};
     return reader;
   }
 
