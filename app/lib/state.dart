@@ -137,7 +137,7 @@ class AppState extends ChangeNotifier {
     state.voice.windowsEcho = prefs.getBool('windowsEcho') ?? true;
     state.voice.processing = MicProcessing(
       // Before there were strengths, noise suppression was only on or off.
-      // The phone apps' are fixed for now (noiseLocked).
+      // The phone and Windows apps' strength is fixed for now (noiseLocked), and the iPhone's noise removal.
       noiseStrength: noiseLocked
           ? lockedNoiseStrength
           : prefs.getInt('noiseStrength') ?? ((prefs.getBool('noiseSuppression') ?? true) ? 2 : 0),
@@ -903,12 +903,13 @@ class AppState extends ChangeNotifier {
     // The switch moves at once; reopening the microphone with the new settings (in a call) can take a while, or hang.
     final applying = voice.setProcessing(next);
     notifyListeners();
-    // Fixed on phones for now: keep the person's own choice saved for when it's a setting again.
+    // Fixed in the phone and Windows apps for now: keep the person's own choice saved for when it's a setting again.
+    // Windows and Android still choose their noise removal.
     if (!noiseLocked) {
       await _prefs.setInt('noiseStrength', next.noiseStrength);
-      await _prefs.setInt('noiseEngine', next.noiseEngine);
       await _prefs.setBool('noiseSuppression', next.noiseSuppression);
     }
+    if (!(noiseLocked && isIOS)) await _prefs.setInt('noiseEngine', next.noiseEngine);
     await _prefs.setBool('autoGain.v2', next.autoGain);
     await _prefs.setDouble('micVolume', next.inputVolume);
     await _prefs.setDouble('micLevelTarget', next.levelTarget);

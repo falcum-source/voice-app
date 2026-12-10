@@ -11,21 +11,27 @@
 // ios/Runner/MicCleanup.m switches to the front or bottom microphone.
 // LiveKit marks its audio-session controls experimental; they are the only way to choose these modes.
 // ignore_for_file: experimental_member_use
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:livekit_client/livekit_client.dart';
+
+import 'noise_models.dart';
 
 bool get isAndroid => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 bool get isIOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 bool get isPhone => isAndroid || isIOS;
 
-/// For now the phone apps have no choice of noise suppression: always Normal (strength 2), and on the iPhone always
-/// the Test noise removal (engine 2: DeepFilterNet's low-latency model, then RNNoise). Saved choices are left alone
-/// (not used), so they come back if this is turned off.
+/// For now the phone and Windows apps have no choice of noise suppression strength: always Normal (strength 2), and on
+/// the iPhone always the Test noise removal (engine 2: DeepFilterNet's low-latency model, then RNNoise); Windows and
+/// Android choose their noise removal (Standard, Speed, Test). Saved strengths are left alone (not used), so they come
+/// back if this is turned off.
 bool get phoneNoiseLocked => true;
 const lockedNoiseStrength = 2;
 const lockedIphoneNoiseEngine = 2;
-bool get noiseLocked => phoneNoiseLocked && isPhone;
+bool get noiseLocked =>
+    phoneNoiseLocked && (isPhone || (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows));
 
 /// For now the phone apps have no input mode setting (push to talk): always voice activity.
 bool get phoneInputMode => false;
@@ -195,17 +201,42 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
 
 const _mic = MethodChannel('destinova/mic');
 
-/// iPhone: the app's own clean-up (the noise removal and a noise gate against typing, fingers on the phone, bumps;
-/// ios/Runner/MicCleanup.m), at the noise suppression's strength (0 off, 1 light, 2 normal, 3 strong), with the noise
-/// removal [engine] (0 Standard: DeepFilterNet 3, 1 Speed: RNNoise, 2 Test: low latency and RNNoise).
-Future<void> setPhoneMicCleanup(int strength, int engine) async {
-  if (!isIOS) return;
-  try {
-    await _mic.invokeMethod('set', {'on': strength > 0, 'strength': strength, 'engine': engine});
-  } catch (error) {
-    debugPrint('Mic clean-up: $error');
+/// The apps' own clean-up (the noise removal and a noise gate against typing, clicks, fingers on the phone, bumps:
+/// ios/Runner/MicCleanup.m on the iPhone, native/mic_cleanup.h on Windows and Android), at the noise suppression's
+/// strength (0 off, 1 light, 2 normal, 3 strong), with the noise removal [engine] (0 Standard: DeepFilterNet 3, 1
+/// Speed: RNNoise, 2 Test: low latency and RNNoise). Windows and Android fetch DeepFilterNet's model the first time
+/// (noise_models.dart): RNNoise cleans until it's there, then it's sent again with the model's folder.
+Future<void> setAppMicCleanup(int strength, int engine) async {
+  final windowsOrAndroid = !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.windows || defaultTargetPlatform == TargetPlatform.android);
+  if (!isIOS && !windowsOrAndroid) return;
+  _cleanup = (strength, engine);
+  Future<void> send(String? modelDir) async {
+    try {
+      await _mic.invokeMethod('set', {
+        'on': strength > 0,
+        'strength': strength,
+        'engine': engine,
+        'modelDir': ?modelDir,
+      });
+    } catch (error) {
+      debugPrint('Mic clean-up: $error');
+    }
   }
+
+  if (isIOS || strength == 0) return send(null);
+  final here = await noiseModelDirIfHere(engine);
+  await send(here);
+  if (here != null || engine == 1) return;
+  // Fetched meanwhile (joining voice doesn't wait for it), then sent again if the settings haven't changed.
+  unawaited(
+    fetchNoiseModel(engine).then((dir) async {
+      if (dir != null && _cleanup == (strength, engine)) await send(dir);
+    }),
+  );
 }
+
+(int, int)? _cleanup;
 
 /// iPhone: Apple's microphone mode ('standard', 'voiceIsolation' or 'wideSpectrum'), as chosen for this app and as in
 /// use now. Null before iOS 15 (no modes).
