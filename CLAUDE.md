@@ -80,7 +80,9 @@ The user relies on it and it has broken before. When changing anything near it:
   channel (only Destinova's admins can make one) for its own platform, **only when that platform's build is out**: the
   website when the site deploys, Windows and Android when `deploy-apps` publishes them, the iPhone once it's uploaded
   to App Store Connect ("Destinova 0.1.5 for Windows", "for iOS"). Each publish records its build in `update-builds.json` on the
-  deploy branch (`.github/update-build.mjs`); the server reads it every minute. Test site: on pushes to `main` and test
+  deploy branch (`.github/update-build.mjs`); the server reads it every minute. An app's post (Windows, Android, iPhone) is only shown,
+  with its notification, in apps that already have that build (the run number, recorded as `build`; the apps send
+  theirs as `x-app-build`), so nobody hears of an update they can't install yet. The website's post reaches everyone. Test site: on pushes to `main` and test
   app builds; live site: when the user releases. Keep this per-platform posting. Format: `## Added`, `## Fixed`,
   `## Removed`, `## To test`, with `- ` points.
 - Keep the notes short (the user finds long ones too much): one short line per point, no explaining how a feature

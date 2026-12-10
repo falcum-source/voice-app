@@ -666,6 +666,11 @@ export function openDatabase(dataDir) {
         AND instr(text, char(10)) > 0 AND substr(text, 1, instr(text, char(10)) - 1) LIKE ?`).run(platform, `% ${where}`);
     }
   }
+  // An app's update post is only shown in apps that have that build (its run number) or newer (see chat.mjs
+  // viewerHasBuild); null: everyone on that platform.
+  if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'build')) {
+    db.exec('ALTER TABLE messages ADD COLUMN build INTEGER');
+  }
   // Whether someone wants a notification when an update is posted in an updates channel (no row: not asked yet).
   db.exec(`CREATE TABLE IF NOT EXISTS channel_follows (
       channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
