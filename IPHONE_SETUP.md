@@ -83,6 +83,18 @@ The server must also know your Team ID (Step 2): set `APPLE_TEAM_ID` in the serv
 push notifications already use). It then serves `/.well-known/apple-app-site-association`. Until both are done,
 builds still work (they warn "Associated Domains is off") and links open in Safari.
 
+## Step 3e: Notifications with the sender's picture (Communication Notifications)
+
+So a message notification shows the sender's profile picture with Destinova's logo in its corner (as iOS shows
+messages from other chat apps), the app's ID needs one more capability. On
+**https://developer.apple.com/account/resources/identifiers/list**:
+
+1. Click `com.destinovacall.app`.
+2. Tick **Communication Notifications** (it has nothing to configure), click **Save** (and **Confirm** if it warns
+   about profiles; builds make new ones).
+
+Until it's done, builds still work (they warn "Communication Notifications is off") and notifications look as before.
+
 ## Step 4: Create the app in App Store Connect
 
 1. Go to **https://appstoreconnect.apple.com/apps**.

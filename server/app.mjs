@@ -3,7 +3,7 @@
 // groups table, told apart by their kind.)
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
 import express from 'express';
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
@@ -252,6 +252,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     insertFriend: db.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)'),
     dropFriends: db.prepare('DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)'),
     avatar: db.prepare('SELECT a.image, a.type, a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
+    hasAvatar: db.prepare('SELECT 1 AS yes FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
     putAvatar: db.prepare(`INSERT INTO avatars (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     dropAvatar: db.prepare('DELETE FROM avatars WHERE user_id = ?'),
@@ -1241,6 +1242,27 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     res.set('content-type', avatar.type).end(Buffer.from(avatar.image));
   });
 
+  // A profile picture for an iPhone push notification: the app's notification extension shows the sender's picture
+  // with the app's logo in its corner (an iOS "communication notification"), but it has no sign-in of its own, so the
+  // push carries this link, signed by the server and good for a day. The key is new each start; older links stop.
+  const pushPictureKey = randomBytes(32);
+  const pushPictureSig = (username, until) =>
+    createHmac('sha256', pushPictureKey).update(`${username}\n${until}`).digest('base64url');
+  function pushPicture(username) {
+    if (!q.hasAvatar.get(username)) return null;
+    const until = now() + 24 * 3600e3;
+    return `/api/push-pictures/${encodeURIComponent(username)}?until=${until}&sig=${pushPictureSig(username, until)}`;
+  }
+  app.get('/api/push-pictures/:username', (req, res, next) => {
+    const until = Number(req.query.until);
+    const sig = Buffer.from(String(req.query.sig ?? ''));
+    const want = Buffer.from(pushPictureSig(req.params.username, String(req.query.until ?? '')));
+    if (!(until > now()) || sig.length !== want.length || !timingSafeEqual(sig, want)) return next(new ApiError(404, 'No picture.'));
+    const avatar = q.avatar.get(req.params.username);
+    if (!avatar) return next(new ApiError(404, 'No picture.'));
+    res.set({ 'cache-control': 'private, max-age=3600', 'content-type': avatar.type }).end(Buffer.from(avatar.image));
+  });
+
   // ---------- Bio and banner ----------
   // What a profile card shows besides the name: a short bio, a banner colour, and when the banner picture last
   // changed (base 36, for GET /api/banners/:userId; absent without one).
@@ -1786,6 +1808,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       .replace(/(\*\*|__|~~|\|\||`)/g, '').replace(/\s+/g, ' ').trim();
     const body = (enc ? '' : plain.slice(0, 300)) || (picture && !enc ? 'Sent a picture' : 'New message');
     const title = seenName(sender.username);
+    // Who sent it, for the iPhone to show their picture (`p`) with the app's logo in its corner.
+    const from = { u: sender.username, p: pushPicture(sender.username) };
     if (group.kind !== 'server') {
       const sealed = m => {
         if (!enc || words.length > 3000) return null;
@@ -1795,13 +1819,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       push.tell(q.members.all(group.id).filter(m => m.id !== sender.id && !blockedEither(m.id, sender.id) && !requestFor(group, m.id)).map(m => ({
         userId: m.id, kind: group.kind === 'dm' ? 'dm' : 'groupChat', title, body, target: `dm:${group.id}`, groupId: group.id,
         ...(group.kind !== 'dm' && { subtitle: chatTitle(group, m.id) }),
-        sealed: sealed(m),
+        sealed: sealed(m), from,
       })));
       return;
     }
     push.tell((pinged ?? []).map(id => ({
       userId: id, kind: tagged.has(id) ? 'mention' : 'reply', title, body, target: `group:${group.id}`, groupId: group.id,
-      subtitle: `${group.name} · #${channel.name}`,
+      subtitle: `${group.name} · #${channel.name}`, from,
     })));
   }
   function dmSummary(group, viewerId, encrypted = false) {

@@ -829,6 +829,7 @@ jobs:
           if [ ${#profiles[@]} -eq 0 ]; then echo "::error::No signing profiles were saved."; exit 1; fi
           missing=""
           links=false
+          talk=false
           for f in "${profiles[@]}"; do
             security cms -D -i "$f" > "$RUNNER_TEMP/profile.plist"
             id=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/profile.plist" 2>/dev/null | cut -d. -f2- || true)
@@ -844,6 +845,8 @@ jobs:
             fi
             # Associated Domains on the App ID: invite and friend links can open the app (Universal Links).
             if [ "$id" = com.destinovacall.app ] && grep -q 'com.apple.developer.associated-domains' "$RUNNER_TEMP/profile.plist"; then links=true; fi
+            # Communication Notifications on the App ID: pushes show the sender's picture with the app's logo in its corner.
+            if [ "$id" = com.destinovacall.app ] && grep -q 'com.apple.developer.usernotifications.communication' "$RUNNER_TEMP/profile.plist"; then talk=true; fi
           done
           # Invite and friend links (…/invite/CODE, …/add/CODE) of this build's site open the app instead of Safari: the
           # site vouches for it in /.well-known/apple-app-site-association (server/app-links.mjs). Only added when the
@@ -856,6 +859,17 @@ jobs:
             echo "Invite and friend links of $host open the app."
           else
             echo "::warning::Associated Domains is off on the App ID com.destinovacall.app, so invite links open Safari instead of the app. On Apple's site (Certificates, IDs & Profiles → Identifiers → com.destinovacall.app), tick Associated Domains, save, then build again (IPHONE_SETUP.md, step 3d)."
+          fi
+          # The notification extension fetches the sender's picture from this build's server.
+          /usr/libexec/PlistBuddy -c "Set :DestinovaServer ${API_URL%/}" ios/NotificationService/Info.plist
+          # Pushes as messages from their sender (app/ios/NotificationService): only with Communication Notifications on
+          # the App ID (IPHONE_SETUP.md, step 3e), or Apple would refuse to sign the build.
+          if [ "$talk" = true ]; then
+            /usr/libexec/PlistBuddy -c "Delete :com.apple.developer.usernotifications.communication" ios/Runner/Runner.entitlements 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :com.apple.developer.usernotifications.communication bool true" ios/Runner/Runner.entitlements
+            echo "Notifications show the sender's picture with the app's logo."
+          else
+            echo "::warning::Communication Notifications is off on the App ID com.destinovacall.app, so notifications don't show the sender's picture with the app's logo. On Apple's site (Certificates, IDs & Profiles → Identifiers → com.destinovacall.app), tick Communication Notifications, save, then build again (IPHONE_SETUP.md, step 3e)."
           fi
           if [ -n "$missing" ]; then
             echo "::error::The app group is missing on:$missing. On Apple's site, give each of these App IDs the App Group group.com.destinovacall.app (steps 3b and 3c in IPHONE_SETUP.md), then build again."
