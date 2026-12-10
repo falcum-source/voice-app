@@ -1,5 +1,5 @@
 // Settings → Notifications: whether this device shows notifications at all, what plays a sound and what shows a
-// notification (DMs, group chats, @mentions, replies), the voice chimes, and the servers you muted.
+// notification (DMs, group chats, @mentions, replies), the ringtone, the voice chimes, and the servers you muted.
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -133,7 +133,7 @@ class _NotificationSettingsState extends State<NotificationSettings> {
               subtitle: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Make message and mention sounds softer. Plays one when you let go.'),
+                  const Text('Make message, mention and call sounds softer. Plays one when you let go.'),
                   Slider(
                     value: alerts.soundVolume,
                     min: .1,
@@ -172,6 +172,20 @@ class _NotificationSettingsState extends State<NotificationSettings> {
             ),
           ]),
           SettingsSection('Voice', [
+            AppSwitchTile(
+              value: Sounds.instance.ringSound,
+              secondary: const Icon(Icons.ring_volume_outlined),
+              title: const Text('Ringtone'),
+              subtitle: const Text(
+                'Rings while someone calls you in a DM or group chat, until you answer or decline. Once only while '
+                'you’re in another call.',
+              ),
+              onChanged: (on) async {
+                await alerts.setRingSound(on);
+                if (on) Sounds.instance.ringSample();
+                _refresh();
+              },
+            ),
             AppSwitchTile(
               value: Sounds.instance.voiceSounds,
               secondary: const Icon(Icons.headset_mic_outlined),
