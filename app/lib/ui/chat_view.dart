@@ -62,8 +62,19 @@ const _theirBubble = Color(0xFF232428);
 const _theirBorder = Color(0xFF2F3136);
 Color get _myBubble => Color.alphaBlend(accent.withValues(alpha: .10), const Color(0xFF16171A));
 Color get _myBorder => Color.alphaBlend(accent.withValues(alpha: .18), const Color(0xFF222326));
-const _mentionBubble = Color(0xFF2C2A18);
-const _mentionBorder = Color(0xFF7A6E2A);
+
+/// A bubble's fill and outline: yours, theirs, or one that @mentions you or replies to you, in the highlight picked in
+/// Settings → Appearance (see [highlightDecoration]).
+BoxDecoration _bubbleDecoration({required bool mentionsMe, required bool mine, List<BoxShadow>? boxShadow}) =>
+    mentionsMe
+    ? highlightDecoration(boxShadow: boxShadow)
+    : BoxDecoration(
+        color: mine ? _myBubble : _theirBubble,
+        borderRadius: const BorderRadius.all(Radius.circular(14)),
+        border: Border.all(color: mine ? _myBorder : _theirBorder),
+        boxShadow: boxShadow,
+      );
+
 const _spring = Cubic(.2, 1.25, .35, 1);
 const _timeGap = Duration(minutes: 30);
 
@@ -4128,6 +4139,7 @@ class _Bubble extends StatelessWidget {
             m.replyTo?.mine == true ||
             _mentions(m.text, handleName(chat.myName)) ||
             myPlatformRoles.any((r) => _mentions(m.text, r.name)));
+    final tags = _tagsIn(chat, AppScope.of(context), group);
     const ink = Colors.white;
     const r = Radius.circular(14);
 
@@ -4178,16 +4190,12 @@ class _Bubble extends StatelessWidget {
             Container(
               margin: const EdgeInsets.only(top: 4),
               padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
-              decoration: BoxDecoration(
-                color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
-                borderRadius: const BorderRadius.all(r),
-                border: Border.all(color: mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
-              ),
+              decoration: _bubbleDecoration(mentionsMe: mentionsMe, mine: mine),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (m.text.isNotEmpty) _LinkText(m.text, color: ink, group: group),
+                  if (m.text.isNotEmpty) _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat),
                   if (m.text.isNotEmpty && !m.pending && !m.noEmbeds) LinkCardList(api: chat.api, text: m.text),
                   if (m.editedAt != null)
                     Padding(
@@ -4211,11 +4219,7 @@ class _Bubble extends StatelessWidget {
     } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && !m.pending && isLoneGifLink(m.text)) {
       // A message that's only a GIF's link shows the GIF bare, like a picture, without a bubble: the reply it answers
       // above it. The link (in a bubble) shows only if the GIF can't be loaded.
-      final decoration = BoxDecoration(
-        color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
-        borderRadius: const BorderRadius.all(r),
-        border: Border.all(color: mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
-      );
+      final decoration = _bubbleDecoration(mentionsMe: mentionsMe, mine: mine);
       body = Column(
         crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -4227,7 +4231,7 @@ class _Bubble extends StatelessWidget {
             orElse: Container(
               padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
               decoration: decoration,
-              child: _LinkText(m.text, color: ink, group: group),
+              child: _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat),
             ),
           ),
           if (m.editedAt != null)
@@ -4262,10 +4266,9 @@ class _Bubble extends StatelessWidget {
           ? pictures
           : Container(
               padding: picture ? const EdgeInsets.all(3) : textPad,
-              decoration: BoxDecoration(
-                color: mentionsMe ? _mentionBubble : (mine ? _myBubble : _theirBubble),
-                borderRadius: const BorderRadius.all(r),
-                border: Border.all(color: mentionsMe ? _mentionBorder : (mine ? _myBorder : _theirBorder)),
+              decoration: _bubbleDecoration(
+                mentionsMe: mentionsMe,
+                mine: mine,
                 boxShadow: lifted
                     ? const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))]
                     : null,
@@ -4299,15 +4302,18 @@ class _Bubble extends StatelessWidget {
                         children: [
                           // A GIF link (from the picker or pasted) shows as the GIF, without its link; the link
                           // shows only if the GIF can't be loaded.
-                          if (m.text.isNotEmpty && !isLoneGifLink(m.text)) _LinkText(m.text, color: ink, group: group),
+                          if (m.text.isNotEmpty && !isLoneGifLink(m.text))
+                            _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat),
                           if (m.text.isNotEmpty && !m.pending && (!m.noEmbeds || isLoneGifLink(m.text)))
                             LinkCardList(
                               api: chat.api,
                               text: m.text,
-                              orElse: isLoneGifLink(m.text) ? _LinkText(m.text, color: ink, group: group) : null,
+                              orElse: isLoneGifLink(m.text)
+                                  ? _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat)
+                                  : null,
                             )
                           else if (isLoneGifLink(m.text))
-                            _LinkText(m.text, color: ink, group: group),
+                            _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat),
                           if (m.editedAt != null)
                             Padding(
                               padding: const EdgeInsets.only(top: 2),
@@ -4499,9 +4505,15 @@ class _ReplyQuote extends StatelessWidget {
 
 /// Words with web addresses that open when tapped.
 class _LinkText extends StatefulWidget {
-  const _LinkText(this.text, {required this.color, this.group});
+  const _LinkText(this.text, {required this.color, this.group, this.tags = const {}, this.chat});
   final String text;
   final Color color;
+
+  /// The names an @ can tag here (lowercase): only those show as tags, not any word after an @.
+  final Set<String> tags;
+
+  /// The chat it's in: tapping an @mention of someone opens their profile card.
+  final ChannelChat? chat;
 
   /// Whose own emojis show as pictures.
   final Group? group;
@@ -4647,9 +4659,23 @@ class _LinkTextState extends State<_LinkText> {
       if (match.start > at) spans.addAll(_words(text.substring(at, match.start)));
       final url = match[0]!;
       if (url.startsWith('@')) {
+        if (!widget.tags.contains(url.substring(1).toLowerCase())) {
+          spans.addAll(_words(url));
+          at = match.end;
+          continue;
+        }
+        final chat = widget.chat;
+        final person = chat == null ? null : _mentioned(AppScope.of(context), chat, url.substring(1));
+        TapGestureRecognizer? tap;
+        if (person != null) {
+          tap = TapGestureRecognizer()..onTap = () => _openMentioned(context, chat!, person);
+          _taps.add(tap);
+        }
         spans.add(
           TextSpan(
             text: url,
+            recognizer: tap,
+            mouseCursor: tap == null ? null : SystemMouseCursors.click,
             style: TextStyle(
               color: accent,
               fontWeight: FontWeight.w700,
@@ -4686,6 +4712,35 @@ class _LinkTextState extends State<_LinkText> {
   }
 
   List<InlineSpan> _words(String words) => withCustomEmojis(words, widget.group, 22);
+}
+
+/// Who an @mention in [chat] names: someone in this server or group chat, in the DM, a friend, or you (by the
+/// username without its #tag, as mentions are written); null for a role, @everyone / @here or someone unknown.
+User? _mentioned(AppState state, ChannelChat chat, String handle) {
+  final h = handle.toLowerCase();
+  bool named(User u) => u.handle.toLowerCase() == h;
+  final dm = chat.isServer ? null : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
+  final me = state.user;
+  return [
+    if (chat.isServer) ...?state.group?.members,
+    ...?dm?.members,
+    ...state.friends.friends,
+    ?me,
+  ].where(named).firstOrNull;
+}
+
+/// The card of someone @mentioned in [chat], with that server (or group chat) so its owner can remove them there.
+void _openMentioned(BuildContext context, ChannelChat chat, User person) {
+  final state = AppScope.of(context);
+  unawaited(
+    personMenu(
+      context,
+      state,
+      person,
+      server: chat.isServer ? state.group : null,
+      groupChat: chat.kind == 'group' ? state.dms.where((d) => d.channelId == chat.channelId).firstOrNull : null,
+    ),
+  );
 }
 
 /// "ana is typing" with three bouncing dots, at the bottom of the chat.
@@ -5288,6 +5343,34 @@ class _QuickEmojisState extends State<_QuickEmojis> {
     );
   }
 }
+
+/// The names an @ can tag in [chat] (lowercase): its people, the server's roles, @everyone and @here. Kept while
+/// the member list and roles stay the same, as every bubble asks.
+Set<String> _tagsIn(ChannelChat chat, AppState state, Group? group) {
+  final members = chat.isServer
+      ? state.group?.members ?? const <User>[]
+      : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[];
+  final roles = group?.roles ?? const <Role>[];
+  final key = (members, roles, '${chat.myName} ${members.length} ${roles.length}', chat.isServer);
+  final cached = _tagCache;
+  if (cached != null &&
+      identical(cached.$1.$1, members) &&
+      identical(cached.$1.$2, roles) &&
+      cached.$1.$3 == key.$3 &&
+      cached.$1.$4 == chat.isServer) {
+    return cached.$2;
+  }
+  final tags = <String>{
+    handleName(chat.myName).toLowerCase(),
+    for (final p in members) ...[p.handle.toLowerCase(), p.username.toLowerCase()],
+    for (final r in roles) r.name.toLowerCase(),
+    if (chat.isServer) ...['everyone', 'here'],
+  };
+  _tagCache = (key, tags);
+  return tags;
+}
+
+((List<User>, List<Role>, String, bool), Set<String>)? _tagCache;
 
 /// Whether [text] @mentions [username].
 bool _mentions(String text, String username) => RegExp(

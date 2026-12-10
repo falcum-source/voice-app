@@ -559,6 +559,7 @@ class AppearanceSettings extends StatelessWidget {
             ),
           ),
         ]),
+        SettingsSection('Mentions and replies', [const _HighlightSettings()]),
         SettingsSection('Text size', [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
@@ -771,6 +772,115 @@ class _Swatch extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// How a message that @mentions you or replies to you stands out: the classic gold, the theme's colours, a gradient
+/// or two colours of your own, with a pretend message to see it.
+class _HighlightSettings extends StatelessWidget {
+  const _HighlightSettings();
+
+  @override
+  Widget build(BuildContext context) {
+    final look = Appearance.instance;
+    int rgb(Color c) => c.toARGB32() & 0xFFFFFF;
+    final themeColors = look.seasonTheme != null
+        ? (rgb(look.seasonTheme!.glows[0]), rgb(look.seasonTheme!.glows[1]))
+        : (rgb(look.accentColor), rgb(look.accentColor));
+    final name = AppScope.of(context).user?.username ?? 'you';
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'How a message that @mentions you, or replies to one of yours, stands out in chat.',
+            style: TextStyle(color: mutedText, fontSize: 13),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              GradientSwatch(
+                label: 'Classic gold',
+                color: 0x7A6E2A,
+                color2: 0xC9A93A,
+                selected: look.highlight == 'classic',
+                onTap: () => look.setHighlight('classic'),
+              ),
+              GradientSwatch(
+                label: look.seasonTheme != null ? 'Seasonal theme' : 'Accent colour',
+                color: themeColors.$1,
+                color2: themeColors.$2,
+                selected: look.highlight == 'theme',
+                onTap: () => look.setHighlight('theme'),
+              ),
+              for (final (id, label, colors) in highlightPresets)
+                GradientSwatch(
+                  label: label,
+                  color: rgb(colors[0]),
+                  color2: rgb(colors[1]),
+                  selected: look.highlight == id,
+                  onTap: () => look.setHighlight(id),
+                ),
+              GradientSwatch(
+                label: 'Your own colours',
+                color: look.highlightFrom,
+                color2: look.highlightTo,
+                selected: look.highlight == 'custom',
+                icon: look.highlight == 'custom' ? null : Icons.colorize,
+                onTap: () => look.setHighlight('custom'),
+              ),
+            ],
+          ),
+          if (look.highlight == 'custom') ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: GradientEnd(
+                    label: 'From',
+                    color: look.highlightFrom,
+                    onPicked: (c) => look.setHighlightColors(from: c),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: GradientEnd(
+                    label: 'To',
+                    color: look.highlightTo,
+                    onPicked: (c) => look.setHighlightColors(to: c),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Pick the same colour twice for one plain colour.',
+              style: TextStyle(color: mutedText, fontSize: 12),
+            ),
+          ],
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
+            decoration: highlightDecoration(),
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: '@${handleName(name)}',
+                    style: TextStyle(color: accent, fontWeight: FontWeight.w600),
+                  ),
+                  const TextSpan(text: ' you coming to voice tonight?'),
+                ],
+              ),
+              style: const TextStyle(color: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// A pretend chat message, to see the colour and text size before leaving the page.
