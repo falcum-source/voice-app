@@ -296,6 +296,15 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
                   style: TextStyle(color: mutedText, fontSize: 12),
                 ),
               ),
+            if (_canH265 && VoiceController.h265Trouble != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Text(
+                  'H.265 didn’t start on this computer, so your screen goes out in H.264 until you open the app again. '
+                  'Why: ${VoiceController.h265Trouble}',
+                  style: const TextStyle(color: mutedText, fontSize: 12),
+                ),
+              ),
             if (_limitNote() case final note?) ...[
               const SizedBox(height: 6),
               Text(note, style: const TextStyle(color: mutedText, fontSize: 12)),
