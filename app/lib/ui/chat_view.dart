@@ -3042,8 +3042,8 @@ class _UpdatePostState extends State<_UpdatePost> {
   }
 }
 
-/// A server's notice that someone joined (green arrow in), left (grey arrow out) or was muted (red), or a line of the
-/// audit log.
+/// A server's notice that someone joined (green arrow in), left (grey arrow out), was muted (red) or pinned a message
+/// (pushpin), or a line of the audit log.
 class _Notice extends StatelessWidget {
   const _Notice(this.message, {required this.api, this.group, this.onPerson, super.key});
   final ChatMessage message;
@@ -3062,18 +3062,25 @@ class _Notice extends StatelessWidget {
     if (message.kind == 'level') return _LevelUpNotice(message);
     final joined = message.kind == 'join';
     final muted = message.kind == 'mute';
+    final pinned = message.kind == 'pin';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Icon(
-            muted ? Icons.volume_off_rounded : (joined ? Icons.login_rounded : Icons.logout_rounded),
+            muted
+                ? Icons.volume_off_rounded
+                : pinned
+                ? Icons.push_pin_rounded
+                : (joined ? Icons.login_rounded : Icons.logout_rounded),
             size: 18,
-            color: muted ? Colors.redAccent : (joined ? speakingGreen : mutedText),
+            color: muted ? Colors.redAccent : (pinned ? Colors.amber : (joined ? speakingGreen : mutedText)),
           ),
           const SizedBox(width: 8),
-          Flexible(child: _text(TextStyle(color: joined ? Colors.white : mutedText, fontWeight: FontWeight.w600))),
+          Flexible(
+            child: _text(TextStyle(color: joined || pinned ? Colors.white : mutedText, fontWeight: FontWeight.w600)),
+          ),
           const SizedBox(width: 8),
           Text(
             TimeOfDay.fromDateTime(message.at).format(context),
