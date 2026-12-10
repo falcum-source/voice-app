@@ -143,3 +143,31 @@ test('custom statuses are kept when the server restarts', async () => {
   assert.deepEqual(me.body.user.customStatus, { text: 'Studying', emoji: '📚' });
   second.closeAllConnections(); second.close();
 });
+
+test('a custom status can\'t have swearing or slurs; one set before loses its text at the next start', async () => {
+  const fay = await person('fayeee');
+  for (const text of ['n1gg4 lol', 'what the fuck', 'N.I.G.G.E.R']) {
+    const bad = await api('PUT', '/api/me/custom-status', { token: fay.token, body: { text } });
+    assert.equal(bad.status, 400, text);
+  }
+  assert.equal((await api('GET', '/api/me', { token: fay.token })).body.user.customStatus, undefined);
+  assert.equal((await api('PUT', '/api/me/custom-status', { token: fay.token, body: { text: 'Assisting in class' } })).status, 200);
+
+  // One saved before the filter: the text goes when the server starts, the emoji stays.
+  const db = openDatabase(':memory:');
+  const first = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000 }).listen(0);
+  await new Promise(resolve => first.once('listening', resolve));
+  const at1 = `http://127.0.0.1:${first.address().port}`;
+  const [gus, hal] = [await person('gussie', at1), await person('halley', at1)];
+  first.closeAllConnections(); first.close();
+  db.prepare('UPDATE users SET custom_status = ?, custom_status_emoji = ? WHERE id = ?').run('fuck off', '😀', gus.id);
+  db.prepare('UPDATE users SET custom_status = ? WHERE id = ?').run('nigga', hal.id);
+
+  const second = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000 }).listen(0);
+  await new Promise(resolve => second.once('listening', resolve));
+  const at2 = `http://127.0.0.1:${second.address().port}`;
+  assert.deepEqual((await api('GET', '/api/me', { at: at2, token: gus.token })).body.user.customStatus, { emoji: '😀' });
+  assert.equal((await api('GET', '/api/me', { at: at2, token: hal.token })).body.user.customStatus, undefined);
+  assert.equal(db.prepare('SELECT custom_status FROM users WHERE id = ?').get(hal.id).custom_status, null);
+  second.closeAllConnections(); second.close();
+});
