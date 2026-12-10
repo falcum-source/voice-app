@@ -127,6 +127,9 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
       file.on('close', () => rmSync(upload.path, { force: true }));
       whole._read = () => file.resume();
       res.on('close', () => { file.destroy(); rmSync(upload.path, { force: true }); });
+      // Express points res.req at `whole`; Node 24's server checks on finish that it is the request it parsed, and
+      // otherwise never answers (the request hangs). Put the real one back first.
+      res.prependListener('finish', () => { res.req = req; });
       app.handle(whole, res, error => (error ? next(error) : res.headersSent || res.status(404).end()));
     };
   }
