@@ -32,4 +32,13 @@ void main() {
     expect((parseBlocks('```js\nlet a\n```')[0] as MdCode).code, 'let a');
     expect((parseBlocks('```one line```')[0] as MdCode).code, 'one line');
   });
+  test('drop-downs', () {
+    final b = parseBlocks('Intro\n>>> **Voice**\n- rooms\n- cameras\n\n>>> Chat\n- DMs\nafter\n\nend');
+    expect(b.map((x) => x.runtimeType.toString()), ['MdWords', 'MdFold', 'MdFold', 'MdWords']);
+    final voice = b[1] as MdFold;
+    expect([voice.title, voice.lines.length, voice.lines[0].bullet], ['**Voice**', 2, '•']);
+    expect((b[2] as MdFold).lines.map((l) => l.text), ['DMs', 'after']);
+    expect(plainMarkdown('>>> Voice\n- rooms'), 'Voice\n• rooms');
+    expect(parseBlocks('> quote').single, isA<MdQuote>());
+  });
 }

@@ -4653,10 +4653,16 @@ class _LinkTextState extends State<_LinkText> {
   /// Spoilers tapped open, by line and spoiler.
   final _revealed = <String>{};
 
+  /// Drop-downs (">>> Title") opened, by their place among the message's blocks.
+  final _opened = <int>{};
+
   @override
   void didUpdateWidget(_LinkText old) {
     super.didUpdateWidget(old);
-    if (old.text != widget.text) _revealed.clear();
+    if (old.text != widget.text) {
+      _revealed.clear();
+      _opened.clear();
+    }
   }
 
   @override
@@ -4704,6 +4710,7 @@ class _LinkTextState extends State<_LinkText> {
                 ),
                 child: Text.rich(TextSpan(style: style, children: lines(l))),
               ),
+              MdFold(:final title, lines: final l) => _fold(i, title, l, lines(l), style),
               MdCode(:final code) => Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -4718,6 +4725,38 @@ class _LinkTextState extends State<_LinkText> {
                 ),
               ),
             },
+          ),
+      ],
+    );
+  }
+
+  /// A drop-down: a button like the update posts' "Bug fixes (4)", with its lines under it once pressed. [spans] are
+  /// made even while it's shut, so the spoilers after it keep their numbers when it opens.
+  Widget _fold(int block, String title, List<MdLine> inside, List<InlineSpan> spans, TextStyle style) {
+    final open = _opened.contains(block);
+    final points = inside.where((l) => l.bullet != null).length;
+    final name = parseInline(title).map((s) => s.text).join();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: OutlinedButton.icon(
+            onPressed: inside.isEmpty ? null : () => setState(() => open ? _opened.remove(block) : _opened.add(block)),
+            icon: Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18),
+            label: Text(points > 0 ? '$name ($points)' : name),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: accent,
+              side: BorderSide(color: accent.withValues(alpha: .45)),
+              visualDensity: VisualDensity.compact,
+            ),
+          ),
+        ),
+        if (open)
+          Padding(
+            padding: const EdgeInsets.only(left: 6, top: 2),
+            child: Text.rich(TextSpan(style: style, children: spans)),
           ),
       ],
     );

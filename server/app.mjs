@@ -1944,7 +1944,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   function pushMessage({ group, channel, sender, words, enc, media, pinged = null, tagged = new Set() }) {
     if (!push.on) return;
     const plain = String(words ?? '').replace(/<:([A-Za-z0-9_]{2,32}):[A-Za-z0-9-]{8,64}>/g, ':$1:')
-      .replace(/(\*\*|__|~~|\|\||`)/g, '').replace(/\s+/g, ' ').trim();
+      .replace(/(\*\*|__|~~|\|\||`)/g, '').replace(/^>>>\s*/gm, '').replace(/\s+/g, ' ').trim();
     const body = (media && (enc || !plain || isLoneGifLink(plain)) ? media : enc ? '' : plain.slice(0, 300)) || 'New message';
     const title = seenName(sender.username);
     // Who sent it, for the iPhone to show their picture (`p`) with the app's logo in its corner.
