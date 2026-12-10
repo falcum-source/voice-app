@@ -79,8 +79,19 @@ class AppState extends ChangeNotifier {
   /// iPhone push notifications through Apple (see push.dart).
   late final Push push;
 
+  /// Set by the home screen: opens a tapped notification's chat there (on a phone as its own page, the pages on top
+  /// closed first). Without it, only the state changes.
+  void Function(String target)? showFromNotification;
+
   // A notification was clicked: opens the DM or server it was about.
   void _openFromNotification(String target) {
+    final show = showFromNotification;
+    if (show != null) return show(target);
+    openTarget(target);
+  }
+
+  /// Opens a notification's DM ('dm:…') or server ('group:…').
+  void openTarget(String target) {
     if (target.startsWith('dm:')) {
       final dm = dms.where((d) => d.id == target.substring(3)).firstOrNull;
       if (dm != null) openDmChat(dm);

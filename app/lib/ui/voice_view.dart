@@ -504,7 +504,8 @@ void openCurrentCall(BuildContext context, AppState state) {
     final dm = state.dms.where((d) => d.id == voice.groupId).firstOrNull;
     if (dm == null) return;
     state.openDmChat(dm);
-    navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+    final chat = state.chat!;
+    navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, chat)));
   } else {
     navigator.push(MaterialPageRoute<void>(builder: (_) => VoiceScreen(state)));
   }

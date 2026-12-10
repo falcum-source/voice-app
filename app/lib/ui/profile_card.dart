@@ -61,7 +61,8 @@ Future<void> showProfile(BuildContext context, AppState state, User person, {Gro
           // On a phone the DM opens as its own page, from the main screen.
           final navigator = Navigator.of(context);
           navigator.popUntil((route) => route.isFirst);
-          await navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+          final chat = state.chat!;
+          await navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, chat)));
         }
       case _OpenProfile(:final user):
         await showProfile(context, state, user, server: server, groupChat: groupChat);

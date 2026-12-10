@@ -74,14 +74,35 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// A tapped notification (a push on the iPhone): on a phone its DM opens as its own page, from the main screen, as
+  /// a tap in the list does (only setting the chat showed nothing, and left the page on top with a closed chat).
+  void _openFromNotification(String target) {
+    if (!mounted) return;
+    final state = AppScope.of(context);
+    final navigator = Navigator.of(context);
+    if (MediaQuery.sizeOf(context).width >= 820) return state.openTarget(target);
+    if (target.startsWith('dm:')) {
+      final dm = state.dms.where((d) => d.id == target.substring(3)).firstOrNull;
+      if (dm == null) return;
+      navigator.popUntil((route) => route.isFirst);
+      openDm(context, state, dm);
+    } else {
+      navigator.popUntil((route) => route.isFirst);
+      state.openTarget(target);
+    }
+  }
+
   void _openIncoming(String address) {
     final link = incomingAppLink(address);
     if (link == null || !mounted) return;
     unawaited(openAppLink(context, AppScope.of(context), link));
   }
 
+  AppState? _state;
+
   @override
   void dispose() {
+    if (_state?.showFromNotification == _openFromNotification) _state?.showFromNotification = null;
     HardwareKeyboard.instance.removeHandler(_find);
     _swipe.stop();
     IncomingLinks.instance.stopListening(_openIncoming);
@@ -117,7 +138,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final state = AppScope.of(context);
+    final state = _state = AppScope.of(context);
+    state.showFromNotification = _openFromNotification;
     PerfContextCollector.where = () => _place(state);
     return ListenableBuilder(
       listenable: Listenable.merge([state, state.voice]),
@@ -1505,7 +1527,8 @@ void openChannel(BuildContext context, AppState state, TextChannel channel) {
       (c) => openChannel(c, state, channel),
       () => !state.showFriends && state.group?.id == groupId && state.group!.channels.any((x) => x.id == channel.id),
     );
-    Navigator.push(context, SwipeBackRoute<void>(builder: (_) => ChatScreen(state, state.chat!)));
+    final chat = state.chat!; // taken now: the page's builder runs again later, when this may be another or none
+    Navigator.push(context, SwipeBackRoute<void>(builder: (_) => ChatScreen(state, chat)));
   }
 }
 
