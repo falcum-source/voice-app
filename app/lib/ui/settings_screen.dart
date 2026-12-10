@@ -146,6 +146,7 @@ class _GameOverlaySection extends StatelessWidget {
     return ListenableBuilder(
       listenable: overlay,
       builder: (context, _) => SettingsSection('In-game overlay', [
+        gameChatKeyTile(context, AppScope.of(context).voice),
         AppSwitchTile(
           value: overlay.on,
           onChanged: overlay.setOn,
@@ -309,7 +310,11 @@ class ShortcutSettings extends StatelessWidget {
     final state = AppScope.of(context);
     return SettingsPage(
       title: 'Shortcuts',
-      builder: () => [toggleKeysSection(context, state.voice), searchKeySection(context, state.voice)],
+      builder: () => [
+        toggleKeysSection(context, state.voice),
+        if (GameOverlay.available) SettingsSection('In-game', [gameChatKeyTile(context, state.voice)]),
+        searchKeySection(context, state.voice),
+      ],
     );
   }
 }

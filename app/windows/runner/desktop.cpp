@@ -122,15 +122,15 @@ bool talk_down = false;
 std::function<void(bool)> on_talk;
 std::function<void(int, int, const std::wstring&)> on_capture;
 bool capture_combo = false;
-int toggle_keys[2] = {0, 0};
+int toggle_keys[3] = {0, 0, 0};  // mute, deafen, the in-game chat
 std::function<void(int)> on_toggle;
 
 // What the hook thread listens for (set on the window's thread).
 std::atomic<int> hooked_talk_key{0};
 std::atomic<bool> hooked_capture{false};
 std::atomic<bool> hooked_capture_combo{false};
-std::atomic<int> hooked_toggles[2] = {0, 0};
-bool toggle_held[2] = {false, false};  // on the hook thread: a held key repeats, but toggles only once
+std::atomic<int> hooked_toggles[3] = {0, 0, 0};
+bool toggle_held[3] = {false, false, false};  // on the hook thread: a held key repeats, but toggles only once
 DWORD hook_thread = 0;
 HWND presses_window = nullptr;  // on the window's thread: gets the presses from the hook thread
 constexpr UINT kPressMessage = WM_APP + 0x51;
@@ -198,7 +198,7 @@ void Heard(int key, bool down) {
   if (key == hooked_talk_key.load(std::memory_order_relaxed)) {
     PostMessageW(presses_window, kPressMessage, static_cast<WPARAM>(key), down ? 1 : 0);
   }
-  for (int i = 0; i < 2; i++) {
+  for (int i = 0; i < 3; i++) {
     const int toggle = hooked_toggles[i].load(std::memory_order_relaxed);
     if (toggle == 0 || key != (toggle & 0xffff)) continue;
     if (!down) {
@@ -254,7 +254,8 @@ void HookThread(HANDLE ready) {
     const bool capture = hooked_capture.load();
     bool want_keyboard = capture;
     bool want_mouse = capture;
-    for (const int key : {hooked_talk_key.load(), hooked_toggles[0].load() & 0xffff, hooked_toggles[1].load() & 0xffff}) {
+    for (const int key : {hooked_talk_key.load(), hooked_toggles[0].load() & 0xffff, hooked_toggles[1].load() & 0xffff,
+                          hooked_toggles[2].load() & 0xffff}) {
       if (key == 0) continue;
       if (IsMouseKey(key)) {
         want_mouse = true;
@@ -305,7 +306,9 @@ void UpdateHooks() {
   hooked_capture_combo = capture_combo;
   hooked_toggles[0] = toggle_keys[0];
   hooked_toggles[1] = toggle_keys[1];
-  const bool wanted = talk_key != 0 || toggle_keys[0] != 0 || toggle_keys[1] != 0 || on_capture;
+  hooked_toggles[2] = toggle_keys[2];
+  const bool wanted =
+      talk_key != 0 || toggle_keys[0] != 0 || toggle_keys[1] != 0 || toggle_keys[2] != 0 || on_capture;
   if (!wanted && !hook_thread) return;
   if (!presses_window) {
     WNDCLASSW type = {};
@@ -528,9 +531,10 @@ void SetPushToTalkKey(int key, std::function<void(bool)> on_change) {
   UpdateHooks();
 }
 
-void SetToggleKeys(int mute, int deafen, std::function<void(int)> on_press) {
+void SetToggleKeys(int mute, int deafen, int chat, std::function<void(int)> on_press) {
   toggle_keys[0] = mute;
   toggle_keys[1] = deafen;
+  toggle_keys[2] = chat;
   on_toggle = std::move(on_press);
   UpdateHooks();
 }

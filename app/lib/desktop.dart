@@ -85,13 +85,22 @@ class Desktop {
   }
 
   /// The mute and deafen shortcuts (each a Windows key code | modifiers << 16, Ctrl 1, Shift 2, Alt 4; 0 for none),
-  /// heard anywhere in Windows: [onPress] hears 0 for mute, 1 for deafen.
-  static Future<void> setToggleKeys(int mute, int deafen, void Function(int which)? onPress) async {
+  /// heard anywhere in Windows: [onPress] hears 0 for mute, 1 for deafen, 2 for [chat] (the in-game chat's).
+  static Future<void> setToggleKeys(int mute, int deafen, void Function(int which)? onPress, {int chat = 0}) async {
     if (!available) return;
     _onToggleKey = onPress;
     _listen();
-    await _call('toggleKeys', {'mute': mute, 'deafen': deafen});
+    await _call('toggleKeys', {'mute': mute, 'deafen': deafen, 'chat': chat});
   }
+
+  /// Whether the window in front is one of this app's (its own dialogs and file pickers count); null where unknown.
+  static Future<bool?> foregroundIsOurs() => _call<bool>('foregroundOurs');
+
+  /// The in-game chat (lib/ui/game_overlay.dart): [on] makes the window a [width] x [height] box (at 100% scaling)
+  /// over the game in front, above it with the keyboard; off puts the window back as it was and gives the game the
+  /// keyboard back. False when that didn't happen (the window full screen, or already as asked).
+  static Future<bool> gameChat({required bool on, int width = 0, int height = 0}) async =>
+      await _call<bool>('gameChat', {'on': on, 'width': width, 'height': height}) ?? false;
 
   /// Puts the app's icon in the system tray ([tooltip] when hovered) or takes it away (windows/runner/tray.cpp).
   /// Clicking it brings the window back; [onQuit] hears Quit in its menu, [onCheckUpdates] Check for updates (the
