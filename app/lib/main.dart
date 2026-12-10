@@ -26,6 +26,7 @@ import 'ui/auth_screen.dart';
 import 'ui/call_banner.dart';
 import 'ui/download_screen.dart';
 import 'ui/home_screen.dart';
+import 'ui/middle_click_scroll.dart';
 import 'ui/mini_player.dart';
 import 'ui/snowfall.dart';
 import 'ui/theme.dart';
@@ -292,7 +293,7 @@ class DestinovaApp extends StatelessWidget {
         theme: buildTheme(),
         // On the website, a bar along the top offers the apps until it's closed.
         // The "… is calling" popup sits above every page.
-        builder: (context, child) => _sized(context, SeasonalOverlay(child: AppBackground(child: !kIsWeb
+        builder: (context, child) => _sized(context, MiddleClickScroll(child: SeasonalOverlay(child: AppBackground(child: !kIsWeb
             ? WindowFrame(child: _withCalls(child!))
             : ListenableBuilder(
                 listenable: state,
@@ -307,7 +308,7 @@ class DestinovaApp extends StatelessWidget {
                     Expanded(child: _withCalls(child!)),
                   ],
                 )),
-              )))),
+              ))))),
         home: ListenableBuilder(
           listenable: state,
           builder: (context, _) => state.signedIn ? const HomeScreen() : const AuthScreen(),
