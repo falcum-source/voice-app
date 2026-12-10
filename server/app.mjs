@@ -2512,8 +2512,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return myEmojis(req.user.id);
   }));
 
-  // The server's icon, shown in the server list instead of its initials.
-  app.put('/api/groups/:groupId/icon', auth, limiter(30, 3600e3, req => req.user.id), readServerPicture, route(async req => {
+  // The server's icon, shown in the server list instead of its initials. Up to 5 MB, so moving GIFs fit (they go up as
+  // they are; still pictures are made small by the app).
+  const MAX_SERVER_ICON_BYTES = 5 * 1024 * 1024;
+  const serverIconBody = express.raw({ type: () => true, limit: MAX_SERVER_ICON_BYTES });
+  const readServerIcon = (req, res, next) => serverIconBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Server icons can be up to 5 MB.') : error));
+  app.put('/api/groups/:groupId/icon', auth, limiter(30, 3600e3, req => req.user.id), readServerIcon, route(async req => {
     const group = allowedGroup(req, 'manage_server');
     const { bytes, type } = pictureIn(req);
     await moderation.checkPicture(bytes, type, req.user, { where: 'a server icon', groupId: group.id });
