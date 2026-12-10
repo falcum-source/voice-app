@@ -1100,7 +1100,11 @@ class _SearchState extends State<_Search> {
     final box = DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: radius,
-        boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 40, offset: Offset(0, 16))],
+        // Soft: a light close shadow and a wide faint one, so there's no hard edge under it.
+        boxShadow: [
+          BoxShadow(color: Colors.black.withValues(alpha: .16), blurRadius: 18, offset: const Offset(0, 4)),
+          BoxShadow(color: Colors.black.withValues(alpha: .14), blurRadius: 60, spreadRadius: -6, offset: const Offset(0, 14)),
+        ],
       ),
       child: ClipRRect(
         borderRadius: radius,
