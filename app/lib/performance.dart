@@ -802,7 +802,7 @@ class PerformanceRecorder extends ChangeNotifier {
       q.label,
       if (voice.screenKbps != null) 'bitrate set to ${voice.screenKbps} kbit/s',
       if (lowered != null) 'sent at $lowered (the call\'s limit or the shared picture\'s size)',
-      if (voice.shareInH265) 'H.265' else 'H.264',
+      'codec ${voice.screenCodec.label}',
       if (voice.sharingFrom != null) 'from ${voice.sharingFrom}',
     ].join(', ');
   }
@@ -1015,8 +1015,9 @@ class PerformanceRecorder extends ChangeNotifier {
       'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on (${look.snowQuality})' : 'off'}',
     );
     b.writeln('Sharing settings: ${_shareSettings(voice)}');
-    final h265Trouble = VoiceController.h265Trouble;
-    if (h265Trouble != null) b.writeln('H.265 given up on until the app is opened again: $h265Trouble');
+    for (final failed in VoiceController.codecTrouble.entries) {
+      b.writeln('${failed.key == 'av1' ? 'AV1' : 'H.265'} given up on until the app is opened again: ${failed.value}');
+    }
     if (voice.screenCodecNote case final note?) b.writeln(note);
     if (VoiceController.playTrouble case final trouble?) b.writeln('Watching: $trouble');
     final serverCodecs = voice.serverVideoCodecs;
