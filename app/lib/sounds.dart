@@ -72,6 +72,11 @@ class Sounds {
     if (voiceSounds) _play(_sound('leave'));
   }
 
+  /// You muted or unmuted your mic, deafened or undeafened (falling notes off, rising notes on). Same set for every
+  /// theme.
+  void muted(bool on) => _play(on ? 'sounds/mute.wav' : 'sounds/unmute.wav');
+  void deafened(bool on) => _play(on ? 'sounds/deafen.wav' : 'sounds/undeafen.wav');
+
   /// Someone mentioned you or replied to you in a server.
   void pinged() => _play(_sound('ping'), alert: true);
 
