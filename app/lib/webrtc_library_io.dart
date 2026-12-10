@@ -42,6 +42,7 @@ Future<void> choose(String choice) async {
 }
 
 Future<void> restart() async {
-  await Process.start(Platform.resolvedExecutable, const [], mode: ProcessStartMode.detached);
+  // --restart: the new copy waits for this one to close instead of handing over to it (windows/runner/main.cpp).
+  await Process.start(Platform.resolvedExecutable, const ['--restart'], mode: ProcessStartMode.detached);
   exit(0);
 }

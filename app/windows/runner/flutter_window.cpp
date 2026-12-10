@@ -295,9 +295,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     desktop::PlacementChanged(hwnd);
   }
 
-  // An invite or friend link from another copy of the app (see links_windows.h).
-  if (message == WM_COPYDATA && links::Received(hwnd, lparam)) {
-    return TRUE;
+  // An invite or friend link, or "come forward", from another copy of the app (see links_windows.h).
+  if (message == WM_COPYDATA) {
+    LRESULT answer = FALSE;
+    if (links::Received(hwnd, lparam, &answer)) return answer;
   }
 
   // Give Flutter, including plugins, an opportunity to handle window messages.
