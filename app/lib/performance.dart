@@ -1035,8 +1035,7 @@ class PerformanceRecorder extends ChangeNotifier {
     );
     b.writeln('Sharing settings: ${_shareSettings(voice)}');
     for (final failed in VoiceController.codecTrouble.entries) {
-      final until = VoiceController.codecGone(failed.key) ? '' : ' until you go live again';
-      b.writeln('${failed.key == 'av1' ? 'AV1' : 'H.265'} given up on$until: ${failed.value}');
+      b.writeln('${failed.key == 'av1' ? 'AV1' : 'H.265'} given up on until the app is opened again: ${failed.value}');
     }
     if (voice.screenCodecNote case final note?) b.writeln(note);
     if (VoiceController.playTrouble case final trouble?) b.writeln('Watching: $trouble');
@@ -1050,9 +1049,6 @@ class PerformanceRecorder extends ChangeNotifier {
       final sorted = [..._pings]..sort();
       final average = (_pings.reduce((a, b) => a + b) / _pings.length).round();
       b.writeln('Ping: $average ms average, ${sorted[sorted.length ~/ 2]} ms middle, ${sorted.last} ms highest');
-    }
-    if (VoiceController.playsHere case final plays? when plays.isNotEmpty) {
-      b.writeln('This app says it plays: ${plays.join(', ')}');
     }
     final webrtc = WebRtcLibrary.reportLine;
     if (webrtc != null) b.writeln('WebRTC library: $webrtc');
