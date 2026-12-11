@@ -3,8 +3,7 @@
 import 'dart:math';
 import 'dart:ui' show ImageFilter;
 
-import 'package:flutter/rendering.dart' show RenderProxyBox;
-import 'package:flutter/scheduler.dart' show SchedulerBinding;
+import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, PipelineOwner, RenderBox;
 import 'package:material_ui/material_ui.dart';
 
 import 'theme.dart';
@@ -61,6 +60,22 @@ enum CardDecor {
         glowpurple, glowblue, glowpink, glowgold, glowgreen, darkflame, darkflamered, darkflamepurple, darkflameblue,
         redglare,
       }.contains(this);
+
+  /// How many frames its loop has, for an effect that's drawn frame by frame like hand-drawn animation (12 or 8 a
+  /// second); null: it moves smoothly. Such a card is only drawn again when its next frame is due, not on every
+  /// tick of the clock (the flames were drawn 30 times a second for 12 different pictures).
+  int? get steps => switch (this) {
+    blaze || lightning || darkflame || darkflamered || darkflamepurple || darkflameblue => 72,
+    fire || water || inksmoke => _Frame._frames,
+    _ => null,
+  };
+
+  /// Where its loop is when the clock is at [clock] (0 to 1): the middle of the frame it's on, for one drawn frame
+  /// by frame.
+  double timeAt(double clock) {
+    final steps = this.steps;
+    return steps == null ? clock : (((clock * steps).floor() % steps) + .5) / steps;
+  }
 
   /// The effect whose styles also unlock this one (a hand-drawn take on an effect comes with that effect).
   CardDecor get unlockedBy => this == inksmoke ? smoke : this;
@@ -578,9 +593,8 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   /// die) or what [_seed] picks (the reels, the suit, the number).
   late final _roll = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500));
 
-  /// Where the card's banner is (see [CardEffectOver]), so an effect drawn behind the text is drawn over it too.
-  final _over = ValueNotifier<Rect?>(null);
-  final _cardKey = GlobalKey();
+  /// Where an effect behind the card's text is drawn: [CardEffectOver] draws its part of it again over the banner.
+  final _behindKey = GlobalKey();
   int _face = 1;
   int _seed = 0;
 
@@ -649,7 +663,6 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   void dispose() {
     _scroll?.removeListener(_queueCheck);
     _roll.dispose();
-    _over.dispose();
     super.dispose();
   }
 
@@ -657,7 +670,11 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   Widget build(BuildContext context) {
     final style = widget.style;
     final colors = style.background(widget.banner);
-    final behind = style.decor.behind;
+    final decor = style.decor;
+    final behind = decor.behind;
+    // The card's contents in a layer of their own: an effect drawing its next frame doesn't draw the text and the
+    // pictures on the card again with it.
+    final content = RepaintBoundary(child: widget.child);
     final box = DecoratedBox(
       decoration: BoxDecoration(
         color: colors == null ? panelColor : null,
@@ -667,29 +684,43 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
       ),
       child: behind
           ? RepaintBoundary(
+              key: _behindKey,
               child: AnimatedBuilder(
                 animation: Listenable.merge([if (_onScreen) _turn]),
                 builder: (context, child) => CustomPaint(
-                  painter: _Frame(null, 0, glow: false, radius: widget.radius, decor: style.decor, time: _turn.value),
+                  painter: _Frame(null, 0, glow: false, radius: widget.radius, decor: decor, time: decor.timeAt(_turn.value)),
                   child: child,
                 ),
-                child: CardEffectScope(area: _over, card: _cardKey, child: widget.child),
+                child: CardEffectScope(
+                  decor: decor,
+                  area: _behindKey,
+                  radius: widget.radius,
+                  moving: _onScreen,
+                  child: content,
+                ),
               ),
             )
-          : widget.child,
+          : content,
     );
     // With a see-through theme the card's colours let what's behind show through: blur it, so text under the card
     // can't be read through it.
+    // Only where the card is see-through: behind solid colours the blur can't be seen, and a moving card would have
+    // it worked out again for every frame.
+    final solid = colors == null ? panelColor.a >= 1 : colors.every((c) => c.a >= 1);
     final body = widget.blur
-        ? ClipRect(child: BackdropFilter(filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30), child: box))
+        ? ClipRect(
+            child: BackdropFilter(enabled: !solid, filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30), child: box),
+          )
         : box;
     final frame = style.frame;
-    if (frame == null && style.decor == CardDecor.none) return body;
+    if (frame == null && decor == CardDecor.none) return body;
+    // What's drawn over the card: its frame and an effect that isn't behind the text. It follows the clock only if
+    // one of them moves (an effect behind the text draws itself, above).
+    final moving = (style.turning && frame != null) || (decor != CardDecor.none && !behind);
     // Its own layer: a moving card redraws only itself, not the whole page around it.
     return RepaintBoundary(
-      key: _cardKey,
       child: AnimatedBuilder(
-        animation: Listenable.merge([if (style.moving && _onScreen) _turn, _roll, if (behind) _over]),
+        animation: Listenable.merge([if (moving && _onScreen) _turn, _roll]),
         builder: (context, child) => CustomPaint(
           foregroundPainter: _Frame(
             frame,
@@ -697,10 +728,8 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
             glow: style.glow,
             blocky: style.blocky,
             radius: widget.radius,
-            // An effect drawn behind the text is drawn again here over the banner only (a picture would hide it).
-            decor: behind && _over.value == null ? CardDecor.none : style.decor,
-            decorClip: behind ? _over.value : null,
-            time: _turn.value,
+            decor: behind ? CardDecor.none : decor,
+            time: behind ? 0 : decor.timeAt(_turn.value),
             roll: _roll.value,
             face: _face,
             seed: _seed,
@@ -713,65 +742,170 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   }
 }
 
-/// Given by a styled card to its contents: where to tell it its banner is (see [CardEffectOver]).
+/// Given by a card with an effect behind its text to its contents, for [CardEffectOver].
 class CardEffectScope extends InheritedWidget {
-  const CardEffectScope({super.key, required this.area, required this.card, required super.child});
-  final ValueNotifier<Rect?> area;
-  final GlobalKey card;
+  const CardEffectScope({
+    super.key,
+    required this.decor,
+    required this.area,
+    required this.radius,
+    required this.moving,
+    required super.child,
+  });
+  final CardDecor decor;
+
+  /// Where the card draws the effect (the whole card).
+  final GlobalKey area;
+  final double radius;
+
+  /// Whether the effect moves now (the card is in sight).
+  final bool moving;
 
   @override
-  bool updateShouldNotify(CardEffectScope old) => old.area != area || old.card != card;
+  bool updateShouldNotify(CardEffectScope old) =>
+      old.decor != decor || old.area != area || old.radius != radius || old.moving != moving;
 }
 
-/// Marks a styled card's banner: the card's effect, which is drawn behind the card's text so it can be read, is
-/// drawn over this too, so a banner picture or GIF doesn't hide it. Works out where it is on the card each time
-/// it's drawn (so it follows the card's scrolling).
-class CardEffectOver extends SingleChildRenderObjectWidget {
-  const CardEffectOver({super.key, super.child});
+/// A styled card's banner: the card's effect, which is drawn behind the card's text so it can be read, is drawn
+/// over this too, so a banner picture or GIF doesn't hide it. It's drawn right on top of [child] and under whatever
+/// comes after it (the profile picture, which overlaps the banner, stays in front of the flames).
+class CardEffectOver extends StatelessWidget {
+  const CardEffectOver({super.key, required this.child});
+  final Widget child;
 
   @override
-  RenderObject createRenderObject(BuildContext context) =>
-      RenderCardEffectOver(context.dependOnInheritedWidgetOfExactType<CardEffectScope>());
-
-  @override
-  void updateRenderObject(BuildContext context, RenderCardEffectOver renderObject) =>
-      renderObject.scope = context.dependOnInheritedWidgetOfExactType<CardEffectScope>();
+  Widget build(BuildContext context) {
+    final scope = context.dependOnInheritedWidgetOfExactType<CardEffectScope>();
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        child,
+        if (scope != null)
+          Positioned.fill(
+            child: _EffectOver(
+              decor: scope.decor,
+              area: scope.area,
+              radius: scope.radius,
+              clock: scope.moving ? _StyledCardState._turn : null,
+              // The card scrolling moves the banner over the effect: drawn again then too.
+              scroll: Scrollable.maybeOf(context)?.position,
+            ),
+          ),
+      ],
+    );
+  }
 }
 
-class RenderCardEffectOver extends RenderProxyBox {
-  RenderCardEffectOver(this._scope);
-  CardEffectScope? _scope;
-  set scope(CardEffectScope? value) => _scope = value;
-  bool _queued = false;
+class _EffectOver extends LeafRenderObjectWidget {
+  const _EffectOver({required this.decor, required this.area, required this.radius, this.clock, this.scroll});
+  final CardDecor decor;
+  final GlobalKey area;
+  final double radius;
+  final SlowClock? clock;
+  final Listenable? scroll;
 
   @override
-  void paint(PaintingContext context, Offset offset) {
-    super.paint(context, offset);
-    final scope = _scope, card = scope?.card.currentContext?.findRenderObject();
-    if (scope == null || card is! RenderBox || !card.attached) return;
-    final rect = MatrixUtils.transformRect(getTransformTo(card), Offset.zero & size);
-    _report(rect);
+  RenderObject createRenderObject(BuildContext context) => _RenderEffectOver(decor, area, radius, clock, scroll);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderEffectOver renderObject) => renderObject
+    ..decor = decor
+    ..area = area
+    ..radius = radius
+    ..clock = clock
+    ..scroll = scroll;
+}
+
+/// Draws the part of a card's effect that's where this is on the card. Its own layer, so drawing it again doesn't
+/// draw the banner and the rest of the card again; clicks go through it.
+class _RenderEffectOver extends RenderBox {
+  _RenderEffectOver(this._decor, this._area, this._radius, this._clock, this._scroll);
+
+  CardDecor _decor;
+  set decor(CardDecor value) {
+    if (value == _decor) return;
+    _decor = value;
+    markNeedsPaint();
+  }
+
+  GlobalKey _area;
+  set area(GlobalKey value) {
+    if (value == _area) return;
+    _area = value;
+    markNeedsPaint();
+  }
+
+  double _radius;
+  set radius(double value) {
+    if (value == _radius) return;
+    _radius = value;
+    markNeedsPaint();
+  }
+
+  SlowClock? _clock;
+  set clock(SlowClock? value) {
+    if (value == _clock) return;
+    if (attached) _clock?.removeListener(_tick);
+    _clock = value;
+    if (attached) _clock?.addListener(_tick);
+  }
+
+  Listenable? _scroll;
+  set scroll(Listenable? value) {
+    if (value == _scroll) return;
+    if (attached) _scroll?.removeListener(markNeedsPaint);
+    _scroll = value;
+    if (attached) _scroll?.addListener(markNeedsPaint);
+  }
+
+  double get _now => _decor.timeAt(_StyledCardState._turn.value);
+
+  /// Where the effect's loop was when it was last drawn: only drawn again for its next frame ([CardDecor.steps]).
+  double? _drawn;
+
+  void _tick() {
+    if (_now != _drawn) markNeedsPaint();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _clock?.addListener(_tick);
+    _scroll?.addListener(markNeedsPaint);
   }
 
   @override
   void detach() {
-    _report(null);
+    _clock?.removeListener(_tick);
+    _scroll?.removeListener(markNeedsPaint);
     super.detach();
   }
 
-  // Told after the frame: the card can't be told to redraw while it's being drawn.
-  void _report(Rect? rect) {
-    final area = _scope?.area;
-    if (area == null || area.value == rect || _queued) return;
-    _queued = true;
-    SchedulerBinding.instance.addPostFrameCallback((_) {
-      _queued = false;
-      try {
-        area.value = rect;
-      } on FlutterError {
-        // The card's gone.
-      }
-    });
+  @override
+  bool get isRepaintBoundary => true;
+
+  @override
+  bool get sizedByParent => true;
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) => constraints.biggest;
+
+  @override
+  bool hitTestSelf(Offset position) => false;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final time = _drawn = _now;
+    final card = _area.currentContext?.findRenderObject();
+    if (card is! RenderBox || !card.attached || !card.hasSize) return;
+    // Where this is on the card.
+    final at = MatrixUtils.transformPoint(getTransformTo(card), Offset.zero);
+    final canvas = context.canvas;
+    canvas.save();
+    canvas.translate(offset.dx - at.dx, offset.dy - at.dy);
+    canvas.clipRect(at & size);
+    _Frame(null, 0, glow: false, radius: _radius, decor: _decor, time: time).paint(canvas, card.size);
+    canvas.restore();
   }
 }
 
@@ -789,11 +923,7 @@ class _Frame extends CustomPainter {
     this.roll = 1,
     this.face = 1,
     this.seed = 0,
-    this.decorClip,
   });
-
-  /// Where to draw the effect (the banner); null: the whole card.
-  final Rect? decorClip;
   final List<Color>? colors;
   final double turn;
   final bool glow;
@@ -818,7 +948,6 @@ class _Frame extends CustomPainter {
     final rect = Offset.zero & size;
     canvas.save();
     canvas.clipRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)));
-    if (decorClip != null) canvas.clipRect(decorClip!);
     switch (decor) {
       case CardDecor.snow:
         _snow(canvas, size);
@@ -960,6 +1089,14 @@ class _Frame extends CustomPainter {
     ..strokeCap = StrokeCap.round;
 
   double _scale(Size size) => (size.width / 360).clamp(.3, 1.4).toDouble();
+
+  /// A soft glow in [color] to fill a circle of twice [radius] round [c] with: what a disc of [radius], blurred by
+  /// half of it, looks like, but as a gradient, so there's no blur to work out for each of a fire's fifty-odd flames
+  /// on every frame.
+  static Shader _softDisc(Offset c, double radius, Color color) => RadialGradient(
+    colors: [for (final a in const [.86, .78, .5, .18, .0]) color.withValues(alpha: color.a * a)],
+    stops: const [0, .25, .5, .75, 1],
+  ).createShader(Rect.fromCircle(center: c, radius: radius * 2));
 
   /// Crackling electricity, anime style: thin jagged blue-white arcs with little branches that snap across the card
   /// and vanish, a few at a time, redrawn 12 times a second (each frame new arcs), with now and then a bigger burst
@@ -1154,13 +1291,7 @@ class _Frame extends CustomPainter {
       final p = (time + phase) % 1;
       final at = Offset(x0 * size.width + sin((p + phase) * 2 * pi) * 12 * scale, size.height * (1.05 - p * 1.1));
       final r = (5 + random.nextDouble() * 7) * scale;
-      canvas.drawCircle(
-        at,
-        r,
-        Paint()
-          ..color = (random.nextBool() ? orange : yellow).withValues(alpha: .45 * sin(p * pi))
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * .5),
-      );
+      canvas.drawCircle(at, r * 2, Paint()..shader = _softDisc(at, r, (random.nextBool() ? orange : yellow).withValues(alpha: .45 * sin(p * pi))));
     }
     // One flame shape: a lumpy blob, pulled up into a point, its outline rippling from frame to frame.
     Path blob(Offset c, double rx, double ry, double seed) {
@@ -1196,10 +1327,10 @@ class _Frame extends CustomPainter {
     }
     // A soft glow under all the flames.
     for (final (c, w, _, _, h) in flames) {
-      glow
-        ..color = Color.lerp(orange, magenta, h)!.withValues(alpha: .25)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, w * .8);
-      canvas.drawCircle(c, w * 1.6, glow);
+      // Not the ones just starting at the bottom: they're behind the others, where the glow is already full.
+      if (w < 1 || h < .15) continue;
+      glow.shader = _softDisc(c, w * 1.35, Color.lerp(orange, magenta, h)!.withValues(alpha: .27));
+      canvas.drawCircle(c, w * 2.7, glow);
     }
     // Then each layer over all the flames, so the colours band like cel shading: outer, orange, yellow, white core.
     for (final (layer, shrink, lift) in [(0, 1.0, 0.0), (1, .74, .1), (2, .5, .18), (3, .27, .24)]) {
@@ -1720,6 +1851,7 @@ class _Frame extends CustomPainter {
       ..color = ink.withValues(alpha: .5)
       ..maskFilter = MaskFilter.blur(BlurStyle.normal, 8 * scale);
     final solid = Paint()..color = ink.withValues(alpha: .94);
+    final all = Path();
     final columns = (size.width / (52 * scale)).ceil().clamp(4, 14);
     for (var c = 0; c < columns; c++) {
       final x0 = (c + .5) / columns + (random.nextDouble() - .5) * .5 / columns;
@@ -1736,10 +1868,12 @@ class _Frame extends CustomPainter {
         final x = x0 * size.width + inward * h * 40 * scale + sin((h * 1.3 + phase + t * speed) * 2 * pi) * 18 * scale;
         final grow = h < .1 ? h / .1 : 1 - (h - .1) / .9 * .8;
         final shape = wisp(Offset(x, y), width * grow * .9, width * 1.1 * grow, c * 17.0 + k);
-        canvas.drawPath(shape, soft);
-        canvas.drawPath(shape, solid);
+        all.addPath(shape, Offset.zero);
       }
     }
+    // All of them at once: one blur for the soft edge, not one for each flame.
+    canvas.drawPath(all, soft);
+    canvas.drawPath(all, solid);
     // Ash: small black flakes drifting up and sideways, new each frame.
     final ash = Random(frame * 29 + 7);
     for (var i = 0; i < 16; i++) {
@@ -2708,7 +2842,6 @@ class _Frame extends CustomPainter {
       old.roll != roll ||
       old.face != face ||
       old.seed != seed ||
-      old.decorClip != decorClip ||
       old.colors != colors ||
       old.blocky != blocky ||
       old.glow != glow ||

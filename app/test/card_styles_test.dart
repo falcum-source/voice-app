@@ -1,4 +1,7 @@
 // Settings → Profile shows thirty-odd moving card samples: ones scrolled out of sight must not keep redrawing.
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:destinova/ui/card_customiser.dart';
@@ -46,6 +49,78 @@ void main() {
     debugOnRebuildDirtyWidget = null;
     expect(off, 0);
     expect(rebuilds, greaterThan(0));
+  });
+
+  // An effect behind the card's text is drawn over the banner too. It was drawn over the whole card there, so the
+  // top half of the profile picture (which overlaps the banner) was under the flames.
+  testWidgets('an effect over the banner stays under the profile picture and lets clicks through', (tester) async {
+    for (final decor in CardDecor.values.where((d) => d.behind)) {
+      final key = GlobalKey();
+      var taps = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: RepaintBoundary(
+              key: key,
+              child: SizedBox(
+                width: 300,
+                height: 400,
+                child: StyledCard(
+                  style: CardParts(colours: 'forest', decor: decor).style,
+                  banner: const Color(0xFF336699),
+                  blur: false,
+                  child: Stack(
+                    children: [
+                      CardEffectOver(
+                        child: GestureDetector(
+                          onTap: () => taps++,
+                          child: Container(height: 150, color: const Color(0xFF336699)),
+                        ),
+                      ),
+                      Positioned(left: 10, top: 110, child: Container(width: 80, height: 80, color: const Color(0xFFFF0000))),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      // The banner keeps its size, and a click on it reaches it.
+      expect(tester.getSize(find.byType(GestureDetector)), const Size(300, 150), reason: decor.name);
+      await tester.tapAt(tester.getTopLeft(find.byType(GestureDetector)) + const Offset(200, 20));
+      expect(taps, 1, reason: decor.name);
+      final boundary = key.currentContext!.findRenderObject() as RenderRepaintBoundary;
+      final pixels = await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        image.dispose();
+        return data!;
+      });
+      // The picture, where it's over the banner and where it's under it: as it is, nothing drawn on top.
+      for (final at in const [Offset(50, 120), Offset(20, 140), Offset(80, 145), Offset(50, 180)]) {
+        final i = (at.dy.toInt() * 300 + at.dx.toInt()) * 4;
+        expect([pixels!.getUint8(i), pixels.getUint8(i + 1), pixels.getUint8(i + 2)], [255, 0, 0], reason: '${decor.name} at $at');
+      }
+    }
+  });
+
+  test('an effect drawn frame by frame stays on a frame until the next is due', () {
+    for (final decor in CardDecor.values) {
+      final steps = decor.steps;
+      if (steps == null) {
+        expect(decor.timeAt(.123), .123, reason: decor.name);
+        continue;
+      }
+      // The whole of a step gives one time, and that time is inside the step (so the effect picks that frame).
+      for (var step = 0; step < steps; step++) {
+        final from = decor.timeAt((step + .001) / steps), to = decor.timeAt((step + .999) / steps);
+        expect(from, to, reason: '${decor.name} $step');
+        expect((from * steps).floor(), step, reason: '${decor.name} $step');
+      }
+      expect(decor.timeAt(1), decor.timeAt(0), reason: decor.name);
+    }
   });
 
   test('a customised card is saved by the name older apps know when it matches one', () {
