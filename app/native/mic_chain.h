@@ -1,5 +1,5 @@
 // The microphone's sound chain in the apps, run on every 10 ms block of the microphone before it's sent:
-//   1. Boost: 100% to 200% (your own steady volume).
+//   1. Boost: 100% to 500% (your own steady volume).
 //   2. Equaliser: three bands (low shelf at 200 Hz, a peak at 2.5 kHz, high shelf at 6 kHz).
 //   3. Automatic volume (when on):
 //      - an expander that turns sound below a level down further, so the room and hiss stay quiet between words,
@@ -26,7 +26,7 @@ extern "C" {
 #define MIC_CHAIN_MAX_LOOKAHEAD 256 /* limiter look-ahead, in samples (1.5 ms at up to 96 kHz, rounded up) */
 
 typedef struct {
-  float boost;          /* 1 to 2 */
+  float boost;          /* 1 to 5 */
   int eq;               /* equaliser on */
   float eq_low_db;      /* -12 to 12 */
   float eq_mid_db;
@@ -136,7 +136,7 @@ static inline float mic_biquad_run(MicBiquad *f, float x) {
 }
 
 static inline void mic_chain_clean(MicChainSettings *s) {
-  s->boost = mic_clamp(s->boost, 1, 2);
+  s->boost = mic_clamp(s->boost, 1, 5);
   s->eq_low_db = mic_clamp(s->eq_low_db, -12, 12);
   s->eq_mid_db = mic_clamp(s->eq_mid_db, -12, 12);
   s->eq_high_db = mic_clamp(s->eq_high_db, -12, 12);

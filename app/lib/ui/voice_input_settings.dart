@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../audio_mode.dart' show onPhone;
 import '../desktop.dart';
 import '../voice.dart';
+import 'level_scale.dart';
 import 'message_search.dart' show SearchShortcut, DoubleTapReply;
 import 'settings_screen.dart' show SettingsSection;
 import 'theme.dart';
@@ -347,17 +348,18 @@ class _PressAKey extends StatelessWidget {
   );
 }
 
-/// The Windows app's one microphone slider, 0–200%. The lower half is the microphone's own level in Windows (the
-/// same as Sound settings → your microphone → Volume, so other apps get it too), with the app's boost at 100%; the
-/// upper half keeps Windows at 100% and turns up the app's own boost (only Destinova, with the limiter after it). If
-/// Windows' level can't be read, it's the boost alone (100–200%), as on the other platforms.
+/// The Windows app's one microphone slider, 0–500%. Up to 100% (the slider's first third, in steps of 5%) it's the
+/// microphone's own level in Windows (the same as Sound settings → your microphone → Volume, so other apps get it
+/// too), with the app's boost at 100%; above (steps of 10%) Windows stays at 100% and the app's own boost goes up
+/// (only Destinova, with the limiter after it). If Windows' level can't be read, it's the boost alone (100–500%), as
+/// on the other platforms.
 class WindowsMicLevelTile extends StatefulWidget {
   const WindowsMicLevelTile({super.key, required this.deviceName, required this.boost, required this.onBoost});
 
   /// The chosen microphone's name; null for Windows' default one.
   final String? deviceName;
 
-  /// The app's mic boost (MicProcessing.inputVolume), 1 to 2.
+  /// The app's mic boost (MicProcessing.inputVolume), 1 to 5.
   final double boost;
   final ValueChanged<double> onBoost;
 
@@ -391,9 +393,13 @@ class _WindowsMicLevelTileState extends State<WindowsMicLevelTile> {
     }
   }
 
+  static const _most = MicProcessing.maxInputVolume;
+  static const _whole = LevelScale(max: _most, lowStep: .05, highStep: .1);
+  static const _boostOnly = LevelScale(min: 1, max: _most, highStep: .1);
+
   void _set(double v) {
     final level = v.clamp(0.0, 1.0);
-    final boost = v.clamp(1.0, 2.0);
+    final boost = v.clamp(1.0, _most);
     if (_level != null && (level - _level!).abs() > 0.001) {
       setState(() => _level = level);
       Desktop.setMicLevel(widget.deviceName, level);
@@ -404,10 +410,10 @@ class _WindowsMicLevelTileState extends State<WindowsMicLevelTile> {
   @override
   Widget build(BuildContext context) {
     final level = _level;
-    final boost = widget.boost.clamp(1.0, 2.0);
-    // Windows below 100% is the lower half; at 100% the boost is the upper half.
+    final boost = widget.boost.clamp(1.0, _most);
+    // Windows below 100% is the lower part; at 100% the boost is the upper part.
     final value = level == null ? boost : (level < 0.995 ? level : boost);
-    final min = level == null ? 1.0 : 0.0;
+    final scale = level == null ? _boostOnly : _whole;
     final percent = (value * 100).round();
     return ListTile(
       leading: const Icon(Icons.mic_none_rounded),
@@ -418,19 +424,18 @@ class _WindowsMicLevelTileState extends State<WindowsMicLevelTile> {
           Text(
             level == null && _read
                 ? 'Couldn’t read this microphone’s level from Windows, so this only turns you up in Destinova '
-                      '(100–200%). The limiter keeps loud sounds from distorting.'
+                      '(100–500%). The limiter keeps loud sounds from distorting.'
                 : 'How loud friends hear you. Up to 100% this is your microphone’s level in Windows, so other apps '
                       'use it too. Above 100% it turns you up in Destinova only, and the limiter keeps loud sounds '
                       'from distorting.',
           ),
           if (_read)
             Slider(
-              value: value.clamp(min, 2.0),
-              min: min,
-              max: 2,
-              divisions: level == null ? 20 : 40,
+              value: scale.position(value),
+              max: scale.divisions.toDouble(),
+              divisions: scale.divisions,
               label: '$percent%',
-              onChanged: _set,
+              onChanged: (at) => _set(scale.value(at)),
             ),
         ],
       ),

@@ -19,7 +19,7 @@ import '../hevc_extension.dart';
 import '../main.dart' show AppScope;
 import '../page_title.dart' show setPageFullScreen;
 import '../stream_out.dart';
-import '../track_volume.dart' show maxPersonVolume;
+import '../track_volume.dart' show maxStreamVolume;
 import '../voice.dart';
 import 'phone_chat_box.dart';
 import 'snowfall.dart' show SnowShield;
@@ -992,7 +992,7 @@ class _StreamVolumeButtonState extends State<StreamVolumeButton> {
                                 ),
                                 child: SmoothVolumeSlider(
                                   value: muted ? 0 : volume,
-                                  max: maxPersonVolume,
+                                  max: maxStreamVolume,
                                   onChanged: (v) => voice.setStreamVolume(id, v),
                                 ),
                               ),
@@ -1152,7 +1152,7 @@ Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedS
                       Expanded(
                         child: SmoothVolumeSlider(
                           value: muted ? 0 : volume,
-                          max: maxPersonVolume,
+                          max: maxStreamVolume,
                           onChanged: (v) => voice.setStreamVolume(id, v),
                         ),
                       ),
@@ -1715,7 +1715,7 @@ class _CallDockState extends State<CallDock> {
 
   Widget _volumeSlider(SharedScreen stream, bool muted, double volume) => SmoothVolumeSlider(
     value: muted ? 0 : volume,
-    max: maxPersonVolume,
+    max: maxStreamVolume,
     onChanged: (v) {
       if (muted && v > 0) widget.voice.setStreamMuted(stream.id, false);
       widget.voice.setStreamVolume(stream.id, v);

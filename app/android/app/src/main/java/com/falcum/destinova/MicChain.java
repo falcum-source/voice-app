@@ -17,7 +17,7 @@ public final class MicChain {
     public float compThreshold = -24, compRatio = 3;
 
     void clean() {
-      boost = clamp(boost, 1, 2);
+      boost = clamp(boost, 1, 5);
       eqLow = clamp(eqLow, -12, 12);
       eqMid = clamp(eqMid, -12, 12);
       eqHigh = clamp(eqHigh, -12, 12);

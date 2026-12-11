@@ -15,6 +15,7 @@ import 'dialogs.dart';
 import 'performance_view.dart';
 import 'soundboard_bar.dart';
 import 'home_screen.dart' show MembersButton;
+import 'level_scale.dart';
 import 'profile_card.dart' show MemberAction, actOnMember, memberActions;
 import 'role_name.dart';
 import 'screen_share.dart';
@@ -1478,6 +1479,9 @@ class GameAudioChip extends StatelessWidget {
 /// profile card while they're in your call.
 class PersonVoiceControls extends StatelessWidget {
   const PersonVoiceControls(this.voice, {super.key, required this.id, required this.name, this.color = Colors.white});
+
+  /// 0 to 100% in steps of 1% (a little over half the slider), then up to 500% in steps of 5%.
+  static const _scale = LevelScale(max: maxPersonVolume);
   final VoiceController voice;
   final String id;
   final String name;
@@ -1521,13 +1525,13 @@ class PersonVoiceControls extends StatelessWidget {
                 child: Opacity(
                   opacity: muted ? .4 : 1,
                   child: Slider(
-                    value: volume,
-                    max: maxPersonVolume,
-                    divisions: (maxPersonVolume * 100).round(),
+                    value: _scale.position(volume),
+                    max: _scale.divisions.toDouble(),
+                    divisions: _scale.divisions,
                     // Moving the volume while muted unmutes them.
-                    onChanged: (v) {
+                    onChanged: (at) {
                       if (muted) voice.setMutedForMe(id, false);
-                      voice.setVolume(id, v);
+                      voice.setVolume(id, _scale.value(at));
                     },
                   ),
                 ),

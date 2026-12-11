@@ -575,7 +575,7 @@ class VoiceSettings extends StatelessWidget {
             ]),
           ),
         SettingsSection('Microphone', [
-          // The Windows app: one 0–200% slider, Windows' own level up to 100% and the app's boost above (the other
+          // The Windows app: one 0–500% slider, Windows' own level up to 100% and the app's boost above (the other
           // platforms have the boost alone, below).
           if (Desktop.available)
             WindowsMicLevelTile(

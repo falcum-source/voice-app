@@ -1,11 +1,19 @@
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:livekit_client/livekit_client.dart';
 
-/// The most a person can be turned up to (2 is twice as loud).
-const maxPersonVolume = 2.0;
+/// The most a person can be turned up to (5 is five times as loud).
+const maxPersonVolume = 5.0;
 
-/// Plays [track] at [volume] (1 as it comes).
-Future<void> setTrackVolume(RemoteAudioTrack track, double volume) => rtc.Helper.setVolume(volume, track.mediaStreamTrack);
+/// The most a shared screen's sound can be turned up to.
+const maxStreamVolume = 2.0;
+
+/// Plays [track] at [volume] (1 as it comes). The voice engine takes 0 to 10: a person at 500% with everyone's volume
+/// turned up as well stops there.
+Future<void> setTrackVolume(RemoteAudioTrack track, double volume) =>
+    rtc.Helper.setVolume(volume.clamp(0.0, 10.0), track.mediaStreamTrack);
+
+/// The call ended. Only the website keeps anything for the volumes (see track_volume_web.dart).
+void forgetTrackVolumes() {}
 
 /// The website's video players play no sound of their own (see track_volume_web.dart); nothing to do in the apps.
 void silenceVideoPlayers() {}

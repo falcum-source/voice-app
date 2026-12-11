@@ -66,7 +66,7 @@ fn coef(seconds: f32, rate: f32) -> f32 {
 
 impl MicChainSettings {
     fn clean(&mut self) {
-        self.boost = clamp(self.boost, 1.0, 2.0);
+        self.boost = clamp(self.boost, 1.0, 5.0);
         self.eq_low_db = clamp(self.eq_low_db, -12.0, 12.0);
         self.eq_mid_db = clamp(self.eq_mid_db, -12.0, 12.0);
         self.eq_high_db = clamp(self.eq_high_db, -12.0, 12.0);

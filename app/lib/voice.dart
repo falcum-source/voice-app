@@ -291,8 +291,10 @@ class MicProcessing {
   final double levelMax;
   final double gate;
 
-  /// Mic boost: 1 as it comes, up to 2 (twice as loud). A limiter after it keeps you from clipping.
+  /// Mic boost: 1 as it comes, up to [maxInputVolume] (5: five times as loud). A limiter after it keeps you from
+  /// clipping.
   final double inputVolume;
+  static const maxInputVolume = 5.0;
 
   /// The three-band equaliser, in dB: low (below 200 Hz), mid (around 2.5 kHz) and high (above 6 kHz). On by default
   /// with a little less boom and a little more clarity, which suits most microphones.
@@ -355,7 +357,7 @@ class MicProcessing {
     final (low, mid, high) = eqValues;
     final (threshold, ratio) = compValues;
     return {
-      'boost': inputVolume.clamp(1.0, 2.0),
+      'boost': inputVolume.clamp(1.0, maxInputVolume),
       'eq': eq,
       'eqLow': low,
       'eqMid': mid,
@@ -3616,6 +3618,7 @@ class VoiceController extends ChangeNotifier {
 
   void _cleanUp() {
     _stopAloneTimer();
+    forgetTrackVolumes();
     _headphonesPoll?.cancel();
     _headphonesPoll = null;
     _encoderCheck?.cancel();
@@ -4050,7 +4053,7 @@ class VoiceController extends ChangeNotifier {
   Map<String, double> streamVolumes = {};
   void Function(Map<String, double> volumes)? onStreamVolumesChanged;
 
-  double streamVolumeOf(String userId) => (streamVolumes[userId] ?? 1).clamp(0.0, maxPersonVolume);
+  double streamVolumeOf(String userId) => (streamVolumes[userId] ?? 1).clamp(0.0, maxStreamVolume);
 
   void setStreamVolume(String userId, double volume) {
     if ((volume - 1).abs() < .01) {
@@ -4126,9 +4129,8 @@ class VoiceController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// How loud everyone in voice plays, on top of each person's own volume (the apps only: a browser can't play
-  /// louder than as it comes). On phones the call shares the media volume with the game, whose mixed sound is much
-  /// louder than speech, so voices start turned up there.
+  /// How loud everyone in voice plays, on top of each person's own volume (the apps only). On phones the call shares
+  /// the media volume with the game, whose mixed sound is much louder than speech, so voices start turned up there.
   double voiceVolume = defaultVoiceVolume;
   static double get defaultVoiceVolume => isPhone ? 1.6 : 1;
   static const maxVoiceVolume = 3.0;

@@ -75,7 +75,7 @@ class MicChain {
     const n = (v, fallback, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) ? Number(v) : fallback));
     const s = settings || {};
     this.s = {
-      boost: n(s.boost, d.boost, 1, 2),
+      boost: n(s.boost, d.boost, 1, 5),
       eq: s.eq ?? d.eq,
       eqLow: n(s.eqLow, d.eqLow, -12, 12),
       eqMid: n(s.eqMid, d.eqMid, -12, 12),

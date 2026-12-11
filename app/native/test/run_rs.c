@@ -33,6 +33,9 @@ int main(void) {
     bad |= run(rates[k], s, "boost, auto volume, comp");
     s.eq = 0; s.comp_ratio = 10; s.comp_threshold_db = -40; s.gate_db = -35;
     bad |= run(rates[k], s, "no eq, hard comp, high gate");
+    s = mic_chain_defaults();
+    s.boost = 5;
+    bad |= run(rates[k], s, "boost 500%");
   }
   puts(bad ? "DIFFERENT" : "same sound");
   return bad;

@@ -189,7 +189,7 @@ class AppState extends ChangeNotifier {
       // Automatic mic volume used to be on for everyone; now it starts off (it made microphones hiss).
       autoGain: prefs.getBool('autoGain.v2') ?? false,
       // The browser's input volume went from 0% to 200%; the boost goes from 100%.
-      inputVolume: (prefs.getDouble('micVolume') ?? 1).clamp(1.0, 2.0),
+      inputVolume: (prefs.getDouble('micVolume') ?? 1).clamp(1.0, MicProcessing.maxInputVolume),
       levelTarget: prefs.getDouble('micLevelTarget') ?? -20,
       levelMax: prefs.getDouble('micLevelMax') ?? 12,
       gate: prefs.getDouble('micGate') ?? -55,

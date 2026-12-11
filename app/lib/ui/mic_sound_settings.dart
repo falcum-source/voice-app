@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../state.dart';
 import '../voice.dart';
+import 'level_scale.dart';
 import 'settings_screen.dart' show SettingsSection;
 import 'theme.dart' show AppSwitchTile;
 
@@ -78,18 +79,19 @@ class _ProfilePicker extends StatelessWidget {
   );
 }
 
-/// Microphone level (the app's boost): 100% (as it comes) to 200%. The Windows app has it in its own 0–200% slider
-/// instead (WindowsMicLevelTile).
+/// Microphone level (the app's boost): 100% (as it comes) to 500%, in steps of 10%. The Windows app has it in its own
+/// 0–500% slider instead (WindowsMicLevelTile).
+const _boostScale = LevelScale(min: 1, max: MicProcessing.maxInputVolume, highStep: .1);
 Widget micBoostTile(AppState state, MicProcessing p) => _SliderTile(
   icon: Icons.mic_none_rounded,
   title: 'Microphone level',
   text: 'Turns your microphone up if friends hear you too quietly. The limiter keeps loud sounds from distorting.',
-  value: p.inputVolume,
-  min: 1,
-  max: 2,
-  divisions: 20,
-  label: '${(p.inputVolume.clamp(1.0, 2.0) * 100).round()}%',
-  onChanged: (v) => state.setMicProcessing(p.copyWith(inputVolume: v)),
+  value: _boostScale.position(p.inputVolume),
+  min: 0,
+  max: _boostScale.divisions.toDouble(),
+  divisions: _boostScale.divisions,
+  label: '${(p.inputVolume.clamp(1.0, MicProcessing.maxInputVolume) * 100).round()}%',
+  onChanged: (at) => state.setMicProcessing(p.copyWith(inputVolume: _boostScale.value(at))),
 );
 
 /// Automatic volume, and while it's on, its three settings.
