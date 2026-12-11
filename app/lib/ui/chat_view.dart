@@ -189,6 +189,7 @@ class _ChannelTitle extends StatelessWidget {
             custom: custom,
             activity: other.activity,
             streaming: other.streaming != null,
+            live: other.live.firstOrNull,
             person: other.username,
             onTap: () => personMenu(context, state, other),
           );
@@ -200,8 +201,9 @@ class _ChannelTitle extends StatelessWidget {
 
   /// [person]: in a DM, the other person's username (their name shows in the font they picked for it).
   /// [activity]: what they're playing (or the app they added) right now; shown in place of their custom status.
-  /// [streaming]: they're sharing their screen in a call right now; shown before all of that ("Streaming Hollow
-  /// Knight" when they're in a game, else "Streaming now").
+  /// [streaming]: they're sharing their screen right now in a call you can get into; shown before all of that
+  /// ("Streaming Hollow Knight" when they're in a game, else "Streaming now").
+  /// [live]: a channel they linked is live ("Live on Twitch"), shown when they aren't streaming here.
   /// [onTap]: in a DM, opens the other person's card from their picture and name (like the Profile button beside it).
   Widget _row(
     BuildContext context,
@@ -209,6 +211,7 @@ class _ChannelTitle extends StatelessWidget {
     CustomStatus? custom,
     Activity? activity,
     bool streaming = false,
+    LiveStream? live,
     String? person,
     VoidCallback? onTap,
   }) {
@@ -239,7 +242,7 @@ class _ChannelTitle extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: person == null ? _titleStyle : nameStyleOf(person, _titleStyle),
               ),
-              if (streaming)
+              if (streaming || live != null)
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -247,7 +250,11 @@ class _ChannelTitle extends StatelessWidget {
                     const SizedBox(width: 4),
                     Flexible(
                       child: Text(
-                        activity != null && activity.kind != 'using' ? 'Streaming ${activity.name}' : 'Streaming now',
+                        !streaming
+                            ? 'Live on ${live!.site}'
+                            : activity != null && activity.kind != 'using'
+                            ? 'Streaming ${activity.name}'
+                            : 'Streaming now',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(color: mutedText, fontSize: 12, height: 1.2),
