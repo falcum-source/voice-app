@@ -2252,6 +2252,29 @@ class Api {
     }
   }
 
+  /// Your saved looks (a profile picture and/or banner kept aside to switch back to), newest first, and how many you
+  /// can keep.
+  Future<(List<ProfileSave>, int)> profileSaves() async {
+    final json = await _send('GET', '/api/me/profile-saves');
+    return (
+      [for (final s in (json['saves'] as List?) ?? const []) ProfileSave.fromJson(s as Map<String, dynamic>)],
+      (json['max'] as num?)?.toInt() ?? 12,
+    );
+  }
+
+  /// Keeps your profile picture and banner as they are now as a saved look.
+  Future<ProfileSave> addProfileSave() async =>
+      ProfileSave.fromJson((await _send('POST', '/api/me/profile-saves'))['save'] as Map<String, dynamic>);
+
+  /// A saved look's profile picture or banner ([part]: 'avatar' or 'banner'); null if it has none.
+  Future<Uint8List?> profileSavePicture(String id, String part) => _bytes('GET', '/api/me/profile-saves/$id/$part');
+
+  /// Puts a saved look's profile picture and banner back (one it has none of is removed). Gives your profile now.
+  Future<ProfileLook> useProfileSave(String id) async =>
+      ProfileLook.fromJson((await _send('POST', '/api/me/profile-saves/$id/use'))['profile'] as Map<String, dynamic>);
+
+  Future<void> deleteProfileSave(String id) => _send('DELETE', '/api/me/profile-saves/$id');
+
   /// Someone's banner picture ([version] from their [ProfileLook], so a new one isn't served from the cache).
   Future<Uint8List?> banner(String userId, String version) => _bytes('GET', '/api/banners/$userId?v=$version');
   Future<void> setStatus(String status) => _send('PUT', '/api/me/status', {'status': status});
@@ -3466,6 +3489,21 @@ class ProfileLook {
     bannerColor: (json['bannerColor'] as num?)?.toInt(),
     banner: json['banner'] as String?,
     cardStyle: json['cardStyle'] as String?,
+  );
+}
+
+/// A saved look: a profile picture and/or banner kept aside (Settings → Profile) to switch back to.
+class ProfileSave {
+  const ProfileSave({required this.id, required this.at, required this.avatar, required this.banner});
+  final String id;
+  final DateTime at;
+  final bool avatar;
+  final bool banner;
+  factory ProfileSave.fromJson(Map<String, dynamic> json) => ProfileSave(
+    id: json['id'] as String,
+    at: DateTime.fromMillisecondsSinceEpoch((json['at'] as num?)?.toInt() ?? 0),
+    avatar: json['avatar'] == true,
+    banner: json['banner'] == true,
   );
 }
 
