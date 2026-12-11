@@ -4253,14 +4253,34 @@ class _ChannelStart extends StatelessWidget {
         'This is the start of the channel.',
       ),
     };
+    // In a DM, the picture and the name open the other person's card, like the Profile button in the top bar.
+    final other = chat.kind == 'dm' ? dm?.other(chat.myId) : null;
+    Widget opensCard(Widget child) => other == null
+        ? child
+        : MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => personMenu(context, state, other),
+              child: child,
+            ),
+          );
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 32, 20, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          picture,
-          const SizedBox(height: 12),
-          Text(title, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+          opensCard(
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                picture,
+                const SizedBox(height: 12),
+                Text(title, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+              ],
+            ),
+          ),
           const SizedBox(height: 4),
           Text(line, style: const TextStyle(color: mutedText)),
         ],
