@@ -76,6 +76,9 @@ test('private voice rooms and categories', async () => {
   assert.equal((await listed(ben)).voice, 1);
   assert.equal((await listed(ana)).voice, 1);
   assert.equal((await listed(cy)).voice, undefined);
+  // With who they are, for the pictures on hover (only for those who can see them).
+  assert.deepEqual((await listed(ana)).voicePeople, [ben.username]);
+  assert.equal((await listed(cy)).voicePeople, undefined);
   for (const who of [mod, ana]) {
     const seen = (await detail(group, who)).rooms.find(r => r.id === room.id);
     assert.deepEqual(seen.viewRoles, [crew]);

@@ -1685,6 +1685,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.delete('/api/me/profile-saves/:id', auth, route(req => { q.dropProfileSave.run(req.params.id, req.user.id); }));
 
   // ---------- Servers ----------
+  // How many people's pictures the server list gets for each server with people in voice.
+  const VOICE_PEOPLE_SHOWN = 8;
   app.get('/api/groups', auth, route(async req => {
     const rows = q.groupsOf.all(req.user.id);
     // Each server's voice rooms you can see, so the server list can show where people are in voice (one LiveKit
@@ -1694,11 +1696,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const inRooms = await liveKit.occupants([...roomsOf.values()].flat(), { wait: LIST_VOICE_WAIT_MS });
     return {
       groups: rows.map(g => {
+        const ids = [...new Set(roomsOf.get(g.id).flatMap(room => inRooms.get(room) ?? []))];
         const voice = roomsOf.get(g.id).reduce((n, room) => n + (inRooms.get(room)?.length ?? 0), 0);
+        // The first few of them (usernames), for the pictures when you hover the server (apps from before ignore it).
+        const voicePeople = ids.slice(0, VOICE_PEOPLE_SHOWN).map(id => q.userById.get(id)?.username).filter(Boolean);
         return { id: g.id, name: g.name, isOwner: g.owner_id === req.user.id,
           ...(g.icon_at && { icon: g.icon_at.toString(36) }), ...chat.unreadOf(g.id, req.user.id),
           // How many people are in its voice rooms (only when someone is).
-          ...(voice > 0 && { voice }) };
+          ...(voice > 0 && { voice }), ...(voicePeople.length && { voicePeople }) };
       }),
     };
   }));

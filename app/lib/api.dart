@@ -735,6 +735,7 @@ class GroupSummary {
     this.tags = 0,
     this.updates = 0,
     this.voice = 0,
+    this.voicePeople = const [],
     this.icon,
     this.latestFrom,
     this.latestFromName,
@@ -766,6 +767,9 @@ class GroupSummary {
 
   /// How many people are in its voice rooms right now (that you can see).
   final int voice;
+
+  /// The usernames of the first few of [voice], for their pictures when you hover the server.
+  final List<String> voicePeople;
   factory GroupSummary.fromJson(Map<String, dynamic> json) => GroupSummary(
     json['id'] as String,
     json['name'] as String,
@@ -775,6 +779,7 @@ class GroupSummary {
     tags: (json['tags'] as num?)?.toInt() ?? 0,
     updates: (json['updates'] as num?)?.toInt() ?? 0,
     voice: (json['voice'] as num?)?.toInt() ?? 0,
+    voicePeople: [for (final u in (json['voicePeople'] as List? ?? [])) u as String],
     icon: json['icon'] as String?,
     latestFrom: (json['latest'] as Map?)?['username'] as String?,
     latestFromName: (json['latest'] as Map?)?['displayName'] as String?,
