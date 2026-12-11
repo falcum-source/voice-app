@@ -21,7 +21,8 @@
 // from app/native/mic_chain.h, set from Dart with the channel's "chain" call (lib/mic_chain.dart).
 //
 // Last, while you share your screen, its sound (ScreenSoundMixer below) is mixed in, with your voice silenced while
-// you're muted (the microphone stays on to carry it).
+// you're muted (the microphone stays on to carry it). The call's own sound is taken out of it first: iOS hands over
+// everything the phone plays, the voices in the call too, and the people watching would hear themselves.
 #import "MicCleanup.h"
 
 #import <AVFoundation/AVFoundation.h>
@@ -45,6 +46,7 @@
 #include "../../native/dfn/dfn.h"
 #include "../../native/mic_declick.h"
 #include "../../native/mic_denoise.h"
+#include "../../native/screen_echo.h"
 
 // Strong noise suppression also takes out clicks and taps (button presses, a nail or finger on the screen): the
 // declicker (native/mic_declick.h) runs first, before RNNoise, and the sound is held back 15 ms more for it. A finger on
@@ -133,6 +135,39 @@ static atomic_bool gCallMode;
 enum { kScreenRate = 48000, kScreenRing = 48000 };
 static const float kScreenGain = 0.6f; // a little under the voice
 
+// iOS hands the screen extension everything the phone plays, and that includes the voices this app plays: sent on as
+// they came, everyone watching heard themselves (and each other twice). So what the call plays is kept (PlayedSound,
+// from the voice engine just before it's played) and taken out of the screen's sound before that is mixed in
+// (native/screen_echo.h). NULL if there was no memory for it: the screen's sound then goes out as it came.
+static ScreenEcho *gScreenEcho;
+
+/// What the call plays, kept for taking it out of a shared screen's sound.
+@interface PlayedSound : NSObject <ExternalAudioProcessingDelegate>
+@end
+
+@implementation PlayedSound
+
+- (void)audioProcessingInitializeWithSampleRate:(size_t)sampleRateHz channels:(size_t)channels {
+}
+
+- (void)audioProcessingRelease {
+}
+
+- (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
+  const size_t frames = audioBuffer.frames, channels = audioBuffer.channels;
+  if (gScreenEcho == NULL || frames == 0 || frames > 960 || channels == 0) return;
+  // One channel, as the screen extension makes of the phone's sound. Only read: it's played as it is.
+  float mono[960];
+  memcpy(mono, [audioBuffer rawBufferForChannel:0], frames * sizeof(float));
+  if (channels > 1) {
+    const float *second = [audioBuffer rawBufferForChannel:1];
+    for (size_t i = 0; i < frames; i++) mono[i] = (mono[i] + second[i]) * 0.5f;
+  }
+  screen_echo_played(gScreenEcho, mono, (int)frames, (int)(frames * 100)); // blocks are 10 ms
+}
+
+@end
+
 @interface ScreenSoundMixer : NSObject <ExternalAudioProcessingDelegate>
 @property(atomic) BOOL voice; // NO: your voice is silenced (muted while sharing), the screen's sound still goes out
 - (void)setOn:(BOOL)on;
@@ -142,12 +177,17 @@ static const float kScreenGain = 0.6f; // a little under the voice
   os_unfair_lock _lock;
   void *_map;
   double _readAt;
+  // The screen's sound with the call's own sound taken out: a ring like the extension's, filled up to _cleanTo.
+  float *_clean;
+  uint64_t _cleanTo;
+  BOOL _cleanStarted;
 }
 
 - (instancetype)init {
   if (self = [super init]) {
     _lock = OS_UNFAIR_LOCK_INIT;
     self.voice = YES;
+    _clean = calloc(kScreenRing, sizeof(float));
   }
   return self;
 }
@@ -177,6 +217,7 @@ static const float kScreenGain = 0.6f; // a little under the voice
   void *old = _map;
   _map = map;
   _readAt = -1;
+  _cleanStarted = NO;
   os_unfair_lock_unlock(&_lock);
   if (old != NULL) munmap(old, sizeof(uint64_t) + kScreenRing * sizeof(float));
 }
@@ -200,6 +241,24 @@ static const float kScreenGain = 0.6f; // a little under the voice
   }
   const uint64_t written = atomic_load_explicit((_Atomic uint64_t *)_map, memory_order_acquire);
   const float *ring = (const float *)((uint8_t *)_map + sizeof(uint64_t));
+  if (gScreenEcho != NULL && _clean != NULL) {
+    // The call's own sound out of what has come in since last time. It starts afresh (with the last quarter second
+    // as it came) when sharing starts, when the screen's sound stood still or skipped, and when the call stopped
+    // playing for a while: the delay between what's played and the screen's sound is no longer what it was.
+    if (!_cleanStarted || written < _cleanTo || written - _cleanTo > kScreenRing / 2 || screen_echo_apart(gScreenEcho, 50)) {
+      _cleanTo = written > kScreenRing / 4 ? written - kScreenRing / 4 : 0;
+      screen_echo_restart(gScreenEcho);
+      _cleanStarted = YES;
+    }
+    while (_cleanTo < written) {
+      const size_t at = (size_t)(_cleanTo % kScreenRing);
+      const size_t count = MIN((size_t)(written - _cleanTo), (size_t)kScreenRing - at);
+      memcpy(_clean + at, ring + at, count * sizeof(float));
+      screen_echo_clean(gScreenEcho, _clean + at, (int)count);
+      _cleanTo += count;
+    }
+    ring = _clean;
+  }
   // Kept about 50 ms behind what's written: enough to never run dry, little enough not to lag the picture.
   if (_readAt < 0 || _readAt > written || written - _readAt > kScreenRate / 5) {
     _readAt = written > kScreenRate / 20 ? written - kScreenRate / 20 : 0;
@@ -858,6 +917,11 @@ static int dfnFilter(void *ctx, float *frame) {
   static StreamVoiceWriter *streamVoice;
   streamVoice = [[StreamVoiceWriter alloc] init];
   [AudioManager.sharedInstance.capturePostProcessingAdapter addProcessing:streamVoice];
+  // What the call plays, for taking it out of a shared screen's sound (before the mixer that reads it is added).
+  gScreenEcho = screen_echo_new();
+  static PlayedSound *played;
+  played = [[PlayedSound alloc] init];
+  [AudioManager.sharedInstance.renderPreProcessingAdapter addProcessing:played];
   static ScreenSoundMixer *screen;
   screen = [[ScreenSoundMixer alloc] init];
   [AudioManager.sharedInstance.capturePostProcessingAdapter addProcessing:screen];

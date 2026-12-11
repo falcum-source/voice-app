@@ -146,7 +146,8 @@ private extension SampleHandler {
 /// The sound of the apps on screen (games, videos, music), handed to the app to go out with the shared screen: in a
 /// file both map in the shared app group (read by ScreenSoundMixer in app/ios/Runner/MicCleanup.m). Its layout: the
 /// count of samples written so far (a 64-bit number, set after the samples), then a ring of `ring` samples: mono,
-/// 48 kHz, 16-bit values held as floats (as the voice engine's).
+/// 48 kHz, 16-bit values held as floats (as the voice engine's). iOS gives everything the phone plays, the voices in
+/// the call too: the app takes those out again before it sends this on (native/screen_echo.h).
 final class AppSound {
     private static let rate = 48000.0
     private static let ring = 48000
