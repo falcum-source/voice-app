@@ -677,7 +677,6 @@ int WmfAv1Encoder::Encode(const VideoFrame& input_image,
   }
   if (!room) {
     key_frame_owed_ = key_frame;
-    callback_->OnDroppedFrame(EncodedImageCallback::DropReason::kDroppedByEncoder);
     return WEBRTC_VIDEO_CODEC_OK;
   }
   key_frame_owed_ = false;
