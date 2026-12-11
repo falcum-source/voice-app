@@ -105,4 +105,6 @@ dependencies {
     // implements its ExternalAudioProcessingFactory interface. Keep the version the same as flutter_webrtc's
     // android/build.gradle (flutter_webrtc 1.7.0: 150.7871.09).
     implementation("io.github.webrtc-sdk:android:150.7871.09")
+    // Streaming your screen to Twitch, YouTube or another RTMP server (StreamService.kt), from JitPack.
+    implementation("com.github.pedroSG94.RootEncoder:library:2.8.2")
 }

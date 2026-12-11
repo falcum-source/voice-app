@@ -48,6 +48,12 @@
             android:foregroundServiceType="mediaProjection"
             android:stopWithTask="true"
             android:exported="false" />
+        <!-- Streaming your screen to Twitch or YouTube (StreamService.kt); the microphone for your voice out of voice. -->
+        <service
+            android:name=".StreamService"
+            android:foregroundServiceType="mediaProjection|microphone"
+            android:stopWithTask="true"
+            android:exported="false" />
         <!-- Lets Android's installer read a downloaded update (MainActivity.kt, res/xml/update_paths.xml). -->
         <provider
             android:name=".UpdateFileProvider"
