@@ -529,20 +529,53 @@ bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_i
   const DWORD self = GetCurrentProcessId();
   std::set<DWORD> mine = ancestors(self);
   mine.insert(self);
+  auto lower = [](std::wstring s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+    return s;
+  };
+  std::vector<DWORD> own;
   for (DWORD pid : playing) {
     if (mine.count(pid)) continue;
-    // Covered by a process above it that's captured with its children (not one that couldn't be captured).
+    // Covered by a process above it of the same program (a browser's helpers), captured with its children (not one
+    // that couldn't be captured). A different program started by one that plays (a game started by Steam, Google
+    // Play Games' crosvm.exe by its Service.exe) is captured on its own: its sound never came through its launcher's
+    // capture.
     DWORD covered = 0;
     for (DWORD up : ancestors(pid)) {
-      if (playing.count(up) && !mine.count(up) && !failed.count(up)) covered = up;
+      if (playing.count(up) && !mine.count(up) && !failed.count(up) && lower(exe[up]) == lower(exe[pid])) covered = up;
     }
     (*names)[pid] = exe[pid];
     if (covered) {
       (*inside)[pid] = covered;
       (*names)[covered] = exe[covered];
     } else {
-      result->push_back(pid);
+      own.push_back(pid);
     }
+  }
+  // A launcher above an app captured on its own is left out (its capture takes its children too: heard twice),
+  // unless that app couldn't be captured (then the launcher's capture is the only chance of hearing it).
+  std::set<DWORD> below;
+  for (DWORD pid : own) {
+    if (failed.count(pid)) continue;
+    for (DWORD up : ancestors(pid)) below.insert(up);
+  }
+  for (DWORD pid : own) {
+    if (!below.count(pid)) result->push_back(pid);
+  }
+  // Ones covered by a launcher that's left out: on their own (the top ones; they take those below them).
+  std::set<DWORD> freed;
+  for (auto it = inside->begin(); it != inside->end();) {
+    if (below.count(it->second)) {
+      if (!below.count(it->first)) freed.insert(it->first);
+      it = inside->erase(it);
+    } else {
+      ++it;
+    }
+  }
+  for (DWORD pid : freed) {
+    bool under = false;
+    for (DWORD up : ancestors(pid)) under = under || freed.count(up) > 0;
+    if (!under) result->push_back(pid);
   }
   return true;
 }
@@ -554,6 +587,7 @@ bool ApplicationLoopbackCapturer::ProcessesOnDevice(const std::wstring& device_i
 void ApplicationLoopbackCapturer::WatchThread() {
   const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   std::set<DWORD> failed;  // couldn't be captured: tried again every 10 seconds while they're still there
+  std::set<DWORD> uncaptured;  // failed at least once and not captured since (their launcher is taken instead)
   bool whole_system = false;
   int turn = 0;
   std::wstring reported;
@@ -569,7 +603,7 @@ void ApplicationLoopbackCapturer::WatchThread() {
     std::vector<DWORD> wanted;
     std::map<DWORD, std::wstring> names;
     std::map<DWORD, DWORD> inside;
-    const bool by_app = MixerPlaying() && ProcessesOnDevice(device_id, failed, &wanted, &names, &inside);
+    const bool by_app = MixerPlaying() && ProcessesOnDevice(device_id, uncaptured, &wanted, &names, &inside);
 
     std::vector<std::shared_ptr<Source>> ending;
     if (!by_app) {
@@ -601,6 +635,10 @@ void ApplicationLoopbackCapturer::WatchThread() {
 
     std::set<DWORD> want(wanted.begin(), wanted.end());
     for (auto it = failed.begin(); it != failed.end();) it = want.count(*it) ? std::next(it) : failed.erase(it);
+    // Still running (wanted, or below a wanted launcher) keeps its mark; gone, it's dropped.
+    for (auto it = uncaptured.begin(); it != uncaptured.end();) {
+      it = (want.count(*it) || names.count(*it)) ? std::next(it) : uncaptured.erase(it);
+    }
     std::set<DWORD> have;
     {
       std::lock_guard<std::mutex> lock(sources_mutex_);
@@ -619,10 +657,12 @@ void ApplicationLoopbackCapturer::WatchThread() {
       if (have.count(pid) || failed.count(pid) || !running_) continue;
       auto started = StartSource(pid, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE);
       if (started) {
+        uncaptured.erase(pid);
         std::lock_guard<std::mutex> lock(sources_mutex_);
         sources_.push_back(started);
       } else {
         failed.insert(pid);
+        uncaptured.insert(pid);
       }
     }
 

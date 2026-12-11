@@ -9,6 +9,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:livekit_client/livekit_client.dart' as lk show LoggerLevel, logger, setLoggingLevel;
 
 import 'api.dart';
 import 'app_usage.dart';
@@ -283,11 +284,13 @@ class PerformanceRecorder extends ChangeNotifier {
     _lastLimit.clear();
     _lastSending.clear();
     _wasSharing = null;
+    _lastAsked = null;
     _lastScreenSound = null;
     _wasWatching.clear();
     _lastPlace = null;
     _lastMemory = null;
     _wasInCall = null;
+    _listenToVoiceLibrary();
     recording = true;
     recordingStarted = DateTime.now();
     recordingStopped = null;
@@ -299,11 +302,69 @@ class PerformanceRecorder extends ChangeNotifier {
     if (!recording) return;
     recording = false;
     recordingStopped = DateTime.now();
+    _stopListeningToVoiceLibrary();
     _sendTimer?.cancel();
     _sendTimer = null;
     _update();
     notifyListeners();
     unawaited(_send(done: true));
+  }
+
+  StreamSubscription<Object?>? _voiceLog;
+  bool Function(Object, StackTrace)? _errorsBefore;
+  bool _catchingErrors = false;
+
+  /// While recording, what the voice library (LiveKit) says about codecs and the copies it sends goes into the
+  /// report, with its warnings and any error nothing caught: a viewer who can't play the codec a screen is shared in
+  /// gets another copy only if the sharer's app starts one when the voice server asks, and when that doesn't happen
+  /// nothing else shows where it stopped.
+  void _listenToVoiceLibrary() {
+    _stopListeningToVoiceLibrary();
+    try {
+      lk.setLoggingLevel(lk.LoggerLevel.kFINE);
+      final about = RegExp('codec|backup|simulcast|subscribed quality|publishing', caseSensitive: false);
+      _voiceLog = lk.logger.onRecord.listen((record) {
+        if (!recording) return;
+        final text = record.message;
+        if (record.level.value < 900 && !about.hasMatch(text)) return; // 900: warnings
+        if (_private.hasMatch(text)) return;
+        final error = record.error;
+        _event(DateTime.now(), 'Voice library (${record.level.name.toLowerCase()}): '
+            '${_short(text)}${error == null ? '' : ' ($error)'}');
+      });
+    } catch (e) {
+      debugPrint('Performance: voice library log: $e');
+    }
+    _errorsBefore = PlatformDispatcher.instance.onError;
+    _catchingErrors = true;
+    PlatformDispatcher.instance.onError = (error, stack) {
+      if (recording) {
+        final where = stack.toString().split('\n').where((l) => l.trim().isNotEmpty).take(3).join(' < ');
+        _event(DateTime.now(), 'Error nothing caught: ${_short('$error')} at ${_short(where)}');
+      }
+      return _errorsBefore?.call(error, stack) ?? false;
+    };
+  }
+
+  void _stopListeningToVoiceLibrary() {
+    unawaited(_voiceLog?.cancel());
+    _voiceLog = null;
+    if (_catchingErrors) {
+      PlatformDispatcher.instance.onError = _errorsBefore;
+      _errorsBefore = null;
+      _catchingErrors = false;
+      try {
+        lk.setLoggingLevel(lk.LoggerLevel.kINFO);
+      } catch (_) {}
+    }
+  }
+
+  /// Never into a report, whatever the line is about.
+  static final _private = RegExp('token|credential|password|secret', caseSensitive: false);
+
+  static String _short(String text) {
+    final one = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return one.length > 400 ? '${one.substring(0, 400)}…' : one;
   }
 
   static String _newId() {
@@ -402,6 +463,7 @@ class PerformanceRecorder extends ChangeNotifier {
   final _lastLimit = <String, String>{};
   final _lastSending = <String, bool>{};
   bool? _wasSharing;
+  String? _lastAsked;
   String? _lastScreenSound;
   final _wasWatching = <String>{};
 
@@ -650,6 +712,9 @@ class PerformanceRecorder extends ChangeNotifier {
       _event(s.time, 'Sharing (${_shareSettings(voice)})');
     }
     _wasSharing = sharing;
+    final asked = sharing ? voice.screenCodecsAsked : null;
+    if (asked != null && asked != _lastAsked) _event(s.time, 'Voice server asks your screen for: $asked');
+    _lastAsked = asked;
     for (final c in s.sent) {
       final name = _copyName(c.rid);
       final encoder = c.encoder;
@@ -737,7 +802,7 @@ class PerformanceRecorder extends ChangeNotifier {
       q.label,
       if (voice.screenKbps != null) 'bitrate set to ${voice.screenKbps} kbit/s',
       if (lowered != null) 'sent at $lowered (the call\'s limit or the shared picture\'s size)',
-      if (voice.shareInH265) 'H.265' else 'H.264',
+      'codec ${voice.screenCodec.label}',
       if (voice.sharingFrom != null) 'from ${voice.sharingFrom}',
     ].join(', ');
   }
@@ -950,8 +1015,11 @@ class PerformanceRecorder extends ChangeNotifier {
       'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on (${look.snowQuality})' : 'off'}',
     );
     b.writeln('Sharing settings: ${_shareSettings(voice)}');
-    final h265Trouble = VoiceController.h265Trouble;
-    if (h265Trouble != null) b.writeln('H.265 given up on until the app is opened again: $h265Trouble');
+    for (final failed in VoiceController.codecTrouble.entries) {
+      b.writeln('${failed.key == 'av1' ? 'AV1' : 'H.265'} given up on until the app is opened again: ${failed.value}');
+    }
+    if (voice.screenCodecNote case final note?) b.writeln(note);
+    if (VoiceController.playTrouble case final trouble?) b.writeln('Watching: $trouble');
     final serverCodecs = voice.serverVideoCodecs;
     if (serverCodecs != null) b.writeln('Voice server takes: $serverCodecs');
     final webrtc = WebRtcLibrary.reportLine;

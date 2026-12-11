@@ -4,10 +4,13 @@
 #include <shellapi.h>
 #include <shlobj.h>
 
+#include <algorithm>
+#include <chrono>
 #include <iterator>
 #include <cwctype>
 #include <cwchar>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -77,6 +80,45 @@ std::wstring FileDescription(const std::wstring& path) {
   return name;
 }
 
+std::wstring Lower(std::wstring s) {
+  std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+  return s;
+}
+
+// The programs Windows knows as games (lower-case full paths): Game Bar keeps one key per game it recognised, or that
+// you told it is a game, under HKCU\System\GameConfigStore\Children, with the program in MatchedExeFullPath. Read
+// again at most once a minute.
+const std::set<std::wstring>& WindowsGames() {
+  static std::set<std::wstring> games;
+  static std::chrono::steady_clock::time_point read_at;
+  static bool read = false;
+  const auto now = std::chrono::steady_clock::now();
+  if (read && now - read_at < std::chrono::minutes(1)) return games;
+  read = true;
+  read_at = now;
+  games.clear();
+  HKEY children = nullptr;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"System\\GameConfigStore\\Children", 0, KEY_READ, &children) != ERROR_SUCCESS) {
+    return games;
+  }
+  wchar_t child[256];
+  for (DWORD i = 0; i < 5000; i++) {
+    DWORD child_size = static_cast<DWORD>(std::size(child));
+    const LONG got = RegEnumKeyExW(children, i, child, &child_size, nullptr, nullptr, nullptr, nullptr);
+    if (got == ERROR_NO_MORE_ITEMS) break;
+    if (got != ERROR_SUCCESS) continue;
+    wchar_t path[MAX_PATH * 2];
+    DWORD path_size = sizeof(path);
+    if (RegGetValueW(children, child, L"MatchedExeFullPath", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, path,
+                     &path_size) == ERROR_SUCCESS &&
+        path[0]) {
+      games.insert(Lower(path));
+    }
+  }
+  RegCloseKey(children);
+  return games;
+}
+
 // Whether [window] covers the whole of its screen (a full-screen or borderless game).
 bool CoversScreen(HWND window) {
   RECT box;
@@ -118,8 +160,16 @@ BOOL CALLBACK EachWindow(HWND window, LPARAM param) {
 std::vector<RunningApp> RunningApps() {
   Found found{GetForegroundWindow(), GetCurrentProcessId(), {}};
   EnumWindows(EachWindow, reinterpret_cast<LPARAM>(&found));
+  // A program in front, full screen with DirectX (Windows' own "a game is running" state), counts as a game too.
+  QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
+  const bool d3d_full_screen = SUCCEEDED(SHQueryUserNotificationState(&state)) && state == QUNS_RUNNING_D3D_FULL_SCREEN;
+  const std::set<std::wstring>& games = WindowsGames();
   std::vector<RunningApp> apps;
-  for (auto& entry : found.apps) apps.push_back(std::move(entry.second));
+  for (auto& entry : found.apps) {
+    RunningApp& app = entry.second;
+    app.game = games.count(Lower(app.path)) > 0 || (d3d_full_screen && app.foreground);
+    apps.push_back(std::move(app));
+  }
   return apps;
 }
 

@@ -59,6 +59,33 @@ const FlutterDesktopPixelBuffer* FlutterVideoRenderer::CopyPixelBuffer(
 
 '@
 $code = $code.Substring(0, $start) + $copy + $code.Substring($end)
+
+# The picture's buffer description was made anew, without the lock, on the first frame after each new track, while
+# the raster thread could be drawing from the old one (freed under it): made once now, under the lock.
+$first = @'
+    pixel_buffer_.reset(new FlutterDesktopPixelBuffer());
+    pixel_buffer_->width = 0;
+    pixel_buffer_->height = 0;
+'@
+$firstOnce = @'
+    // Destinova: made once, under the lock (the raster thread reads it in CopyPixelBuffer).
+    mutex_.lock();
+    if (!pixel_buffer_) {
+      pixel_buffer_.reset(new FlutterDesktopPixelBuffer());
+      pixel_buffer_->width = 0;
+      pixel_buffer_->height = 0;
+    }
+    mutex_.unlock();
+'@
+$first = $first.Replace("`r`n", "`n")
+$firstOnce = $firstOnce.Replace("`r`n", "`n")
+$lf = $code.Replace("`r`n", "`n")
+if ($lf.Contains($first)) {
+  $code = $lf.Replace($first, $firstOnce)
+  Write-Host "Video drawing: the picture's buffer is made once, under the lock."
+} else {
+  Write-Host "::warning::flutter_webrtc's first-frame code has changed: its buffer is made as before."
+}
 $h = $h.Replace($member, $member + "`n  mutable scoped_refptr<RTCVideoFrame> converted_;  // Destinova: the frame in rgb_buffer_")
 Set-Content $source $code -NoNewline
 Set-Content $header $h -NoNewline
