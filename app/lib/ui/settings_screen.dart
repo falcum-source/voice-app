@@ -1928,6 +1928,22 @@ class _ProfileState extends State<_Profile> {
                 ],
               ),
               const SizedBox(height: 24),
+              const Text('SAVED LOOKS', style: _label),
+              const SizedBox(height: 4),
+              const Text(
+                'Save your picture and banner to switch back to them later.',
+                style: TextStyle(color: mutedText, fontSize: 13),
+              ),
+              const SizedBox(height: 10),
+              _SavedLooks(
+                bannerColor: ProfileBanner.colorOf(name, look),
+                canSave: picture != null || look.banner != null,
+                busy: busy || bannerBusy,
+                onUsed: (now) {
+                  if (mounted) setState(() => this.look = _withBanner(now.banner));
+                },
+              ),
+              const SizedBox(height: 24),
               const Text('CARD STYLE', style: _label),
               const SizedBox(height: 4),
               const Text(
@@ -2650,6 +2666,268 @@ class _NameFontPickerState extends State<_NameFontPicker> {
 }
 
 /// A banner colour to pick: a round swatch, ringed when it's the one chosen.
+/// Your saved looks: each a small card (banner with the picture on it); tap one to switch to it.
+class _SavedLooks extends StatefulWidget {
+  const _SavedLooks({required this.bannerColor, required this.canSave, required this.busy, required this.onUsed});
+
+  /// Shown on a look saved without a banner picture (your banner colour).
+  final Color bannerColor;
+
+  /// Whether you have a picture or banner to save now.
+  final bool canSave;
+
+  /// While a picture or banner is going up: saving then could keep the old one.
+  final bool busy;
+  final ValueChanged<ProfileLook> onUsed;
+
+  @override
+  State<_SavedLooks> createState() => _SavedLooksState();
+}
+
+class _SavedLooksState extends State<_SavedLooks> {
+  List<ProfileSave>? saves;
+  int max = 12;
+  String? error;
+  String? working; // the save being used or deleted; '+' while saving a new one
+  final pictures = <String, Uint8List?>{}; // '<id>/avatar', '<id>/banner'
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (saves == null && error == null) _load();
+  }
+
+  Future<void> _load() async {
+    final api = AppScope.of(context).api;
+    setState(() => error = null);
+    try {
+      final (list, most) = await api.profileSaves();
+      if (!mounted) return;
+      setState(() {
+        saves = list;
+        max = most;
+      });
+      for (final save in list) {
+        _fetch(save);
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = e is ApiException ? e.message : 'Couldn’t load your saved looks.');
+    }
+  }
+
+  void _fetch(ProfileSave save) {
+    final api = AppScope.of(context).api;
+    for (final (part, has) in [('avatar', save.avatar), ('banner', save.banner)]) {
+      final key = '${save.id}/$part';
+      if (!has || pictures.containsKey(key)) continue;
+      pictures[key] = null;
+      api
+          .profileSavePicture(save.id, part)
+          .then(
+            (bytes) {
+              if (mounted) setState(() => pictures[key] = bytes);
+            },
+            onError: (Object _) {
+              pictures.remove(key);
+            },
+          );
+    }
+  }
+
+  Future<void> _save() async {
+    final api = AppScope.of(context).api;
+    setState(() => working = '+');
+    try {
+      final save = await api.addProfileSave();
+      if (!mounted) return;
+      setState(() => saves = [save, ...?saves]);
+      _fetch(save);
+      showMessage(context, 'Look saved.');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => working = null);
+    }
+  }
+
+  Future<void> _use(ProfileSave save) async {
+    final state = AppScope.of(context);
+    setState(() => working = save.id);
+    try {
+      final now = await state.useProfileSave(
+        save.id,
+        avatar:
+            pictures['${save.id}/avatar'] ??
+            (save.avatar ? await state.api.profileSavePicture(save.id, 'avatar') : null),
+        banner: pictures['${save.id}/banner'],
+      );
+      widget.onUsed(now);
+      if (mounted) showMessage(context, 'Switched to that look.');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => working = null);
+    }
+  }
+
+  Future<void> _delete(ProfileSave save) async {
+    final api = AppScope.of(context).api;
+    if (!await confirm(
+      context,
+      title: 'Delete this saved look?',
+      message: 'Your profile stays as it is now.',
+      action: 'Delete',
+    )) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() => working = save.id);
+    try {
+      await api.deleteProfileSave(save.id);
+      if (mounted) {
+        setState(() => saves = [for (final s in saves ?? const <ProfileSave>[]) if (s.id != save.id) s]);
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => working = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = AppScope.of(context).user?.username ?? '';
+    final saves = this.saves;
+    if (error != null) {
+      return Row(
+        children: [
+          Expanded(
+            child: Text(error!, style: const TextStyle(color: danger)),
+          ),
+          TextButton(onPressed: _load, child: const Text('Try again')),
+        ],
+      );
+    }
+    if (saves == null) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 12),
+        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      );
+    }
+    final full = saves.length >= max;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (saves.isNotEmpty) ...[
+          Wrap(spacing: 10, runSpacing: 10, children: [for (final save in saves) _tile(save, name)]),
+          const SizedBox(height: 10),
+        ],
+        Tooltip(
+          message: full ? 'You can keep up to $max. Delete one first.' : '',
+          child: OutlinedButton.icon(
+            onPressed: widget.canSave && !widget.busy && !full && working == null ? _save : null,
+            icon: working == '+'
+                ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.bookmark_add_outlined, size: 18),
+            label: const Text('Save current look'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _tile(ProfileSave save, String name) {
+    const width = 132.0;
+    const bannerHeight = width / bannerAspect;
+    final avatar = pictures['${save.id}/avatar'];
+    final banner = pictures['${save.id}/banner'];
+    final busy = working == save.id;
+    return SizedBox(
+      width: width,
+      child: Material(
+        color: Colors.white.withValues(alpha: 0.04),
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: const BorderSide(color: Colors.white10),
+        ),
+        child: InkWell(
+          onTap: working == null ? () => _use(save) : null,
+          child: Tooltip(
+            message: 'Use this look',
+            child: Stack(
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SizedBox(
+                      height: bannerHeight,
+                      child: banner != null
+                          ? Image.memory(banner, fit: BoxFit.cover, cacheWidth: 320, gaplessPlayback: true)
+                          : ColoredBox(color: save.banner ? Colors.white10 : widget.bannerColor),
+                    ),
+                    const SizedBox(height: 30),
+                  ],
+                ),
+                Positioned(
+                  left: 8,
+                  top: bannerHeight - 22,
+                  child: CircleAvatar(
+                    radius: 24,
+                    backgroundColor: Colors.black54,
+                    child: ClipOval(
+                      child: SizedBox.square(
+                        dimension: 44,
+                        child: avatar != null
+                            ? Image.memory(avatar, fit: BoxFit.cover, cacheWidth: 128, gaplessPlayback: true)
+                            : save.avatar
+                            ? const ColoredBox(color: Colors.white10)
+                            : ColoredBox(
+                                color: Avatar.colorFor(name),
+                                child: Center(
+                                  child: Text(
+                                    shownName(name).characters.firstOrNull?.toUpperCase() ?? '',
+                                    style: const TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  right: 2,
+                  bottom: 0,
+                  child: IconButton(
+                    tooltip: 'Delete',
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 18,
+                    onPressed: working == null ? () => _delete(save) : null,
+                    icon: const Icon(Icons.delete_outline, color: mutedText),
+                  ),
+                ),
+                if (busy)
+                  const Positioned.fill(
+                    child: ColoredBox(
+                      color: Colors.black38,
+                      child: Center(
+                        child: SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2)),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _BannerSwatch extends StatelessWidget {
   const _BannerSwatch({
     required this.color,

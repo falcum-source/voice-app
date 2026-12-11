@@ -273,6 +273,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     putBanner: db.prepare(`INSERT INTO banners (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     dropBanner: db.prepare('DELETE FROM banners WHERE user_id = ?'),
+    profileSaves: db.prepare(`SELECT id, created_at, avatar IS NOT NULL AS has_avatar, banner IS NOT NULL AS has_banner
+      FROM profile_saves WHERE user_id = ? ORDER BY created_at DESC`),
+    profileSave: db.prepare('SELECT * FROM profile_saves WHERE id = ? AND user_id = ?'),
+    profileSaveCount: db.prepare('SELECT COUNT(*) AS n FROM profile_saves WHERE user_id = ?'),
+    addProfileSave: db.prepare(`INSERT INTO profile_saves (id, user_id, avatar, avatar_type, banner, banner_type, created_at)
+      SELECT ?, u.id, a.image, a.type, b.image, b.type, ? FROM users u
+      LEFT JOIN avatars a ON a.user_id = u.id LEFT JOIN banners b ON b.user_id = u.id WHERE u.id = ?`),
+    dropProfileSave: db.prepare('DELETE FROM profile_saves WHERE id = ? AND user_id = ?'),
+    avatarOf: db.prepare('SELECT image FROM avatars WHERE user_id = ?'),
     profileOf: db.prepare('SELECT bio, banner_color, card_style, email, site_admin, app_tester, badges, created_at FROM users WHERE id = ?'),
     setBadges: db.prepare('UPDATE users SET badges = ? WHERE id = ?'),
     setCardStyle: db.prepare('UPDATE users SET card_style = ? WHERE id = ?'),
@@ -1451,6 +1460,45 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (req.get('if-none-match') === etag) return res.status(304).end();
     res.set('content-type', banner.type).end(Buffer.from(banner.image));
   });
+
+  // ---------- Saved profile looks ----------
+  // Your profile picture and banner as they are now, kept aside (up to MAX_PROFILE_SAVES) so you can switch back to
+  // them later without uploading them again. Using one puts both back as they were saved: one saved without a banner
+  // takes your banner off (the banner colour stays).
+  const MAX_PROFILE_SAVES = 12;
+  const saveShape = row => ({ id: row.id, at: row.created_at, avatar: !!row.has_avatar, banner: !!row.has_banner });
+  app.get('/api/me/profile-saves', auth, route(req =>
+    ({ saves: q.profileSaves.all(req.user.id).map(saveShape), max: MAX_PROFILE_SAVES })));
+  app.post('/api/me/profile-saves', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
+    if (!q.avatarOf.get(req.user.id) && !q.bannerAt.get(req.user.id)) fail(400, 'Add a profile picture or banner first.');
+    if (q.profileSaveCount.get(req.user.id).n >= MAX_PROFILE_SAVES) {
+      fail(400, `You can keep up to ${MAX_PROFILE_SAVES} saved looks. Delete one first.`);
+    }
+    const id = randomUUID();
+    q.addProfileSave.run(id, now(), req.user.id);
+    return { save: saveShape(q.profileSaves.all(req.user.id).find(s => s.id === id)) };
+  }));
+  app.get('/api/me/profile-saves/:id/:part', auth, (req, res, next) => {
+    const save = q.profileSave.get(req.params.id, req.user.id);
+    const part = req.params.part === 'avatar' || req.params.part === 'banner' ? req.params.part : null;
+    if (!save || !part || !save[part]) return next(new ApiError(404, 'No picture.'));
+    res.set({ 'content-type': save[`${part}_type`], 'cache-control': 'private, max-age=86400' }).end(Buffer.from(save[part]));
+  });
+  app.post('/api/me/profile-saves/:id/use', auth, limiter(60, 3600e3, req => req.user.id), route(async req => {
+    const save = q.profileSave.get(req.params.id, req.user.id);
+    if (!save) fail(404, 'That saved look is gone.');
+    // Checked again: a picture Destinova's moderators blocked since it was saved can't come back this way.
+    if (save.avatar) await moderation.checkPicture(Buffer.from(save.avatar), save.avatar_type, req.user, { where: 'a profile picture' });
+    if (save.banner) await moderation.checkPicture(Buffer.from(save.banner), save.banner_type, req.user, { where: 'a profile banner' });
+    transaction(() => {
+      if (save.avatar) q.putAvatar.run(req.user.id, save.avatar, save.avatar_type, now());
+      else q.dropAvatar.run(req.user.id);
+      if (save.banner) q.putBanner.run(req.user.id, save.banner, save.banner_type, now());
+      else q.dropBanner.run(req.user.id);
+    });
+    return { profile: profileShape(req.user.id) };
+  }));
+  app.delete('/api/me/profile-saves/:id', auth, route(req => { q.dropProfileSave.run(req.params.id, req.user.id); }));
 
   // ---------- Servers ----------
   app.get('/api/groups', auth, route(async req => {
