@@ -165,6 +165,9 @@ bool FlutterWindow::OnCreate() {
           HWND front = GetForegroundWindow();
           if (front) GetWindowThreadProcessId(front, &process);
           result->Success(flutter::EncodableValue(front != nullptr && process == GetCurrentProcessId()));
+        } else if (method == "gameChatReveal") {
+          RevealGameChat();
+          result->Success();
         } else if (method == "gameChat") {
           result->Success(flutter::EncodableValue(SetGameChat(BoolArgument(args, "on"),
                                                               static_cast<int>(IntArgument(args, "width")),
@@ -533,6 +536,10 @@ bool FlutterWindow::SetGameChat(bool on, int width, int height) {
     visible_before_game_chat_ = IsWindowVisible(window) != FALSE;
     game_window_ = game == window ? nullptr : game;
     game_chat_ = true;  // from here, its size and place aren't remembered for the next launch
+    // Invisible (cloaked: Windows still treats it as shown, so Flutter draws) until the box has been drawn at its
+    // size: the app's last picture was the whole app (RevealGameChat).
+    BOOL cloak = TRUE;
+    DwmSetWindowAttribute(window, 13 /* DWMWA_CLOAK */, &cloak, sizeof(cloak));
     const UINT dpi = MonitorDpi(on_monitor);
     const RECT& r = monitor.rcMonitor;
     const int margin = MulDiv(24, dpi, 96);
@@ -545,21 +552,30 @@ bool FlutterWindow::SetGameChat(bool on, int width, int height) {
     }
     x = (std::max)(static_cast<int>(r.left), (std::min)(x, static_cast<int>(r.right) - w));
     y = (std::max)(static_cast<int>(r.top), (std::min)(y, static_cast<int>(r.bottom) - h));
-    // Shown with ShowWindow first (minimized or in the tray): Flutter only draws again once it hears the window is
-    // shown, which SetWindowPos alone doesn't tell it (the box stayed blank).
-    if (IsIconic(window) || IsZoomed(window)) {
-      ShowWindow(window, SW_RESTORE);
-    } else if (!IsWindowVisible(window)) {
-      ShowWindow(window, SW_SHOWNA);
+    // Minimized, maximized or in the tray: it comes back straight at the box's size and place (restoring it first
+    // showed the whole app for a moment), through its placement, which also tells Flutter it's shown again (it draws
+    // nothing until then). Placements are in workspace coordinates: the primary screen's work area's top left is 0, 0.
+    if (IsIconic(window) || IsZoomed(window) || !IsWindowVisible(window)) {
+      MONITORINFO primary = {sizeof(MONITORINFO)};
+      GetMonitorInfo(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &primary);
+      const int dx = primary.rcWork.left - primary.rcMonitor.left, dy = primary.rcWork.top - primary.rcMonitor.top;
+      WINDOWPLACEMENT to = placement_before_game_chat_;
+      to.flags = 0;
+      to.showCmd = SW_SHOWNOACTIVATE;
+      to.rcNormalPosition = RECT{x - dx, y - dy, x - dx + w, y - dy + h};
+      SetWindowPlacement(window, &to);
+    } else {
+      SetWindowPos(window, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    SetWindowPos(window, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
+    SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     GetWindowRect(window, &game_chat_opened_);
-    TakeForeground(window);
     ReapplyGlass();
     if (flutter_controller_) flutter_controller_->ForceRedraw();
     return true;
   }
   if (!game_chat_) return false;
+  BOOL uncloak = FALSE;
+  DwmSetWindowAttribute(window, 13 /* DWMWA_CLOAK */, &uncloak, sizeof(uncloak));
   // Where it was dragged to, for next time (only once it's been moved: until then it opens on the right of any screen).
   RECT box;
   MONITORINFO monitor = {sizeof(MONITORINFO)};
@@ -585,6 +601,14 @@ bool FlutterWindow::SetGameChat(bool on, int width, int height) {
   game_window_ = nullptr;
   ReapplyGlass();
   return true;
+}
+
+void FlutterWindow::RevealGameChat() {
+  HWND window = GetHandle();
+  if (!window || !game_chat_) return;
+  BOOL uncloak = FALSE;
+  DwmSetWindowAttribute(window, 13 /* DWMWA_CLOAK */, &uncloak, sizeof(uncloak));
+  TakeForeground(window);
 }
 
 void FlutterWindow::OnDestroy() {

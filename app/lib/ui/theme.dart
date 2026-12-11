@@ -768,17 +768,9 @@ Future<T?> showAppDialog<T>({
   builder: (context) => _blurBehind(context) ? BackdropFilter(filter: _blur, child: builder(context)) : builder(context),
 );
 
-// Strong enough that words and names behind melt into smooth colour (one light blur left them as readable smudges),
-// with the colours made a little richer so the dark wash doesn't turn it grey and muddy. Two passes of a medium blur,
-// not one strong one: on Windows a single strong blur (sigma 32) is drawn from a much smaller copy of the screen and
-// came out as blocky squares; a sigma of 14 stays smooth there, and two of them blur as much as one of about 20.
-final _blur = ImageFilter.compose(
-  outer: saturate(1.4),
-  inner: ImageFilter.compose(
-    outer: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-    inner: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-  ),
-);
+// A medium blur on its own. Stronger ones (sigma 32, or two passes of 14, with a colour boost) came out as blocky
+// squares on Windows: the graphics engine blurs a much smaller copy of the screen and stretches it back up.
+final _blur = ImageFilter.blur(sigmaX: 14, sigmaY: 14);
 
 /// A colour filter that makes colours [s] times as saturated (1: as they are).
 ColorFilter saturate(double s) {

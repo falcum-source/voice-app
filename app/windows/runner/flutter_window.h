@@ -39,6 +39,10 @@ class FlutterWindow : public Win32Window {
   // place and topmost change: never its style or the glass. False when it isn't on.
   bool SetGameChat(bool on, int width, int height);
 
+  // Shows the in-game chat once the box has been drawn at its size (SetGameChat keeps it invisible till then), in
+  // front with the keyboard.
+  void RevealGameChat();
+
   bool game_chat_ = false;
   WINDOWPLACEMENT placement_before_game_chat_ = {sizeof(WINDOWPLACEMENT)};
   bool visible_before_game_chat_ = true;

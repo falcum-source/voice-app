@@ -129,6 +129,9 @@ class Desktop {
 
   static Future<void> hideBanner(String about) => _call('bannerHide', {'about': about});
 
+  /// Shows the in-game chat's box once it's drawn (see [gameChat]), in front with the keyboard.
+  static Future<void> revealGameChat() => _call('gameChatReveal');
+
   /// Whether the window in front is one of this app's (its own dialogs and file pickers count); null where unknown.
   static Future<bool?> foregroundIsOurs() => _call<bool>('foregroundOurs');
 
