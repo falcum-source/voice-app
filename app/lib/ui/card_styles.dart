@@ -1676,11 +1676,14 @@ class _Frame extends CustomPainter {
     }
   }
 
-  /// A menacing glare: darkness closing in from the edges, a glowing red eye-light with a long flare that pulses and
-  /// now and then blazes up, and pale ash drifting through.
+  /// A menacing glare that blows up: darkness closing in from the edges, a glowing red eye-light that charges up
+  /// (sparks pulled into it, the flare growing), a flash, then a red explosion (a hard-edged anime fireball, a
+  /// shockwave, streaks flying out, smoke), which dies back to the dark and the eye again. Once per loop.
   void _redGlare(Canvas canvas, Size size) {
     final scale = _scale(size);
     final rect = Offset.zero & size;
+    const charge = .45, burst = .5, fade = .82; // where each part starts in the loop
+    final center = Offset(size.width * .62, size.height * .58);
     canvas.drawRect(
       rect,
       Paint()
@@ -1691,38 +1694,151 @@ class _Frame extends CustomPainter {
         ).createShader(rect),
     );
     final random = Random(47);
-    // Ash.
-    for (var i = 0; i < 24; i++) {
+    // Ash drifting up the whole time.
+    for (var i = 0; i < 20; i++) {
       final x0 = random.nextDouble(), y0 = random.nextDouble(), phase = random.nextDouble();
       final y = (1 - ((y0 + time) % 1)) * size.height;
       final x = x0 * size.width + sin((time * 2 + phase) * 2 * pi) * 12 * scale;
+      canvas.drawCircle(Offset(x, y), (.8 + random.nextDouble() * 1.2) * scale, Paint()..color = const Color(0xFFD8D4CE).withValues(alpha: .45));
+    }
+    void eye(double strength, double grow) {
+      if (strength <= 0) return;
+      final pulse = .75 + .25 * sin(time * 14 * 2 * pi);
       canvas.drawCircle(
-        Offset(x, y),
-        (.8 + random.nextDouble() * 1.2) * scale,
-        Paint()..color = (i % 5 == 0 ? const Color(0xFFFF3B3B) : const Color(0xFFD8D4CE)).withValues(alpha: .5),
+        center,
+        44 * scale * grow,
+        Paint()
+          ..color = const Color(0xFFFF1A1A).withValues(alpha: .35 * pulse * strength)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 26 * scale * grow),
+      );
+      canvas.drawOval(
+        Rect.fromCenter(center: center, width: 190 * scale * grow, height: (5 + 3 * (grow - 1)) * scale),
+        Paint()
+          ..color = const Color(0xFFFF3030).withValues(alpha: .8 * pulse * strength)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 2.5 * scale),
+      );
+      canvas.drawCircle(
+        center,
+        11 * scale * grow,
+        Paint()
+          ..color = const Color(0xFFFF2020).withValues(alpha: strength)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 4 * scale),
+      );
+      canvas.drawCircle(center, 4.5 * scale * grow, Paint()..color = const Color(0xFFFFD6D6).withValues(alpha: strength));
+    }
+
+    if (time < charge) {
+      // The eye, charging: after a calm start it grows, and sparks are pulled into it.
+      final p = time / charge;
+      final build = p < .4 ? 0.0 : (p - .4) / .6;
+      eye(1, 1 + build * 1.2);
+      if (build > 0) {
+        for (var i = 0; i < 24; i++) {
+          final angle = random.nextDouble() * 2 * pi, phase = random.nextDouble();
+          final q = (build * 3 + phase) % 1; // 0 far out, 1 at the eye
+          final dist = (1 - q) * (60 + random.nextDouble() * 80) * scale;
+          final at = center + Offset(cos(angle), sin(angle)) * dist;
+          final to = center + Offset(cos(angle), sin(angle)) * (dist + 10 * scale);
+          canvas.drawLine(
+            at,
+            to,
+            Paint()
+              ..color = const Color(0xFFFF4040).withValues(alpha: build * sin(q * pi))
+              ..strokeWidth = 1.5 * scale
+              ..strokeCap = StrokeCap.round,
+          );
+        }
+      }
+      return;
+    }
+    if (time < burst) {
+      // The flash.
+      final p = (time - charge) / (burst - charge);
+      eye(1 - p, 2.2 + p * 2);
+      canvas.drawRect(rect, Paint()..color = Color.lerp(const Color(0xFFFFFFFF), const Color(0xFFFF2A2A), p)!.withValues(alpha: .75 * (1 - p * .4)));
+      return;
+    }
+    // The explosion, and its smoke dying away.
+    final p = (time - burst) / (1 - burst); // 0 to 1 over the rest of the loop
+    final fadeOut = time < fade ? 1.0 : 1 - (time - fade) / (1 - fade);
+    final reach = size.longestSide * .55 * (1 - pow(1 - min(p * 2.2, 1), 3)); // fast, then slowing
+    // Red tint over the card while it's going off.
+    canvas.drawRect(rect, Paint()..color = const Color(0xFFB00010).withValues(alpha: .3 * (1 - p)));
+    // Smoke: dark lumps pushed out with the blast.
+    for (var i = 0; i < 12; i++) {
+      final angle = i / 12 * 2 * pi + random.nextDouble() * .4;
+      final dist = reach * (.55 + random.nextDouble() * .4);
+      final r = (24 + random.nextDouble() * 24) * scale * (.6 + p);
+      canvas.drawCircle(
+        center + Offset(cos(angle), sin(angle)) * dist,
+        r,
+        Paint()
+          ..color = const Color(0xFF1A0A0C).withValues(alpha: .6 * fadeOut)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * .5),
       );
     }
-    // The eye-light, drifting a little; it blazes up twice a loop.
-    final eye = Offset(size.width * (.66 + .03 * sin(time * 2 * pi)), size.height * (.56 + .02 * cos(time * 4 * pi)));
-    final pulse = .75 + .25 * sin(time * 10 * 2 * pi);
-    final flare = [.2, .7].map((s) => ((time - s) % 1) * 6).map((sec) => sec < .6 ? 1 - sec / .6 : 0.0).reduce(max);
-    final glow = 1 + flare;
-    canvas.drawCircle(
-      eye,
-      44 * scale * glow,
-      Paint()
-        ..color = const Color(0xFFFF1A1A).withValues(alpha: .35 * pulse)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 26 * scale * glow),
-    );
-    // The long flare out to the sides.
-    canvas.drawOval(
-      Rect.fromCenter(center: eye, width: (190 + 160 * flare) * scale, height: (5 + 3 * flare) * scale),
-      Paint()
-        ..color = const Color(0xFFFF3030).withValues(alpha: .8 * pulse)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 2.5 * scale),
-    );
-    canvas.drawCircle(eye, 11 * scale * glow, Paint()..color = const Color(0xFFFF2020)..maskFilter = MaskFilter.blur(BlurStyle.normal, 4 * scale));
-    canvas.drawCircle(eye, 4.5 * scale, Paint()..color = const Color(0xFFFFD6D6));
+    // The shockwave.
+    if (p < .6) {
+      final q = p / .6;
+      canvas.drawCircle(
+        center,
+        reach * 1.15,
+        Paint()
+          ..color = const Color(0xFFFFB0B0).withValues(alpha: .7 * (1 - q))
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = (8 * (1 - q) + 1) * scale
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * scale),
+      );
+    }
+    // Streaks flying out.
+    if (p < .5) {
+      final q = p / .5;
+      for (var i = 0; i < 22; i++) {
+        final angle = random.nextDouble() * 2 * pi;
+        final dir = Offset(cos(angle), sin(angle));
+        final from = center + dir * reach * (.3 + q * .9);
+        canvas.drawLine(
+          from,
+          from + dir * (30 + random.nextDouble() * 40) * scale * (1 - q),
+          Paint()
+            ..color = (i.isEven ? const Color(0xFFFF3030) : const Color(0xFFFFD0A0)).withValues(alpha: 1 - q)
+            ..strokeWidth = 2 * scale
+            ..strokeCap = StrokeCap.round,
+        );
+      }
+    }
+    // The fireball: hard-edged layers (dark red, red, orange, white), its edge boiling frame by frame, burning down.
+    final frame = (time * 72).floor();
+    final burn = (1 - p * 1.25).clamp(0.0, 1.0);
+    if (burn > 0) {
+      for (final (color, shrink) in [
+        (const Color(0xFF7A0010), 1.0),
+        (const Color(0xFFE0141E), .78),
+        (const Color(0xFFFF7A2A), .52),
+        (const Color(0xFFFFF0E0), .28),
+      ]) {
+        final r = reach * .62 * shrink * (.5 + .5 * burn);
+        final ball = Path();
+        const steps = 26;
+        final wobble = Random(frame * 13 + (shrink * 100).round());
+        for (var j = 0; j <= steps; j++) {
+          final a = j / steps * 2 * pi;
+          final rr = r * (1 + (wobble.nextDouble() - .5) * .28 + .12 * sin(5 * a + frame * .7));
+          final pt = center + Offset(cos(a), sin(a)) * rr;
+          j == 0 ? ball.moveTo(pt.dx, pt.dy) : ball.lineTo(pt.dx, pt.dy);
+        }
+        ball.close();
+        canvas.drawPath(ball, Paint()..color = color.withValues(alpha: burn.clamp(0, 1) * (shrink == 1 ? .9 : 1)));
+      }
+    }
+    // Sparks still falling after it's gone off.
+    for (var i = 0; i < 16; i++) {
+      final angle = random.nextDouble() * 2 * pi, speed = .6 + random.nextDouble() * .6;
+      final at = center + Offset(cos(angle), sin(angle)) * reach * speed + Offset(0, p * p * 60 * scale);
+      canvas.drawCircle(at, 1.6 * scale, Paint()..color = const Color(0xFFFF6040).withValues(alpha: fadeOut * (1 - p * .5)));
+    }
+    // The eye coming back at the end.
+    if (time > fade) eye((time - fade) / (1 - fade), 1);
   }
 
   /// Soft grey puffs rising from the bottom, growing and fading as they go.
