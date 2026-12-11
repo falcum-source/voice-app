@@ -5,5 +5,6 @@
   "webrtc-win-h264-keyframes": "Blocky H.264 streams in games: far fewer key frames (the sharer on this one). The report says why each key frame came",
   "webrtc-win-h265-copies": "H.265 streams with 720p and 360p copies: viewers can pick 720p or 360p under Watch in (the sharer on this one, sharing in H.265)",
   "webrtc-win-bitrate-cap": "Trial 1 with a hard limit on the bitrate: an AV1 or H.264 stream never sends more than the bitrate set in Go live, also when the picture changes a lot (the sharer on this one; the report says what the limit did)",
-  "webrtc-win-cap-keyframes": "Trial 4 (the bitrate limit) plus key frames only when asked for, not one a second, for AV1 and H.264 streams (the sharer on this one; the report counts the key frames and says if the encoder only started the old way)"
+  "webrtc-win-cap-keyframes": "Trial 4 (the bitrate limit) plus key frames only when asked for, not one a second, for AV1 and H.264 streams (the sharer on this one; the report counts the key frames and says if the encoder only started the old way). Skipped about once a second for viewers: try Trial 6",
+  "webrtc-win-cap-keyframes-2": "Trial 5 again without what made it skip about once a second for viewers: the bitrate limit plus key frames only when asked for (the sharer on this one; the report counts the key frames and says what the encoder put out)"
 }
