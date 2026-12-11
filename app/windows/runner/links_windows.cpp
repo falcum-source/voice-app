@@ -3,6 +3,7 @@
 #include <flutter/encodable_value.h>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
+#include <sddl.h>
 #include <string.h>
 
 #include <functional>
@@ -64,6 +65,45 @@ BOOL CALLBACK FindOpenApp(HWND window, LPARAM lparam) {
   return FALSE;
 }
 
+// This Windows user, as text ("S-1-5-21-..."); "" if it can't be read.
+std::wstring UserSid() {
+  HANDLE token = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return {};
+  alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE] = {};
+  DWORD size = 0;
+  std::wstring sid;
+  wchar_t* text = nullptr;
+  if (GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size) &&
+      ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer)->User.Sid, &text)) {
+    sid = text;
+    LocalFree(text);
+  }
+  CloseHandle(token);
+  return sid;
+}
+
+// The claim on being the one open copy. Made so that a copy started the normal way and one run as administrator
+// (Settings, admin.h) can both open it: what a copy run as administrator makes is otherwise closed to normal ones,
+// which would then open a second window. Open to this user, at the normal level.
+HANDLE Claim(const std::wstring& name) {
+  const std::wstring user = UserSid();
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  if (!user.empty() &&
+      ConvertStringSecurityDescriptorToSecurityDescriptorW(
+          (L"D:(A;;GA;;;" + user + L")(A;;GA;;;SY)(A;;GA;;;BA)S:(ML;;NW;;;ME)").c_str(), SDDL_REVISION_1,
+          &descriptor, nullptr)) {
+    SECURITY_ATTRIBUTES attributes = {sizeof(attributes), descriptor, FALSE};
+    HANDLE claim = CreateMutexW(&attributes, TRUE, name.c_str());
+    const DWORD error = GetLastError();
+    LocalFree(descriptor);
+    if (claim) {
+      SetLastError(error);
+      return claim;
+    }
+  }
+  return CreateMutexW(nullptr, TRUE, name.c_str());
+}
+
 void Give(const std::string& link) {
   if (g_listening && g_channel) {
     g_channel->InvokeMethod("link", std::make_unique<flutter::EncodableValue>(link));
@@ -87,7 +127,7 @@ bool HandOverToRunningApp(const std::string& link, bool restarting) {
   CharLowerBuffW(folded.data(), static_cast<DWORD>(folded.size()));
   // Per signed-in user (Local\) and per install folder. Kept open (never closed) for as long as this copy runs.
   const std::wstring name = L"Local\\Destinova-" + std::to_wstring(std::hash<std::wstring>()(folded));
-  HANDLE claim = CreateMutexW(nullptr, TRUE, name.c_str());
+  HANDLE claim = Claim(name);
   if (!claim) return false;  // can't tell: open as usual
   if (GetLastError() != ERROR_ALREADY_EXISTS) return false;
 

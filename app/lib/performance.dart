@@ -13,11 +13,12 @@ import 'package:livekit_client/livekit_client.dart' as lk show LoggerLevel, logg
 
 import 'api.dart';
 import 'app_usage.dart';
+import 'audio_mode.dart' show readMicTiming;
 import 'desktop.dart';
 import 'device_heat.dart';
 import 'perf_context.dart';
 import 'ui/theme.dart' show Appearance;
-import 'ui/window_active.dart' show windowActive;
+import 'ui/window_active.dart' show FrameAsks, windowActive;
 import 'updater.dart' show appVersion;
 import 'voice.dart';
 import 'webrtc_library.dart';
@@ -139,7 +140,16 @@ class PerfSample {
     this.inFront,
     this.context,
     this.detail,
+    this.mic,
+    this.asks = const {},
   });
+
+  /// Windows, while recording: what the microphone's clean-up cost since the reading before (readMicTiming).
+  final ({int blocks, double cleanupMs, double chainMs, double worstMs, int running})? mic;
+
+  /// Windows, while recording: what asked for the frames drawn since the reading before, and how often of the
+  /// samples taken (FrameAsks).
+  final Map<String, int> asks;
 
   final DateTime time;
   final AppUsage? usage;
@@ -299,6 +309,9 @@ class PerformanceRecorder extends ChangeNotifier {
     _lastDetail = null;
     _wasInCall = null;
     _listenToVoiceLibrary();
+    FrameAsks.take();
+    FrameAsks.on = true;
+    unawaited(readMicTiming()); // from now: what came before isn't this recording's
     recording = true;
     recordingStarted = DateTime.now();
     recordingStopped = null;
@@ -309,6 +322,7 @@ class PerformanceRecorder extends ChangeNotifier {
   void stop() {
     if (!recording) return;
     recording = false;
+    FrameAsks.on = false;
     recordingStopped = DateTime.now();
     _stopListeningToVoiceLibrary();
     _sendTimer?.cancel();
@@ -501,6 +515,7 @@ class PerformanceRecorder extends ChangeNotifier {
     try {
       final usage = await readAppUsage();
       final detail = recording ? await readUsageDetail() : null;
+      final mic = recording ? await readMicTiming() : null;
       final reports = await voice.callStats();
       final byId = {for (final r in reports) r.id: r};
       final screens = voice.screens;
@@ -630,6 +645,8 @@ class PerformanceRecorder extends ChangeNotifier {
         inFront: windowActive.value,
         context: PerfContextCollector.instance.take(),
         detail: detail,
+        mic: mic,
+        asks: recording ? FrameAsks.take() : const {},
       );
       latest = sample;
       recent.add(sample);
@@ -707,11 +724,32 @@ class PerformanceRecorder extends ChangeNotifier {
       );
     }
 
+    // What asked for the frames the app drew (a sample of them), so it shows why it keeps drawing by itself.
+    void asks(String title, bool Function(PerfSample s) which) {
+      final some = list.where((s) => s.asks.isNotEmpty && which(s)).toList();
+      if (some.isEmpty) return;
+      final total = <String, int>{};
+      for (final s in some) {
+        s.asks.forEach((name, n) => total[name] = (total[name] ?? 0) + n);
+      }
+      final all = total.values.fold(0, (a, n) => a + n);
+      final top = total.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+      b.writeln(
+        '  Frames asked for $title (${some.length} readings, share of $all samples):'
+        ' ${top.take(8).map((e) => '${e.key} ${(100 * e.value / all).round()}%').join('; ')}',
+      );
+    }
+
     threads('overall', (s) => true);
     threads('while sharing', (s) => s.sent.isNotEmpty);
     threads('while watching', (s) => s.watched.isNotEmpty);
     threads('in front with no input, not sharing or watching', (s) => s.inFront == true && s.context?.hadInput == false && s.sent.isEmpty && s.watched.isEmpty);
     threads('behind another window', (s) => s.inFront == false);
+    _shareThreads(b, list);
+    _micSummary(b, list);
+    asks('overall', (s) => true);
+    asks('in front with no input', (s) => s.inFront == true && s.context?.hadInput == false);
+    asks('behind another window', (s) => s.inFront == false);
     final details = list.map((s) => s.detail).whereType<UsageDetail>().where((d) => d.privateMb != null).toList();
     if (details.isEmpty) return;
     String line(UsageDetail d) =>
@@ -723,6 +761,50 @@ class PerformanceRecorder extends ChangeNotifier {
     final lowest = details.reduce((a, c) => (c.privateMb ?? 0) < (a.privateMb ?? 0) ? c : a);
     b.writeln('  Memory at its lowest: ${line(lowest)}');
     b.writeln('  Memory at its highest: ${line(highest)}');
+  }
+
+  // Windows, while sharing: the processor time of the threads that capture and encode the screen, for each frame
+  // sent. The capturing thread has no name of its own in the WebRTC library ("Thread 0x…"); it also turns each
+  // captured picture into the encoder's format, on the processor.
+  void _shareThreads(StringBuffer b, List<PerfSample> list) {
+    final some = list.where((s) => s.detail != null && s.detail!.threads.isNotEmpty && s.sent.isNotEmpty).toList();
+    if (some.isEmpty) return;
+    var capture = 0.0, encode = 0.0, frames = 0.0;
+    for (final s in some) {
+      final fps = s.captured?.fps ?? s.sent.map((c) => c.fps).whereType<double>().fold<double?>(null, (a, f) => a == null || f > a ? f : a);
+      if (fps == null || fps <= 0) continue;
+      frames += fps;
+      for (final t in s.detail!.threads) {
+        if (!t.name.contains('libwebrtc.dll')) continue;
+        if (t.name.startsWith('Thread 0x')) capture += t.percent;
+        if (t.name.startsWith('VideoEncoderQueue')) encode += t.percent;
+      }
+    }
+    if (frames <= 0) return;
+    // percent of a core, over frames a second: 1% is 10 ms of processor time a second.
+    b.writeln(
+      '  Sharing, processor time for each frame sent: capturing and converting ${(capture * 10 / frames).toStringAsFixed(2)} ms,'
+      ' encoder thread ${(encode * 10 / frames).toStringAsFixed(2)} ms (${some.length} readings)',
+    );
+  }
+
+  static const _micEngines = ['off', 'RNNoise', 'DeepFilterNet 3', 'DeepFilterNet low latency, then RNNoise'];
+
+  // Windows: what the app's own microphone clean-up cost on the voice engine's capture thread.
+  void _micSummary(StringBuffer b, List<PerfSample> list) {
+    final some = list.map((s) => s.mic).nonNulls.where((m) => m.blocks > 0).toList();
+    if (some.isEmpty) return;
+    final blocks = some.fold(0, (a, m) => a + m.blocks);
+    final cleanup = some.fold(0.0, (a, m) => a + m.cleanupMs);
+    final chain = some.fold(0.0, (a, m) => a + m.chainMs);
+    final worst = some.fold(0.0, (a, m) => max(a, m.worstMs));
+    final engines = <int>{for (final m in some) m.running}.map((r) => _micEngines[r.clamp(0, 3)]).join(', ');
+    // A block is 10 ms of sound: 1 ms of work for each is 10% of a core.
+    b.writeln(
+      '  Microphone clean-up ($engines): noise removal and gate ${(cleanup / blocks).toStringAsFixed(2)} ms for each 10 ms'
+      ' of sound (${(cleanup / blocks * 10).toStringAsFixed(1)}% of one core; slowest ${worst.toStringAsFixed(1)} ms),'
+      ' sound chain ${(chain / blocks).toStringAsFixed(3)} ms; $blocks blocks in ${some.length} readings',
+    );
   }
 
   void _event(DateTime at, String what) {

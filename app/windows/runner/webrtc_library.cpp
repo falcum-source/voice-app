@@ -32,7 +32,16 @@ void WriteChoice(const std::wstring& file, const char* choice) {
 
 void Say(const wchar_t* what) { ::SetEnvironmentVariableW(L"DESTINOVA_WEBRTC", what); }
 
+// The trial library this start took ("trial", "trial-2", ...; "" for the usual one) and the file its choice is in.
+std::string started_with;
+std::wstring choice_file;
+
 }  // namespace
+
+void SetWebRtcLibraryStarting(bool starting) {
+  if (started_with.empty()) return;
+  WriteChoice(choice_file, (starting ? started_with + "-starting" : started_with).c_str());
+}
 
 void PickWebRtcLibrary() {
   Say(L"usual");
@@ -65,4 +74,6 @@ void PickWebRtcLibrary() {
     return;
   }
   Say(id.c_str());
+  started_with = choice;
+  choice_file = file;
 }

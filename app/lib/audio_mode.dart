@@ -238,6 +238,28 @@ Future<void> setAppMicCleanup(int strength, int engine) async {
 
 (int, int)? _cleanup;
 
+/// Windows app, for the performance report: what the microphone's clean-up cost since the last call. [blocks] 10 ms
+/// blocks went through it; the noise removal and gate took [cleanupMs] in all (its slowest block [worstMs]) and the
+/// sound chain [chainMs]; [running] is what cleans (0 off, 1 RNNoise, 2 DeepFilterNet 3, 3 DeepFilterNet's
+/// low-latency model then RNNoise). Null elsewhere.
+Future<({int blocks, double cleanupMs, double chainMs, double worstMs, int running})?> readMicTiming() async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return null;
+  try {
+    final map = await _mic.invokeMapMethod<String, Object?>('timing');
+    if (map == null) return null;
+    double ms(String key) => (map[key] as num?)?.toDouble() ?? 0;
+    return (
+      blocks: (map['blocks'] as num?)?.toInt() ?? 0,
+      cleanupMs: ms('cleanupMs'),
+      chainMs: ms('chainMs'),
+      worstMs: ms('worstMs'),
+      running: (map['running'] as num?)?.toInt() ?? 0,
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
 /// iPhone: Apple's microphone mode ('standard', 'voiceIsolation' or 'wideSpectrum'), as chosen for this app and as in
 /// use now. Null before iOS 15 (no modes).
 Future<({String preferred, String active})?> iphoneMicModes() async {

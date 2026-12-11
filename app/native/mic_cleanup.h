@@ -70,6 +70,10 @@ class MicCleanup {
 
   bool on() const { return strength_.load() > 0; }
 
+  /// What cleans the sound right now, for the performance report: 0 nothing (off), 1 RNNoise, 2 DeepFilterNet 3,
+  /// 3 DeepFilterNet's low-latency model then RNNoise. RNNoise while DeepFilterNet's model isn't there yet.
+  int Running() const { return running_.load(); }
+
   /// How the app reads a file (its whole path, UTF-8) into [bytes]: false if it can't. Plain ifstream unless the app
   /// sets its own (Windows, for paths outside the local code page). Set once at start.
   using FileReader = bool (*)(const std::string& path, std::vector<unsigned char>* bytes);
@@ -86,6 +90,7 @@ class MicCleanup {
     const int strength = strength_.load();
     if (strength == 0) {
       was_on_ = false;
+      running_.store(0);
       return false;
     }
     if (x == nullptr || n <= 0 || n > kMaxBlock) return false;
@@ -94,6 +99,11 @@ class MicCleanup {
     was_on_ = true;
     if (strength != used_strength_ || engine_.load() != used_engine_) SetUpForStrength(strength);
     TakeDfn();
+#ifdef DESTINOVA_DFN
+    running_.store(dfn_box_ != nullptr && dfn_box_->model == dfn_wanted_ ? (used_engine_ == 2 ? 3 : 2) : 1);
+#else
+    running_.store(1);
+#endif
 
     const bool strong = used_strength_ >= 3;
     // 1. The low cut.
@@ -356,6 +366,7 @@ class MicCleanup {
   std::atomic<int> strength_{0};
   std::atomic<int> engine_{0};
   std::atomic<bool> reset_{true};
+  std::atomic<int> running_{0};
   // On the audio thread:
   bool was_on_ = false;
   int used_strength_ = 0;
