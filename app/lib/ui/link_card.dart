@@ -322,7 +322,7 @@ class _Picture extends StatelessWidget {
           gaplessPlayback: true,
           errorBuilder: (_, _, _) => const SizedBox.shrink(),
         );
-        image = WhileActive(child: image);
+        image = WhileActive(stillWhileScrolling: true, child: image);
         // Not filling a box of its own (a big picture under a card, a GIF): it takes the size it's drawn at from the
         // first frame, read from its header. Otherwise it was 0 high until decoded a frame or more later, then grew
         // up to 300, which pushed the whole chat along: a jump each time the card scrolled into view.

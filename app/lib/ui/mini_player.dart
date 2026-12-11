@@ -57,79 +57,89 @@ class _MiniPlayerState extends State<MiniPlayer> {
                 bottom: at.dy,
                 width: width,
                 height: height,
-                child: GestureDetector(
-                  dragStartBehavior: DragStartBehavior.down, // from where the button went down, so it stays under it
-                  onPanStart: (d) {
-                    _dragFrom = at;
-                    _pointerFrom = d.globalPosition;
-                  },
-                  onPanUpdate: (d) {
-                    final moved = d.globalPosition - _pointerFrom;
-                    setState(
-                      () => _fromCorner = Offset(
-                        (_dragFrom.dx - moved.dx).clamp(margin.right, maxRight),
-                        (_dragFrom.dy - moved.dy).clamp(margin.bottom, maxBottom),
-                      ),
-                    );
-                  },
-                  onTap: widget.onOpen,
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.move,
-                    child: Material(
-                      color: Colors.black,
-                      elevation: 12,
-                      borderRadius: BorderRadius.circular(12),
-                      clipBehavior: Clip.antiAlias,
-                      child: Stack(
-                        children: [
-                          Positioned.fill(
-                            child: SnowShield(
-                              child: IgnorePointer(child: VideoTrackRenderer(screen.track, fit: VideoViewFit.contain)),
-                            ),
-                          ),
-                          Positioned(
-                            left: 8,
-                            bottom: 8,
-                            right: 8,
-                            child: Row(
-                              children: [
-                                const LiveBadge(small: true),
-                                const SizedBox(width: 6),
-                                Flexible(
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: Colors.black54,
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: Text(
-                                      '${shownName(screen.name)}’s screen',
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white),
-                                    ),
-                                  ),
+                // Its own layer: a chat scrolling under it (every frame) doesn't repaint it, and its video coming in
+                // doesn't repaint the page under it.
+                child: RepaintBoundary(
+                  child: GestureDetector(
+                    dragStartBehavior: DragStartBehavior.down, // from where the button went down, so it stays under it
+                    onPanStart: (d) {
+                      _dragFrom = at;
+                      _pointerFrom = d.globalPosition;
+                    },
+                    onPanUpdate: (d) {
+                      final moved = d.globalPosition - _pointerFrom;
+                      setState(
+                        () => _fromCorner = Offset(
+                          (_dragFrom.dx - moved.dx).clamp(margin.right, maxRight),
+                          (_dragFrom.dy - moved.dy).clamp(margin.bottom, maxBottom),
+                        ),
+                      );
+                    },
+                    onTap: widget.onOpen,
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.move,
+                      child: Material(
+                        color: Colors.black,
+                        elevation: 12,
+                        borderRadius: BorderRadius.circular(12),
+                        clipBehavior: Clip.antiAlias,
+                        child: Stack(
+                          children: [
+                            Positioned.fill(
+                              child: SnowShield(
+                                child: IgnorePointer(
+                                  child: VideoTrackRenderer(screen.track, fit: VideoViewFit.contain),
                                 ),
-                              ],
+                              ),
                             ),
-                          ),
-                          Positioned(
-                            right: 4,
-                            top: 4,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (watched.length > 1)
-                                  _Button(
-                                    Icons.swap_horiz_rounded,
-                                    'Next stream (${watched.length})',
-                                    () => setState(() => _shown = (_shown + 1) % watched.length),
+                            Positioned(
+                              left: 8,
+                              bottom: 8,
+                              right: 8,
+                              child: Row(
+                                children: [
+                                  const LiveBadge(small: true),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black54,
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: Text(
+                                        '${shownName(screen.name)}’s screen',
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ),
                                   ),
-                                _Button(Icons.open_in_full_rounded, 'Back to the call', widget.onOpen),
-                                _Button(Icons.close_rounded, 'Stop watching', () => voice.stopWatching(screen.id)),
-                              ],
+                                ],
+                              ),
                             ),
-                          ),
-                        ],
+                            Positioned(
+                              right: 4,
+                              top: 4,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (watched.length > 1)
+                                    _Button(
+                                      Icons.swap_horiz_rounded,
+                                      'Next stream (${watched.length})',
+                                      () => setState(() => _shown = (_shown + 1) % watched.length),
+                                    ),
+                                  _Button(Icons.open_in_full_rounded, 'Back to the call', widget.onOpen),
+                                  _Button(Icons.close_rounded, 'Stop watching', () => voice.stopWatching(screen.id)),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
