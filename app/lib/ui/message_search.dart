@@ -122,6 +122,26 @@ class SearchShortcut {
   }
 }
 
+/// Double-clicking (PC) or double-tapping (phone) a message replies to it (Settings → Shortcuts): on unless turned
+/// off there. Off, a double click on a message does nothing.
+class DoubleTapReply {
+  DoubleTapReply._();
+  static const _key = 'doubleTapReply';
+  static SharedPreferences? _prefs;
+  static final on = ValueNotifier(true);
+
+  /// Reads the saved choice; once, at start.
+  static void init(SharedPreferences prefs) {
+    _prefs = prefs;
+    on.value = prefs.getBool(_key) ?? true;
+  }
+
+  static void set(bool value) {
+    on.value = value;
+    unawaited(_prefs?.setBool(_key, value));
+  }
+}
+
 /// The search's shortcut ([SearchShortcut], Ctrl+F unless changed) was pressed.
 bool isFindKey(KeyEvent event) {
   final key = SearchShortcut.key.value;
@@ -257,12 +277,11 @@ class _Item {
 
 /// A Settings page the search can open, with the words that find it besides its name.
 class _Page {
-  const _Page(this.title, this.icon, this.words, this.page, {this.pcOnly = false});
+  const _Page(this.title, this.icon, this.words, this.page);
   final String title;
   final IconData icon;
   final String words;
   final Widget Function() page;
-  final bool pcOnly;
 }
 
 final _pages = [
@@ -282,9 +301,8 @@ final _pages = [
   _Page(
     'Shortcuts',
     Icons.keyboard_outlined,
-    'hotkeys keys keyboard keybinds mute deafen search',
+    'hotkeys keys keyboard keybinds mute deafen search double tap click reply',
     () => const ShortcutSettings(),
-    pcOnly: true,
   ),
   _Page(
     'Appearance',
@@ -593,21 +611,19 @@ class _SearchState extends State<_Search> {
           ),
       ]),
     );
-    final onPhone = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
     out.addAll(
       best([
         for (final p in _pages)
-          if (!(p.pcOnly && onPhone))
-            _Item(
-              scope: _Scope.settings,
-              title: p.title,
-              subtitle: p.title == 'Settings' ? null : 'Settings',
-              leading: _Tile(p.icon),
-              action: 'Open',
-              // The page's own name counts more than the words that also find it.
-              score: all ? 1 : (_scoreOf(q, [p.title]) == 0 ? (_scoreOf(q, p.words.split(' ')) >= 2 ? 1 : 0) : 3),
-              open: () => _openPage(p),
-            ),
+          _Item(
+            scope: _Scope.settings,
+            title: p.title,
+            subtitle: p.title == 'Settings' ? null : 'Settings',
+            leading: _Tile(p.icon),
+            action: 'Open',
+            // The page's own name counts more than the words that also find it.
+            score: all ? 1 : (_scoreOf(q, [p.title]) == 0 ? (_scoreOf(q, p.words.split(' ')) >= 2 ? 1 : 0) : 3),
+            open: () => _openPage(p),
+          ),
       ]),
     );
     return out;

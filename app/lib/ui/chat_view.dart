@@ -46,7 +46,7 @@ import 'custom_status.dart';
 import 'levels_view.dart';
 import 'link_card.dart';
 import 'poll_view.dart';
-import 'message_search.dart' show showMessageSearch, isFindKey;
+import 'message_search.dart' show showMessageSearch, isFindKey, DoubleTapReply;
 import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
 import 'home_screen.dart' show MembersButton, channelIcon, openChannel;
@@ -4392,6 +4392,12 @@ class _MessageRowState extends State<_MessageRow> {
   void initState() {
     super.initState();
     widget.rows[widget.message.id] = context;
+    DoubleTapReply.on.addListener(_doubleTapChanged);
+  }
+
+  // Double tap to reply was turned on or off in Settings: the row takes double taps again, or stops.
+  void _doubleTapChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -4405,6 +4411,7 @@ class _MessageRowState extends State<_MessageRow> {
 
   @override
   void dispose() {
+    DoubleTapReply.on.removeListener(_doubleTapChanged);
     squeeze?.cancel();
     leaving?.cancel();
     if (_shown == this) _shown = null;
@@ -4460,6 +4467,8 @@ class _MessageRowState extends State<_MessageRow> {
         ? chatWidth * .7
         : math.min(width * (width < 600 ? .76 : .6), 560.0);
     final canHold = !m.pending && !m.failed;
+    // Double tap to reply (Settings → Shortcuts) is on, and this message can be replied to.
+    final doubleTapReplies = DoubleTapReply.on.value && canHold && !m.deleted;
 
     final bubble = GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -4473,8 +4482,8 @@ class _MessageRowState extends State<_MessageRow> {
           : null,
       onLongPressEnd: (_) => _press(false),
       onSecondaryTapUp: canHold ? (_) => widget.onHold(m, bubbleKey) : null,
-      // Double-clicking (PC) or double-tapping (phone) a message replies to it.
-      onDoubleTap: canHold && !m.deleted ? widget.onReply : null,
+      // Double-clicking (PC) or double-tapping (phone) a message replies to it, unless that's turned off.
+      onDoubleTap: doubleTapReplies ? widget.onReply : null,
       onTap: m.failed ? () => _failedMenu(context) : null,
       // Lifting the finger or mouse always ends the squeeze. When a double click wins, the long press is dropped
       // without its cancel callback, so without this the bubble stayed shrunk after replying.
@@ -4698,7 +4707,7 @@ class _MessageRowState extends State<_MessageRow> {
                 children: [
                   // Double-clicking or double-tapping anywhere along the message's line (the empty space beside it
                   // too) replies to it. Behind the row, so clicks on the bubble and picture stay theirs, undelayed.
-                  if (!m.pending && !m.failed && !m.deleted)
+                  if (DoubleTapReply.on.value && !m.pending && !m.failed && !m.deleted)
                     Positioned.fill(
                       child: GestureDetector(behavior: HitTestBehavior.opaque, onDoubleTap: widget.onReply),
                     ),
