@@ -36,6 +36,9 @@ enum CardDecor {
     _ => null,
   };
 
+  /// Drawn behind the card's text instead of over it (flames and waves fill the bottom, where the card has text).
+  bool get behind => this == fire || this == water;
+
   /// Its name in the Customise menu.
   String get label => switch (this) {
     none => 'None',
@@ -600,6 +603,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   Widget build(BuildContext context) {
     final style = widget.style;
     final colors = style.background(widget.banner);
+    final behind = style.decor.behind;
     final box = DecoratedBox(
       decoration: BoxDecoration(
         color: colors == null ? panelColor : null,
@@ -607,7 +611,18 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
             ? null
             : LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: colors),
       ),
-      child: widget.child,
+      child: behind
+          ? RepaintBoundary(
+              child: AnimatedBuilder(
+                animation: Listenable.merge([if (_onScreen) _turn]),
+                builder: (context, child) => CustomPaint(
+                  painter: _Frame(null, 0, glow: false, radius: widget.radius, decor: style.decor, time: _turn.value),
+                  child: child,
+                ),
+                child: widget.child,
+              ),
+            )
+          : widget.child,
     );
     // With a see-through theme the card's colours let what's behind show through: blur it, so text under the card
     // can't be read through it.
@@ -627,7 +642,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
             glow: style.glow,
             blocky: style.blocky,
             radius: widget.radius,
-            decor: style.decor,
+            decor: behind ? CardDecor.none : style.decor,
             time: _turn.value,
             roll: _roll.value,
             face: _face,
