@@ -366,6 +366,54 @@
     .la.press .finger.la-tap { opacity: 1; transform: scale(1); transition: transform .25s, opacity .2s; }
     .la.tap-mute .finger.la-tap { left: 36px; top: 120px; opacity: 1; transform: scale(1); transition: transform .25s, opacity .2s; }
 
+
+    /* Going live */
+    .gl { height: 320px; }
+    .gl-room { position: relative; height: calc(100% - 28px); padding: 14px; }
+    .gl-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .gl-tile { position: relative; background: #1e2026; border-radius: 12px; height: 96px; display: flex; flex-direction: column;
+               align-items: center; justify-content: center; gap: 6px; font-size: 12px; transition: background .4s; overflow: hidden; }
+    .gl-tile .pfp { width: 40px; height: 40px; }
+    .gl-tile.talk .pfp { box-shadow: 0 0 0 2px #151619, 0 0 0 4px var(--accent); }
+    .gl-live { position: absolute; top: 6px; left: 6px; font-style: normal; font-size: 9px; font-weight: 800; background: #f0475a;
+               padding: 2px 5px; border-radius: 4px; opacity: 0; transition: opacity .3s; }
+    .gl.live .gl-tile.me { background: radial-gradient(120% 80% at 70% 110%, #3b2a5a 0%, transparent 60%),
+                           radial-gradient(90% 70% at 10% 0%, #1f4d4a 0%, transparent 60%), linear-gradient(160deg, #1b2a3a, #14161c 70%); }
+    .gl.live .gl-tile.me .pfp, .gl.live .gl-tile.me b { opacity: 0; } .gl.live .gl-live { opacity: 1; }
+    .gl-livebar { display: flex; align-items: center; gap: 6px; margin-top: 12px; background: #1e2026; border-radius: 10px; padding: 6px 8px;
+                  font-size: 11.5px; color: #dfe2e7; opacity: 0; transform: translateY(6px); transition: opacity .3s, transform .3s; }
+    .gl-livebar span { flex: 1; } .gl-livebar i { font-style: normal; font-weight: 600; padding: 3px 8px; border-radius: 6px; color: var(--accent); }
+    .gl-livebar .stop { color: #f0475a; }
+    .gl.live .gl-livebar { opacity: 1; transform: none; }
+    .gl-bar { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); display: flex; gap: 8px; }
+    .gl-bar .db { width: 34px; height: 34px; border-radius: 11px; background: #2a2d33; display: grid; place-items: center; transition: background .2s; }
+    .gl-bar svg { width: 16px; height: 16px; fill: none; stroke: #e5e7eb; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .gl-bar .leave { background: #f0475a; } .gl-bar .leave svg { fill: #fff; stroke: none; }
+    .gl.live .gl-share { background: var(--accent); } .gl.live .gl-share svg { stroke: var(--ink); }
+    .gl-dialog { position: absolute; left: 50%; top: 50%; width: 270px; background: #1e2026; border: 1px solid rgba(255,255,255,.1);
+                 border-radius: 16px; padding: 14px; font-size: 11.5px; box-shadow: 0 20px 50px rgba(0,0,0,.5);
+                 opacity: 0; transform: translate(-50%, -46%) scale(.96); transition: opacity .3s, transform .3s; pointer-events: none; }
+    .gl.open .gl-dialog { opacity: 1; transform: translate(-50%, -50%); } .gl.open .pw-dim { opacity: 1; }
+    .gl-title { display: block; font-size: 14px; margin-bottom: 8px; }
+    .gl-seg { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid rgba(255,255,255,.14); border-radius: 999px; overflow: hidden; }
+    .gl-seg span { text-align: center; padding: 4px 0; color: var(--muted); } .gl-seg span.on { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); }
+    .gl-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0; }
+    .gl-src { display: flex; flex-direction: column; gap: 4px; padding: 4px; border-radius: 9px; border: 2px solid transparent; color: var(--muted);
+              transition: border-color .2s; }
+    .gl-src i { display: block; height: 44px; border-radius: 6px; background: linear-gradient(140deg, #2b3446, #1b1d22); }
+    .gl-src.game i { background: radial-gradient(60% 60% at 50% 55%, rgba(255,255,255,.18) 0 8%, transparent 9%), linear-gradient(160deg, #23706a, #3f2d7a); }
+    .gl.picked .gl-src.game { border-color: var(--accent); color: var(--text); }
+    .gl-q, .gl-sound { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+    .gl-q small, .gl-sound small { flex: 1; color: #dfe2e7; font-size: 11.5px; font-weight: 600; }
+    .gl-q span { padding: 3px 7px; border-radius: 999px; background: #2a2d33; color: var(--muted); font-size: 10.5px; transition: background .2s, color .2s; }
+    .gl-q .q720 { background: var(--accent); color: var(--ink); }
+    .gl.hq .gl-q .q720 { background: #2a2d33; color: var(--muted); } .gl.hq .gl-q .q1080 { background: var(--accent); color: var(--ink); }
+    .sw { width: 30px; height: 17px; border-radius: 999px; background: #3a3d43; position: relative; transition: background .2s; }
+    .sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 13px; height: 13px; border-radius: 50%; background: #fff; transition: left .2s; }
+    .gl.sound .sw { background: var(--accent); } .gl.sound .sw::after { left: 15px; }
+    .gl-go { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 12px; }
+    .gl-go span { color: var(--muted); } .gl-go i { font-style: normal; font-weight: 700; background: var(--accent); color: var(--ink); padding: 6px 14px; border-radius: 999px; }
+
     @media (max-width: 900px) {
       .feature .wrap { grid-template-columns: 1fr; gap: 32px; }
       .feature:nth-of-type(even) .visual { order: 0; }
@@ -688,12 +736,13 @@
         <div>
           <div class="tags"><span class="tag on">Windows</span><span class="tag on">Android</span><span class="tag on">iPhone</span><span class="tag on">Browser</span></div>
           <h2>Share your screen</h2>
-          <p>Stream your game or your screen to the call so friends can watch along. Watching full screen, the call’s
-            buttons come up from the bottom: change the stream’s volume, mute, leave, or open the chat right beside the
-            stream and keep talking.</p>
+          <p>Stream your game, a window or your camera to the voice room, in up to 1080p at 60 fps, with its sound if you
+            like. Friends watching full screen get the call’s buttons from the bottom: the stream’s volume, mute, leave, or
+            the chat right beside the stream.</p>
           <div class="how"><b>Good to know</b>
             <ul>
-              <li>On Windows and in a computer’s browser you pick a screen or a window to share.</li>
+              <li>On Windows and in a computer’s browser you pick a screen or a window. On a phone, your whole screen.</li>
+              <li>While you’re live, a bar shows what you share, with Watch, Change and Stop.</li>
               <li>Browsers on phones can watch streams but can’t share.</li>
               <li>Zoom in with the mouse wheel or by pinching. Right-click or hold the stream to pick the quality you watch in.</li>
               <li>Choose the quality you stream in under Settings → Voice &amp; audio → Screen sharing.</li>
@@ -701,36 +750,71 @@
           </div>
         </div>
         <div class="visual">
-          <div class="screen stream" id="st" aria-hidden="true">
-            <div class="live-tag"><span class="pfp small max"></span>Max<em>LIVE</em></div>
-            <i class="cross"></i>
-            <div class="hud"><i></i><i></i><i></i><i></i></div>
-            <div class="phonebox st-chat">
-              <div class="pb-tabs"><span class="on">Messages</span><span>Servers</span></div>
-              <div class="pb-view on" style="position:relative;flex:1">
-                <div class="t"><span class="pfp small max"></span>Max</div>
-                <div class="msg">watch this</div>
-                <div class="msg me st-sent">nice clutch 🔥</div>
-                <div class="input" id="st-input">Message Max</div>
-              </div>
-            </div>
-            <div class="dock">
-              <span class="pfp small max"></span><b>Max</b>
-              <span class="vol"><svg viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 010 7"/></svg><i></i></span>
-              <span class="db"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0014 0M12 19v3"/></svg></span>
-              <span class="db"><svg viewBox="0 0 24 24"><path d="M3 14v-2a9 9 0 0118 0v2"/><rect x="3" y="14" width="4" height="7" rx="2"/><rect x="17" y="14" width="4" height="7" rx="2"/></svg></span>
-              <span class="db chatbtn"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg></span>
-              <span class="db leave"><svg viewBox="0 0 24 24"><path d="M4 15c4-4 12-4 16 0l-2 3-3-1v-3c-2-.6-4-.6-6 0v3l-3 1z"/></svg></span>
-              <span class="db"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></span>
-            </div>
-            <svg class="cursor" id="st-cursor" viewBox="0 0 24 24"><path d="M4 2l15 11-7 1-4 7z"/></svg>
+          <div class="modes" role="tablist">
+            <button class="on" data-mode="share">Go live</button><button data-mode="watch">Watch</button>
           </div>
-          <ol class="steps wide" id="st-steps">
-            <li data-s="0">Watch a stream full screen</li>
-            <li data-s="1">Move to the bottom, or tap, for the call’s buttons</li>
-            <li data-s="2">Open the chat beside the stream</li>
-            <li data-s="3">Reply without leaving the stream</li>
-          </ol>
+          <div class="mode on" data-mode="share" aria-hidden="true">
+            <div class="pcwin gl" id="gl">
+              <div class="pw-top"><i></i><i></i><i></i><span>🔊 Voice · Squad</span></div>
+              <div class="gl-room">
+                <div class="gl-tiles">
+                  <div class="gl-tile me"><span class="pfp alex"></span><b>Alex</b><em class="gl-live">LIVE</em></div>
+                  <div class="gl-tile talk"><span class="pfp sam"></span><b>Sam</b></div>
+                  <div class="gl-tile"><span class="pfp jade"></span><b>Jade</b></div>
+                </div>
+                <div class="gl-livebar"><span>You’re live: Game · 1080p, 60 fps</span><i>Watch</i><i>Change</i><i class="stop">Stop</i></div>
+                <div class="gl-bar"><span class="db"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0014 0M12 19v3"/></svg></span><span class="db gl-share"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></span><span class="db leave"><svg viewBox="0 0 24 24"><path d="M4 15c4-4 12-4 16 0l-2 3-3-1v-3c-2-.6-4-.6-6 0v3l-3 1z"/></svg></span></div>
+              </div>
+              <div class="pw-dim"></div>
+              <div class="gl-dialog">
+                <b class="gl-title">Go live</b>
+                <div class="gl-seg"><span class="on">Screens</span><span>Windows</span><span>Camera</span></div>
+                <div class="gl-pick"><span class="gl-src game"><i></i>Game</span><span class="gl-src"><i></i>Desktop</span></div>
+                <div class="gl-q"><small>Quality</small><span class="q720">720p, 30 fps</span><span class="q1080">1080p, 60 fps</span></div>
+                <div class="gl-sound"><small>Share sound</small><i class="sw"></i></div>
+                <div class="gl-go"><span>Cancel</span><i>Go live</i></div>
+              </div>
+              <svg class="cursor" id="gl-cursor" viewBox="0 0 24 24"><path d="M4 2l15 11-7 1-4 7z"/></svg>
+            </div>
+            <ol class="steps wide" id="gl-steps">
+              <li data-s="0">Join a voice room and press Share your screen</li>
+              <li data-s="1">Pick a screen, a window or your camera</li>
+              <li data-s="2">Choose the quality, and whether to share sound</li>
+              <li data-s="3">Go live: everyone in the room can watch</li>
+            </ol>
+          </div>
+          <div class="mode" data-mode="watch" aria-hidden="true">
+            <div class="screen stream" id="st" aria-hidden="true">
+              <div class="live-tag"><span class="pfp small max"></span>Max<em>LIVE</em></div>
+              <i class="cross"></i>
+              <div class="hud"><i></i><i></i><i></i><i></i></div>
+              <div class="phonebox st-chat">
+                <div class="pb-tabs"><span class="on">Messages</span><span>Servers</span></div>
+                <div class="pb-view on" style="position:relative;flex:1">
+                  <div class="t"><span class="pfp small max"></span>Max</div>
+                  <div class="msg">watch this</div>
+                  <div class="msg me st-sent">nice clutch 🔥</div>
+                  <div class="input" id="st-input">Message Max</div>
+                </div>
+              </div>
+              <div class="dock">
+                <span class="pfp small max"></span><b>Max</b>
+                <span class="vol"><svg viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 010 7"/></svg><i></i></span>
+                <span class="db"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0014 0M12 19v3"/></svg></span>
+                <span class="db"><svg viewBox="0 0 24 24"><path d="M3 14v-2a9 9 0 0118 0v2"/><rect x="3" y="14" width="4" height="7" rx="2"/><rect x="17" y="14" width="4" height="7" rx="2"/></svg></span>
+                <span class="db chatbtn"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg></span>
+                <span class="db leave"><svg viewBox="0 0 24 24"><path d="M4 15c4-4 12-4 16 0l-2 3-3-1v-3c-2-.6-4-.6-6 0v3l-3 1z"/></svg></span>
+                <span class="db"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></span>
+              </div>
+              <svg class="cursor" id="st-cursor" viewBox="0 0 24 24"><path d="M4 2l15 11-7 1-4 7z"/></svg>
+            </div>
+            <ol class="steps wide" id="st-steps">
+              <li data-s="0">Watch a stream full screen</li>
+              <li data-s="1">Move to the bottom, or tap, for the call’s buttons</li>
+              <li data-s="2">Open the chat beside the stream</li>
+              <li data-s="3">Reply without leaving the stream</li>
+            </ol>
+          </div>
         </div>
       </div>
     </section>
@@ -1102,6 +1186,31 @@
         });
       };
       run(); setInterval(run, 8500);
+    })();
+
+    // Going live: the share button, picking a source, quality and sound, then live.
+    (() => {
+      const gl = document.getElementById('gl'), cur = document.getElementById('gl-cursor');
+      const step = n => document.querySelectorAll('#gl-steps li').forEach(li => li.classList.toggle('on', +li.dataset.s === n));
+      const move = (x, y) => { cur.style.left = x + '%'; cur.style.top = y + '%'; };
+      const click = () => { cur.classList.add('click'); setTimeout(() => cur.classList.remove('click'), 150); };
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) { gl.classList.add('live'); step(3); return; }
+      const at = (ms, f) => setTimeout(f, ms);
+      const run = () => {
+        gl.className = 'pcwin gl'; move(30, 30); step(0);
+        at(700, () => move(50.5, 88));
+        at(1500, () => { click(); gl.classList.add('open'); step(1); });
+        at(2300, () => move(36, 50));
+        at(3000, () => { click(); gl.classList.add('picked'); });
+        at(3600, () => { move(64, 64); step(2); });
+        at(4300, () => { click(); gl.classList.add('hq'); });
+        at(4900, () => move(70, 72));
+        at(5500, () => { click(); gl.classList.add('sound'); });
+        at(6100, () => move(66, 83));
+        at(6800, () => { click(); gl.classList.remove('open'); gl.classList.add('live'); step(3); });
+        at(7500, () => move(30, 30));
+      };
+      run(); setInterval(run, 10500);
     })();
     document.getElementById('year').textContent = new Date().getFullYear();
   </script>
