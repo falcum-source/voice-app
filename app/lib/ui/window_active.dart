@@ -104,6 +104,108 @@ class SlowClock extends ChangeNotifier {
   }
 }
 
+/// For the performance report (performance.dart), Windows app: what asks for the frames the app draws, so a report
+/// shows why the app keeps drawing while nothing seems to move. While a report records, [PacedBinding] looks at
+/// where a frame was asked from (a sample: at most [_perSecond] a second, so it costs next to nothing) and counts
+/// it under a short name: the app's own code that asked ("setState from MembersView._onSpeaking"), or the
+/// animation that keeps running and what started it.
+class FrameAsks {
+  FrameAsks._();
+
+  /// Set by the performance report while it records.
+  static bool on = false;
+  static const _perSecond = 20;
+  static final _clock = Stopwatch()..start();
+  static int _next = 0;
+  static var _counts = <String, int>{};
+  // The animations running, by their frame callback, and what started each.
+  static final _started = <Object, String>{};
+
+  /// What asked since the last call, by name, and how often (of the samples taken).
+  static Map<String, int> take() {
+    final taken = _counts;
+    _counts = <String, int>{};
+    return taken;
+  }
+
+  static bool get _due {
+    final now = _clock.elapsedMilliseconds;
+    if (now < _next) return false;
+    _next = now + 1000 ~/ _perSecond;
+    return true;
+  }
+
+  static void _count(String what) => _counts[what] = (_counts[what] ?? 0) + 1;
+
+  static void _input(String what) {
+    if (on) _count(what);
+  }
+
+  static void _asked() {
+    if (on && _due) _count(_name(StackTrace.current));
+  }
+
+  static void _animation(Object callback, bool again) {
+    if (!on) return;
+    if (!again) {
+      if (_started.length > 400) _started.clear();
+      _started[callback] = 'animation started by ${_name(StackTrace.current)}';
+    } else if (_due) {
+      _count(_started[callback] ?? 'an animation started before the recording');
+    }
+  }
+
+  // The framework's own steps between what changed and the frame being asked for: they say nothing about who.
+  static final _plumbing = RegExp(
+    r'FrameAsks\.|PacedBinding\.|SchedulerBinding\.|WidgetsBinding\.|RendererBinding\.|BuildOwner\.|PipelineOwner\.'
+    r'|\.markNeeds|Element\.|\.setState$|ChangeNotifier\.notifyListeners|ValueNotifier\.value=|Ticker\.'
+    r'|AnimationController\.|_rootRun|_CustomZone\.|_Timer\.|_RawReceivePort|_microtaskLoop|_startMicrotaskLoop'
+    r'|new Future|_Future\.|_SyncCompleter|_AsyncCompleter|_completeOnAsyncReturn|_runPendingTimers|_handleMessage',
+  );
+  static final _frame = RegExp(r'^#\d+\s+(.+?) \((.+?)\)$');
+
+  /// A short name for where [trace] comes from: how the frame was asked for (setState, a repaint, a new layout, an
+  /// animation) and the first code of the app's own on the way, or else the framework's first steps.
+  @visibleForTesting
+  static String nameOf(StackTrace trace) => _name(trace);
+
+  static String _name(StackTrace trace) {
+    String? how;
+    final own = <String>[];
+    final framework = <String>[];
+    for (final line in trace.toString().split('\n')) {
+      final m = _frame.firstMatch(line.trim());
+      if (m == null) continue;
+      final function = m.group(1)!;
+      final where = m.group(2)!;
+      how ??= function.endsWith('.setState')
+          ? 'setState'
+          : function.contains('.markNeedsPaint')
+          ? 'repaint'
+          : function.contains('.markNeedsLayout')
+          ? 'layout'
+          : function.startsWith('Ticker.') || function.startsWith('AnimationController.')
+          ? 'animation'
+          : null;
+      if (_plumbing.hasMatch(function)) continue;
+      final flutter = where.startsWith('package:flutter/') || where.startsWith('dart:');
+      if (!flutter) {
+        final file = RegExp(r'([^/]+\.dart)').firstMatch(where)?.group(1) ?? where;
+        if (own.length < 2) own.add('$function ($file)');
+      } else if (framework.length < 3) {
+        framework.add(function);
+      }
+      if (own.length == 2) break;
+    }
+    final from = own.isNotEmpty
+        ? own.join(' < ')
+        : framework.isNotEmpty
+        ? framework.join(' < ')
+        : 'the engine';
+    return how == null ? from : '$how from $from';
+  }
+}
+
 /// The Windows app's frames. Flutter draws a new frame whenever something moves, as often as the screen refreshes:
 /// 144 or 240 times a second on gaming monitors, and each frame redraws the whole window. While you move the mouse,
 /// scroll or type, frames still come at the screen's full rate, so the app feels as quick as it is. Otherwise frames
@@ -149,6 +251,9 @@ class PacedBinding extends WidgetsFlutterBinding {
   @override
   void handlePointerEvent(PointerEvent event) {
     final scrolling = event is PointerSignalEvent || event is PointerPanZoomUpdateEvent || event is PointerPanZoomEndEvent;
+    if (FrameAsks.on && !windowActive.value && FrameAsks._due) {
+      FrameAsks._input('mouse over the app while it\'s behind another window (${event.runtimeType})');
+    }
     _touched(scrolling ? _scrollGrace : _inputGrace);
     if (event is PointerScrollEvent && _smoothWheel(event)) return;
     super.handlePointerEvent(event);
@@ -258,9 +363,24 @@ class PacedBinding extends WidgetsFlutterBinding {
     super.handleBeginFrame(rawTimeStamp);
   }
 
+  // An animation asking for its next frame: counted by what started it (FrameAsks), not as a frame asked for below.
+  bool _animationAsking = false;
+
+  @override
+  int scheduleFrameCallback(FrameCallback callback, {bool rescheduling = false, bool scheduleNewFrame = true}) {
+    FrameAsks._animation(callback, rescheduling);
+    _animationAsking = true;
+    try {
+      return super.scheduleFrameCallback(callback, rescheduling: rescheduling, scheduleNewFrame: scheduleNewFrame);
+    } finally {
+      _animationAsking = false;
+    }
+  }
+
   @override
   void scheduleFrame() {
     if (hasScheduledFrame || !framesEnabled || _held != null) return;
+    if (!_animationAsking) FrameAsks._asked();
     final now = _clock.elapsed;
     final wait = _calmGap - (now - _lastFrame);
     if (wait <= Duration.zero || now < _fullUntil) {
