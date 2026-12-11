@@ -1393,25 +1393,18 @@ class _FullScreen extends StatelessWidget {
   )));
 }
 
-/// Where the call's buttons sit on a stream watched full screen (Settings → Watching streams): a bar on the right
-/// or a dock at the bottom centre, both with the stream's sound and closing it. Kept on this device only.
+/// Where the call's buttons sit on a stream watched full screen: always the dock at the bottom centre (the user
+/// fixed it there; the Right/Bottom choice in Settings was removed). The bar on the right is kept in code.
 enum FullScreenControlsSide { right, bottom }
 
 class FullScreenControls {
   FullScreenControls._();
   static const _key = 'fullScreenControls';
-  static SharedPreferences? _prefs;
-  static final side = ValueNotifier(FullScreenControlsSide.right);
+  static final side = ValueNotifier(FullScreenControlsSide.bottom);
 
-  /// Reads the saved choice; once, at start.
+  /// Clears the old saved choice; once, at start.
   static void init(SharedPreferences prefs) {
-    _prefs = prefs;
-    side.value = prefs.getString(_key) == 'bottom' ? FullScreenControlsSide.bottom : FullScreenControlsSide.right;
-  }
-
-  static void set(FullScreenControlsSide value) {
-    side.value = value;
-    unawaited(_prefs?.setString(_key, value.name));
+    if (prefs.containsKey(_key)) unawaited(prefs.remove(_key));
   }
 }
 
