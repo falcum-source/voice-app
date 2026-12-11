@@ -759,7 +759,6 @@ class VoiceController extends ChangeNotifier {
       final noAv1 = prefs.getString('screenAv1None');
       if (noAv1 != null && noAv1 == _av1NoneKey) {
         _codecFailed.add('av1');
-        _codecGone.add('av1');
         codecTrouble['av1'] = 'this graphics card has no AV1 encoder';
       }
       final kbps = prefs.getInt('screenKbps');
@@ -1455,9 +1454,6 @@ class VoiceController extends ChangeNotifier {
   /// whether everyone watching can play it (see [_watchersPlay]). The Windows app lists what its graphics card
   /// can also encode, which is what plays there without loading the processor.
   static List<String>? _plays;
-
-  /// For the performance report: the codecs this app tells the room it plays.
-  static List<String>? get playsHere => _plays;
   static Future<void>? _playsRead;
 
   Future<void> _readPlays() => _playsRead ??= () async {
@@ -1484,14 +1480,11 @@ class VoiceController extends ChangeNotifier {
 
   Timer? _playCheck;
   final _playStuck = <String, ({int packets, int times})>{};
-  final _playNothing = <String, int>{};
   final _playFine = <String>{};
 
   /// A watched H.265 or AV1 screen that arrives but never shows a frame (a WebRTC library or graphics driver whose
   /// decoder doesn't work): after 6 seconds of that, this app tells the room it doesn't play that codec, and the
-  /// sharer's app changes to one it does (see [_checkScreenCodec]). The same for one that doesn't arrive at all for
-  /// 8 seconds while it's on screen: the voice server sends a codec only to an app that took it when connecting,
-  /// and Chrome lists H.265 as played without always taking it. Stops once every watched one has shown a frame.
+  /// sharer's app changes to one it does (see [_checkScreenCodec]). Stops once every watched one has shown a frame.
   void _checkWatchedPlays() {
     if (_playCheck != null || _watchedInBetter().isEmpty) return;
     var reading = false;
@@ -1503,7 +1496,6 @@ class VoiceController extends ChangeNotifier {
         timer.cancel();
         if (_playCheck == timer) _playCheck = null;
         _playStuck.clear();
-        _playNothing.clear();
         if (watched.isEmpty) _playFine.clear();
         return;
       }
@@ -1512,30 +1504,25 @@ class VoiceController extends ChangeNotifier {
         for (final pub in todo) {
           final stats = await pub.track?.receiver?.getStats() ?? const <rtc.StatsReport>[];
           final v = stats.where((r) => r.type == 'inbound-rtp' && r.values['kind'] == 'video').firstOrNull?.values;
-          num n(String key) => v?[key] is num ? v![key] as num : num.tryParse('${v?[key]}') ?? 0;
+          if (v == null) continue;
+          num n(String key) => v[key] is num ? v[key] as num : num.tryParse('${v[key]}') ?? 0;
           if (n('framesDecoded') > 0) {
             _playFine.add(pub.sid);
             _playStuck.remove(pub.sid);
-            _playNothing.remove(pub.sid);
             continue;
           }
-          // Nothing of it arrives, though it's on screen (the voice server sends nothing for one that isn't shown).
-          final packets = n('packetsReceived').toInt();
-          final nothing = packets == 0 && pub.enabled && !reconnecting ? (_playNothing[pub.sid] ?? 0) + 1 : 0;
-          _playNothing[pub.sid] = nothing;
-          // It arrives without a frame showing (only counted while more of it comes in).
+          // Only while it really arrives: the voice server sends nothing for a screen that isn't shown.
           final before = _playStuck[pub.sid];
+          final packets = n('packetsReceived').toInt();
           final times = packets > (before?.packets ?? 0) ? (before?.times ?? 0) + 1 : 0;
           _playStuck[pub.sid] = (packets: packets, times: times);
-          if (times >= 3 && packets > 100 || nothing >= 4) {
+          if (times >= 3 && packets > 100) {
             final codec = pub.mimeType.toLowerCase().substring(6);
             _wontPlay.add(codec);
-            playTrouble = nothing >= 4
-                ? '${_codecName(codec)} never arrived here (the voice server sends it only to an app that takes '
-                      'it), so this app asks for another codec until it’s opened again'
-                : '${_codecName(codec)} arrived but never showed a frame here '
-                      '(${v?['decoderImplementation'] ?? 'no decoder'}), so this app asks for another codec until '
-                      'it’s opened again';
+            playTrouble =
+                '${_codecName(codec)} arrived but never showed a frame here '
+                '(${v['decoderImplementation'] ?? 'no decoder'}), so this app asks for another codec until it’s '
+                'opened again';
             debugPrint('Watching: $playTrouble');
             _plays = _plays?.where((c) => c != codec).toList();
             _announceWatching();
@@ -1551,8 +1538,7 @@ class VoiceController extends ChangeNotifier {
     });
   }
 
-  /// The screens you watch that are shared in H.265 or AV1 (and that this app hasn't given up on playing), also
-  /// one that hasn't arrived yet.
+  /// The screens you watch that are shared in H.265 or AV1 (and that this app hasn't given up on playing).
   List<RemoteTrackPublication> _watchedInBetter() {
     final room = _room;
     if (room == null) return const [];
@@ -1562,7 +1548,7 @@ class VoiceController extends ChangeNotifier {
       for (final person in room.remoteParticipants.values)
         if (_watching.contains(person.identity))
           for (final p in person.videoTrackPublications)
-            if (p.source == TrackSource.screenShareVideo && better(p.mimeType.toLowerCase())) p,
+            if (p.source == TrackSource.screenShareVideo && p.subscribed && better(p.mimeType.toLowerCase())) p,
     ];
   }
   final _announced = Expando<String>();
@@ -2094,8 +2080,7 @@ class VoiceController extends ChangeNotifier {
       if (codec == live) break;
       final name = _codecName(codec);
       if (_codecFailed.contains(codec)) {
-        final until = _codecGone.contains(codec) ? '' : ' until you go live again';
-        lines.add('$name given up on$until: ${codecTrouble[codec] ?? '?'}');
+        lines.add('$name given up on until the app is opened again: ${codecTrouble[codec] ?? '?'}');
         continue;
       }
       if (!(_encodes[codec] ?? false)) {
@@ -2222,15 +2207,8 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// The better codecs your screen didn't go out in (see [_checkScreenEncoder]): shares skip them until the app is
-  /// opened again or you go live yourself again. Your choice is kept.
+  /// opened again. Your choice is kept.
   static final _codecFailed = <String>{};
-
-  /// Those of them that can't work on this computer with this WebRTC library (no AV1 encoder on the graphics card):
-  /// not tried again when you go live.
-  static final _codecGone = <String>{};
-
-  /// For the performance report: whether [codec] was given up on for good on this computer.
-  static bool codecGone(String codec) => _codecGone.contains(codec);
 
   /// Why each of those was given up on: shown in the share picker and the performance report.
   static final codecTrouble = <String, String>{};
@@ -2302,7 +2280,6 @@ class VoiceController extends ChangeNotifier {
         _codecFailed.add(codec);
         codecTrouble[codec] = trouble;
         if (noAv1) {
-          _codecGone.add(codec);
           unawaited(() async {
             try {
               await (await SharedPreferences.getInstance()).setString('screenAv1None', _av1NoneKey);
@@ -2880,12 +2857,6 @@ class VoiceController extends ChangeNotifier {
       if (quality != null && quality != screenQuality) await setScreenQuality(quality);
       if (withSound != null && withSound != shareScreenSound) await setShareScreenSound(withSound);
       if (codec != null && codec != screenCodec) await setScreenCodec(codec);
-      // Going live yourself tries a codec again that didn't start earlier (a graphics card encoder can be busy for
-      // a moment): only a graphics card without an AV1 encoder stays given up on.
-      if (codec != null) {
-        _codecFailed.removeWhere((c) => !_codecGone.contains(c));
-        codecTrouble.removeWhere((c, _) => !_codecGone.contains(c));
-      }
       final q = screenQuality;
       final LocalVideoTrack track;
       LocalAudioTrack? sound;
@@ -3364,7 +3335,6 @@ class VoiceController extends ChangeNotifier {
         })
         ..on<TrackPublishedEvent>((_) {
           _checkStreams(room);
-          _checkWatchedPlays();
           _applyListening();
           notifyListeners();
           unawaited(_applyScreenLimit());
@@ -3588,7 +3558,6 @@ class VoiceController extends ChangeNotifier {
     _playCheck?.cancel();
     _playCheck = null;
     _playStuck.clear();
-    _playNothing.clear();
     _playFine.clear();
     watchingOwnScreen = false;
     _live = null;
