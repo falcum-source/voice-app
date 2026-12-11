@@ -32,6 +32,9 @@ export const PAID_STYLES = {
   shootout: 'bullets', pixel: 'pixels',
 };
 
+/** Effects that have no style of their own, with the effect whose styles unlock them. */
+const UNLOCKED_BY = { inksmoke: 'smoke' };
+
 /** Bundles of 5 paid styles (each PRICES.bundle). What's in one is fixed and shown: never anything random. */
 export const BUNDLES = [
   { id: 'glow', name: 'Glow pack', styles: ['gold', 'neon', 'holo', 'ember', 'aurora'] },
@@ -66,8 +69,9 @@ export function styleAllowed(style, allowed) {
   if (!/^[0-9a-f]{6}-[0-9a-f]{6}$/.test(colours) && !ok(colours)) return false;
   if (frame !== 'none' && !ok(frame)) return false;
   if (decor === 'none') return true;
-  // An effect comes with the styles that have it: any of them will do.
-  const with_ = [...Object.keys(PAID_STYLES), ...Object.keys(seasonalStyles)].filter(id => decorOf(id) === decor);
+  // An effect comes with the styles that have it: any of them will do. A hand-drawn take on an effect comes with it.
+  const effect = UNLOCKED_BY[decor] ?? decor;
+  const with_ = [...Object.keys(PAID_STYLES), ...Object.keys(seasonalStyles)].filter(id => decorOf(id) === effect);
   return with_.length === 0 || with_.some(ok);
 }
 

@@ -44,6 +44,9 @@ test('a style put together in the Customise menu needs each of its parts', () =>
   assert.equal(styleAllowed('mix_112233-445566_none_dice', owns(['dice'])), true);
   // Snow comes with any of the winter cards.
   assert.equal(styleAllowed('mix_ocean_none_snow', owns(['frost'])), true);
+  // Hand-drawn smoke comes with the smoke style.
+  assert.equal(styleAllowed('mix_ocean_none_inksmoke', owns([])), false);
+  assert.equal(styleAllowed('mix_ocean_none_inksmoke', owns(['smoke'])), true);
   // A style the shop doesn't know (from a newer app) is left alone.
   assert.equal(styleAllowed('someday', owns([])), true);
 });

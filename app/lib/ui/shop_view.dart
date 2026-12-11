@@ -33,7 +33,7 @@ bool shopAllows(ShopInfo? shop, String? id) {
 /// Whether [shop] lets you use an effect: it comes with any style that has it.
 bool shopAllowsEffect(ShopInfo? shop, CardDecor decor) {
   if (shop == null || decor == CardDecor.none) return true;
-  final withIt = [for (final s in cardStyles) if (s.decor == decor) s.id];
+  final withIt = [for (final s in cardStyles) if (s.decor == decor.unlockedBy) s.id];
   return withIt.isEmpty || withIt.any(shop.usable);
 }
 
