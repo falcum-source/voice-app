@@ -67,8 +67,7 @@ class SettingsScreen extends StatelessWidget {
         SettingsSection('Account settings', [
           SettingsNavRow(icon: Icons.person_outline, title: 'Your account', onTap: () => open(const AccountSettings())),
           SettingsNavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
-          if (!onPhone)
-            SettingsNavRow(icon: Icons.keyboard_outlined, title: 'Shortcuts', onTap: () => open(const ShortcutSettings())),
+          SettingsNavRow(icon: Icons.keyboard_outlined, title: 'Shortcuts', onTap: () => open(const ShortcutSettings())),
           SettingsNavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
         ]),
         if (state.admin)
@@ -323,7 +322,7 @@ class AccountSettings extends StatelessWidget {
   }
 }
 
-/// Mute, deafen and search shortcuts. Not on phones.
+/// Mute, deafen and search shortcuts (not on phones), and double tap to reply.
 class ShortcutSettings extends StatelessWidget {
   const ShortcutSettings({super.key});
 
@@ -333,9 +332,10 @@ class ShortcutSettings extends StatelessWidget {
     return SettingsPage(
       title: 'Shortcuts',
       builder: () => [
-        toggleKeysSection(context, state.voice),
+        if (!onPhone) toggleKeysSection(context, state.voice),
         if (GameOverlay.available) SettingsSection('In-game', [gameChatKeyTile(context, state.voice)]),
-        searchKeySection(context, state.voice),
+        if (!onPhone) searchKeySection(context, state.voice),
+        doubleTapReplySection(),
       ],
     );
   }
