@@ -34,7 +34,9 @@
 - Microsoft Store (Windows): `-f 'inputs[store]=true'` builds `Destinova.msix` (live server; without `release`, the
   newest release's app code), as the run's artifact `destinova-microsoft-store`. The user uploads it in Partner Center
   (identity `Destinova.Destinova`, publisher `CN=7A845180-9764-443C-8AE7-4A9DECDE5BF2`). The Store copy doesn't update
-  itself (`STORE_APP`); the Store updates it.
+  itself (`STORE_APP`); the Store updates it. **Every live Windows build makes it too** (a release with the Windows
+  app, "Build on Windows only" included; not with `app_tag`), without `store`: tell the user the package is in that
+  run's artifacts to upload. The release doesn't wait for it.
 - A release that keeps the last release's version (the user may ask for this, e.g. "same version"): add
   `-f 'inputs[same_version]=true'` to the release command. No new 0.1.x and no new tag; the apps still update (by
   build number). Update posts only go out for a new notes id, so unchanged notes post nothing.
