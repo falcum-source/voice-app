@@ -5308,28 +5308,72 @@ class _LinkTextState extends State<_LinkText> {
     final open = _opened.contains(block);
     final points = inside.where((l) => l.bullet != null).length;
     final name = parseInline(title).map((s) => s.text).join();
+    const time = Duration(milliseconds: 240);
+    // No box: the title in bold with a turning arrow; what's inside slides open and fades in under a thin line.
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 2),
-          child: OutlinedButton.icon(
-            onPressed: inside.isEmpty ? null : () => setState(() => open ? _opened.remove(block) : _opened.add(block)),
-            icon: Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18),
-            label: Text(points > 0 ? '$name ($points)' : name),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: accent,
-              side: BorderSide(color: accent.withValues(alpha: .45)),
-              visualDensity: VisualDensity.compact,
+        MouseRegion(
+          cursor: inside.isEmpty ? MouseCursor.defer : SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: inside.isEmpty ? null : () => setState(() => open ? _opened.remove(block) : _opened.add(block)),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AnimatedRotation(
+                    turns: open ? .25 : 0,
+                    duration: time,
+                    curve: Curves.easeOutCubic,
+                    child: Icon(Icons.chevron_right_rounded, size: 20, color: accent),
+                  ),
+                  const SizedBox(width: 2),
+                  Flexible(
+                    child: Text.rich(
+                      TextSpan(
+                        style: style.copyWith(fontWeight: FontWeight.w800, color: accent),
+                        children: [
+                          TextSpan(text: name),
+                          if (points > 0)
+                            TextSpan(
+                              text: '  $points',
+                              style: TextStyle(fontWeight: FontWeight.w600, color: accent.withValues(alpha: .6)),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
-        if (open)
-          Padding(
-            padding: const EdgeInsets.only(left: 6, top: 2),
+        TweenAnimationBuilder<double>(
+          tween: Tween(end: open ? 1 : 0),
+          duration: time,
+          curve: Curves.easeOutCubic,
+          builder: (context, t, child) => t == 0
+              ? const SizedBox.shrink()
+              : ClipRect(
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    heightFactor: t,
+                    widthFactor: 1,
+                    child: Opacity(opacity: t, child: child),
+                  ),
+                ),
+          child: Container(
+            margin: const EdgeInsets.only(left: 9, top: 2, bottom: 2),
+            padding: const EdgeInsets.only(left: 10),
+            decoration: BoxDecoration(
+              border: Border(left: BorderSide(color: accent.withValues(alpha: .35), width: 2)),
+            ),
             child: Text.rich(TextSpan(style: style, children: spans)),
           ),
+        ),
       ],
     );
   }
