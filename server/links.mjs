@@ -15,6 +15,10 @@ import { isIP } from 'node:net';
 
 const PAGE_BYTES = 768 * 1024; // enough for the <head> of nearly any page
 const IMAGE_BYTES = 6 * 1024 * 1024;
+// Link pictures bigger than this are made smaller ([smaller]), to this width at most.
+const SHRINK_OVER = 400 * 1024;
+const SHRINK_WIDTH = 720;
+let sharpModule;
 const TIMEOUT_MS = 7000;
 const OK_TTL = 6 * 3600e3;
 // A link that gave no card is tried again after a couple of minutes: it may only have been down for a moment (or
@@ -362,11 +366,22 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
     return value;
   }
 
+  // One picture being fetched (and made smaller) once, however many ask for it at the same time.
+  const fetching = new Map();
   async function image(url) {
     const own = ownImage(url);
     if (own) return own;
     const cached = images.get(url);
     if (cached) return cached;
+    let pending = fetching.get(url);
+    if (!pending) {
+      pending = fetchImage(url).finally(() => fetching.delete(url));
+      fetching.set(url, pending);
+    }
+    return pending;
+  }
+
+  async function fetchImage(url) {
     let { res } = await safeFetch(url, 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5');
     // Not every YouTube video has the full-size thumbnail; the smaller one always exists.
     if (res.status === 404 && /^https:\/\/i\.ytimg\.com\/vi\/[\w-]+\/maxresdefault\.jpg$/.test(url)) {
@@ -380,7 +395,7 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
     }
     const bytes = await readUpTo(res, IMAGE_BYTES + 1);
     if (bytes.length > IMAGE_BYTES) return null;
-    const result = { type, bytes };
+    const result = await smaller(type, bytes).catch(() => null) ?? { type, bytes };
     images.set(url, result);
     imageBytes += bytes.length;
     while (imageBytes > 40 * 1024 * 1024 && images.size) {
@@ -389,6 +404,28 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
       imageBytes -= old.bytes.length;
     }
     return result;
+  }
+
+  // A big link picture (a GIF of several MB) made smaller once here: the apps show it at most 420 points across, but
+  // downloaded and decoded every frame at full size it took a processor core while scrolling a chat full of them.
+  // Moving ones become a moving WebP (much smaller than a GIF); kept as it was when that isn't smaller.
+  async function smaller(type, bytes) {
+    if (bytes.length <= SHRINK_OVER || !/^image\/(png|jpeg|jpg|gif|webp)$/.test(type)) return null;
+    sharpModule ??= import('sharp').then(m => m.default, () => null);
+    const sharp = await sharpModule;
+    if (!sharp) return null;
+    const options = { animated: true, limitInputPixels: 80_000_000 };
+    const meta = await sharp(bytes, options).metadata();
+    const moving = (meta.pages ?? 1) > 1;
+    if (!meta.width || (meta.width <= SHRINK_WIDTH && !moving)) return null;
+    let picture = sharp(bytes, options).timeout({ seconds: 20 })
+      .resize({ width: SHRINK_WIDTH, withoutEnlargement: true });
+    picture = moving || type !== 'image/jpeg' && type !== 'image/jpg'
+      ? picture.webp({ quality: 80, effort: 2 })
+      : picture.jpeg({ quality: 85, mozjpeg: true });
+    const out = await picture.toBuffer();
+    if (out.length >= bytes.length) return null;
+    return { type: moving || type !== 'image/jpeg' && type !== 'image/jpg' ? 'image/webp' : 'image/jpeg', bytes: out };
   }
 
   function routes(app, { auth, route, fail, limit }) {
