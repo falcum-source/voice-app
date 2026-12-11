@@ -4,6 +4,9 @@
 // anything installed in a game store's library folder (Steam, Epic, Riot, Xbox, GOG, Ubisoft, EA), or anything
 // Windows itself takes for a game (Game Bar's list of games, or full screen with DirectX in front). The phone apps and
 // the website can't see other apps, so they show nothing of their own.
+//
+// "Streaming now": every app (not only Windows) tells the server while you share your screen in a call, so your profile
+// card says so, with a Watch button for the people who can join that call (Settings → Privacy & safety turns it off).
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -15,8 +18,12 @@ import 'api.dart';
 import 'desktop.dart';
 import 'state.dart';
 
-/// Starts watching for games. Called once when the app starts (does nothing outside the Windows app).
+/// Starts watching for you sharing your screen, and (in the Windows app) for games. Called once when the app starts.
 void watchActivity(AppState state) {
+  final streams = _StreamWatcher(state);
+  state.voice.addListener(streams.check);
+  state.addListener(streams.check);
+  Timer.periodic(const Duration(seconds: 30), (_) => streams.check());
   if (!Desktop.available) return;
   final watcher = _ActivityWatcher(state);
   Timer.periodic(const Duration(seconds: 15), (_) => watcher.check());
@@ -71,6 +78,95 @@ String spacedName(String name) {
   final s = name.trim();
   if (s.contains(' ') || !RegExp(r'^[A-Z]').hasMatch(s)) return s;
   return s.replaceAllMapped(RegExp(r'([a-z])(?=[A-Z])'), (m) => '${m[1]} ');
+}
+
+/// Tells the server while you share your screen in a call, and when you stop.
+class _StreamWatcher {
+  _StreamWatcher(this.state);
+  final AppState state;
+
+  String? _sent; // where the server was last told you're live ("room:ID" or "call:ID"; null: it wasn't)
+  DateTime _sentAt = DateTime(0);
+  bool _sending = false;
+  DateTime _notBefore = DateTime(0); // after a failed try: when the next one may go
+  String? _live; // where you were live at the last check, and since when
+  DateTime _since = DateTime(0);
+
+  DateTime? _stoppedAt; // when your screen was last found no longer shared, in the call it was shared in
+  Timer? _lookAgain;
+
+  // Where you're live now, as it's sent (null: you aren't, or it's turned off).
+  String? get _where {
+    final voice = state.voice;
+    final id = voice.roomId;
+    if (!state.signedIn || !state.shareStreaming || id == null || !voice.connected) return null;
+    final call = voice.dmCall ? 'call:$id' : 'room:$id';
+    if (voice.sharingScreen) {
+      _stoppedAt = null;
+      return call;
+    }
+    // A screen shared again within a few seconds (the app changing its codec or quality) is still the same stream.
+    if (call != _live) return null;
+    final stopped = _stoppedAt ??= DateTime.now();
+    if (DateTime.now().difference(stopped) >= const Duration(seconds: 6)) return null;
+    _lookAgain ??= Timer(const Duration(seconds: 7), () {
+      _lookAgain = null;
+      unawaited(check());
+    });
+    return call;
+  }
+
+  // Runs whenever the call or the settings change (cheap: nothing is sent unless it's different), and twice a minute:
+  // the server is told again every 2 minutes while it lasts, as it takes a stream it stops hearing of to be over.
+  Future<void> check() async {
+    if (_sending) return;
+    if (!state.signedIn) {
+      _sent = null; // signed out: nothing to tell, and the next account starts clean
+      state.setMyStreaming(null);
+      return;
+    }
+    final where = _where;
+    final voice = state.voice;
+    if (where != _live) {
+      _live = where;
+      _since = DateTime.now();
+    }
+    state.setMyStreaming(
+      where == null
+          ? null
+          : voice.dmCall
+          ? Streaming(_since, callId: voice.roomId)
+          : Streaming(
+              _since,
+              serverId: voice.groupId,
+              serverName: state.groups.where((g) => g.id == voice.groupId).firstOrNull?.name,
+              roomId: voice.roomId,
+              roomName: voice.roomName,
+            ),
+    );
+    // Only this app's own stream is ever taken back: another of your devices may be the one that's live.
+    if (where == _sent && (where == null || DateTime.now().difference(_sentAt) < const Duration(minutes: 2))) return;
+    if (DateTime.now().isBefore(_notBefore)) return;
+    _sending = true;
+    var sent = false;
+    try {
+      final at = where?.indexOf(':') ?? -1;
+      await state.api.setStreaming(
+        roomId: where != null && where.startsWith('room:') ? where.substring(at + 1) : null,
+        callId: where != null && where.startsWith('call:') ? where.substring(at + 1) : null,
+      );
+      _sent = where;
+      _sentAt = DateTime.now();
+      sent = true;
+    } catch (e) {
+      // Offline, or a server from before this: tried again in half a minute, not at every change in the call.
+      debugPrint('Streaming: $e');
+      _notBefore = DateTime.now().add(const Duration(seconds: 30));
+    } finally {
+      _sending = false;
+    }
+    if (sent && _where != where) unawaited(check()); // it changed while that was on its way
+  }
 }
 
 class _ActivityWatcher {

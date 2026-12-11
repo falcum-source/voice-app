@@ -1706,6 +1706,28 @@ class VoiceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Watches [id]'s screen as soon as it's there: you just joined the call to watch it (Watch on their profile card),
+  /// and their screen takes a moment to arrive. Given up on after 15 seconds, or when you leave the call.
+  void watchSoon(String id) {
+    _watchSoon?.cancel();
+    var tries = 0;
+    bool look() {
+      if (!screens.any((s) => s.id == id && !s.isYou)) return false;
+      watch(id);
+      return true;
+    }
+
+    if (_room == null || look()) return;
+    _watchSoon = Timer.periodic(const Duration(milliseconds: 300), (timer) {
+      if (_room == null || look() || ++tries >= 50) {
+        timer.cancel();
+        if (_watchSoon == timer) _watchSoon = null;
+      }
+    });
+  }
+
+  Timer? _watchSoon;
+
   void stopWatching(String id) {
     if (!_watching.remove(id)) return;
     _announceWatching();
@@ -3613,6 +3635,8 @@ class VoiceController extends ChangeNotifier {
     _micStopped = false;
     serverMuted = false;
     _watching.clear();
+    _watchSoon?.cancel();
+    _watchSoon = null;
     for (final t in _stoppedScreens.values) {
       t.cancel();
     }

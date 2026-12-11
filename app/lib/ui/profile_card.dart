@@ -22,6 +22,7 @@ import 'profile_banner.dart';
 import 'report_dialog.dart';
 import 'font_choices.dart' show nameStyleOf;
 import 'role_name.dart' show RoleName;
+import 'screen_share.dart' show LiveBadge;
 import 'server_settings.dart' show RoleChip;
 import 'theme.dart';
 import 'voice_view.dart' show PersonVoiceControls;
@@ -85,6 +86,30 @@ Future<void> showProfile(
       case _OpenServer(:final id):
         if (!wide) Navigator.of(context).popUntil((route) => route.isFirst);
         await state.openGroup(id);
+      case _WatchStream(:final live):
+        // Joining a call to watch asks first, as clicking a voice room does.
+        if (!state.inCallOfStream(live) &&
+            state.askBeforeJoining &&
+            !await confirmJoinVoice(context, state, live.roomName ?? 'the call')) {
+          return;
+        }
+        if (!context.mounted) return;
+        final navigator = Navigator.of(context);
+        // Going there can close the page the card was opened from (a DM, when the stream is in a server): what goes
+        // wrong is still said, from the app's own window.
+        final app = Navigator.of(context, rootNavigator: true).context;
+        try {
+          if (!wide) navigator.popUntil((route) => route.isFirst);
+          await state.watchStream(person.id, live);
+          if (!wide && live.callId != null && state.chat != null) {
+            // On a phone a DM (with its call) opens as its own page, from the main screen.
+            final chat = state.chat!;
+            unawaited(navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, chat))));
+          }
+          if (app.mounted && state.voice.error != null) showError(app, state.voice.error!);
+        } catch (e) {
+          if (app.mounted) showError(app, e);
+        }
       case _Action(:final action):
         await _act(context, state, person, action, server: server, groupChat: groupChat);
     }
@@ -221,6 +246,12 @@ class _OpenProfile extends _After {
 class _OpenServer extends _After {
   _OpenServer(this.id);
   final String id;
+}
+
+/// Watch on "Streaming now": go to that call and watch their screen.
+class _WatchStream extends _After {
+  _WatchStream(this.live);
+  final Streaming live;
 }
 
 class _Action extends _After {
@@ -762,6 +793,26 @@ class _ProfileCardState extends State<_ProfileCard> {
                                 ]),
                               ),
                       ),
+                    // Sharing their screen in a call right now, with Watch when it's a call you can join.
+                    if ((isMe ? state.myStreaming : p.user.streaming) case final live?) ...[
+                      _box([
+                        const Row(
+                          children: [
+                            Text('STREAMING NOW', style: _section),
+                            SizedBox(width: 8),
+                            LiveBadge(small: true),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        _StreamingNow(
+                          live,
+                          isMe: isMe,
+                          watching: state.inCallOfStream(live) && state.voice.isWatching(person.id),
+                          onWatch: isMe || !live.canWatch ? null : () => Navigator.pop(context, _WatchStream(live)),
+                        ),
+                      ]),
+                      const SizedBox(height: 12),
+                    ],
                     // What they're doing, as their Windows app found it: a game, or an app they added.
                     if ((isMe ? state.myActivity : p.user.activity) case final playing?) ...[
                       _box([
@@ -1126,6 +1177,105 @@ class _Chip extends StatelessWidget {
   );
 }
 
+/// How long something has been going on since [start]: "Just started", "For 25 min", "For 2 h 5 min".
+String _forHowLong(DateTime start) {
+  final minutes = DateTime.now().difference(start).inMinutes;
+  if (minutes < 1) return 'Just started';
+  if (minutes < 60) return 'For $minutes min';
+  final hours = minutes ~/ 60;
+  return minutes % 60 == 0 ? 'For $hours h' : 'For $hours h ${minutes % 60} min';
+}
+
+/// Someone sharing their screen in a call: where (when it's a call you can see) and for how long (counting on while
+/// the card is open), with Watch ([onWatch]: null when you can't go and watch, or it's you).
+class _StreamingNow extends StatefulWidget {
+  const _StreamingNow(this.live, {required this.isMe, required this.watching, required this.onWatch});
+  final Streaming live;
+  final bool isMe;
+
+  /// You're already watching it.
+  final bool watching;
+  final VoidCallback? onWatch;
+
+  @override
+  State<_StreamingNow> createState() => _StreamingNowState();
+}
+
+class _StreamingNowState extends State<_StreamingNow> {
+  late final Timer _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 30), (_) => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _tick.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final live = widget.live;
+    final title =
+        live.roomName ??
+        (live.callId != null
+            ? (widget.isMe ? 'In a call' : 'In your call')
+            : (widget.isMe ? 'Sharing your screen' : 'Sharing their screen'));
+    final under = [if (live.roomName != null) ?live.serverName, _forHowLong(live.since)].join(' · ');
+    return Row(
+      children: [
+        Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(color: danger.withValues(alpha: .18), borderRadius: BorderRadius.circular(10)),
+          child: const Icon(Icons.live_tv_rounded, color: danger, size: 24),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+              ),
+              Text(
+                under,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: mutedText, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+        if (widget.watching)
+          const Padding(
+            padding: EdgeInsets.only(left: 8),
+            child: Text('Watching', style: TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600)),
+          )
+        else if (widget.onWatch != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 8),
+            child: FilledButton.icon(
+              onPressed: widget.onWatch,
+              icon: const Icon(Icons.play_arrow_rounded, size: 18),
+              label: const Text('Watch'),
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 /// A game someone is playing: its name and how long they've been at it (counting on while the card is open).
 class _Playing extends StatefulWidget {
   const _Playing(this.activity, {required this.userId, required this.api});
@@ -1155,13 +1305,7 @@ class _PlayingState extends State<_Playing> {
     super.dispose();
   }
 
-  String get _for {
-    final minutes = DateTime.now().difference(widget.activity.since).inMinutes;
-    if (minutes < 1) return 'Just started';
-    if (minutes < 60) return 'For $minutes min';
-    final hours = minutes ~/ 60;
-    return minutes % 60 == 0 ? 'For $hours h' : 'For $hours h ${minutes % 60} min';
-  }
+  String get _for => _forHowLong(widget.activity.since);
 
   Widget _iconOf(Uint8List png) => SizedBox(
     width: 40,
