@@ -752,63 +752,99 @@ class _Frame extends CustomPainter {
     );
   }
 
-  /// Flakes falling, each swaying a little; they come round again where they started, so the loop doesn't jump.
+  /// Flakes falling, drawn like doodles: little six-armed stars with a wobble, moved frame by frame like hand-drawn
+  /// animation. They come round again where they started, so the loop doesn't jump.
   void _snow(Canvas canvas, Size size) {
     final scale = (size.width / 360).clamp(.35, 1.4).toDouble();
-    final count = (size.width * size.height / 2600).clamp(10, 90).round();
+    final count = (size.width * size.height / 3200).clamp(8, 70).round();
     final random = Random(7);
-    final paint = Paint();
+    final t = _stepped;
     for (var i = 0; i < count; i++) {
       final x0 = random.nextDouble(), y0 = random.nextDouble(), phase = random.nextDouble();
       final speed = 1 + random.nextInt(2); // times down the card per loop
-      final r = (1 + random.nextDouble() * 1.8) * scale;
-      final y = ((y0 + time * speed) % 1) * (size.height + 10) - 5;
-      final x = x0 * size.width + sin((time * speed + phase) * 2 * pi) * 6 * scale;
-      paint.color = Colors.white.withValues(alpha: .35 + .35 * (r / (2.8 * scale)));
-      canvas.drawCircle(Offset(x, y), r, paint);
+      final r = (2.2 + random.nextDouble() * 2.6) * scale;
+      final y = ((y0 + t * speed) % 1) * (size.height + 10) - 5;
+      final x = x0 * size.width + sin((t * speed + phase) * 2 * pi) * 6 * scale;
+      final wobble = Random(_frame * 131 + i);
+      final turn = phase * pi + (wobble.nextDouble() - .5) * .5;
+      final flake = Path();
+      for (var arm = 0; arm < 3; arm++) {
+        final angle = turn + arm * pi / 3;
+        final d = Offset(cos(angle), sin(angle)) * r * (.85 + wobble.nextDouble() * .3);
+        flake
+          ..moveTo(x - d.dx, y - d.dy)
+          ..lineTo(x + d.dx, y + d.dy);
+      }
+      canvas.drawPath(flake, _inkLine(2.6 * scale, .5));
+      canvas.drawPath(
+        flake,
+        Paint()
+          ..color = Colors.white.withValues(alpha: .9)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.3 * scale
+          ..strokeCap = StrokeCap.round,
+      );
     }
   }
 
+  /// Hand-drawn effects move in steps (8 a second), not smoothly, and their lines wobble a little each step.
+  static const _frames = 48;
+  int get _frame => (time * _frames).floor() % _frames;
+  double get _stepped => _frame / _frames;
+  static const _inkColor = Color(0xFF16101E);
+  Paint _inkLine(double width, [double alpha = .85]) => Paint()
+    ..color = _inkColor.withValues(alpha: alpha)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = width
+    ..strokeJoin = StrokeJoin.round
+    ..strokeCap = StrokeCap.round;
+
   double _scale(Size size) => (size.width / 360).clamp(.3, 1.4).toDouble();
 
-  /// Rain falling slantwise, and now and then a bolt of lightning that lights the whole card up.
+  /// Rain falling slantwise as inked dashes, and now and then a cartoon bolt (a thick yellow zigzag with an ink
+  /// outline) that lights the whole card up.
   void _lightning(Canvas canvas, Size size) {
     final scale = _scale(size);
+    final t = _stepped;
     // Rain.
     final random = Random(11);
     final rain = Paint()
-      ..color = const Color(0xFFB9C8FF).withValues(alpha: .22)
-      ..strokeWidth = 1 * scale
+      ..color = const Color(0xFFCFE0FF).withValues(alpha: .45)
+      ..strokeWidth = 1.4 * scale
       ..strokeCap = StrokeCap.round;
-    final drops = (size.width * size.height / 3000).clamp(8, 70).round();
+    final drops = (size.width * size.height / 3600).clamp(6, 55).round();
     for (var i = 0; i < drops; i++) {
       final x0 = random.nextDouble(), y0 = random.nextDouble();
-      final speed = 4 + random.nextInt(3);
-      final len = (8 + random.nextDouble() * 8) * scale;
-      final y = ((y0 + time * speed) % 1) * (size.height + len * 2) - len;
+      final speed = 3 + random.nextInt(2);
+      final len = (7 + random.nextDouble() * 6) * scale;
+      final y = ((y0 + t * speed) % 1) * (size.height + len * 2) - len;
       final x = (x0 * (size.width + 40 * scale)) - (y / size.height) * 30 * scale;
-      canvas.drawLine(Offset(x, y), Offset(x - len * .3, y + len), rain);
+      final from = Offset(x, y), to = Offset(x - len * .3, y + len);
+      canvas.drawLine(from, to, _inkLine(3 * scale, .35));
+      canvas.drawLine(from, to, rain);
     }
-    // Strikes: a few a loop, each a quick flicker that fades.
+    // Strikes: a few a loop, each a quick flicker that fades. Timed on the smooth clock so the flicker stays quick.
     const loop = 6.0, starts = [.12, .47, .8];
     for (var k = 0; k < starts.length; k++) {
-      final t = (time - starts[k]) * loop; // seconds since this strike
-      if (t < 0 || t > .45) continue;
-      final a = t < .07 ? 1.0 : t < .12 ? .25 : t < .18 ? .9 : 1 - (t - .18) / .27;
+      final since = (time - starts[k]) * loop; // seconds since this strike
+      if (since < 0 || since > .45) continue;
+      final a = since < .07 ? 1.0 : since < .12 ? .25 : since < .18 ? .9 : 1 - (since - .18) / .27;
       if (a <= 0) continue;
-      canvas.drawRect(Offset.zero & size, Paint()..color = Colors.white.withValues(alpha: .14 * a));
+      canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0xFFFFF6C8).withValues(alpha: .12 * a));
       final r = Random(k * 31 + 3);
+      final wobble = Random(_frame * 53 + k);
+      double j() => (wobble.nextDouble() - .5) * 3 * scale;
       final bolt = Path();
-      var x = size.width * (.2 + r.nextDouble() * .6), y = 0.0;
+      var x = size.width * (.2 + r.nextDouble() * .6), y = -4.0;
       bolt.moveTo(x, y);
       final end = size.height * (.5 + r.nextDouble() * .4), step = size.height / 11;
       Offset? fork;
       final forkAt = 3 + r.nextInt(3);
       var n = 0;
       while (y < end) {
-        x += (r.nextDouble() - .5) * 36 * scale;
+        x += (r.nextDouble() - .5) * 40 * scale;
         y += step * (.6 + r.nextDouble() * .6);
-        bolt.lineTo(x, y);
+        bolt.lineTo(x + j(), y + j());
         if (++n == forkAt) fork = Offset(x, y);
       }
       if (fork != null) {
@@ -818,52 +854,61 @@ class _Frame extends CustomPainter {
         for (var i = 0; i < 3; i++) {
           fx += dir * (10 + r.nextDouble() * 16) * scale;
           fy += step * (.4 + r.nextDouble() * .5);
-          bolt.lineTo(fx, fy);
+          bolt.lineTo(fx + j(), fy + j());
         }
       }
+      // Ink outline under a thick yellow line, then a thin white core: a cartoon bolt.
+      canvas.drawPath(bolt, _inkLine(13 * scale, .9 * a)..strokeJoin = StrokeJoin.miter);
       canvas.drawPath(
         bolt,
         Paint()
-          ..color = const Color(0xFF9FB2FF).withValues(alpha: .8 * a)
+          ..color = const Color(0xFFFFD83A).withValues(alpha: a)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 7 * scale
-          ..strokeJoin = StrokeJoin.round
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 6 * scale),
+          ..strokeWidth = 8 * scale
+          ..strokeJoin = StrokeJoin.miter
+          ..strokeCap = StrokeCap.round,
       );
       canvas.drawPath(
         bolt,
         Paint()
           ..color = Colors.white.withValues(alpha: a)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2 * scale
+          ..strokeWidth = 1.6 * scale
           ..strokeJoin = StrokeJoin.round,
       );
     }
   }
 
-  /// Soft grey puffs rising from the bottom, growing and fading as they go.
+  /// Cartoon puffs rising from the bottom: little clouds (a few bumps) in flat grey with an ink outline, growing
+  /// and fading as they go, moved frame by frame.
   void _smoke(Canvas canvas, Size size) {
     final scale = _scale(size);
     final random = Random(5);
-    final count = (size.width * size.height / 9000).clamp(6, 26).round();
+    final t = _stepped;
+    final count = (size.width * size.height / 12000).clamp(5, 18).round();
     for (var i = 0; i < count; i++) {
       final x0 = random.nextDouble(), phase = random.nextDouble(), shade = random.nextDouble();
-      final p = (time + phase) % 1;
-      final r = (16 + 34 * p) * scale;
+      final p = (t + phase) % 1;
+      final r = (10 + 22 * p) * scale;
       final y = size.height + r - p * (size.height + r * 2);
       final x = x0 * size.width + sin((p * 1.5 + phase) * 2 * pi) * 18 * scale + p * 16 * scale;
-      final alpha = sin(p * pi) * .2;
-      canvas.drawCircle(
-        Offset(x, y),
-        r,
-        Paint()
-          ..color = Color.lerp(const Color(0xFF8C8C96), const Color(0xFFD6D6DE), shade)!.withValues(alpha: alpha)
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * .6),
+      final alpha = sin(p * pi);
+      final wobble = Random(_frame * 71 + i);
+      var puff = Path();
+      for (final (dx, dy, k) in [(-.55, .2, .62), (.5, .25, .58), (0.0, -.15, .8), (-.1, .35, .6)]) {
+        final c = Offset(x + dx * r + (wobble.nextDouble() - .5) * 2 * scale, y + dy * r + (wobble.nextDouble() - .5) * 2 * scale);
+        puff = Path.combine(PathOperation.union, puff, Path()..addOval(Rect.fromCircle(center: c, radius: r * k)));
+      }
+      canvas.drawPath(
+        puff,
+        Paint()..color = Color.lerp(const Color(0xFF9A9AA6), const Color(0xFFDCDCE4), shade)!.withValues(alpha: .55 * alpha),
       );
+      canvas.drawPath(puff, _inkLine(2.2 * scale, .8 * alpha));
     }
   }
 
-  /// Flames licking up from the bottom, with sparks rising above them.
+  /// Flames licking up from the bottom, drawn like a cartoon: flat colours with an ink outline that "boils" (the
+  /// lines wobble a little from frame to frame, a few frames a second, like hand-drawn animation), and sparks rising.
   void _fire(Canvas canvas, Size size) {
     final scale = _scale(size);
     final glow = Rect.fromLTRB(0, size.height * .6, size.width, size.height);
@@ -873,120 +918,139 @@ class _Frame extends CustomPainter {
         ..shader = LinearGradient(
           begin: Alignment.bottomCenter,
           end: Alignment.topCenter,
-          colors: [const Color(0xFFFF5A00).withValues(alpha: .4), const Color(0x00FF5A00)],
+          colors: [const Color(0xFFFF5A00).withValues(alpha: .3), const Color(0x00FF5A00)],
         ).createShader(glow),
     );
-    // Tongues of flame in three layers (red outside, yellow in the middle), each flickering and swaying.
+    const yellow = Color(0xFFFFE08A), orange = Color(0xFFFF8A1A), red = Color(0xFFE5401A), ink = _inkColor;
+    // Drawn frame by frame, not smoothly: that's what makes it look hand-drawn. The loop still joins up.
+    final frame = _frame;
+    final t = _stepped;
     final random = Random(9);
-    const yellow = Color(0xFFFFE08A), orange = Color(0xFFFF8A1A), red = Color(0xFFD8300C);
-    final gap = 26 * scale;
+    final gap = 30 * scale;
     final tongues = (size.width / gap).ceil() + 1;
-    final base = size.height * .16;
+    final base = size.height * .15;
     final flames = [
       for (var i = 0; i < tongues; i++)
         (
-          x: i * gap + (random.nextDouble() - .5) * gap * .6,
+          x: i * gap + (random.nextDouble() - .5) * gap * .5,
           tall: .7 + random.nextDouble() * .6,
           beat: 2 + random.nextInt(3),
           phase: random.nextDouble(),
+          lean: random.nextBool() ? 1.0 : -1.0,
         ),
     ];
-    for (final (color, height, width, alpha) in [(red, 1.0, 1.0, .7), (orange, .72, .72, .8), (yellow, .42, .45, .85)]) {
-      final paint = Paint()
-        ..color = color.withValues(alpha: alpha)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * scale);
-      for (final f in flames) {
-        final flicker = .75 + .25 * sin((time * f.beat + f.phase) * 2 * pi);
+    final bottom = size.height + 4 * scale;
+    // One flame: a teardrop with wavy sides and a curled tip, its points nudged a little each frame.
+    Path tongue(double x, double h, double w, double sway, double lean, Random wobble) {
+      double j() => (wobble.nextDouble() - .5) * 2.4 * scale;
+      final tip = Offset(x + sway + lean * w * .35 + j(), bottom - h + j());
+      return Path()
+        ..moveTo(x - w + j(), bottom)
+        ..cubicTo(x - w * 1.15 + j(), bottom - h * .3, x - w * .2 + j(), bottom - h * .45, x - w * .55 + j(), bottom - h * .62 + j())
+        ..cubicTo(x - w * .7 + j(), bottom - h * .78, tip.dx - lean * w * .5 + j(), tip.dy + h * .12, tip.dx, tip.dy)
+        ..cubicTo(tip.dx + lean * w * .1 + j(), tip.dy + h * .25, x + w * .6 + j(), bottom - h * .5, x + w * .5 + j(), bottom - h * .35 + j())
+        ..cubicTo(x + w * .9 + j(), bottom - h * .3, x + w * 1.1 + j(), bottom - h * .15, x + w + j(), bottom)
+        ..close();
+    }
+
+    final outline = Paint()
+      ..color = ink.withValues(alpha: .85)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2 * scale
+      ..strokeJoin = StrokeJoin.round
+      ..strokeCap = StrokeCap.round;
+    for (final (color, height, width) in [(red, 1.0, 1.0), (orange, .68, .66), (yellow, .38, .4)]) {
+      final fill = Paint()..color = color;
+      for (var i = 0; i < flames.length; i++) {
+        final f = flames[i];
+        final flicker = .78 + .22 * sin((t * f.beat + f.phase) * 2 * pi);
         final h = base * f.tall * flicker * height;
-        final w = gap * .75 * width;
-        final sway = sin((time * (f.beat - 1) + f.phase * 2) * 2 * pi) * 5 * scale;
-        final bottom = size.height + 2;
-        final tip = Offset(f.x + sway, bottom - h);
-        canvas.drawPath(
-          Path()
-            ..moveTo(f.x - w, bottom)
-            ..cubicTo(f.x - w, bottom - h * .45, tip.dx - w * .15, tip.dy + h * .3, tip.dx, tip.dy)
-            ..cubicTo(tip.dx + w * .15, tip.dy + h * .3, f.x + w, bottom - h * .45, f.x + w, bottom)
-            ..close(),
-          paint,
-        );
+        final w = gap * .62 * width;
+        final sway = sin((t * (f.beat - 1) + f.phase * 2) * 2 * pi) * 4 * scale;
+        final path = tongue(f.x, h, w, sway, f.lean, Random(frame * 977 + i * 31 + (height * 10).round()));
+        canvas.drawPath(path, fill);
+        canvas.drawPath(path, outline);
       }
     }
-    // Sparks.
-    final sparks = (size.width / 30).clamp(4, 20).round();
+    // Sparks: little inked diamonds, on the same frames as the flames.
+    final sparks = (size.width / 34).clamp(3, 16).round();
     for (var i = 0; i < sparks; i++) {
       final x0 = random.nextDouble(), phase = random.nextDouble();
-      final p = (time + phase) % 1;
-      final y = size.height - p * size.height * .65;
+      final p = (t + phase) % 1;
+      final y = size.height - p * size.height * .6;
       final x = x0 * size.width + sin((p * 3 + phase) * 2 * pi) * 10 * scale;
-      final flicker = .6 + .4 * sin((time * 12 + i) * 2 * pi);
-      canvas.drawCircle(
-        Offset(x, y),
-        1.6 * scale,
-        Paint()..color = yellow.withValues(alpha: (1 - p) * flicker),
+      final r = 3 * scale * (1 - p * .6);
+      final spark = Path()
+        ..moveTo(x, y - r)
+        ..lineTo(x + r * .6, y)
+        ..lineTo(x, y + r)
+        ..lineTo(x - r * .6, y)
+        ..close();
+      canvas.drawPath(spark, Paint()..color = yellow.withValues(alpha: 1 - p));
+      canvas.drawPath(
+        spark,
+        Paint()
+          ..color = ink.withValues(alpha: (1 - p) * .8)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2 * scale
+          ..strokeJoin = StrokeJoin.round,
       );
     }
   }
 
-  /// Two waves rolling along the bottom, and bubbles rising.
+  /// Cartoon waves along the bottom: flat blue bands with an ink outline along their tops, moved frame by frame,
+  /// and inked bubbles rising.
   void _water(Canvas canvas, Size size) {
     final scale = _scale(size);
-    Path wave(double level, double amp, double length, double shift) {
-      final path = Path()..moveTo(0, size.height);
-      for (var x = 0.0; x <= size.width + 4; x += 4) {
-        path.lineTo(x, level + sin((x / length + shift) * 2 * pi) * amp);
+    final t = _stepped;
+    final wobble = Random(_frame * 17);
+    Path wave(double level, double amp, double length, double shift, {bool open = false}) {
+      final path = Path();
+      for (var x = -4.0; x <= size.width + 8; x += 8) {
+        final y = level + sin((x / length + shift) * 2 * pi) * amp + (wobble.nextDouble() - .5) * 1.4 * scale;
+        x < 0 ? path.moveTo(x, y) : path.lineTo(x, y);
       }
+      if (open) return path;
       return path
-        ..lineTo(size.width, size.height)
+        ..lineTo(size.width + 8, size.height + 4)
+        ..lineTo(-4, size.height + 4)
         ..close();
     }
 
-    final back = wave(size.height * .84, 6 * scale, 220 * scale, -time * 2);
-    final front = wave(size.height * .88, 5 * scale, 160 * scale, time * 3);
-    final area = Rect.fromLTRB(0, size.height * .8, size.width, size.height);
-    canvas.drawPath(back, Paint()..color = const Color(0xFF2FA8E0).withValues(alpha: .3));
+    final back = (level: size.height * .83, amp: 7 * scale, length: 220 * scale, shift: -t * 2);
+    final front = (level: size.height * .88, amp: 6 * scale, length: 160 * scale, shift: t * 3);
+    canvas.drawPath(wave(back.level, back.amp, back.length, back.shift), Paint()..color = const Color(0xFF2386C4).withValues(alpha: .75));
+    canvas.drawPath(wave(back.level, back.amp, back.length, back.shift, open: true), _inkLine(2 * scale, .7));
+    canvas.drawPath(wave(front.level, front.amp, front.length, front.shift), Paint()..color = const Color(0xFF3FB4EC));
+    final top = wave(front.level, front.amp, front.length, front.shift, open: true);
+    canvas.drawPath(top, _inkLine(2.2 * scale));
+    // A white highlight just under the front wave's top, like a doodled shine.
+    canvas.save();
+    canvas.translate(0, 4 * scale);
     canvas.drawPath(
-      front,
+      top,
       Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [const Color(0xFF4CC3F5).withValues(alpha: .5), const Color(0xFF0B4A78).withValues(alpha: .7)],
-        ).createShader(area),
-    );
-    // The front wave's crest catching the light.
-    final crest = Path();
-    for (var x = 0.0; x <= size.width + 4; x += 4) {
-      final y = size.height * .88 + sin((x / (160 * scale) + time * 3) * 2 * pi) * 5 * scale;
-      if (x == 0) {
-        crest.moveTo(x, y);
-      } else {
-        crest.lineTo(x, y);
-      }
-    }
-    canvas.drawPath(
-      crest,
-      Paint()
-        ..color = Colors.white.withValues(alpha: .35)
+        ..color = Colors.white.withValues(alpha: .6)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.5 * scale,
+        ..strokeWidth = 1.6 * scale
+        ..strokeCap = StrokeCap.round,
     );
+    canvas.restore();
     // Bubbles.
     final random = Random(13);
-    final count = (size.width / 22).clamp(5, 24).round();
-    final ring = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1 * scale;
+    final count = (size.width / 26).clamp(4, 20).round();
     for (var i = 0; i < count; i++) {
       final x0 = random.nextDouble(), phase = random.nextDouble();
       final speed = 1 + random.nextInt(2);
-      final p = (time * speed + phase) % 1;
-      final r = (1.5 + random.nextDouble() * 3) * scale;
+      final p = (t * speed + phase) % 1;
+      final r = (2.5 + random.nextDouble() * 3) * scale;
       final y = size.height + r - p * size.height * .55;
       final x = x0 * size.width + sin((p * 3 + phase) * 2 * pi) * 5 * scale;
       final alpha = p < .1 ? p / .1 : 1 - (p - .1) / .9;
-      ring.color = Colors.white.withValues(alpha: .5 * alpha);
-      canvas.drawCircle(Offset(x, y), r, ring);
+      final c = Offset(x, y);
+      canvas.drawCircle(c, r, Paint()..color = const Color(0xFFBFEAFF).withValues(alpha: .35 * alpha));
+      canvas.drawCircle(c, r, _inkLine(1.4 * scale, .7 * alpha));
+      canvas.drawCircle(c + Offset(-r * .35, -r * .35), r * .25, Paint()..color = Colors.white.withValues(alpha: .9 * alpha));
     }
   }
 
