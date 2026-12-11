@@ -426,12 +426,7 @@ class CallControls extends StatelessWidget {
       ],
       if (VoiceController.canShareScreen && voice.connected) ...[
         gap,
-        _RoundButton(
-          icon: voice.sharingScreen ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded,
-          label: voice.sharingScreen ? 'Stop sharing' : 'Share your screen',
-          active: voice.sharingScreen,
-          onTap: () => toggleScreenShare(context, voice),
-        ),
+        _ShareButton(voice),
       ],
       gap,
       _RoundButton(
@@ -442,6 +437,28 @@ class CallControls extends StatelessWidget {
         onTap: voice.leave,
       ),
     ],
+  );
+}
+
+/// Shares your screen. While you're live: a menu above the button to stop, or to change the stream's settings
+/// (on phones it stops straight away; see [toggleScreenShare]).
+class _ShareButton extends StatelessWidget {
+  const _ShareButton(this.voice, {this.small = false});
+  final VoiceController voice;
+  final bool small;
+
+  @override
+  Widget build(BuildContext context) => _RoundButton(
+    small: small,
+    icon: voice.sharingScreen ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded,
+    label: !voice.sharingScreen
+        ? 'Share your screen'
+        : VoiceController.choosesWhatToShare
+        ? 'Stop or change your stream'
+        : 'Stop sharing',
+    active: voice.sharingScreen,
+    // This button's own context: the menu opens from it.
+    onTap: () => toggleScreenShare(context, voice),
   );
 }
 
@@ -758,10 +775,13 @@ class VoiceStatusCard extends StatelessWidget {
                 ),
               ),
               if (voice.sharingScreen)
-                IconButton(
-                  tooltip: 'Stop streaming',
-                  onPressed: () => voice.setScreenShare(false),
-                  icon: const Icon(Icons.stop_screen_share_outlined, color: danger),
+                // The menu to stop or change the stream opens from this button.
+                Builder(
+                  builder: (context) => IconButton(
+                    tooltip: VoiceController.choosesWhatToShare ? 'Stop or change your stream' : 'Stop streaming',
+                    onPressed: () => toggleScreenShare(context, voice),
+                    icon: const Icon(Icons.stop_screen_share_outlined, color: danger),
+                  ),
                 )
               else if (VoiceController.canShareScreen && voice.connected)
                 IconButton(
@@ -1258,15 +1278,7 @@ class DmCallPanel extends StatelessWidget {
                               if (voice.connected) ...[const SizedBox(width: 12), _CameraButton(voice, small: true)],
                               if (VoiceController.canShareScreen && voice.connected) ...[
                                 const SizedBox(width: 12),
-                                _RoundButton(
-                                  small: true,
-                                  icon: voice.sharingScreen
-                                      ? Icons.stop_screen_share_rounded
-                                      : Icons.screen_share_rounded,
-                                  label: voice.sharingScreen ? 'Stop sharing' : 'Share your screen',
-                                  active: voice.sharingScreen,
-                                  onTap: () => toggleScreenShare(context, voice),
-                                ),
+                                _ShareButton(voice, small: true),
                               ],
                               const SizedBox(width: 12),
                               _RoundButton(
