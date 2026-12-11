@@ -3256,6 +3256,19 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (chats.some(g => calls.has(g.id))) await checkCalls();
   }));
 
+  // The app closed a room's voice before it was properly in it (you hung up or picked another room while it was
+  // still connecting): LiveKit may have had you there for a moment, and nothing else says you've gone. This device
+  // is taken out of the room if it's still there, and everyone with the group open sees it at once.
+  app.post('/api/rooms/:roomId/left', auth, route(async req => {
+    const { room, group } = roomFor(req);
+    const device = deviceId(req.body?.device);
+    if (!device) fail(400, 'Missing device.');
+    // Only a connection from before this: the app may be on its way back into the room (as in /api/voice/leave).
+    await liveKit.removeDevice(voiceRoom(room.id), req.user.id, device, Date.now());
+    liveKit.forget(voiceRoom(room.id));
+    groupChanged(group.id);
+  }));
+
   // What your app says about you in a room's voice: microphone off, deafened (see voiceState). Everyone with the group
   // open sees it at once. Kept until the server restarts; only shown while you're in the room.
   const voiceStates = new Map();
@@ -3287,7 +3300,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.post('/api/rooms/:roomId/joined', auth, route(async req => {
     const { room, group } = roomFor(req);
     const vr = voiceRoom(room.id);
-    liveKit.forget(vr);
+    // The group's other rooms are asked about afresh too: you may have just left one of them (or closed it while it
+    // was still connecting), and what was known a moment ago would show you in both.
+    for (const other of q.rooms.all(group.id)) liveKit.forget(voiceRoom(other.id));
     // In with a pass from before the room was limited to some roles: out again.
     if (!chat.joinsRoom(room, group, req.user.id)) {
       await liveKit.removeParticipant(vr, req.user.id);
@@ -3545,6 +3560,18 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       timer: setTimeout(() => stopRinging(group.id), RING_MS),
     });
     ringChanged(group.id);
+  }));
+
+  // The app closed the call before it was properly in it (as /api/rooms/:roomId/left): this device is taken out of
+  // it if it's still there, and the others' lists stop showing you in the call.
+  app.post('/api/dms/:chatId/call/left', auth, route(async req => {
+    const group = memberChat(req);
+    const device = deviceId(req.body?.device);
+    if (!device) fail(400, 'Missing device.');
+    await liveKit.removeDevice(callRoom(group.id), req.user.id, device, Date.now());
+    liveKit.forget(callRoom(group.id));
+    dmsChanged(group.id, null);
+    if (calls.has(group.id)) await checkCalls();
   }));
 
   // Each call that's going: a line in its chat says who started it and, once everyone has left, how long it lasted.
