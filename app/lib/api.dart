@@ -2504,7 +2504,7 @@ class Api {
   Future<Group> addGroupGifEmoji(String groupId, String url, String name) =>
       _groupFrom(_send('POST', '/api/me/custom-emojis/gif', {'url': url, 'name': name, 'groupId': groupId}));
 
-  /// Puts up an emoji of your own (PNG, JPEG, WebP or GIF, up to 1 MB).
+  /// Puts up an emoji of your own (PNG, JPEG or WebP up to 1 MB, GIF up to 3 MB).
   Future<MyEmojis> addMyEmoji(String name, Uint8List bytes, String type) async => MyEmojis.fromJson(
     jsonDecode(
           utf8.decode(
