@@ -64,8 +64,9 @@ class StreamOut extends ChangeNotifier {
   static final instance = StreamOut._();
   static const _channel = MethodChannel('destinova/stream');
 
-  /// In the Android and iPhone apps.
-  static bool get available => isAndroid || isIOS;
+  /// In the Android and iPhone test apps only, until it has been tried enough to go live (the user says when; see
+  /// CLAUDE.md). A live iPhone build leaves the streaming library out as well (ios/Podfile).
+  static bool get available => const bool.fromEnvironment('TEST_APP') && (isAndroid || isIOS);
 
   /// Whether your voice can be turned on and off while streaming (the iPhone's extension reads it once, at the start).
   static bool get micChangesLive => isAndroid;

@@ -40,10 +40,19 @@ end
 
 # The screen sharing extension streams to Twitch and YouTube with HaishinKit (Broadcast/SampleHandler.swift). Its
 # build settings reach the extension through Broadcast/Broadcast.xcconfig.
-target 'Broadcast' do
-  use_frameworks!
+# Test builds only for now: a live build (TEST_APP=false, set by build.yml and codemagic.yaml) leaves HaishinKit out,
+# and SampleHandler.swift then builds without the streaming (#if canImport(HaishinKit)), as the extension was before
+# it. Take the condition away when streaming goes live (with StreamOut.available in lib/stream_out.dart).
+if ENV['TEST_APP'] != 'false'
+  target 'Broadcast' do
+    use_frameworks!
 
-  pod 'HaishinKit', '1.9.9'
+    pod 'HaishinKit', '1.9.9'
+  end
+else
+  # A Pods folder kept from a test build: its settings for the extension mustn't reach a live build.
+  require 'fileutils'
+  FileUtils.rm_rf(File.join(File.dirname(File.realpath(__FILE__)), 'Pods', 'Target Support Files', 'Pods-Broadcast'))
 end
 
 post_install do |installer|

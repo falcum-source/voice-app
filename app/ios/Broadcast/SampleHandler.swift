@@ -9,7 +9,10 @@
 import AVFoundation
 import CoreMedia
 import Darwin
+// Only in test builds for now (ios/Podfile): without it, the streaming below is left out.
+#if canImport(HaishinKit)
 import HaishinKit
+#endif
 import ReplayKit
 import OSLog
 import VideoToolbox
@@ -239,6 +242,7 @@ final class AppSound {
     }
 }
 
+#if canImport(HaishinKit)
 /// Streaming the screen to Twitch, YouTube or another RTMP server, straight from this extension with HaishinKit
 /// (lib/stream_out.dart). The app "arms" it just before it opens the Start Broadcast sheet: it writes where to stream
 /// to into `stream_out.json` in the shared app group; a broadcast started within two minutes of that is a stream,
@@ -624,3 +628,18 @@ final class StreamVoice {
         return made
     }
 }
+#else
+/// A live build has no streaming to Twitch or YouTube yet (ios/Podfile leaves HaishinKit out): never armed, so every
+/// broadcast is a screen shared in a call.
+final class StreamOut {
+    var onEnd: ((String) -> Void)?
+
+    static func armed(in container: URL) -> StreamOut? { nil }
+
+    func start() {}
+
+    func stop() {}
+
+    func append(_ sampleBuffer: CMSampleBuffer, type: RPSampleBufferType) {}
+}
+#endif
