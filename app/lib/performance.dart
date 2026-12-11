@@ -285,6 +285,9 @@ class PerformanceRecorder extends ChangeNotifier {
     _lastSending.clear();
     _wasSharing = null;
     _lastAsked = null;
+    _lastPath = null;
+    _pathReadings.clear();
+    _pings.clear();
     _lastScreenSound = null;
     _wasWatching.clear();
     _lastPlace = null;
@@ -464,6 +467,10 @@ class PerformanceRecorder extends ChangeNotifier {
   final _lastSending = <String, bool>{};
   bool? _wasSharing;
   String? _lastAsked;
+  // The voice connection's path (UDP or TCP, direct or through the relay) and ping, while in a call.
+  String? _lastPath;
+  final _pathReadings = <String, int>{};
+  final _pings = <int>[];
   String? _lastScreenSound;
   final _wasWatching = <String>{};
 
@@ -632,6 +639,7 @@ class PerformanceRecorder extends ChangeNotifier {
           }
         }
         _noteChanges(sample, voice);
+        _notePath(sample.time, VoiceController.connectionPath(reports), voice.ping);
         samples.add(sample);
         if (samples.length > maxSamples) samples.removeAt(0);
       }
@@ -641,6 +649,17 @@ class PerformanceRecorder extends ChangeNotifier {
     } finally {
       _sampling = false;
     }
+  }
+
+  void _notePath(DateTime at, String? path, int? ping) {
+    if (path != null) {
+      _pathReadings[path] = (_pathReadings[path] ?? 0) + 1;
+      if (ping != null) _pings.add(ping);
+      if (path != _lastPath) {
+        _event(at, 'Voice connection: $path${ping == null ? '' : ' (ping $ping ms)'}');
+      }
+    }
+    _lastPath = path;
   }
 
   void _event(DateTime at, String what) {
@@ -1023,6 +1042,15 @@ class PerformanceRecorder extends ChangeNotifier {
     if (VoiceController.playTrouble case final trouble?) b.writeln('Watching: $trouble');
     final serverCodecs = voice.serverVideoCodecs;
     if (serverCodecs != null) b.writeln('Voice server takes: $serverCodecs');
+    if (_pathReadings.isNotEmpty) {
+      final paths = _pathReadings.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+      b.writeln('Voice connection: ${paths.map((e) => '${e.key} in ${e.value} readings').join('; ')}');
+    }
+    if (_pings.isNotEmpty) {
+      final sorted = [..._pings]..sort();
+      final average = (_pings.reduce((a, b) => a + b) / _pings.length).round();
+      b.writeln('Ping: $average ms average, ${sorted[sorted.length ~/ 2]} ms middle, ${sorted.last} ms highest');
+    }
     if (VoiceController.playsHere case final plays? when plays.isNotEmpty) {
       b.writeln('This app says it plays: ${plays.join(', ')}');
     }

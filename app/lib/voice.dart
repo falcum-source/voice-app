@@ -1254,6 +1254,37 @@ class VoiceController extends ChangeNotifier {
     return best == null ? null : max(1, (best * 1000).round());
   }
 
+  /// How the call's connections in use reach the voice server, for the performance report: "UDP, direct" (the
+  /// fastest), "TCP, direct" (UDP blocked), or "through the relay (UDP/TCP/TLS)", with each distinct path joined by
+  /// " + " (you out and the others in can differ). Null while not in a call or not known.
+  static String? connectionPath(List<rtc.StatsReport> reports) {
+    final byId = {for (final r in reports) r.id: r};
+    final selected = {
+      for (final r in reports)
+        if (r.type == 'transport' && r.values['selectedCandidatePairId'] is String) r.values['selectedCandidatePairId'],
+    };
+    final paths = <String>{};
+    for (final r in reports) {
+      if (r.type != 'candidate-pair') continue;
+      final v = r.values;
+      final inUse = selected.isNotEmpty
+          ? selected.contains(r.id)
+          : v['state'] == 'succeeded' && (v['nominated'] == true || v['selected'] == true);
+      if (!inUse) continue;
+      final local = byId[v['localCandidateId']]?.values;
+      if (local == null) continue;
+      final protocol = '${local['protocol'] ?? '?'}'.toUpperCase();
+      if (local['candidateType'] == 'relay') {
+        final relay = local['relayProtocol'];
+        paths.add('through the relay (${relay == null ? protocol : '$relay'.toUpperCase()})');
+      } else {
+        paths.add('$protocol, direct');
+      }
+    }
+    if (paths.isEmpty) return null;
+    return (paths.toList()..sort()).join(' + ');
+  }
+
   /// How good your connection is, 0 (lost) to 3 (great), measured on this device: the worse of the ping and how much
   /// sound is lost on the way (yours to the voice server, and the others' to you). Null while it isn't known yet.
   ///
