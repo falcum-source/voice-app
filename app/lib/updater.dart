@@ -35,7 +35,7 @@ bool get canAutoUpdate =>
 bool get canUpdateInBackground => !kIsWeb && defaultTargetPlatform == TargetPlatform.android && appVersion.isNotEmpty;
 
 /// Windows: whether this is the app's first start in this Windows session (since the computer started or someone
-/// signed in), from the "--session=<sign-in id>:<boot time>" the runner passes (main.cpp). Only then does the app look
+/// signed in), from the `--session=<sign-in id>:<boot time>` the runner passes (main.cpp). Only then does the app look
 /// for an update as it opens. Remembers this session, so the next start in it says no. Without the argument (an older
 /// runner), always yes.
 bool firstStartThisSession(SharedPreferences prefs, List<String> args) {
