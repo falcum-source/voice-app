@@ -2738,6 +2738,11 @@ class Api {
   /// Tells the server you're now in a room's voice, so the others see you at once.
   Future<void> joinedVoice(String roomId) => _send('POST', '/api/rooms/$roomId/joined');
 
+  /// A room's voice (or with [call] a DM's or group chat's call) was closed before this app was properly in it: the
+  /// server takes this device out of it if it's still there, and tells everyone who sees the room.
+  Future<void> droppedVoice(String id, {required bool call}) =>
+      _send('POST', call ? '/api/dms/$id/call/left' : '/api/rooms/$id/left', {'device': device});
+
   /// "Stay" in the "Still there?" popup: the server's own time alone in [roomId] starts again too (server/alone.mjs).
   Future<void> stayInVoice(String roomId) => _send('POST', '/api/rooms/$roomId/stay');
 

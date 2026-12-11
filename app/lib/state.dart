@@ -40,6 +40,14 @@ class AppState extends ChangeNotifier {
           .catchError((Object _) {})
           .then((_) => loadDms().catchError((Object _) {})),
     );
+    // A room picked and left again (or swapped for another) before its connection was up: the server is told, so
+    // you don't stay listed in it next to the room you're really in.
+    voice.onJoinDropped = (roomId, {required dmCall}) => unawaited(
+      api.droppedVoice(roomId, call: dmCall).catchError((Object _) {}).then((_) {
+        unawaited(loadDms().catchError((Object _) {}));
+        return reloadGroup(quiet: true);
+      }),
+    );
     voice.onStayAlone = (roomId) => unawaited(api.stayInVoice(roomId).catchError((Object _) {}));
     // Muted or deafened in a server's room: everyone with the server open sees it (a DM call shows only to those in it).
     voice.onAnnounce = (roomId, {required micOff, required deafened}) {
