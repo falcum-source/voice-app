@@ -401,8 +401,8 @@
     .gl-src { display: flex; flex-direction: column; gap: 4px; padding: 4px; border-radius: 9px; border: 2px solid transparent; color: var(--muted);
               transition: border-color .2s; }
     .gl-src i { display: block; height: 44px; border-radius: 6px; background: linear-gradient(140deg, #2b3446, #1b1d22); }
-    .gl-src.game i { background: radial-gradient(60% 60% at 50% 55%, rgba(255,255,255,.18) 0 8%, transparent 9%), linear-gradient(160deg, #23706a, #3f2d7a); }
-    .gl.picked .gl-src.game { border-color: var(--accent); color: var(--text); }
+    .gl-src.gl-game i { background: radial-gradient(60% 60% at 50% 55%, rgba(255,255,255,.18) 0 8%, transparent 9%), linear-gradient(160deg, #23706a, #3f2d7a); }
+    .gl.picked .gl-src.gl-game { border-color: var(--accent); color: var(--text); }
     .gl-q, .gl-sound { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
     .gl-q small, .gl-sound small { flex: 1; color: #dfe2e7; font-size: 11.5px; font-weight: 600; }
     .gl-q span { padding: 3px 7px; border-radius: 999px; background: #2a2d33; color: var(--muted); font-size: 10.5px; transition: background .2s, color .2s; }
@@ -769,7 +769,7 @@
               <div class="gl-dialog">
                 <b class="gl-title">Go live</b>
                 <div class="gl-seg"><span class="on">Screens</span><span>Windows</span><span>Camera</span></div>
-                <div class="gl-pick"><span class="gl-src game"><i></i>Game</span><span class="gl-src"><i></i>Desktop</span></div>
+                <div class="gl-pick"><span class="gl-src gl-game"><i></i>Game</span><span class="gl-src"><i></i>Desktop</span></div>
                 <div class="gl-q"><small>Quality</small><span class="q720">720p, 30 fps</span><span class="q1080">1080p, 60 fps</span></div>
                 <div class="gl-sound"><small>Share sound</small><i class="sw"></i></div>
                 <div class="gl-go"><span>Cancel</span><i>Go live</i></div>
