@@ -74,13 +74,18 @@ void main() {
 
   testWidgets('Enter opens the top hit', (tester) async {
     final (state, context) = await _app(tester);
-    unawaited(showMessageSearch(context, state, null));
+    var closed = false;
+    unawaited(showMessageSearch(context, state, null).whenComplete(() => closed = true));
     await _frames(tester);
     await tester.enterText(find.byType(TextField), 'appea');
     await _frames(tester);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await _frames(tester);
+    expect(closed, isTrue, reason: 'Enter closes the search');
     expect(find.byType(AppearanceSettings), findsOneWidget);
+    // The search is closed but still fading out (its closing animation is longer than these frames since the
+    // smoother slide-in): its text box is gone once that's over.
+    await _frames(tester);
     expect(find.byType(TextField), findsNothing);
   });
 }

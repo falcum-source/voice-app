@@ -3778,9 +3778,12 @@ class MembersView extends StatelessWidget {
                       ),
                   ],
                 ),
-                // Their roles show on their profile card (tap them), not here. Their custom status does show.
+                // Their roles show on their profile card (tap them), not here. What they're doing now does (streaming,
+                // a game, an app they added), as under their name in a DM; else their custom status.
                 subtitle: state.isBlocked(m.id)
                     ? const Text('Blocked', style: TextStyle(color: danger))
+                    : ActivityLine.has(m.activity, m.streaming != null, m.live.firstOrNull)
+                    ? ActivityLine(activity: m.activity, streaming: m.streaming != null, live: m.live.firstOrNull)
                     : _customStatus(m) == null
                     ? null
                     : CustomStatusLine(_customStatus(m)),
