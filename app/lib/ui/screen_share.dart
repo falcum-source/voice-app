@@ -13,18 +13,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../api.dart' show DmChat, shownName;
+import '../api.dart' show shownName;
 import '../desktop.dart';
 import '../hevc_extension.dart';
 import '../main.dart' show AppScope;
-import '../state.dart' show AppState;
 import '../page_title.dart' show setPageFullScreen;
 import '../track_volume.dart' show maxPersonVolume;
 import '../voice.dart';
-import 'chat_view.dart' show ChatView;
-import 'custom_emoji.dart' show ServerAvatar;
-import 'dms_view.dart' show DmAvatar, DmList, newMessage;
-import 'home_screen.dart' show channelIcon;
+import 'phone_chat_box.dart';
 import 'snowfall.dart' show SnowShield;
 import 'stream_stats.dart';
 import 'theme.dart';
@@ -50,7 +46,7 @@ Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
     label: choice.label,
     quality: choice.quality,
     withSound: choice.sound,
-    h265: choice.h265,
+    fresh: true,
   );
 }
 
@@ -63,13 +59,10 @@ class ShareChoice {
     required this.label,
     required this.quality,
     this.sound,
-    this.h265,
   });
   final String? sourceId;
   /// Whether [sourceId] is an app's window (closing the app ends the stream).
   final bool window;
-  /// Whether it goes out in H.265 (null where that can't be chosen).
-  final bool? h265;
   /// Whether the screen's sound goes too (null for a camera, which has none).
   final bool? sound;
   final String? cameraId;
@@ -122,8 +115,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
 
   ScreenQuality get _quality => VoiceController.fitting(_picked, _screenHeight);
   late bool _sound = widget.voice.shareScreenSound;
-  late bool _h265 = widget.voice.shareInH265;
-  bool _canH265 = false;
+  bool _canBetter = false;
   _ShareKind _kind = _ShareKind.screen;
   final _sources = <String, DesktopCapturerSource>{};
   List<MediaDevice>? _cameras;
@@ -146,9 +138,9 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
         ..add(desktopCapturer.onNameChanged.stream.listen(changed));
       unawaited(_loadSources());
     }
-    unawaited(VoiceController.canShareH265().then((can) {
-      if (mounted && can) setState(() => _canH265 = true);
-    }));
+    unawaited(() async {
+      if (await VoiceController.canShareIn('av1') && mounted) setState(() => _canBetter = true);
+    }());
   }
 
   @override
@@ -216,7 +208,6 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
           cameraId: camera.deviceId,
           label: camera.label.isEmpty ? 'Camera' : camera.label,
           quality: _quality,
-          h265: _canH265 ? _h265 : null,
         );
       case _ShareKind.screen:
       case _ShareKind.window:
@@ -229,7 +220,6 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
           label: source.name,
           quality: _quality,
           sound: _sound,
-          h265: _canH265 ? _h265 : null,
         );
     }
   }
@@ -338,29 +328,27 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
                 ],
               ),
             ],
-            if (_canH265)
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                dense: true,
-                value: _h265,
-                onChanged: (on) => setState(() => _h265 = on ?? false),
-                title: const Text('Share in H.265'),
-                subtitle: const Text(
-                  'Sharper at the same bitrate, made on your graphics card. While someone watches who can’t play '
-                  'H.265, your screen goes out in H.264 instead.',
-                  style: TextStyle(color: mutedText, fontSize: 12),
-                ),
+            if (_canBetter) ...[
+              const SizedBox(height: 10),
+              const Text(
+                'The codec is chosen for you: AV1 when your graphics card makes it and everyone watching plays it, '
+                'H.264 otherwise. It follows who watches while you’re live.',
+                style: TextStyle(color: mutedText, fontSize: 12),
               ),
-            if (_canH265 && VoiceController.h265Trouble != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Text(
-                  'H.265 didn’t start on this computer, so your screen goes out in H.264 until you open the app again. '
-                  'Why: ${VoiceController.h265Trouble}',
-                  style: const TextStyle(color: mutedText, fontSize: 12),
-                ),
-              ),
+              for (final failed in VoiceController.codecTrouble.entries)
+                if (failed.key == 'av1')
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      VoiceController.codecGone(failed.key)
+                          ? '${failed.key == 'av1' ? 'AV1' : 'H.265'} didn’t start on this computer, so it’s left '
+                                'out. Why: ${failed.value}'
+                          : '${failed.key == 'av1' ? 'AV1' : 'H.265'} didn’t start last time; going live tries it '
+                                'again. Why: ${failed.value}',
+                      style: const TextStyle(color: mutedText, fontSize: 12),
+                    ),
+                  ),
+            ],
             if (_limitNote() case final note?) ...[
               const SizedBox(height: 6),
               Text(note, style: const TextStyle(color: mutedText, fontSize: 12)),
@@ -1384,9 +1372,9 @@ class CallDock extends StatefulWidget {
 }
 
 class _CallDockState extends State<CallDock> {
-  static const _hideAfter = Duration(seconds: 1);
+  static const _hideAfter = Duration(milliseconds: 500);
   /// How near the edge (in logical pixels) the mouse brings the controls back.
-  static const _edgeZone = 140.0;
+  static const _edgeZone = 90.0;
 
   bool _shown = true;
   bool _onDock = false;
@@ -1404,11 +1392,8 @@ class _CallDockState extends State<CallDock> {
   void _dragChat(DragUpdateDetails d) =>
       // Every move adds up, also several before the next frame (else the box falls behind the mouse).
       setState(() => _chatAt = _chatShownAt += d.delta);
-  DmChat? _dm;
-  /// The Servers tab, the server picked there (its channels listed) and the channel open from it.
-  bool _servers = false;
-  String? _serverId;
-  String? _channelId;
+  /// What's open in the box (kept while it's closed).
+  final _chatPlace = ChatBoxPlace();
 
   @override
   void initState() {
@@ -1440,11 +1425,11 @@ class _CallDockState extends State<CallDock> {
     ignoring: !_shown,
     child: AnimatedSlide(
       offset: _shown ? Offset.zero : away,
-      duration: const Duration(milliseconds: 160),
+      duration: const Duration(milliseconds: 120),
       curve: Curves.easeOutCubic,
       child: AnimatedOpacity(
         opacity: _shown ? 1 : 0,
-        duration: const Duration(milliseconds: 160),
+        duration: const Duration(milliseconds: 120),
         child: MouseRegion(
           onEnter: (_) {
             _onDock = true;
@@ -1533,302 +1518,6 @@ class _CallDockState extends State<CallDock> {
     );
   }
 
-  // Your DMs in a small box shaped like a phone, in a corner over the stream: your conversations, and one opened in
-  // it (Back to the list). Opening one opens it in the app too, so it's there once full screen closes. Minimize
-  // shrinks it to a pill (who you're texting, and unread messages); tapping that brings the box back.
-  Widget _chatBox(BuildContext context, Size box) {
-    final state = AppScope.of(context);
-    return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => setState(() => _chatSmall = true)},
-      child: ListenableBuilder(
-        listenable: state,
-        builder: (context, _) {
-          final chat = state.chat;
-          final dm = _dm;
-          // A DM, or a server's text channel, open in the box (while it's still the one open in the app).
-          final dmChat = dm != null && chat != null && chat.channelId == dm.channelId ? chat : null;
-          final channelChat = dmChat == null && _channelId != null && chat?.channelId == _channelId ? chat : null;
-          final group = state.group?.id == _serverId ? state.group : null;
-          final channel = channelChat == null ? null : group?.channels.where((c) => c.id == _channelId).firstOrNull;
-          final pickingChannel = dmChat == null && channelChat == null && _servers && _serverId != null;
-          if (_chatSmall) {
-            return _chatPill(
-              state,
-              dmChat != null
-                  ? DmAvatar(dm!, myId: state.user?.id ?? '', size: 28)
-                  : channelChat != null && group != null
-                  ? ServerAvatar(group.id, group.name, icon: group.icon, size: 28)
-                  : null,
-              dmChat != null
-                  ? dm!.title
-                  : channelChat != null
-                  ? '#${channel?.name ?? channelChat.channelName}'
-                  : _servers
-                  ? 'Servers'
-                  : 'Messages',
-            );
-          }
-          // The top bar: Back and what's open, or the tabs; then Minimize and Close.
-          final List<Widget> top;
-          if (dmChat != null) {
-            top = [
-              IconButton(
-                tooltip: 'All messages',
-                icon: const Icon(Icons.arrow_back_rounded),
-                onPressed: () => setState(() => _dm = null),
-              ),
-              DmAvatar(dm!, myId: state.user?.id ?? '', size: 28),
-              const SizedBox(width: 8),
-              Expanded(child: _boxTitle(dm.title)),
-            ];
-          } else if (channelChat != null || pickingChannel) {
-            top = [
-              IconButton(
-                tooltip: channelChat != null ? 'All channels' : 'All servers',
-                icon: const Icon(Icons.arrow_back_rounded),
-                onPressed: () => setState(() => channelChat != null ? _channelId = null : _serverId = null),
-              ),
-              if (group != null) ...[
-                ServerAvatar(group.id, group.name, icon: group.icon, size: 28),
-                const SizedBox(width: 8),
-              ],
-              Expanded(
-                child: _boxTitle(
-                  channelChat != null ? '#${channel?.name ?? channelChat.channelName}' : (group?.name ?? 'Loading…'),
-                ),
-              ),
-            ];
-          } else {
-            top = [
-              const SizedBox(width: 8),
-              _tab('Messages', !_servers, () => setState(() => _servers = false)),
-              _tab('Servers', _servers, () => setState(() => _servers = true)),
-              const Spacer(),
-              if (!_servers)
-                IconButton(
-                  tooltip: 'New message or group chat',
-                  icon: const Icon(Icons.edit_square, size: 20),
-                  onPressed: () => newMessage(context, state),
-                ),
-            ];
-          }
-          final Widget body;
-          if (dmChat != null) {
-            body = ChatView(state, dmChat, showHeader: false, showCall: false, key: ObjectKey(dmChat));
-          } else if (channelChat != null) {
-            body = ChatView(state, channelChat, showHeader: false, showCall: false, key: ObjectKey(channelChat));
-          } else if (pickingChannel) {
-            body = group == null
-                ? const Center(child: CircularProgressIndicator())
-                : ListView(
-                    padding: const EdgeInsets.all(8),
-                    children: [
-                      for (final c in group.channels)
-                        _boxRow(
-                          leading: Icon(channelIcon(c), color: mutedText, size: 20),
-                          title: c.name,
-                          unread: c.mentions > 0 ? c.mentions : 0,
-                          bold: c.unread > 0,
-                          onTap: () {
-                            state.openChannel(c);
-                            setState(() => _channelId = c.id);
-                          },
-                        ),
-                    ],
-                  );
-          } else if (_servers) {
-            body = state.groups.isEmpty
-                ? const Center(
-                    child: Text("You're not in any servers yet.", style: TextStyle(color: mutedText)),
-                  )
-                : ListView(
-                    padding: const EdgeInsets.all(8),
-                    children: [
-                      for (final g in state.groups)
-                        _boxRow(
-                          leading: ServerAvatar(g.id, g.name, icon: g.icon, size: 34),
-                          title: g.name,
-                          unread: g.mentions,
-                          bold: g.unread,
-                          onTap: () {
-                            setState(() {
-                              _serverId = g.id;
-                              _channelId = null;
-                            });
-                            unawaited(state.openGroup(g.id).catchError((Object _) {}));
-                          },
-                        ),
-                    ],
-                  );
-          } else {
-            body = DmList(
-              state,
-              showHeader: false,
-              onOpen: (dm) {
-                state.openDmChat(dm);
-                setState(() => _dm = dm);
-              },
-            );
-          }
-          return Container(
-            width: box.width,
-            height: box.height,
-            decoration: BoxDecoration(
-              color: const Color(0xF0111215),
-              border: Border.all(color: Colors.white.withValues(alpha: .12), width: 1.5),
-              borderRadius: BorderRadius.circular(28),
-              boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Its top bar moves the box around the stream.
-                MouseRegion(
-                  cursor: SystemMouseCursors.move,
-                  child: GestureDetector(
-                    onPanUpdate: _dragChat,
-                    child: Container(
-                      height: 56,
-                      padding: const EdgeInsets.only(left: 6, right: 4, top: 4),
-                      decoration: BoxDecoration(
-                        border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: .08))),
-                      ),
-                      child: Row(
-                        children: [
-                          ...top,
-                          IconButton(
-                            tooltip: 'Minimize',
-                            icon: const Icon(Icons.minimize_rounded),
-                            onPressed: () => setState(() => _chatSmall = true),
-                          ),
-                          IconButton(
-                            tooltip: 'Close',
-                            icon: const Icon(Icons.close_rounded),
-                            onPressed: () => setState(() => _chatOpen = false),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                Expanded(child: body),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _boxTitle(String text) =>
-      Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700));
-
-  // Messages or Servers at the top of the box.
-  Widget _tab(String label, bool on, VoidCallback onTap) => Padding(
-    padding: const EdgeInsets.only(right: 4),
-    child: Material(
-      color: on ? cardColor : Colors.transparent,
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          child: Text(
-            label,
-            style: TextStyle(fontWeight: FontWeight.w700, color: on ? Colors.white : mutedText),
-          ),
-        ),
-      ),
-    ),
-  );
-
-  // A server or channel in the box's lists: its picture or sign, name (bold while unread) and @mentions.
-  Widget _boxRow({
-    required Widget leading,
-    required String title,
-    required int unread,
-    required bool bold,
-    required VoidCallback onTap,
-  }) => Material(
-    color: Colors.transparent,
-    borderRadius: BorderRadius.circular(8),
-    child: InkWell(
-      borderRadius: BorderRadius.circular(8),
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-        child: Row(
-          children: [
-            leading,
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
-                  color: bold ? Colors.white : mutedText,
-                ),
-              ),
-            ),
-            if (unread > 0)
-              Badge(label: Text(unread > 99 ? '99+' : '$unread'), backgroundColor: danger, textColor: Colors.white),
-          ],
-        ),
-      ),
-    ),
-  );
-
-  // The chat box minimized: what's open in it (or Messages, Servers), and how many DMs you haven't read.
-  Widget _chatPill(AppState state, Widget? picture, String title) {
-    final unread = state.dmUnread;
-    // Dragged, it moves (with the box it opens into); tapped, it opens.
-    return GestureDetector(
-      onPanUpdate: _dragChat,
-      child: Material(
-        color: const Color(0xF0111215),
-        shape: StadiumBorder(side: BorderSide(color: Colors.white.withValues(alpha: .12), width: 1.5)),
-        elevation: 6,
-        child: InkWell(
-          customBorder: const StadiumBorder(),
-          onTap: () => setState(() => _chatSmall = false),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                picture ?? const Padding(padding: EdgeInsets.all(4), child: Icon(Icons.chat_bubble_rounded, size: 20)),
-                const SizedBox(width: 8),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 180),
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ),
-                if (unread > 0) ...[
-                  const SizedBox(width: 8),
-                  Badge(label: Text(unread > 99 ? '99+' : '$unread'), backgroundColor: danger, textColor: Colors.white),
-                ],
-                IconButton(
-                  tooltip: 'Close',
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.close_rounded, size: 18),
-                  onPressed: () => setState(() => _chatOpen = false),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   // The chat box where it goes: where you dragged it (it moves with the mouse, its size stays), or its corner; kept
   // wholly on the stream. Minimized, its pill sits where the box's bottom was, so it opens back into the same place.
   Widget _placedChatBox(BuildContext context, FullScreenControlsSide side, BoxConstraints size) {
@@ -1846,11 +1535,45 @@ class _CallDockState extends State<CallDock> {
       wanted.dy.clamp(0.0, math.max(0.0, size.maxHeight - height)),
     );
     _chatShownAt = at;
-    const pillHeight = 54.0;
+    // It grows out of (and shrinks back into) its bottom corner nearer the edge, fading: when it opens or closes, and
+    // between the box and its pill. Where nothing is drawn, clicks go through to the stream.
+    final corner = at.dx + width / 2 > size.maxWidth / 2 ? Alignment.bottomRight : Alignment.bottomLeft;
+    final pillCorner = Alignment(-1, corner.y); // the pill sits at the box's bottom left
     return Positioned(
       left: at.dx,
-      top: _chatSmall ? at.dy + height - pillHeight : at.dy,
-      child: _chatBox(context, Size(width, height)),
+      top: at.dy,
+      width: width,
+      height: height,
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 240),
+        reverseDuration: const Duration(milliseconds: 160),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        layoutBuilder: (current, previous) =>
+            Stack(alignment: Alignment.bottomLeft, children: [...previous, ?current]),
+        transitionBuilder: (child, animation) => FadeTransition(
+          opacity: animation,
+          child: ScaleTransition(
+            scale: Tween(begin: .82, end: 1.0).animate(animation),
+            alignment: child.key == const ValueKey('pill') ? pillCorner : corner,
+            child: child,
+          ),
+        ),
+        child: !_chatOpen
+            ? const SizedBox.shrink(key: ValueKey('closed'))
+            : KeyedSubtree(
+                key: ValueKey(_chatSmall ? 'pill' : 'box'),
+                child: PhoneChatBox(
+                  size: Size(width, height),
+                  place: _chatPlace,
+                  small: _chatSmall,
+                  onMinimize: () => setState(() => _chatSmall = true),
+                  onRestore: () => setState(() => _chatSmall = false),
+                  onClose: () => setState(() => _chatOpen = false),
+                  onDrag: _dragChat,
+                ),
+              ),
+      ),
     );
   }
 
@@ -2031,7 +1754,7 @@ class _CallDockState extends State<CallDock> {
                 // Your DMs in a box like a phone's, at first in the bottom corner away from the bar: bottom left
                 // when the bar is on the right, bottom right beside the dock (above it in a narrow window).
                 // Dragged by its top bar (or its pill), it stays where you put it, kept inside the stream.
-                if (widget.chat && _chatOpen) _placedChatBox(context, side, size),
+                if (widget.chat) _placedChatBox(context, side, size),
                 if (side == FullScreenControlsSide.right)
                   Positioned(
                     right: 20,

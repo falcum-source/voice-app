@@ -4,6 +4,11 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+/// An app with a window open (windows/runner/games.cpp): [name] is the program's own name for itself ("" if it has
+/// none); [game] is true when Windows itself takes it for a game (Game Bar's list of games, or it runs full screen with
+/// DirectX in front).
+typedef RunningApp = ({String path, String title, bool foreground, bool fullscreen, String name, bool game});
+
 class Desktop {
   Desktop._();
 
@@ -17,6 +22,10 @@ class Desktop {
   static void Function()? _onPerfGraphClosed;
   static void Function()? _onTrayQuit;
   static void Function()? _onTrayCheckUpdates;
+  static void Function(String target)? _onBannerClicked;
+
+  /// The in-game chat's window asked to close (Alt+F4 in it).
+  static void Function()? onGameChatCloseAsked;
 
   // What the Windows side sends: push to talk going down or up, the performance graph window closed.
   static void _listen() => _channel.setMethodCallHandler((call) async {
@@ -25,6 +34,8 @@ class Desktop {
     if (call.method == 'perfGraphClosed') _onPerfGraphClosed?.call();
     if (call.method == 'trayQuit') _onTrayQuit?.call();
     if (call.method == 'trayCheckUpdates') _onTrayCheckUpdates?.call();
+    if (call.method == 'bannerClicked' && call.arguments is String) _onBannerClicked?.call(call.arguments as String);
+    if (call.method == 'gameChatCloseAsked') onGameChatCloseAsked?.call();
   });
 
   static Future<T?> _call<T>(String method, [Map<String, Object?>? args]) async {
@@ -80,13 +91,71 @@ class Desktop {
   }
 
   /// The mute and deafen shortcuts (each a Windows key code | modifiers << 16, Ctrl 1, Shift 2, Alt 4; 0 for none),
-  /// heard anywhere in Windows: [onPress] hears 0 for mute, 1 for deafen.
-  static Future<void> setToggleKeys(int mute, int deafen, void Function(int which)? onPress) async {
+  /// heard anywhere in Windows: [onPress] hears 0 for mute, 1 for deafen, 2 for [chat] (the in-game chat's).
+  static Future<void> setToggleKeys(int mute, int deafen, void Function(int which)? onPress, {int chat = 0}) async {
     if (!available) return;
     _onToggleKey = onPress;
     _listen();
-    await _call('toggleKeys', {'mute': mute, 'deafen': deafen});
+    await _call('toggleKeys', {'mute': mute, 'deafen': deafen, 'chat': chat});
   }
+
+  /// A notification in the app's own style at the top of the screen (windows/runner/banner.cpp), in place of the one
+  /// showing: [title] who it's from, [subtitle] where ("" for a DM), [text] the message, the sender's picture
+  /// ([rgba], [width] x [height]; none: a circle of [color] with the title's first letter). Clicking it gives
+  /// [target] to [onClick]; [hideBanner] with its [about] takes it away. A call ringing for you has [answer] and
+  /// [decline]: its Answer and Decline buttons give those to [onClick] instead, and it stays while the call rings.
+  static Future<void> showBanner({
+    required String title,
+    required String subtitle,
+    required String text,
+    required String target,
+    required String about,
+    required int color,
+    Uint8List? rgba,
+    int width = 0,
+    int height = 0,
+    String answer = '',
+    String decline = '',
+    required void Function(String target) onClick,
+  }) async {
+    if (!available) return;
+    _onBannerClicked = onClick;
+    _listen();
+    await _call('bannerShow', {
+      'title': title,
+      'subtitle': subtitle,
+      'text': text,
+      'target': target,
+      'about': about,
+      'color': color,
+      'pixels': ?rgba,
+      'width': width,
+      'height': height,
+      'answer': answer,
+      'decline': decline,
+    });
+  }
+
+  static Future<void> hideBanner(String about) => _call('bannerHide', {'about': about});
+
+  /// Shows the in-game chat's box once it's drawn (see [gameChat]), in front with the keyboard.
+  static Future<void> revealGameChat() => _call('gameChatReveal');
+
+  /// Whether the window in front is one of this app's (its own dialogs and file pickers count); null where unknown.
+  static Future<bool?> foregroundIsOurs() => _call<bool>('foregroundOurs');
+
+  /// The in-game chat (lib/ui/game_overlay.dart), in a window of its own (windows/runner/chat_window.h): [on] makes
+  /// it ([width] x [height] at 100% scaling, over the window in front, invisible until [revealGameChat]) with a new
+  /// view of this app in it ([engine]: `PlatformDispatcher.engineId`), and gives the view's id; null when it couldn't.
+  /// Off closes it (stop drawing its view first) and gives the game the keyboard back.
+  static Future<int?> gameChat({required bool on, int engine = 0, int width = 0, int height = 0}) async {
+    _listen();
+    final view = await _call<int>('gameChat', {'on': on, 'engine': engine, 'width': width, 'height': height});
+    return view == null || view < 0 ? null : view;
+  }
+
+  /// Moves the in-game chat's window with the mouse (from its top bar, while the button is down).
+  static Future<void> dragGameChat() => _call('gameChatDrag');
 
   /// Puts the app's icon in the system tray ([tooltip] when hovered) or takes it away (windows/runner/tray.cpp).
   /// Clicking it brings the window back; [onQuit] hears Quit in its menu, [onCheckUpdates] Check for updates (the
@@ -126,6 +195,15 @@ class Desktop {
     required String status,
     required String detail,
   }) => _call('perfGraphUpdate', {'readings': readings, 'hasGpu': hasGpu, 'status': status, 'detail': detail});
+
+  /// What the in-game overlay shows (windows/runner/overlay.cpp, see lib/ui/game_overlay.dart): on, corner (0 top
+  /// left, 1 top right, 2 bottom left, 3 bottom right), size, opacity, onlyTalking, onlyFullScreen, title and members
+  /// (each name, picture, color, speaking, muted, deafened, you).
+  static Future<void> updateOverlay(Map<String, Object?> args) => _call('overlayUpdate', args);
+
+  /// A picture for the overlay, under [key]: [rgba] is [width] x [height], red green blue alpha, top row first.
+  static Future<void> overlayPicture(String key, int width, int height, Uint8List rgba) =>
+      _call('overlayPicture', {'key': key, 'width': width, 'height': height, 'pixels': rgba});
 
   /// Waits for the next key or mouse button pressed (Escape cancels): its code, the modifiers held with it (Ctrl 1,
   /// Shift 2, Alt 4) and its name. With [combo], Ctrl, Shift and Alt alone don't count: they're held with a key.
@@ -189,7 +267,7 @@ class Desktop {
 
   /// The other apps with a window open (windows/runner/games.cpp): each one's program path, window title, whether it's
   /// in front or covers its whole screen, and its own name for itself ("" if none). Empty where that can't be read.
-  static Future<List<({String path, String title, bool foreground, bool fullscreen, String name})>> runningApps() async {
+  static Future<List<RunningApp>> runningApps() async {
     final got = await _call<List<Object?>>('runningApps');
     return [
       for (final a in got ?? const [])
@@ -200,6 +278,7 @@ class Desktop {
             foreground: a['foreground'] == true,
             fullscreen: a['fullscreen'] == true,
             name: a['name'] as String? ?? '',
+            game: a['game'] == true,
           ),
     ];
   }

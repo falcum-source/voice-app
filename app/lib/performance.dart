@@ -285,6 +285,9 @@ class PerformanceRecorder extends ChangeNotifier {
     _lastSending.clear();
     _wasSharing = null;
     _lastAsked = null;
+    _lastPath = null;
+    _pathReadings.clear();
+    _pings.clear();
     _lastScreenSound = null;
     _wasWatching.clear();
     _lastPlace = null;
@@ -464,6 +467,10 @@ class PerformanceRecorder extends ChangeNotifier {
   final _lastSending = <String, bool>{};
   bool? _wasSharing;
   String? _lastAsked;
+  // The voice connection's path (UDP or TCP, direct or through the relay) and ping, while in a call.
+  String? _lastPath;
+  final _pathReadings = <String, int>{};
+  final _pings = <int>[];
   String? _lastScreenSound;
   final _wasWatching = <String>{};
 
@@ -632,6 +639,7 @@ class PerformanceRecorder extends ChangeNotifier {
           }
         }
         _noteChanges(sample, voice);
+        _notePath(sample.time, VoiceController.connectionPath(reports), voice.ping);
         samples.add(sample);
         if (samples.length > maxSamples) samples.removeAt(0);
       }
@@ -641,6 +649,17 @@ class PerformanceRecorder extends ChangeNotifier {
     } finally {
       _sampling = false;
     }
+  }
+
+  void _notePath(DateTime at, String? path, int? ping) {
+    if (path != null) {
+      _pathReadings[path] = (_pathReadings[path] ?? 0) + 1;
+      if (ping != null) _pings.add(ping);
+      if (path != _lastPath) {
+        _event(at, 'Voice connection: $path${ping == null ? '' : ' (ping $ping ms)'}');
+      }
+    }
+    _lastPath = path;
   }
 
   void _event(DateTime at, String what) {
@@ -802,7 +821,7 @@ class PerformanceRecorder extends ChangeNotifier {
       q.label,
       if (voice.screenKbps != null) 'bitrate set to ${voice.screenKbps} kbit/s',
       if (lowered != null) 'sent at $lowered (the call\'s limit or the shared picture\'s size)',
-      if (voice.shareInH265) 'H.265' else 'H.264',
+      'codec chosen by the app',
       if (voice.sharingFrom != null) 'from ${voice.sharingFrom}',
     ].join(', ');
   }
@@ -1015,12 +1034,26 @@ class PerformanceRecorder extends ChangeNotifier {
       'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on (${look.snowQuality})' : 'off'}',
     );
     b.writeln('Sharing settings: ${_shareSettings(voice)}');
-    final h265Trouble = VoiceController.h265Trouble;
-    if (h265Trouble != null) b.writeln('H.265 given up on until the app is opened again: $h265Trouble');
+    for (final failed in VoiceController.codecTrouble.entries) {
+      final until = VoiceController.codecGone(failed.key) ? '' : ' until you go live again';
+      b.writeln('${failed.key == 'av1' ? 'AV1' : 'H.265'} given up on$until: ${failed.value}');
+    }
     if (voice.screenCodecNote case final note?) b.writeln(note);
     if (VoiceController.playTrouble case final trouble?) b.writeln('Watching: $trouble');
     final serverCodecs = voice.serverVideoCodecs;
     if (serverCodecs != null) b.writeln('Voice server takes: $serverCodecs');
+    if (_pathReadings.isNotEmpty) {
+      final paths = _pathReadings.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+      b.writeln('Voice connection: ${paths.map((e) => '${e.key} in ${e.value} readings').join('; ')}');
+    }
+    if (_pings.isNotEmpty) {
+      final sorted = [..._pings]..sort();
+      final average = (_pings.reduce((a, b) => a + b) / _pings.length).round();
+      b.writeln('Ping: $average ms average, ${sorted[sorted.length ~/ 2]} ms middle, ${sorted.last} ms highest');
+    }
+    if (VoiceController.playsHere case final plays? when plays.isNotEmpty) {
+      b.writeln('This app says it plays: ${plays.join(', ')}');
+    }
     final webrtc = WebRtcLibrary.reportLine;
     if (webrtc != null) b.writeln('WebRTC library: $webrtc');
     b.writeln();

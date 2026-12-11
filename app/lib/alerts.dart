@@ -1,6 +1,7 @@
 // Telling you something's new: a sound and a notification (when the app isn't in front) for a DM, a group chat
 // message, an @mention or a reply to you in a server, each as you chose in Settings → Notifications (by default a
-// sound for each); the ringtone while someone calls you; the unread number on the Windows taskbar button and in the website's
+// sound for each); the ringtone while someone calls you, and a notification with Answer and Decline while the app isn't
+// in front (the Windows app's own banner, Windows' own or Android's); the unread number on the Windows taskbar button and in the website's
 // tab, and a flashing taskbar button. Servers you muted stay quiet and out of the number. Do not disturb keeps it all
 // quiet but the number. Your choices and muted servers follow your account (see settings_sync.dart); whether this
 // device shows notifications at all is kept on the device.
@@ -8,6 +9,7 @@ import 'markdown.dart';
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -23,7 +25,7 @@ import 'desktop.dart';
 import 'notification_picture.dart';
 import 'page_title.dart';
 import 'sounds.dart';
-import 'ui/theme.dart' show appName, isTestApp;
+import 'ui/theme.dart' show Avatar, appName, isTestApp;
 
 /// What can tell you something: a message in a DM or a group chat, or in a server an @mention of you or a reply to you.
 enum AlertKind {
@@ -93,8 +95,20 @@ class Alerts extends ChangeNotifier {
     _changed();
   }
 
+  /// The Windows app: notifications in the app's own style, a card sliding down at the top of the screen like a
+  /// phone's (windows/runner/banner.cpp), instead of Windows' own. On unless turned off; kept on this device.
+  bool get ownBanners => Desktop.available && (_prefs.getBool('alerts.ownBanners') ?? true);
+
+  Future<void> setOwnBanners(bool on) async {
+    await _prefs.setBool('alerts.ownBanners', on);
+    notifyListeners();
+  }
+
   /// Opens what a notification was about: `dm:ID` or `group:ID`.
   void Function(String target)? onOpen;
+
+  /// Answer ([answer] true) or Decline was pressed on the notification of a call to you in the chat [chatId].
+  void Function(String chatId, bool answer)? onCallButton;
 
   /// A chat was read ('dm:…', 'mention:…', 'update:…'): the iPhone also takes its pushes for it away (push.dart).
   void Function(String about)? onDismiss;
@@ -290,7 +304,9 @@ class Alerts extends ChangeNotifier {
             guid: isTestApp ? '0d5f2f53-3a51-4f0b-9a57-7e3f3f8c2a14' : '6a0e8a8e-2f3c-4f39-8a3e-5c1b9f0d7e21',
           ),
         ),
-        onDidReceiveNotificationResponse: (response) => _opened(response.payload),
+        // A button (a call's Answer or Decline) gives its own id; the notification itself, its payload.
+        onDidReceiveNotificationResponse: (response) =>
+            _opened(response.actionId?.isNotEmpty == true ? response.actionId : response.payload),
       );
       _ready = true;
     } catch (e) {
@@ -317,11 +333,136 @@ class Alerts extends ChangeNotifier {
 
   void _opened(String? target) {
     if (target == null || target.isEmpty) return;
+    // A call's Answer or Decline: Decline leaves the window where it is (behind the game, say).
+    final call = RegExp(r'^call-(answer|decline):(.+)$').firstMatch(target);
+    if (call != null) {
+      final answer = call[1] == 'answer';
+      _callGone(call[2]!);
+      if (answer && Desktop.available) {
+        unawaited(windowManager.show());
+        unawaited(windowManager.focus());
+      }
+      onCallButton?.call(call[2]!, answer);
+      return;
+    }
     if (Desktop.available) {
       unawaited(windowManager.show());
       unawaited(windowManager.focus());
     }
     onOpen?.call(target);
+  }
+
+  // ---------- Calls ----------
+
+  // The calls to you known to be ringing (by chat), and those that got a notification, so each shows once and goes
+  // when it stops ringing.
+  final _ringing = <String>{};
+  final _callNotified = <String>{};
+  // The call whose card the Windows app's own banner shows: a message doesn't take its place meanwhile.
+  String? _callBanner;
+
+  /// The calls ringing for you now: while the app isn't in front, each new one gets a notification with Answer and
+  /// Decline (the in-app card shows it otherwise, see call_banner.dart). One that stops ringing takes it away.
+  Future<void> callsRinging(List<IncomingCall> calls) async {
+    final ids = {for (final c in calls) c.chatId};
+    for (final id in _ringing.difference(ids).toList()) {
+      _ringing.remove(id);
+      _callGone(id);
+    }
+    final fresh = [for (final c in calls) if (_ringing.add(c.chatId)) c];
+    // The website keeps its "started a call" message notification; the iPhone, its push.
+    if (fresh.isEmpty || kIsWeb || quiet() || !notificationsOn) return;
+    final inFront = await _appInFront();
+    if (inFront || pushActive()) return;
+    unawaited(Desktop.flash());
+    for (final c in fresh) {
+      if (_ringing.contains(c.chatId)) await _callNotice(c);
+    }
+  }
+
+  // Takes a call's notification away (it stopped ringing, or was answered or declined).
+  void _callGone(String chatId) {
+    _callNotified.remove(chatId);
+    if (_callBanner == chatId) _callBanner = null;
+    _dismiss('call:$chatId');
+  }
+
+  Future<void> _callNotice(IncomingCall c) async {
+    final who = shownName(c.fromName);
+    final answer = 'call-answer:${c.chatId}', decline = 'call-decline:${c.chatId}';
+    _callNotified.add(c.chatId);
+    if (ownBanners) {
+      _callBanner = c.chatId;
+      await _banner(
+        title: who,
+        text: c.isGroup ? 'is calling the group' : 'is calling you',
+        target: 'dm:${c.chatId}',
+        about: 'call:${c.chatId}',
+        from: c.fromName,
+        conversation: c.isGroup ? c.title : null,
+        answer: answer,
+        decline: decline,
+      );
+      return;
+    }
+    await _start();
+    if (!_ready) return;
+    Uint8List? picture;
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        picture = await Avatars.instance.still(c.fromName);
+      } catch (_) {}
+    }
+    final id = _nextId++;
+    (_showing['call:${c.chatId}'] ??= []).add(id);
+    try {
+      await _plugin.show(
+        id: id,
+        title: '$who is calling',
+        body: c.isGroup ? c.title : 'Incoming call',
+        payload: 'dm:${c.chatId}',
+        notificationDetails: NotificationDetails(
+          android: AndroidNotificationDetails(
+            'calls',
+            'Calls',
+            channelDescription: 'Someone calling you, with Answer and Decline.',
+            importance: Importance.max,
+            priority: Priority.max,
+            playSound: false, // the app plays its own ringtone
+            category: AndroidNotificationCategory.call,
+            ongoing: true,
+            autoCancel: false,
+            timeoutAfter: 90000, // taken away when it stops ringing; this in case that's missed
+            largeIcon: picture == null ? null : ByteArrayAndroidBitmap(picture),
+            actions: [
+              // Both open the app: Android runs a button that doesn't in an isolate of its own, without your sign-in.
+              AndroidNotificationAction(
+                decline,
+                'Decline',
+                showsUserInterface: true,
+                titleColor: const ui.Color(0xFFED4245),
+              ),
+              AndroidNotificationAction(
+                answer,
+                'Answer',
+                showsUserInterface: true,
+                titleColor: const ui.Color(0xFF3BA55C),
+              ),
+            ],
+          ),
+          windows: WindowsNotificationDetails(
+            scenario: WindowsNotificationScenario.incomingCall,
+            audio: WindowsNotificationAudio.silent(), // the app plays its own ringtone
+            actions: [
+              WindowsAction(content: 'Decline', arguments: decline, buttonStyle: WindowsButtonStyle.critical),
+              WindowsAction(content: 'Answer', arguments: answer, buttonStyle: WindowsButtonStyle.success),
+            ],
+          ),
+        ),
+      );
+    } catch (e) {
+      debugPrint('Couldn’t show a call notification: $e');
+    }
   }
 
   // ---------- What's new ----------
@@ -415,7 +556,8 @@ class Alerts extends ChangeNotifier {
           _tell(
             ping: false,
             sound: c.sound && !rings,
-            notify: c.notify,
+            // A call with its own notification (Answer and Decline) doesn't get a message one as well.
+            notify: c.notify && !(d.lastKind == 'call' && _callNotified.contains(d.id)),
             title: from == null ? d.title : d.lastFromName ?? shownName(from),
             body: sentText(d.lastText ?? 'New message'),
             target: 'dm:${d.id}',
@@ -443,6 +585,7 @@ class Alerts extends ChangeNotifier {
   /// Takes away the notifications about [about] (it's been read).
   void _dismiss(String about) {
     onDismiss?.call(about);
+    if (Desktop.available) unawaited(Desktop.hideBanner(about));
     final ids = _showing.remove(about);
     if (ids == null || !_ready) return;
     for (final id in ids) {
@@ -514,6 +657,18 @@ class Alerts extends ChangeNotifier {
     if (inFront) return;
     unawaited(Desktop.flash());
     if (!notify || !notificationsOn) return;
+    if (ownBanners) {
+      if (_callBanner != null) return; // a call's card is up: it stays
+      await _banner(
+        title: title,
+        text: plainMarkdown(body),
+        target: target,
+        about: about ?? target,
+        from: from,
+        conversation: conversation,
+      );
+      return;
+    }
     await _start();
     if (!_ready) return;
     final text = plainMarkdown(body);
@@ -571,6 +726,49 @@ class Alerts extends ChangeNotifier {
     } catch (e) {
       debugPrint('Couldn’t show a notification: $e');
     }
+  }
+
+  // The app's own notification at the top of the screen (see [ownBanners]), with the sender's picture.
+  Future<void> _banner({
+    required String title,
+    required String text,
+    required String target,
+    required String about,
+    String? from,
+    String? conversation,
+    String answer = '',
+    String decline = '',
+  }) async {
+    Uint8List? rgba;
+    var (width, height) = (0, 0);
+    if (from != null) {
+      try {
+        final still = await Avatars.instance.still(from);
+        if (still != null) {
+          final codec = await ui.instantiateImageCodec(still, targetWidth: 96, targetHeight: 96);
+          final image = (await codec.getNextFrame()).image;
+          final pixels = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
+          (width, height) = (image.width, image.height);
+          image.dispose();
+          codec.dispose();
+          rgba = pixels?.buffer.asUint8List();
+        }
+      } catch (_) {}
+    }
+    await Desktop.showBanner(
+      title: title,
+      subtitle: conversation ?? '',
+      text: text,
+      target: target,
+      about: about,
+      color: Avatar.colorFor(from ?? title).toARGB32(),
+      rgba: rgba,
+      width: width,
+      height: height,
+      answer: answer,
+      decline: decline,
+      onClick: _opened,
+    );
   }
 }
 

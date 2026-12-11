@@ -13,6 +13,7 @@ import 'audio_mode.dart';
 import 'background_warning.dart';
 import 'crash_reports.dart';
 import 'device_heat.dart';
+import 'freeze_watch.dart';
 import 'incoming_links.dart';
 import 'activity.dart';
 import 'idle.dart';
@@ -28,6 +29,7 @@ import 'ui/auth_screen.dart';
 import 'ui/call_banner.dart';
 import 'ui/screen_share.dart' show FullScreenControls;
 import 'ui/download_screen.dart';
+import 'ui/game_overlay.dart';
 import 'ui/home_screen.dart';
 import 'ui/middle_click_scroll.dart';
 import 'ui/mini_player.dart';
@@ -91,20 +93,31 @@ void launch(AppState state) {
   watchActivity(state);
   Appearance.instance.addListener(state.alerts.refreshTitle);
   final app = DestinovaApp(state);
-  runApp(app);
+  if (GameOverlay.available) {
+    // Windows: the main window's view, and the in-game chat's own window while it's open.
+    runWidget(GameChatViews(app: app, chat: (_) => GameChatApp(state)));
+  } else {
+    runApp(app);
+  }
   // A test Windows app started with its trial WebRTC library: it got this far, so the next start may use it again.
   Timer(const Duration(seconds: 10), WebRtcLibrary.confirmStarted);
   // Windows: if it's set to open when Windows starts, the entry points at this copy of the app.
   refreshStartWithWindows();
   // Windows: "Check for updates" in the tray icon's menu.
   if (hasCustomTitleBar) CloseToTray.setCheckUpdates(app.checkForUpdates);
+  // Windows: who's in your call, over the game you're playing.
+  GameOverlay.instance.start(state.prefs, state.voice);
+  // Windows: its shortcut opens your messages over the game.
+  state.voice.onChatKey = () => unawaited(GameChat.instance.toggle());
   // Alone in voice for 5 minutes: "Still there?" a minute before, and why you left afterwards.
   state.voice
     ..onAloneWarning = app.askStillThere
     ..onLeftAlone = app.tellLeftAlone;
   // Android: says so when voice stopped in the background because Android limits the app there.
   watchBackgroundLimits(state, app.showBackgroundLimitWarning);
-  // Android: if the app closed unexpectedly last time, says so, with the report to copy (and sends it to us).
+  // Windows: a freeze is written down with where it was stuck (freeze_watch.dart), sent like a crash.
+  FreezeWatch.start();
+  // Android and Windows: if the app closed unexpectedly last time, says so, with the report to copy (and sends it to us).
   unawaited(CrashReports.check(state.prefs, state.api).then((report) {
     if (report != null) app.showCrash(report);
   }));
@@ -408,6 +421,24 @@ class _RestyleState extends State<_Restyle> {
 }
 
 /// Gives every screen access to the app state.
+/// The in-game chat's own window (ui/game_overlay.dart): the same app (its state, look and text size), only its box.
+class GameChatApp extends StatelessWidget {
+  const GameChatApp(this.state, {super.key});
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) => AppScope(
+    state: state,
+    child: _Restyle(builder: (context) => MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: buildTheme(),
+      scrollBehavior: const AppScrollBehavior(),
+      builder: (context, child) => DestinovaApp._sized(context, child!),
+      home: const GameChatBox(),
+    )),
+  );
+}
+
 class AppScope extends InheritedWidget {
   const AppScope({super.key, required this.state, required super.child});
   final AppState state;

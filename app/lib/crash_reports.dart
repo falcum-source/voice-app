@@ -1,8 +1,9 @@
-// Why the Android app last closed unexpectedly (see MainActivity.kt): looked up at each start. A new one is sent to
-// the server for us to read, kept on the phone, and shown with a "Copy report" button so the person can send it to
-// us themselves (in Discord, for example).
+// Why the Android or Windows app last closed unexpectedly (see MainActivity.kt and windows/runner/crash_windows.h):
+// looked up at each start. A new one is sent to the server for us to read, kept on the device, and shown with a
+// "Copy report" button so the person can send it to us themselves (in Discord, for example).
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -18,7 +19,9 @@ class CrashReports {
 
   /// The newest unexpected close since the last start, as text to show and copy; null if there was none.
   static Future<String?> check(SharedPreferences prefs, Api api) async {
-    if (!isAndroid) return null;
+    final windows = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+    if (!isAndroid && !windows) return null;
+    final platform = windows ? 'Windows' : 'Android';
     try {
       final now = DateTime.now().millisecondsSinceEpoch;
       // The first time, the last three days (crashes from before this version are still on record).
@@ -27,12 +30,15 @@ class CrashReports {
       await prefs.setInt('crashCheckedAt', now);
       final reports = [for (final r in found?['reports'] as List? ?? const []) Map<String, dynamic>.from(r as Map)];
       if (found == null || reports.isEmpty) return null;
+      // A crash while the app was already closing (quit from the tray or the close button) is sent to us, but the
+      // person saw it close as they asked, so it isn't shown as "closed unexpectedly".
+      final shown = reports.where((r) => r['closing'] != true).toList();
       final device = found['device'] as String?;
       final os = found['os'] as String?;
       unawaited(
         api
             .sendCrashReports({
-              'platform': 'android',
+              'platform': platform.toLowerCase(),
               'appVersion': appVersion.isEmpty ? 'dev' : appVersion,
               'device': device,
               'os': os,
@@ -42,13 +48,18 @@ class CrashReports {
       );
       final text = StringBuffer()
         ..writeln('$appName crash report')
-        ..writeln('App: ${appVersion.isEmpty ? 'dev' : appVersion} (Android)')
-        ..writeln('Phone: $device, $os');
-      for (final r in reports) {
+        ..writeln('App: ${appVersion.isEmpty ? 'dev' : appVersion} ($platform)')
+        ..writeln('${windows ? 'Computer' : 'Phone'}: $device, $os');
+      if (shown.isEmpty) return null;
+      for (final r in shown) {
         final at = DateTime.fromMillisecondsSinceEpoch((r['at'] as num).toInt());
+        final froze = '${r['reason']}'.startsWith('FREEZE');
         text
           ..writeln()
-          ..writeln('Closed: ${at.toIso8601String().substring(0, 19).replaceFirst('T', ' ')} (${r['reason']})');
+          ..writeln(
+            '${froze ? 'Froze' : 'Closed'}: ${at.toIso8601String().substring(0, 19).replaceFirst('T', ' ')} '
+            '(${r['reason']})',
+          );
         if (r['description'] case final String d) text.writeln('Details: $d');
         if (r['trace'] case final String t when t.isNotEmpty) text.writeln(t.trim());
       }

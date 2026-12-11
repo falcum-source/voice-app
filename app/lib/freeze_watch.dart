@@ -1,0 +1,43 @@
+// The Windows app tells windows/runner/crash_windows.cpp every second that its code runs and how long ago its window
+// was last drawn. When either stops for 8 seconds, it writes down where every thread was stuck, and the report is sent
+// at the next start like a crash (crash_reports.dart).
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
+
+class FreezeWatch {
+  FreezeWatch._();
+
+  static const _channel = MethodChannel('destinova/crashes');
+  static Timer? _timer;
+  static DateTime _drawn = DateTime.now();
+  static bool _asked = false;
+
+  static void start() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows || _timer != null) return;
+    // Frame timings come once a frame has been drawn (in batches, about every second).
+    SchedulerBinding.instance.addTimingsCallback((_) => _drawn = DateTime.now());
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+  }
+
+  static void _tick() {
+    final state = SchedulerBinding.instance.lifecycleState;
+    final shown = state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+    int? drawnAgo;
+    if (shown) {
+      // Nothing is drawn while nothing changes, so a frame is asked for each second; counted from the first one.
+      if (_asked) {
+        drawnAgo = DateTime.now().difference(_drawn).inMilliseconds;
+      } else {
+        _drawn = DateTime.now();
+      }
+      _asked = true;
+      SchedulerBinding.instance.scheduleFrame();
+    } else {
+      _asked = false;
+    }
+    unawaited(_channel.invokeMethod<void>('alive', {'drawnAgo': drawnAgo}).catchError((Object _) {}));
+  }
+}

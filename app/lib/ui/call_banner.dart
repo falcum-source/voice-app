@@ -5,28 +5,151 @@ import '../api.dart';
 import '../state.dart';
 import 'theme.dart';
 
-class IncomingCallBanner extends StatelessWidget {
+class IncomingCallBanner extends StatefulWidget {
   const IncomingCallBanner(this.state, {super.key});
   final AppState state;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: state,
-    builder: (context, _) {
-      if (!state.signedIn || state.incomingCalls.isEmpty) return const SizedBox.shrink();
-      return Align(
-        alignment: Alignment.topCenter,
-        child: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [for (final call in state.incomingCalls) _CallCard(state, call)],
-            ),
+  State<IncomingCallBanner> createState() => _IncomingCallBannerState();
+}
+
+// Keeps a call that stopped ringing on screen until its card has slid back up.
+class _IncomingCallBannerState extends State<IncomingCallBanner> {
+  final _shown = <IncomingCall>[];
+  final _leaving = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    widget.state.addListener(_sync);
+    _sync();
+  }
+
+  @override
+  void dispose() {
+    widget.state.removeListener(_sync);
+    super.dispose();
+  }
+
+  void _sync() {
+    final ringing = widget.state.signedIn ? widget.state.incomingCalls : const <IncomingCall>[];
+    final ids = {for (final c in ringing) c.chatId};
+    final next = <IncomingCall>[];
+    for (final c in _shown) {
+      if (ids.contains(c.chatId)) {
+        next.add(ringing.firstWhere((r) => r.chatId == c.chatId));
+        _leaving.remove(c.chatId);
+      } else {
+        next.add(c);
+        _leaving.add(c.chatId);
+      }
+    }
+    for (final c in ringing) {
+      if (!_shown.any((s) => s.chatId == c.chatId)) next.add(c);
+    }
+    if (!mounted) return;
+    setState(
+      () => _shown
+        ..clear()
+        ..addAll(next),
+    );
+  }
+
+  void _gone(String chatId) {
+    if (!mounted || !_leaving.contains(chatId)) return;
+    setState(() {
+      _leaving.remove(chatId);
+      _shown.removeWhere((c) => c.chatId == chatId);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_shown.isEmpty) return const SizedBox.shrink();
+    return Align(
+      alignment: Alignment.topCenter,
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final call in _shown)
+                _SlideDown(
+                  key: ValueKey(call.chatId),
+                  leaving: _leaving.contains(call.chatId),
+                  onGone: () => _gone(call.chatId),
+                  child: _CallCard(widget.state, call),
+                ),
+            ],
           ),
         ),
-      );
-    },
+      ),
+    );
+  }
+}
+
+// Slides a call card down from the top of the screen as it starts ringing, and back up when it stops.
+class _SlideDown extends StatefulWidget {
+  const _SlideDown({super.key, required this.leaving, required this.onGone, required this.child});
+  final bool leaving;
+  final VoidCallback onGone;
+  final Widget child;
+
+  @override
+  State<_SlideDown> createState() => _SlideDownState();
+}
+
+class _SlideDownState extends State<_SlideDown> with SingleTickerProviderStateMixin {
+  late final _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 420),
+    reverseDuration: const Duration(milliseconds: 260),
+  );
+  late final _curve = CurvedAnimation(
+    parent: _controller,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInCubic,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.leaving) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => widget.onGone());
+    } else {
+      _controller.forward();
+    }
+  }
+
+  @override
+  void didUpdateWidget(_SlideDown old) {
+    super.didUpdateWidget(old);
+    if (widget.leaving && !old.leaving) {
+      _controller.reverse().whenCompleteOrCancel(() {
+        if (mounted && widget.leaving) widget.onGone();
+      });
+    } else if (!widget.leaving && old.leaving) {
+      _controller.forward();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  // The card grows in from its bottom edge without clipping, so it comes down from above rather than unrolling.
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _curve,
+    builder: (context, child) => Align(
+      alignment: Alignment.bottomCenter,
+      heightFactor: _curve.value,
+      child: Opacity(opacity: _curve.value.clamp(0.0, 1.0), child: child),
+    ),
+    child: widget.child,
   );
 }
 

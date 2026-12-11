@@ -3,15 +3,21 @@
 #include <dwmapi.h>
 #include <flutter/standard_method_codec.h>
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
+#include "crash_windows.h"
+#include "banner.h"
+#include "chat_window.h"
 #include "desktop.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "links_windows.h"
 #include "mic_chain_windows.h"
+#include "overlay.h"
 #include "perf_graph.h"
 #include "tray.h"
 #include "utils.h"
@@ -119,6 +125,8 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   StartMicChain(flutter_controller_->engine()->messenger());
   links::Start(flutter_controller_->engine()->messenger());
+  crash::Start(flutter_controller_->engine()->messenger());
+  crash::Watch(GetHandle());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   glass_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
@@ -152,6 +160,31 @@ bool FlutterWindow::OnCreate() {
         const std::string& method = call.method_name();
         if (method == "badge") {
           result->Success(flutter::EncodableValue(desktop::SetBadge(GetHandle(), static_cast<int>(IntArgument(args, "count")))));
+        } else if (method == "foregroundOurs") {
+          // Whether the window in front is one of the app's own (a file picker or a dialog counts).
+          DWORD process = 0;
+          HWND front = GetForegroundWindow();
+          if (front) GetWindowThreadProcessId(front, &process);
+          result->Success(flutter::EncodableValue(front != nullptr && process == GetCurrentProcessId()));
+        } else if (method == "gameChatReveal") {
+          chat_window::Reveal();
+          result->Success();
+        } else if (method == "gameChatDrag") {
+          chat_window::Drag();
+          result->Success();
+        } else if (method == "gameChat") {
+          // The in-game chat's own window (chat_window.h): its view's id, or -1.
+          int64_t view = -1;
+          chat_window::SetOnCloseAsked([this]() {
+            if (desktop_channel_) desktop_channel_->InvokeMethod("gameChatCloseAsked", nullptr);
+          });
+          if (BoolArgument(args, "on")) {
+            view = chat_window::Open(IntArgument(args, "engine"), static_cast<int>(IntArgument(args, "width")),
+                                     static_cast<int>(IntArgument(args, "height")));
+          } else {
+            chat_window::Close();
+          }
+          result->Success(flutter::EncodableValue(view));
         } else if (method == "fullScreen") {
           SetFullScreen(BoolArgument(args, "on"));
           result->Success();
@@ -169,6 +202,7 @@ bool FlutterWindow::OnCreate() {
           result->Success();
         } else if (method == "toggleKeys") {
           desktop::SetToggleKeys(static_cast<int>(IntArgument(args, "mute")), static_cast<int>(IntArgument(args, "deafen")),
+                                 static_cast<int>(IntArgument(args, "chat")),
                                  [this](int which) {
                                    if (desktop_channel_) {
                                      desktop_channel_->InvokeMethod("toggleKey",
@@ -255,6 +289,79 @@ bool FlutterWindow::OnCreate() {
           perf_graph::Update(values ? *values : std::vector<double>(), BoolArgument(args, "hasGpu"),
                              WideArgument(args, "status"), WideArgument(args, "detail"));
           result->Success();
+        } else if (method == "overlayUpdate") {
+          // The in-game overlay (overlay.cpp, lib/game_overlay.dart).
+          overlay::Settings settings;
+          settings.on = BoolArgument(args, "on");
+          settings.corner = static_cast<int>(IntArgument(args, "corner"));
+          settings.size = DoubleArgument(args, "size");
+          settings.opacity = DoubleArgument(args, "opacity");
+          settings.only_talking = BoolArgument(args, "onlyTalking");
+          settings.only_full_screen = BoolArgument(args, "onlyFullScreen");
+          std::vector<overlay::Member> members;
+          const auto found = args.find(flutter::EncodableValue("members"));
+          const auto* list = found == args.end() ? nullptr : std::get_if<flutter::EncodableList>(&found->second);
+          for (const auto& item : list ? *list : flutter::EncodableList()) {
+            const auto* member = std::get_if<flutter::EncodableMap>(&item);
+            if (!member) continue;
+            overlay::Member m;
+            m.name = WideArgument(*member, "name");
+            const auto picture = member->find(flutter::EncodableValue("picture"));
+            if (picture != member->end()) {
+              if (const auto* key = std::get_if<std::string>(&picture->second)) m.picture = *key;
+            }
+            m.color = static_cast<uint32_t>(IntArgument(*member, "color"));
+            m.speaking = BoolArgument(*member, "speaking");
+            m.muted = BoolArgument(*member, "muted");
+            m.deafened = BoolArgument(*member, "deafened");
+            m.you = BoolArgument(*member, "you");
+            members.push_back(std::move(m));
+          }
+          overlay::Update(settings, WideArgument(args, "title"), members);
+          result->Success();
+        } else if (method == "bannerShow") {
+          // A notification in the app's own style (banner.cpp, lib/ui/banner.dart).
+          banner::Content content;
+          content.title = WideArgument(args, "title");
+          content.subtitle = WideArgument(args, "subtitle");
+          content.text = WideArgument(args, "text");
+          const auto text_of = [&args](const char* name) {
+            const auto found = args.find(flutter::EncodableValue(name));
+            const auto* text = found == args.end() ? nullptr : std::get_if<std::string>(&found->second);
+            return text ? *text : std::string();
+          };
+          content.target = text_of("target");
+          content.about = text_of("about");
+          content.answer = text_of("answer");
+          content.decline = text_of("decline");
+          const auto pixels = args.find(flutter::EncodableValue("pixels"));
+          if (pixels != args.end()) {
+            if (const auto* bytes = std::get_if<std::vector<uint8_t>>(&pixels->second)) content.picture = *bytes;
+          }
+          content.picture_width = static_cast<int>(IntArgument(args, "width"));
+          content.picture_height = static_cast<int>(IntArgument(args, "height"));
+          content.color = static_cast<uint32_t>(IntArgument(args, "color"));
+          banner::Show(content, [this](const std::string& target) {
+            if (desktop_channel_) {
+              desktop_channel_->InvokeMethod("bannerClicked", std::make_unique<flutter::EncodableValue>(target));
+            }
+          });
+          result->Success();
+        } else if (method == "bannerHide") {
+          const auto about = args.find(flutter::EncodableValue("about"));
+          const auto* text = about == args.end() ? nullptr : std::get_if<std::string>(&about->second);
+          if (text) banner::Hide(*text);
+          result->Success();
+        } else if (method == "overlayPicture") {
+          const auto key = args.find(flutter::EncodableValue("key"));
+          const auto* key_text = key == args.end() ? nullptr : std::get_if<std::string>(&key->second);
+          const auto pixels = args.find(flutter::EncodableValue("pixels"));
+          const auto* bytes = pixels == args.end() ? nullptr : std::get_if<std::vector<uint8_t>>(&pixels->second);
+          if (key_text && bytes) {
+            overlay::SetPicture(*key_text, static_cast<int>(IntArgument(args, "width")),
+                                static_cast<int>(IntArgument(args, "height")), *bytes);
+          }
+          result->Success();
         } else if (method == "tray") {
           std::function<void()> check_update;
           if (BoolArgument(args, "checkUpdates")) {
@@ -295,6 +402,7 @@ bool FlutterWindow::OnCreate() {
                 {flutter::EncodableValue("foreground"), flutter::EncodableValue(app.foreground)},
                 {flutter::EncodableValue("fullscreen"), flutter::EncodableValue(app.fullscreen)},
                 {flutter::EncodableValue("name"), flutter::EncodableValue(Utf8FromUtf16(app.name.c_str()))},
+                {flutter::EncodableValue("game"), flutter::EncodableValue(app.game)},
             }));
           }
           result->Success(flutter::EncodableValue(apps));
@@ -372,6 +480,7 @@ void FlutterWindow::SetFullScreen(bool on) {
     MONITORINFO monitor = {sizeof(MONITORINFO)};
     if (!GetMonitorInfo(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) return;
     full_screen_ = true;
+    crash::SetFullScreen(true);
     // Without a caption and sizing frame, so Windows takes it as a full screen window and keeps the taskbar under it.
     SetWindowLongPtr(window, GWL_STYLE, style_before_full_screen_ & ~(WS_CAPTION | WS_THICKFRAME));
     const RECT& r = monitor.rcMonitor;
@@ -379,6 +488,7 @@ void FlutterWindow::SetFullScreen(bool on) {
                  SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
   } else {
     full_screen_ = false;
+    crash::SetFullScreen(false);
     SetWindowLongPtr(window, GWL_STYLE, style_before_full_screen_);
     SetWindowPlacement(window, &placement_before_full_screen_);
     SetWindowPos(window, nullptr, 0, 0, 0, 0,
@@ -390,10 +500,14 @@ void FlutterWindow::SetFullScreen(bool on) {
 
 void FlutterWindow::OnDestroy() {
   perf_graph::Close();
+  chat_window::Close();
+  overlay::Close();
+  banner::Close();
   tray::Remove();
   desktop::SavePlacementNow();
   desktop::Stop();
   links::Stop();
+  crash::Stop();
   desktop_channel_ = nullptr;
   glass_channel_ = nullptr;
   if (flutter_controller_) {
@@ -412,7 +526,8 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   // Remembered for the next launch (before the plugins, which may keep some of these messages to themselves); not
   // the full screen size.
-  if (!full_screen_ && (message == WM_WINDOWPOSCHANGED || message == WM_SIZE || message == WM_EXITSIZEMOVE)) {
+  if (!full_screen_ &&
+      (message == WM_WINDOWPOSCHANGED || message == WM_SIZE || message == WM_EXITSIZEMOVE)) {
     desktop::PlacementChanged(hwnd);
   }
 

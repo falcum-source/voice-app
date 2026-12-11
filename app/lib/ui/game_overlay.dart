@@ -1,0 +1,360 @@
+// The Windows app's in-game overlay (windows/runner/overlay.cpp): who's in your voice call, in a corner of the screen
+// over the game, with the green ring on whoever is talking and the muted and deafened marks. It's a see-through window
+// of its own that clicks go through, shown while you're in a call and a game (or anything full screen) is in front;
+// never over the app itself. Games in exclusive full screen draw over every window: it shows over borderless or
+// windowed ones. It's kept out of shared screens and recordings. Settings → Voice & audio → In-game overlay (its on/off
+// also on the main Settings page); kept on this device only.
+//
+// Its shortcut ([GameChat]) opens your messages over the game in the same phone-style box as on a stream watched full
+// screen (phone_chat_box.dart), in a small window of its own above the game with the keyboard (another view of the same
+// app; the main window stays as it is, so Alt+Tab and the taskbar still show the whole app). It closes with its close
+// button, the shortcut again or a click back in the game.
+import 'dart:async';
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../avatars.dart';
+import '../desktop.dart';
+import '../voice.dart';
+import 'phone_chat_box.dart';
+import 'theme.dart';
+import 'window_active.dart';
+
+enum OverlayCorner {
+  topLeft('Top left'),
+  topRight('Top right'),
+  bottomLeft('Bottom left'),
+  bottomRight('Bottom right');
+
+  const OverlayCorner(this.label);
+  final String label;
+}
+
+enum OverlaySize {
+  small('Small', .8),
+  normal('Normal', 1),
+  large('Large', 1.25);
+
+  const OverlaySize(this.label, this.scale);
+  final String label;
+  final double scale;
+}
+
+class GameOverlay extends ChangeNotifier {
+  GameOverlay._();
+  static final instance = GameOverlay._();
+
+  /// Only the Windows app has it.
+  static bool get available => Desktop.available;
+
+  SharedPreferences? _prefs;
+  VoiceController? _voice;
+
+  bool get on => _prefs?.getBool('overlayOn') ?? true;
+  OverlayCorner get corner => OverlayCorner.values.asNameMap()[_prefs?.getString('overlayCorner')] ?? OverlayCorner.topLeft;
+  OverlaySize get size => OverlaySize.values.asNameMap()[_prefs?.getString('overlaySize')] ?? OverlaySize.normal;
+
+  /// Only the people talking, not everyone in the call.
+  bool get onlyTalking => _prefs?.getBool('overlayOnlyTalking') ?? false;
+
+  /// Only over games and other full screen windows (off: over any app but this one).
+  bool get onlyFullScreen => _prefs?.getBool('overlayOnlyFullScreen') ?? true;
+
+  /// How see-through it is, 0.3 to 1.
+  double get opacity => _prefs?.getDouble('overlayOpacity') ?? .9;
+
+  Future<void> setOn(bool value) => _save(() => _prefs?.setBool('overlayOn', value));
+  Future<void> setCorner(OverlayCorner value) => _save(() => _prefs?.setString('overlayCorner', value.name));
+  Future<void> setSize(OverlaySize value) => _save(() => _prefs?.setString('overlaySize', value.name));
+  Future<void> setOnlyTalking(bool value) => _save(() => _prefs?.setBool('overlayOnlyTalking', value));
+  Future<void> setOnlyFullScreen(bool value) => _save(() => _prefs?.setBool('overlayOnlyFullScreen', value));
+  Future<void> setOpacity(double value) => _save(() => _prefs?.setDouble('overlayOpacity', value));
+
+  Future<void> _save(Future<bool>? Function() write) async {
+    final saving = write();
+    notifyListeners();
+    _push();
+    await saving;
+  }
+
+  /// Starts following [voice]; once, when the app opens.
+  void start(SharedPreferences prefs, VoiceController voice) {
+    if (!available || _voice != null) return;
+    _prefs = prefs;
+    _voice = voice;
+    voice.addListener(_push);
+    voice.speakers.addListener(_push);
+    _push();
+  }
+
+  String? _sent; // what the overlay was last told, so the same isn't sent again on every speaker change
+  final _pictureKeys = <String, String>{}; // the picture sent for each person (by name)
+  final _watched = <String, (ValueListenable<Uint8List?>, VoidCallback)>{};
+
+  void _push() {
+    final voice = _voice;
+    if (voice == null) return;
+    final members = voice.connected ? voice.members : const <VoiceMember>[];
+    final active = on && members.isNotEmpty;
+    _watchPictures(active ? members : const []);
+    final rows = [
+      if (active)
+        for (final m in members)
+          {
+            'name': m.name,
+            'picture': _pictureKeys[m.name.toLowerCase()] ?? '',
+            'color': Avatar.colorFor(m.name).toARGB32(),
+            'speaking': m.speaking,
+            'muted': m.muted,
+            'deafened': m.deafened,
+            'you': m.isYou,
+          },
+    ];
+    final args = {
+      'on': active,
+      'corner': corner.index,
+      'size': size.scale,
+      'opacity': opacity,
+      'onlyTalking': onlyTalking,
+      'onlyFullScreen': onlyFullScreen,
+      'title': active ? voice.roomName ?? '' : '',
+      'members': rows,
+    };
+    final said = args.toString();
+    if (said == _sent) return;
+    _sent = said;
+    unawaited(Desktop.updateOverlay(args));
+  }
+
+  /// Follows the profile pictures of the people in the call (and stops following those who left): each is sent to
+  /// the overlay (small, as plain pixels) once it's loaded or changed.
+  void _watchPictures(List<VoiceMember> members) {
+    final names = {for (final m in members) m.name.toLowerCase(): m.name};
+    for (final gone in _watched.keys.where((k) => !names.containsKey(k)).toList()) {
+      final (picture, listener) = _watched.remove(gone)!;
+      picture.removeListener(listener);
+    }
+    names.forEach((key, name) {
+      if (_watched.containsKey(key)) return;
+      final picture = Avatars.instance.of(name);
+      void changed() => unawaited(_sendPicture(key, picture.value));
+      _watched[key] = (picture, changed);
+      picture.addListener(changed);
+      changed();
+    });
+  }
+
+  Future<void> _sendPicture(String name, Uint8List? bytes) async {
+    if (bytes == null) return;
+    final key = '$name#${identityHashCode(bytes)}';
+    if (_pictureKeys[name] == key) return;
+    try {
+      // Pictures are square (avatars.dart); a moving one shows its first frame.
+      final codec = await ui.instantiateImageCodec(bytes, targetWidth: 96, targetHeight: 96);
+      final frame = await codec.getNextFrame();
+      final image = frame.image;
+      final pixels = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
+      final (width, height) = (image.width, image.height);
+      image.dispose();
+      codec.dispose();
+      if (pixels == null) return;
+      await Desktop.overlayPicture(key, width, height, pixels.buffer.asUint8List());
+      _pictureKeys[name] = key;
+      _sent = null; // the rows name the new picture
+      _push();
+    } catch (e) {
+      debugPrint('Overlay picture for $name: $e');
+    }
+  }
+}
+
+/// The in-game chat: see the top of this file.
+class GameChat extends ChangeNotifier {
+  GameChat._() {
+    Desktop.onGameChatCloseAsked = () => unawaited(close());
+  }
+  static final instance = GameChat._();
+
+  /// The box's size at 100% scaling (the same as on a stream).
+  static const size = Size(420, 640);
+
+  bool open = false;
+
+  /// The view the box is drawn in (its own window, windows/runner/chat_window.h) while it's open.
+  int? viewId;
+
+  /// What's open in the box, kept for next time.
+  final place = ChatBoxPlace();
+
+  bool _busy = false;
+  bool _hadKeyboard = false;
+
+  /// The shortcut: opens the box over the window in front, or closes it. Nothing while the app itself is in front
+  /// (it's already there).
+  Future<void> toggle() async {
+    if (!GameOverlay.available || _busy) return;
+    _busy = true;
+    try {
+      if (open) {
+        await _close();
+      } else if (await Desktop.foregroundIsOurs() != true) {
+        final engine = ui.PlatformDispatcher.instance.engineId;
+        if (engine == null) return;
+        final view = await Desktop.gameChat(
+          on: true,
+          engine: engine,
+          width: size.width.round(),
+          height: size.height.round(),
+        );
+        if (view == null) return;
+        open = true;
+        viewId = view;
+        _hadKeyboard = false;
+        notifyListeners();
+        windowActive.addListener(_activeChanged);
+        // Shown once the box has been drawn (till then its window is invisible). Two frames; at most a quarter
+        // second.
+        final binding = WidgetsBinding.instance;
+        Future<void> frame() {
+          binding.scheduleForcedFrame();
+          return binding.endOfFrame;
+        }
+
+        await Future.any([
+          () async {
+            await frame();
+            await frame();
+          }(),
+          Future<void>.delayed(const Duration(milliseconds: 250)),
+        ]);
+        if (open) await Desktop.revealGameChat();
+      }
+    } finally {
+      _busy = false;
+    }
+  }
+
+  Future<void> close() async {
+    if (!open || _busy) return;
+    _busy = true;
+    try {
+      await _close();
+    } finally {
+      _busy = false;
+    }
+  }
+
+  Future<void> _close() async {
+    windowActive.removeListener(_activeChanged);
+    // The box stops being drawn first, then its window and view go.
+    open = false;
+    viewId = null;
+    notifyListeners();
+    final binding = WidgetsBinding.instance;
+    binding.scheduleFrame();
+    await Future.any([binding.endOfFrame, Future<void>.delayed(const Duration(milliseconds: 100))]);
+    await Desktop.gameChat(on: false);
+  }
+
+  // Clicking back into the game closes it (not the app's own file pickers and dialogs).
+  void _activeChanged() {
+    if (windowActive.value) {
+      _hadKeyboard = true;
+      return;
+    }
+    if (!_hadKeyboard) return;
+    Timer(const Duration(milliseconds: 250), () async {
+      if (!open || windowActive.value) return;
+      if (await Desktop.foregroundIsOurs() == false) await close();
+    });
+  }
+}
+
+/// The app's views: the main window's ([app]) and, while the in-game chat is open, the chat's own window ([chat]).
+/// Used in place of runApp on Windows.
+class GameChatViews extends StatefulWidget {
+  const GameChatViews({super.key, required this.app, required this.chat});
+  final Widget app;
+  final WidgetBuilder chat;
+
+  @override
+  State<GameChatViews> createState() => _GameChatViewsState();
+}
+
+class _GameChatViewsState extends State<GameChatViews> with WidgetsBindingObserver {
+  ui.FlutterView? _chat;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    GameChat.instance.addListener(_update);
+    _chat = _find();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    GameChat.instance.removeListener(_update);
+    super.dispose();
+  }
+
+  ui.FlutterView? _find() {
+    final id = GameChat.instance.viewId;
+    if (id == null) return null;
+    for (final view in WidgetsBinding.instance.platformDispatcher.views) {
+      if (view.viewId == id) return view;
+    }
+    return null;
+  }
+
+  void _update() {
+    final chat = _find();
+    if (chat != _chat) setState(() => _chat = chat);
+  }
+
+  // A view added or removed.
+  @override
+  void didChangeMetrics() => _update();
+
+  @override
+  Widget build(BuildContext context) {
+    final chat = _chat;
+    return ViewCollection(
+      views: [
+        // The main window's, as runApp has it.
+        WidgetsBinding.instance.wrapWithDefaultView(widget.app),
+        if (chat != null) View(view: chat, child: Builder(builder: widget.chat)),
+      ],
+    );
+  }
+}
+
+/// The in-game chat's box, filling its window.
+class GameChatBox extends StatelessWidget {
+  const GameChatBox({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final chat = GameChat.instance;
+    return Material(
+      color: const Color(0xFF111215),
+      child: LayoutBuilder(
+        builder: (context, size) => PhoneChatBox(
+          size: size.biggest,
+          place: chat.place,
+          small: false,
+          fillsWindow: true,
+          onMinimize: () => unawaited(chat.close()),
+          onRestore: () {},
+          onClose: () => unawaited(chat.close()),
+          // The top bar moves the window.
+          onDragStart: (_) => unawaited(Desktop.dragGameChat()),
+        ),
+      ),
+    );
+  }
+}

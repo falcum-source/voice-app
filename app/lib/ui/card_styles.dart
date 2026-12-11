@@ -11,7 +11,7 @@ import 'window_active.dart';
 /// Something drawn over a card, moving: snow falling, a string of lights twinkling along the top, lightning striking,
 /// smoke drifting up, flames along the bottom, waves along the bottom, a die that rolls each time the card opens, a slot
 /// machine that spins, a royal flush dealt, a roulette wheel spun, bullets shot across the card, or a pixel-art scene
-/// (a blocky border, twinkling stars, drifting clouds and a spinning coin).
+/// (twinkling stars, drifting clouds and a spinning coin; its blocky border is the Pixel frame).
 enum CardDecor {
   none,
   snow,
@@ -55,7 +55,7 @@ enum CardDecor {
 }
 
 class CardStyle {
-  const CardStyle(this.id, this.name, this.group, {this.colors, this.frame, this.turning = false, this.glow = false, this.fromBanner = false, this.decor = CardDecor.none});
+  const CardStyle(this.id, this.name, this.group, {this.colors, this.frame, this.turning = false, this.glow = false, this.blocky = false, this.fromBanner = false, this.decor = CardDecor.none});
   final String id;
   final String name;
 
@@ -73,6 +73,10 @@ class CardStyle {
 
   /// The frame glows.
   final bool glow;
+
+  /// The frame is pixel art: blocks stepping round the corners, [frame]'s first colour with lights in its last running
+  /// round it and its second inside.
+  final bool blocky;
 
   /// The background is made from the person's banner colour.
   final bool fromBanner;
@@ -262,8 +266,16 @@ const cardStyles = [
     decor: CardDecor.roulette,
   ),
   CardStyle('shootout', 'Shootout', 'Games', colors: [Color(0xFF4A3420), Color(0xFF150D06)], decor: CardDecor.bullets),
-  // Its blocky border is part of the effect, so it has no smooth frame.
-  CardStyle('pixel', 'Pixel', 'Games', colors: [Color(0xFF2E1F66), Color(0xFF0D0A26)], decor: CardDecor.pixels),
+  CardStyle(
+    'pixel',
+    'Pixel',
+    'Games',
+    colors: [Color(0xFF2E1F66), Color(0xFF0D0A26)],
+    frame: [Color(0xFFFF4FA3), Color(0xFF8A5CFF), Color(0xFFFFE066)],
+    turning: true,
+    blocky: true,
+    decor: CardDecor.pixels,
+  ),
 ];
 
 const _roulette = [Color(0xFFC8202F), Color(0xFFC8202F), Color(0xFF16161A), Color(0xFF16161A)];
@@ -392,6 +404,7 @@ class CardParts {
       frame: f?.frame,
       turning: f?.turning ?? false,
       glow: f?.glow ?? false,
+      blocky: f?.blocky ?? false,
       decor: decor,
     );
   }
@@ -535,6 +548,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
             frame,
             style.turning ? _turn.value : 0,
             glow: style.glow,
+            blocky: style.blocky,
             radius: widget.radius,
             decor: style.decor,
             time: _turn.value,
@@ -555,6 +569,7 @@ class _Frame extends CustomPainter {
     this.colors,
     this.turn, {
     required this.glow,
+    this.blocky = false,
     required this.radius,
     this.decor = CardDecor.none,
     this.time = 0,
@@ -565,6 +580,7 @@ class _Frame extends CustomPainter {
   final List<Color>? colors;
   final double turn;
   final bool glow;
+  final bool blocky;
   final double radius;
   final CardDecor decor;
 
@@ -616,6 +632,10 @@ class _Frame extends CustomPainter {
     canvas.restore();
     final colors = this.colors;
     if (colors == null) return;
+    if (blocky) {
+      _pixelFrame(canvas, size, colors);
+      return;
+    }
     final shader = SweepGradient(
       colors: colors,
       transform: GradientRotation(turn * 2 * pi),
@@ -1186,8 +1206,8 @@ class _Frame extends CustomPainter {
     }
   }
 
-  /// A pixel-art scene, all in square blocks: clouds drifting across, stars twinkling, a coin spinning and bouncing
-  /// along the bottom, and a stepped border round the edge (its corners follow the card's in steps).
+  /// A pixel-art scene, all in square blocks: clouds drifting across, stars twinkling and a coin spinning and bouncing
+  /// along the bottom (its blocky border is the Pixel frame: [_pixelFrame]).
   void _pixels(Canvas canvas, Size size) {
     final p = max(2.0, (4 * _scale(size)).roundToDouble()); // one pixel of the art
     final paint = Paint()..isAntiAlias = false;
@@ -1258,11 +1278,16 @@ class _Frame extends CustomPainter {
     final cy = size.height - 14 * p - sin(hop * pi) * 6 * p;
     final squeeze = cos(time * 8 * pi).abs();
     sprite(coin, Offset(cx.roundToDouble(), (cy / p).roundToDouble() * p), coinColours, squeeze: max(.15, squeeze));
+  }
 
-    // The border: two rows of blocks along the card's edge, stepping round its corners.
+  /// The Pixel frame: two rows of blocks along the card's edge, stepping round its corners, with lights running
+  /// round it like a marquee.
+  void _pixelFrame(Canvas canvas, Size size, List<Color> colors) {
+    final p = max(2.0, (4 * _scale(size)).roundToDouble()); // one pixel of the art
+    final paint = Paint()..isAntiAlias = false;
     final rrect = RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius));
     bool inside(double x, double y) => rrect.contains(Offset(x + p / 2, y + p / 2));
-    const outer = Color(0xFFFF4FA3), inner = Color(0xFF8A5CFF), shine = Color(0xFFFFE066);
+    final outer = colors.first, inner = colors[1 % colors.length], shine = colors.last;
     final band = radius + 3 * p;
     final cols = (size.width / p).ceil(), rows = (size.height / p).ceil();
     for (var gy = 0; gy < rows; gy++) {
@@ -1466,6 +1491,7 @@ class _Frame extends CustomPainter {
       old.face != face ||
       old.seed != seed ||
       old.colors != colors ||
+      old.blocky != blocky ||
       old.glow != glow ||
       old.decor != decor;
 }
