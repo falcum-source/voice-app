@@ -2,6 +2,8 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <string>
+
 #include "admin.h"
 #include "crash_windows.h"
 #include "desktop.h"
@@ -9,6 +11,34 @@
 #include "links_windows.h"
 #include "utils.h"
 #include "webrtc_library.h"
+
+namespace {
+
+// Which Windows session this start is in, for the update check at start (main.dart): "--session=<sign-in id>:<boot
+// time>". The sign-in id is new each time someone signs in to Windows (also after a shutdown with Fast startup, which
+// doesn't restart the clock); the boot time (seconds since 1970, give or take a few) tells a restart apart.
+std::string SessionArgument() {
+  std::string logon;
+  HANDLE token = nullptr;
+  if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) {
+    TOKEN_STATISTICS statistics = {};
+    DWORD size = 0;
+    if (::GetTokenInformation(token, TokenStatistics, &statistics, sizeof(statistics), &size)) {
+      logon = std::to_string(statistics.AuthenticationId.HighPart) + "-" +
+              std::to_string(statistics.AuthenticationId.LowPart);
+    }
+    ::CloseHandle(token);
+  }
+  FILETIME now;
+  ::GetSystemTimeAsFileTime(&now);
+  const unsigned long long since_1601 =
+      ((static_cast<unsigned long long>(now.dwHighDateTime) << 32) | now.dwLowDateTime) / 10000000ULL;
+  const long long boot = static_cast<long long>(since_1601) - 11644473600LL -
+                         static_cast<long long>(::GetTickCount64() / 1000);
+  return "--session=" + logon + ":" + std::to_string(boot);
+}
+
+}  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
@@ -65,6 +95,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     SetWebRtcLibraryStarting(true);
   }
   links::Keep(link);
+  command_line_arguments.push_back(SessionArgument());
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 

@@ -86,7 +86,7 @@ void main() {
       'id': 'u1',
       'username': 'ana#0001',
       'live': [
-        {'on': 'twitch', 'channel': 'ana', 'url': 'https://www.twitch.tv/ana', 'title': 'Ranked', 'since': 1765400000000},
+        {'on': 'twitch', 'channel': 'ana', 'url': 'https://www.twitch.tv/ana', 'title': 'Ranked', 'game': 'Critical Ops', 'since': 1765400000000},
         {'on': 'youtube', 'channel': '@ana', 'url': 'https://www.youtube.com/watch?v=abcdefghijk'},
         {'on': 'twitch', 'channel': 'ana', 'url': 'https://evil.example/ana'},
         {'on': 'kick', 'channel': 'ana', 'url': 'https://www.twitch.tv/ana'},
@@ -97,6 +97,25 @@ void main() {
       ('YouTube', 'https://www.youtube.com/watch?v=abcdefghijk', null),
     ]);
     expect(live.first.since, DateTime.fromMillisecondsSinceEpoch(1765400000000));
+    expect((live.first.game, live.last.game), ('Critical Ops', null));
     expect(User.fromJson({'id': 'u1', 'username': 'ana#0001'}).live, isEmpty);
+  });
+
+  test('linked channels on a profile card: only Twitch and YouTube links, named as people know them', () {
+    final channels = LinkedChannel.listFrom([
+      {'on': 'twitch', 'channel': 'ana', 'url': 'https://www.twitch.tv/ana'},
+      {'on': 'youtube', 'channel': '@ana', 'url': 'https://www.youtube.com/@ana'},
+      {'on': 'youtube', 'channel': 'c/AnaPlays', 'url': 'https://www.youtube.com/c/AnaPlays'},
+      {'on': 'youtube', 'channel': 'channel/UCoMdktPbSTixAyNGwb-UYkQ', 'url': 'https://www.youtube.com/channel/UCoMdktPbSTixAyNGwb-UYkQ'},
+      {'on': 'twitch', 'channel': 'ana', 'url': 'https://www.youtube.com/@ana'},
+      {'on': 'youtube', 'channel': '@ana', 'url': 'http://www.youtube.com/@ana'},
+      {'on': 'twitch', 'channel': 'ana', 'url': 'https://evil.example/ana'},
+    ]);
+    expect([for (final c in channels) (c.site, c.name)], [('Twitch', 'ana'), ('YouTube', '@ana'), ('YouTube', 'AnaPlays'), ('YouTube', '')]);
+    expect(LinkedChannel.listFrom(null), isEmpty);
+    // Your own, for Settings: shown on your card unless you turned that off.
+    final mine = MyChannels.fromJson({'channels': {'twitch': 'ana', 'youtube': null}, 'show': false, 'live': []});
+    expect((mine.twitch, mine.youtube, mine.show), ('ana', null, false));
+    expect(MyChannels.fromJson({'channels': {'twitch': 'ana'}}).show, true);
   });
 }

@@ -1,14 +1,17 @@
-// Auto-update for the apps. On every start they ask the server which version is newest (/downloads/latest.json,
+// Auto-update for the apps. When they start (the Windows app: only its first start since Windows started, see
+// [firstStartThisSession]) they ask the server which version is newest (/downloads/latest.json,
 // written by each GitHub build) and download a newer one, checking its fingerprint (SHA-256).
 //   - Windows, like Discord: runs the installer silently and closes; the installer reopens the new version. The app
 //     gets ready while it waits for the answer (see main.dart), so it opens as soon as the answer comes.
 //   - Android: the app opens at once and checks in the background (see android_update.dart). Android doesn't let an
 //     app replace itself unasked, so once the update is downloaded the person taps Install, and Android asks them to
 //     confirm.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'updater_install_stub.dart' if (dart.library.io) 'updater_install_io.dart' as install;
 import 'webrtc_library.dart';
@@ -30,6 +33,28 @@ bool get canAutoUpdate =>
 
 /// The Android app updates itself too, but in the background, after it has opened.
 bool get canUpdateInBackground => !kIsWeb && defaultTargetPlatform == TargetPlatform.android && appVersion.isNotEmpty;
+
+/// Windows: whether this is the app's first start in this Windows session (since the computer started or someone
+/// signed in), from the "--session=<sign-in id>:<boot time>" the runner passes (main.cpp). Only then does the app look
+/// for an update as it opens. Remembers this session, so the next start in it says no. Without the argument (an older
+/// runner), always yes.
+bool firstStartThisSession(SharedPreferences prefs, List<String> args) {
+  const key = 'updateCheckSession';
+  final argument = args.where((a) => a.startsWith('--session=')).firstOrNull;
+  if (argument == null) return true;
+  final parts = argument.substring('--session='.length).split(':');
+  if (parts.length != 2) return true;
+  final logon = parts[0];
+  final boot = int.tryParse(parts[1]);
+  final saved = (prefs.getString(key) ?? '').split(':');
+  final savedBoot = saved.length == 2 ? int.tryParse(saved[1]) : null;
+  // The boot time is worked out from the clock, so it can move by a few seconds (or more after the clock is set).
+  final same = logon.isNotEmpty && saved[0] == logon && boot != null && savedBoot != null &&
+      (boot - savedBoot).abs() < 300;
+  if (same) return false;
+  unawaited(prefs.setString(key, '$logon:${boot ?? 0}'));
+  return true;
+}
 
 class AvailableUpdate {
   AvailableUpdate(this.version, this.url, this.sha256);

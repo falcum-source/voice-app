@@ -50,7 +50,6 @@ import 'theme.dart';
 import 'tutorial.dart';
 import 'voice_input_settings.dart';
 import 'window_frame.dart' show CloseToTray;
-import 'screen_share.dart' show FullScreenControls, FullScreenControlsSide;
 
 Color get _pageColor => railColor;
 Color get _cardColor => Appearance.instance.glassy ? panelColor : const Color(0xFF1B1C21);
@@ -563,41 +562,6 @@ class VoiceSettings extends StatelessWidget {
               ),
             ]),
           ),
-        // Where the call's buttons sit on a stream watched full screen (screen_share.dart).
-        ValueListenableBuilder(
-          valueListenable: FullScreenControls.side,
-          builder: (context, side, _) => SettingsSection('Watching streams', [
-            ListTile(
-              leading: const Icon(Icons.fullscreen_rounded),
-              title: const Text('Call buttons in full screen'),
-              subtitle: Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      side == FullScreenControlsSide.right
-                          ? 'A bar on the right with the stream\'s sound. It slides away and comes back when the mouse '
-                                'is near the right edge.'
-                          : 'A row at the bottom with the stream\'s sound. It slides away and comes back when the mouse '
-                                'is near the bottom.',
-                    ),
-                    const SizedBox(height: 10),
-                    SegmentedButton<FullScreenControlsSide>(
-                      showSelectedIcon: false,
-                      segments: const [
-                        ButtonSegment(value: FullScreenControlsSide.right, label: Text('Right')),
-                        ButtonSegment(value: FullScreenControlsSide.bottom, label: Text('Bottom')),
-                      ],
-                      selected: {side},
-                      onSelectionChanged: (picked) => FullScreenControls.set(picked.first),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ]),
-        ),
         SettingsSection('Microphone', [
           // The Windows app: one 0–200% slider, Windows' own level up to 100% and the app's boost above (the other
           // platforms have the boost alone, below).
@@ -3335,7 +3299,8 @@ Widget _streamingSwitch(AppState state) => AppSwitchTile(
 );
 
 /// Privacy & safety → Activity: your Twitch and YouTube channels. While one is live, everyone who sees you sees "Live
-/// on Twitch" (or YouTube) on your profile card, with a button to watch.
+/// on Twitch" (or YouTube) on your profile card, with a button to watch; with the switch under them on, the channels
+/// are on your card all the time too.
 class _LiveChannels extends StatefulWidget {
   const _LiveChannels(this.api);
   final Api api;
@@ -3345,8 +3310,8 @@ class _LiveChannels extends StatefulWidget {
 }
 
 class _LiveChannelsState extends State<_LiveChannels> {
-  ({String? twitch, String? youtube, List<LiveStream> live})? channels; // null: not loaded (yet)
-  String? saving; // 'twitch' or 'youtube' while it's being saved
+  MyChannels? channels; // null: not loaded (yet)
+  String? saving; // 'twitch', 'youtube' or 'show' while it's being saved
 
   @override
   void initState() {
@@ -3369,6 +3334,21 @@ class _LiveChannelsState extends State<_LiveChannels> {
         twitch: site == 'twitch' ? typed : now?.twitch,
         youtube: site == 'youtube' ? typed : now?.youtube,
       );
+      if (mounted) setState(() => channels = saved);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => saving = null);
+    }
+  }
+
+  /// Whether the channels are on your profile card all the time.
+  Future<void> _show(bool show) async {
+    final now = channels;
+    if (now == null) return;
+    setState(() => saving = 'show');
+    try {
+      final saved = await widget.api.setMyChannels(twitch: now.twitch, youtube: now.youtube, show: show);
       if (mounted) setState(() => channels = saved);
     } catch (e) {
       if (mounted) showError(context, e);
@@ -3402,6 +3382,17 @@ class _LiveChannelsState extends State<_LiveChannels> {
     children: [
       _row('twitch', 'Twitch', Icons.live_tv_outlined, channels?.twitch),
       _row('youtube', 'YouTube', Icons.smart_display_outlined, channels?.youtube),
+      if (channels case final now? when now.twitch != null || now.youtube != null)
+        AppSwitchTile(
+          value: now.show,
+          onChanged: saving != null ? null : _show,
+          secondary: const Icon(Icons.badge_outlined),
+          title: const Text('Show them on your profile card'),
+          subtitle: const Text(
+            'Your linked channels are on your profile card all the time, with a link. Off: they only show while '
+            'you’re live.',
+          ),
+        ),
     ],
   );
 }
