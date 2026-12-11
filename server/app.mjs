@@ -28,6 +28,7 @@ import { audioLength, soundName, soundType, MAX_SOUNDS, MAX_SOUND_BYTES, MAX_SOU
 import { voiceState } from './livekit.mjs';
 import { levelOf, XP_PER_MESSAGE } from './levels.mjs';
 import { createPush } from './push.mjs';
+import { aloneWatch } from './alone.mjs';
 
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
@@ -99,7 +100,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
 // before then counts as one of the app's testers.
 export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3 }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -3208,6 +3209,21 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (voiceStates.size > 20000) voiceStates.clear();
     voiceStates.set(`${room.id}:${req.user.id}`, { micOff: req.body?.micOff === true, deafened: req.body?.deafened === true });
     groupChanged(group.id);
+  }));
+
+  // Alone in a room’s voice for 5 minutes (looked at once a minute, see alone.mjs): taken out by the server, for
+  // apps that don't do it themselves. "Stay" in the app's "Still there?" popup starts the time again.
+  const alone = aloneWatch({
+    liveKit, limitMs: aloneMs, now,
+    onRemoved: name => {
+      const room = q.room.get(name.slice(voiceRoom('').length));
+      if (room) groupChanged(room.group_id);
+    },
+  });
+  if (liveKit?.rooms) setInterval(() => void alone.check(), aloneCheckMs).unref();
+  app.post('/api/rooms/:roomId/stay', auth, route(req => {
+    const { room } = roomFor(req);
+    alone.stay(voiceRoom(room.id), req.user.id);
   }));
 
   // The app has just connected to a room's voice: everyone with the group open sees you there at once.

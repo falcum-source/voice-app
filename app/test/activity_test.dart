@@ -22,7 +22,9 @@ void main() {
   test('a game Windows knows of is found wherever it is installed, by a good name', () {
     expect(gameName(r'C:\Games\Critical Ops\Critical Ops.exe', 'Critical Ops'), isNull);
     expect(gameName(r'C:\Games\Critical Ops\Critical Ops.exe', 'Critical Ops', windowsSaysGame: true), 'Critical Ops');
-    expect(gameName(r'D:\Stuff\MyGame\MyGame-Win64-Shipping.exe', 'UnityWndClass', windowsSaysGame: true), 'MyGame');
+    expect(gameName(r'D:\Stuff\MyGame\MyGame-Win64-Shipping.exe', 'UnityWndClass', windowsSaysGame: true), 'My Game');
+    expect(gameName(r'D:\Games\ZZZ\ZenlessZoneZero.exe', 'ZenlessZoneZero'), 'Zenless Zone Zero');
+    expect(gameName(r'D:\Stuff\HollowKnight.exe', 'HollowKnight', windowsSaysGame: true), 'Hollow Knight');
     expect(gameName(r'D:\Stuff\x\game.exe', 'Window', windowsSaysGame: true, ownName: 'Cool Game'), 'Cool Game');
     expect(gameName(r'C:\Program Files\Google\Chrome\Application\chrome.exe', 'YouTube', windowsSaysGame: true),
         isNull);
@@ -36,5 +38,13 @@ void main() {
     expect(back.single.exe, 'spotify.exe');
     expect(ActivityApp.listFrom('not json'), isEmpty);
     expect(exeOf(r'C:\Program Files\App\App.EXE'), 'app.exe');
+  });
+
+  test('names written without spaces get them back', () {
+    expect(spacedName('ZenlessZoneZero'), 'Zenless Zone Zero');
+    expect(spacedName('VALORANT'), 'VALORANT');
+    expect(spacedName('iRacing'), 'iRacing');
+    expect(spacedName('Hollow Knight'), 'Hollow Knight');
+    expect(spacedName('Payday2'), 'Payday2');
   });
 }
