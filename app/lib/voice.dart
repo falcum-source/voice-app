@@ -3765,12 +3765,13 @@ class VoiceController extends ChangeNotifier {
   void callViewClosed() => _callViews--;
 
   /// Every stats report of the call's connections (one read each; with a single connection, one read).
-  static Future<List<rtc.StatsReport>> _allStats(Room room) async {
+  /// [outgoing] / [incoming] false leave that connection out (who's talking skips a read nobody needs).
+  static Future<List<rtc.StatsReport>> _allStats(Room room, {bool outgoing = true, bool incoming = true}) async {
     // LiveKit keeps its connections to itself (the package's version is pinned, so a change shows up on upgrading).
     // ignore: invalid_use_of_internal_member
-    final out = room.engine.publisher?.pc;
+    final out = outgoing ? room.engine.publisher?.pc : null;
     // ignore: invalid_use_of_internal_member
-    final inbound = room.engine.subscriber?.pc;
+    final inbound = incoming ? room.engine.subscriber?.pc : null;
     final pcs = {?out, ?inbound};
     final reports = <rtc.StatsReport>[];
     for (final pc in pcs) {
@@ -3813,7 +3814,7 @@ class VoiceController extends ChangeNotifier {
       return;
     }
     // While you watch someone's stream, every read also carries its video's numbers and the processor is busy
-    // showing it: on a computer, every other tick is skipped (about 3 reads a second instead of 7).
+    // showing it: on a computer, every other tick is skipped (2 reads a second instead of 4).
     _levelTick++;
     if (!isPhone && _watching.isNotEmpty && _levelTick.isOdd) return;
     _measuring = true;
@@ -3824,8 +3825,20 @@ class VoiceController extends ChangeNotifier {
       // One stats read per connection (yours out, everyone else's in), not one per person: each read builds the whole
       // report anyway, and in the Windows app every read also waits on the window's own thread, so reading it for each
       // person several times a second made the app (and with it the PC) lag in calls.
-      final reports = await _allStats(room);
-      if (local != null && mine != null && sending) {
+      // Only the connections that matter now: yours out while your mic is on, everyone else's while someone has one.
+      final mineOn = local != null && mine != null && sending;
+      final othersOn = room.remoteParticipants.values.any((p) => _remoteMic(p) != null);
+      if (!mineOn && !othersOn) {
+        if (_talking.isNotEmpty) {
+          _talking = {};
+          speakers.ping();
+        }
+        return;
+      }
+      // Your mic off: the next read once it's on again only sets where your totals start.
+      if (!mineOn && local != null) _energy.remove(local.identity);
+      final reports = await _allStats(room, outgoing: mineOn, incoming: othersOn);
+      if (mineOn) {
         final id = mine.mediaStreamTrack.id;
         final source = _report(reports, 'media-source', id);
         if (source != null) {
@@ -3879,11 +3892,11 @@ class VoiceController extends ChangeNotifier {
   /// DeepFilterNet (Standard); the setting itself stays as chosen.
   int get _noiseEngine => DeviceHeat.hot && processing.noiseEngine == 0 ? 1 : processing.noiseEngine;
 
-  /// Who's talking is read from WebRTC's stats: on a phone half as often as on a PC, and once a second while the
-  /// device is hot.
+  /// Who's talking is read from WebRTC's stats: 4 times a second on a PC (the rings stay lit 450 ms between words, so
+  /// that's still quick), a bit less on a phone, and once a second while the device is hot.
   void _startLevelTimer() {
     _levelTimer?.cancel();
-    final every = DeviceHeat.hot ? 1000 : (isPhone ? 300 : 150);
+    final every = DeviceHeat.hot ? 1000 : (isPhone ? 300 : 250);
     _levelTimer = Timer.periodic(Duration(milliseconds: every), (_) => unawaited(_measureLevels()));
   }
 
