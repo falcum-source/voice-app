@@ -1,16 +1,22 @@
-// Streaming your phone's screen to Twitch, YouTube or another site that takes RTMP (Android for now), straight from
-// the phone: Destinova's server isn't involved and the stream key never leaves the phone (it's kept in the app's own
-// settings). The native side is StreamService.kt and StreamSound.kt: the screen, the phone's sound (the game, and
-// friends in the call in game audio mode) and your voice.
+// Streaming your phone's screen to Twitch, YouTube or another site that takes RTMP, straight from the phone:
+// Destinova's server isn't involved and the stream key never leaves the phone (it's kept in the app's own settings).
+// The screen, the phone's sound (the game, and friends in the call in game audio mode) and your voice.
+//  * Android: StreamService.kt and StreamSound.kt. It answers "started" once Android's prompt is answered, and sends
+//    what the stream is doing ("state").
+//  * iPhone: the screen extension streams (StreamOut in ios/Broadcast/SampleHandler.swift). The app writes down where
+//    to (StreamOutBridge in ios/Runner/AppDelegate.swift) and opens iOS's Start Broadcast sheet; what the stream is
+//    doing is asked every second ("status"), as iOS doesn't say whether the sheet was cancelled.
 //
-// It uses Android's screen recording, which only one thing can use at a time, so it can't run while you share your
-// screen in a call (and the other way round).
+// The phone's screen recording is used by one thing at a time, so it can't run while you share your screen in a
+// call (and the other way round).
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'audio_mode.dart' show isAndroid;
+import 'audio_mode.dart' show isAndroid, isIOS;
 
 /// Where to stream to.
 enum StreamSite {
@@ -58,8 +64,11 @@ class StreamOut extends ChangeNotifier {
   static final instance = StreamOut._();
   static const _channel = MethodChannel('destinova/stream');
 
-  /// Only in the Android app for now.
-  static bool get available => isAndroid;
+  /// In the Android and iPhone apps.
+  static bool get available => isAndroid || isIOS;
+
+  /// Whether your voice can be turned on and off while streaming (the iPhone's extension reads it once, at the start).
+  static bool get micChangesLive => isAndroid;
 
   /// 'off', 'starting' (Android's prompt), 'connecting', 'live' or 'reconnecting'.
   String state = 'off';
@@ -99,7 +108,7 @@ class StreamOut extends ChangeNotifier {
     _loaded = true;
     // A stream may still be running from before (the page was closed and opened again).
     try {
-      if (await _channel.invokeMethod<bool>('streaming') == true && state == 'off') state = 'live';
+      if (isAndroid && await _channel.invokeMethod<bool>('streaming') == true && state == 'off') state = 'live';
     } catch (_) {}
     notifyListeners();
   }
@@ -131,7 +140,7 @@ class StreamOut extends ChangeNotifier {
     notifyListeners();
     await (await SharedPreferences.getInstance()).setBool(_micKey, on);
     try {
-      await _channel.invokeMethod('mic', on);
+      if (isAndroid) await _channel.invokeMethod('mic', on);
     } catch (_) {}
   }
 
@@ -144,23 +153,30 @@ class StreamOut extends ChangeNotifier {
     return '${base.replaceAll(RegExp(r'/+$'), '')}/$key';
   }
 
-  /// Starts streaming: Android asks first. Null when it started, else what to tell the person.
-  Future<String?> start() async {
+  /// Starts streaming: the phone asks first. Null when it started (or is waiting for the person's yes), else what to
+  /// tell the person. [inVoice]: whether you're in a voice room (your voice then comes from the call).
+  Future<String?> start({bool inVoice = false}) async {
     if (on) return null;
     final url = address;
     if (url == null) {
       return site == StreamSite.other ? 'Type the server’s rtmp:// address first.' : 'Paste your stream key first.';
     }
-    // Your voice and the phone's sound both need the microphone permission.
-    if (!(await Permission.microphone.request()).isGranted) {
+    // Android: your voice and the phone's sound both need the microphone permission. (iOS asks by itself.)
+    if (isAndroid && !(await Permission.microphone.request()).isGranted) {
       return 'Destinova needs the microphone permission for the stream’s sound.';
     }
     error = null;
     state = 'starting';
     notifyListeners();
+    // The iPhone's extension takes the address and the key apart.
+    final cut = url.lastIndexOf('/');
     try {
+      if (isIOS) await _micChannel.invokeMethod('streamVoice', mic);
       final answer = await _channel.invokeMethod<String>('start', {
-        'url': url,
+        'url': isIOS ? url.substring(0, cut) : url,
+        if (isIOS) 'name': url.substring(cut + 1),
+        // Out of voice your voice comes from the sheet's own microphone button.
+        if (isIOS) 'micButton': mic && !inVoice,
         'where': site.label,
         'width': quality.width,
         'height': quality.height,
@@ -168,6 +184,10 @@ class StreamOut extends ChangeNotifier {
         'bitrate': quality.bitrate,
         'mic': mic,
       });
+      if (answer == 'armed') {
+        _watch();
+        return null;
+      }
       if (answer == 'started') {
         if (state == 'starting') state = 'connecting';
         notifyListeners();
@@ -189,5 +209,59 @@ class StreamOut extends ChangeNotifier {
     try {
       await _channel.invokeMethod('stop');
     } catch (_) {}
+    // The iPhone, before Start Broadcast was tapped: nothing runs yet.
+    if (isIOS && state == 'starting') _ended(null);
+  }
+
+  // The iPhone: what the extension says the stream is doing, asked every second.
+  static const _micChannel = MethodChannel('destinova/mic');
+  Timer? _watching;
+  DateTime? _armedAt;
+
+  void _watch() {
+    _armedAt = DateTime.now();
+    _watching?.cancel();
+    _watching = Timer.periodic(const Duration(seconds: 1), (_) => unawaited(_check()));
+  }
+
+  Future<void> _check() async {
+    Map<String, Object?>? status;
+    try {
+      final got = await _channel.invokeMethod<Map<Object?, Object?>>('status');
+      if (got != null) status = got.map((k, v) => MapEntry('$k', v));
+    } catch (_) {
+      return;
+    }
+    if (_watching == null) return;
+    if (status == null) {
+      // Not started (yet): the sheet may have been cancelled. The extension takes a start up to two minutes later.
+      if (state == 'starting' && DateTime.now().difference(_armedAt!) > const Duration(seconds: 120)) _ended(null);
+      return;
+    }
+    final next = status['state'] as String? ?? 'off';
+    final at = (status['at'] as num?)?.toDouble() ?? 0;
+    if (next == 'off') return _ended(status['error'] as String?);
+    // The extension writes every two seconds: silence means iOS closed it.
+    if (DateTime.now().millisecondsSinceEpoch / 1000 - at > 10) return _ended('The stream stopped.');
+    if (next == 'live' && state != 'live') since ??= DateTime.now();
+    if (status['bitrate'] case final num b) bitrate = b.toInt();
+    if (next != state || next == 'live') {
+      state = next;
+      notifyListeners();
+    }
+  }
+
+  void _ended(String? why) {
+    _watching?.cancel();
+    _watching = null;
+    error = why;
+    since = null;
+    bitrate = null;
+    state = 'off';
+    notifyListeners();
+    if (isIOS) {
+      unawaited(_channel.invokeMethod('disarm').catchError((Object _) {}));
+      unawaited(_micChannel.invokeMethod('streamVoice', false).catchError((Object _) {}));
+    }
   }
 }

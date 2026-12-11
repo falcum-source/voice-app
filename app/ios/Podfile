@@ -38,6 +38,14 @@ target 'Runner' do
   end
 end
 
+# The screen sharing extension streams to Twitch and YouTube with HaishinKit (Broadcast/SampleHandler.swift). Its
+# build settings reach the extension through Broadcast/Broadcast.xcconfig.
+target 'Broadcast' do
+  use_frameworks!
+
+  pod 'HaishinKit', '1.9.9'
+end
+
 post_install do |installer|
   installer.pods_project.targets.each do |target|
     flutter_additional_ios_build_settings(target)

@@ -1,9 +1,10 @@
-// Settings → Stream to Twitch or YouTube (Android): where to, the stream key, the quality, and the button to go live
+// Settings → Stream to Twitch or YouTube (Android and iPhone): where to, the stream key, the quality, and the button to go live
 // (see stream_out.dart).
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../audio_mode.dart' show isIOS;
 import '../main.dart' show AppScope;
 import '../stream_out.dart';
 import 'settings_screen.dart' show SettingsPage, SettingsSection;
@@ -57,11 +58,11 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
   Future<void> _go() async {
     final voice = AppScope.of(context).voice;
     if (voice.sharingScreen) {
-      showMessage(context, 'Stop sharing your screen in the call first: Android records the screen for one at a time.');
+      showMessage(context, 'Stop sharing your screen in the call first: the screen is recorded for one at a time.');
       return;
     }
     await out.save(key: keyField.text, server: serverField.text);
-    final problem = await out.start();
+    final problem = await out.start(inVoice: voice.connected);
     if (problem != null && mounted) showMessage(context, problem);
   }
 
@@ -82,7 +83,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
     final busy = out.on;
     final site = out.site;
     final status = switch (out.state) {
-      'starting' => 'Waiting for Android…',
+      'starting' => isIOS ? 'Tap Start Broadcast…' : 'Waiting for Android…',
       'connecting' => 'Connecting to ${site.label}…',
       'live' => 'Live on ${site.label} · ${_live()}',
       'reconnecting' => 'Connection lost, reconnecting…',
@@ -119,14 +120,17 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
                   ),
                 FilledButton.icon(
                   style: busy ? FilledButton.styleFrom(backgroundColor: Colors.redAccent) : null,
-                  onPressed: out.state == 'starting' ? null : busy ? out.stop : _go,
+                  onPressed: out.state == 'starting' && !isIOS ? null : busy ? out.stop : _go,
                   icon: Icon(busy ? Icons.stop_rounded : Icons.sensors_rounded),
-                  label: Text(busy ? 'Stop streaming' : 'Go live on ${site.label}'),
+                  label: Text(out.state == 'starting' ? 'Cancel' : busy ? 'Stop streaming' : 'Go live on ${site.label}'),
                 ),
                 const SizedBox(height: 8),
-                const Text(
-                  'Streams your whole screen and its sound, straight from your phone. Open your game once you’re '
-                  'live; stop it here or from the notification.',
+                Text(
+                  isIOS
+                      ? 'Streams your whole screen and its sound, straight from your iPhone. Tap Start Broadcast in '
+                            'the sheet, then open your game; stop it here or from the red bar at the top.'
+                      : 'Streams your whole screen and its sound, straight from your phone. Open your game once '
+                            'you’re live; stop it here or from the notification.',
                   style: TextStyle(color: mutedText, fontSize: 13),
                 ),
               ],
@@ -134,10 +138,15 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
           ),
           AppSwitchTile(
             value: out.mic,
-            onChanged: out.setMic,
+            onChanged: busy && !StreamOut.micChangesLive ? null : out.setMic,
             secondary: Icon(out.mic ? Icons.mic_none_rounded : Icons.mic_off_outlined),
             title: const Text('Your voice on the stream'),
-            subtitle: const Text('In a voice room it’s your call microphone: muted there, muted on the stream too.'),
+            subtitle: Text(
+              isIOS
+                  ? 'In a voice room it’s your call microphone: muted there, muted on the stream too. Out of voice, '
+                        'turn on the microphone in the Start Broadcast sheet.'
+                  : 'In a voice room it’s your call microphone: muted there, muted on the stream too.',
+            ),
           ),
         ]),
         SettingsSection('Where to', [

@@ -224,6 +224,89 @@ static const float kScreenGain = 0.6f; // a little under the voice
 
 @end
 
+/// Your voice on a stream to Twitch or YouTube (lib/stream_out.dart): while one may be running, the microphone after
+/// its clean-up is written into `stream_voice` in the shared app group, where the screen extension mixes it into the
+/// stream's sound (StreamVoice in app/ios/Broadcast/SampleHandler.swift). The same layout as the shared screen's
+/// sound: the count of samples written so far, then a ring of mono 48 kHz samples (16-bit values held as floats).
+@interface StreamVoiceWriter : NSObject <ExternalAudioProcessingDelegate>
+- (void)setOn:(BOOL)on;
+@end
+
+@implementation StreamVoiceWriter {
+  os_unfair_lock _lock;
+  void *_map;
+  uint64_t _written;
+  double _phase;
+  float _last;
+}
+
+- (instancetype)init {
+  if (self = [super init]) {
+    _lock = OS_UNFAIR_LOCK_INIT;
+  }
+  return self;
+}
+
+- (void)setOn:(BOOL)on {
+  void *map = NULL;
+  const size_t size = sizeof(uint64_t) + kScreenRing * sizeof(float);
+  if (on) {
+    NSString *group = [NSBundle.mainBundle objectForInfoDictionaryKey:@"RTCAppGroupIdentifier"];
+    NSURL *container = group == nil ? nil : [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
+    NSString *path = [container URLByAppendingPathComponent:@"stream_voice"].path;
+    int fd = path == nil ? -1 : open(path.fileSystemRepresentation, O_RDWR | O_CREAT, 0644);
+    if (fd >= 0) {
+      struct stat info;
+      if (fstat(fd, &info) == 0 && (size_t)info.st_size < size) ftruncate(fd, size);
+      void *m = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+      if (m != MAP_FAILED) map = m;
+      close(fd);
+    }
+  }
+  os_unfair_lock_lock(&_lock);
+  void *old = _map;
+  _map = map;
+  if (map != NULL) _written = atomic_load_explicit((_Atomic uint64_t *)map, memory_order_acquire);
+  _phase = 0;
+  _last = 0;
+  os_unfair_lock_unlock(&_lock);
+  if (old != NULL) munmap(old, size);
+}
+
+- (void)audioProcessingInitializeWithSampleRate:(size_t)sampleRateHz channels:(size_t)channels {
+}
+
+- (void)audioProcessingRelease {
+}
+
+- (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
+  const size_t frames = audioBuffer.frames;
+  if (frames == 0 || frames > 960 || audioBuffer.channels == 0) return;
+  os_unfair_lock_lock(&_lock);
+  if (_map != NULL) {
+    const float *voice = [audioBuffer rawBufferForChannel:0];
+    float *ring = (float *)((uint8_t *)_map + sizeof(uint64_t));
+    // To 48 kHz (straight lines between samples); blocks are 10 ms.
+    const double step = (double)(frames * 100) / kScreenRate;
+    double t = _phase;
+    while (t < (double)frames) {
+      const size_t i = (size_t)t;
+      const float f = (float)(t - (double)i);
+      const float a = i == 0 ? _last : voice[i - 1];
+      ring[_written % kScreenRing] = a + (voice[i] - a) * f;
+      _written++;
+      t += step;
+    }
+    _phase = t - (double)frames;
+    _last = voice[frames - 1];
+    // The samples first, then the count that says they're there.
+    atomic_store_explicit((_Atomic uint64_t *)_map, _written, memory_order_release);
+  }
+  os_unfair_lock_unlock(&_lock);
+}
+
+@end
+
 static float MicNumber(NSDictionary *map, NSString *key, float fallback) {
   id v = map[key];
   return [v isKindOfClass:[NSNumber class]] ? [v floatValue] : fallback;
@@ -771,6 +854,10 @@ static int dfnFilter(void *ctx, float *frame) {
   static VolumeWatcher *volume;
   volume = [[VolumeWatcher alloc] init];
   [AVAudioSession.sharedInstance addObserver:volume forKeyPath:@"outputVolume" options:0 context:nil];
+  // Before the shared screen's sound is mixed in: only your voice goes to a stream this way.
+  static StreamVoiceWriter *streamVoice;
+  streamVoice = [[StreamVoiceWriter alloc] init];
+  [AudioManager.sharedInstance.capturePostProcessingAdapter addProcessing:streamVoice];
   static ScreenSoundMixer *screen;
   screen = [[ScreenSoundMixer alloc] init];
   [AudioManager.sharedInstance.capturePostProcessingAdapter addProcessing:screen];
@@ -806,6 +893,9 @@ static int dfnFilter(void *ctx, float *frame) {
       const BOOL on = [call.arguments isKindOfClass:[NSNumber class]] && [call.arguments boolValue];
       [screen setOn:on];
       result(@(on));
+    } else if ([call.method isEqualToString:@"streamVoice"]) {
+      [streamVoice setOn:[call.arguments isKindOfClass:[NSNumber class]] && [call.arguments boolValue]];
+      result(nil);
     } else if ([call.method isEqualToString:@"voice"]) {
       screen.voice = !([call.arguments isKindOfClass:[NSNumber class]] && ![call.arguments boolValue]);
       result(nil);

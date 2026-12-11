@@ -2,11 +2,17 @@
 // button opens it), this extension gets the whole screen from iOS and hands each frame to the app over a socket in
 // the shared app group, where flutter_webrtc picks it up and LiveKit sends it into the call.
 // From LiveKit's Flutter example (Apache 2.0).
+//
+// It also streams to Twitch, YouTube or another RTMP server (StreamOut below), when the app asked for that just before
+// the sheet opened (Settings → Stream to Twitch or YouTube): then nothing goes to the app or the call.
 
+import AVFoundation
 import CoreMedia
 import Darwin
+import HaishinKit
 import ReplayKit
 import OSLog
+import VideoToolbox
 
 let broadcastLogger = OSLog(subsystem: "com.destinovacall.app.broadcast", category: "Broadcast")
 
@@ -21,6 +27,8 @@ class SampleHandler: RPBroadcastSampleHandler {
     private var clientConnection: SocketConnection?
     private var uploader: SampleUploader?
     private var appSound: AppSound?
+    // Set while this broadcast is a stream to Twitch or YouTube instead of a screen shared in a call.
+    private var streamOut: StreamOut?
 
     var socketFilePath: String {
         let sharedContainer = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Constants.appGroupIdentifier)
@@ -41,17 +49,35 @@ class SampleHandler: RPBroadcastSampleHandler {
     }
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
+        if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Constants.appGroupIdentifier),
+           let out = StreamOut.armed(in: container) {
+            streamOut = out
+            out.onEnd = { [weak self] message in
+                self?.finishBroadcastWithError(NSError(domain: RPRecordingErrorDomain, code: 10002, userInfo: [NSLocalizedDescriptionKey: message]))
+            }
+            listenForStop()
+            out.start()
+            return
+        }
         DarwinNotificationCenter.shared.postNotification(.broadcastStarted)
         listenForStop()
         openConnection()
     }
 
     override func broadcastFinished() {
+        if let out = streamOut {
+            out.stop()
+            return
+        }
         DarwinNotificationCenter.shared.postNotification(.broadcastStopped)
         clientConnection?.close()
     }
 
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
+        if let out = streamOut {
+            out.append(sampleBuffer, type: sampleBufferType)
+            return
+        }
         switch sampleBufferType {
         case RPSampleBufferType.video:
             uploader?.send(sample: sampleBuffer)
@@ -73,6 +99,12 @@ private extension SampleHandler {
     }
 
     func stop(_ error: Error?) {
+        if let out = streamOut {
+            // The app's Stop button while streaming to Twitch or YouTube.
+            out.stop()
+            finishBroadcastWithError(NSError(domain: RPRecordingErrorDomain, code: 10001, userInfo: [NSLocalizedDescriptionKey: "Streaming stopped"]))
+            return
+        }
         if let error = error {
             finishBroadcastWithError(error)
         } else {
@@ -204,5 +236,391 @@ final class AppSound {
         // The samples first, then the count that says they're there.
         OSMemoryBarrier()
         map.storeBytes(of: written, as: UInt64.self)
+    }
+}
+
+/// Streaming the screen to Twitch, YouTube or another RTMP server, straight from this extension with HaishinKit
+/// (lib/stream_out.dart). The app "arms" it just before it opens the Start Broadcast sheet: it writes where to stream
+/// to into `stream_out.json` in the shared app group; a broadcast started within two minutes of that is a stream,
+/// any other is a screen shared in a call. What the stream is doing goes back in `stream_out_status.json`, which the
+/// app reads.
+///
+/// Picture: the screen, turned the way the phone is held (iOS 16 and newer), fitted into 16:9. Sound: what the phone
+/// plays, with your voice mixed in (StreamVoice below).
+final class StreamOut: NSObject {
+    private let url: String
+    private let name: String
+    private let place: String
+    private let width: Int
+    private let height: Int
+    private let fps: Int
+    private let bitrate: Int
+    private let statusFile: URL
+    private let voice: StreamVoice
+
+    private let connection = RTMPConnection()
+    private lazy var stream = RTMPStream(connection: connection)
+    private var rotator: Any? // VideoRotator, iOS 16 and newer
+    private let queue = DispatchQueue(label: "com.destinovacall.app.broadcast.stream")
+    private var timer: DispatchSourceTimer?
+    private var state = "connecting"
+    private var everLive = false
+    private var stopped = false
+    private var retries = 0
+    private var waitingToRetry = false
+
+    /// The stream ended by itself: what to tell the person (iOS shows it).
+    var onEnd: ((String) -> Void)?
+
+    /// The stream the app asked for in the last two minutes, if any (used once).
+    static func armed(in container: URL) -> StreamOut? {
+        let file = container.appendingPathComponent("stream_out.json")
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        try? FileManager.default.removeItem(at: file)
+        guard let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let at = (map["armedAt"] as? NSNumber)?.doubleValue,
+              abs(Date().timeIntervalSince1970 - at) < 120,
+              let url = map["url"] as? String, !url.isEmpty,
+              let name = map["name"] as? String else { return nil }
+        func number(_ key: String, _ fallback: Int) -> Int { (map[key] as? NSNumber)?.intValue ?? fallback }
+        return StreamOut(
+            url: url, name: name, place: map["where"] as? String ?? "the stream",
+            width: number("width", 1280), height: number("height", 720), fps: number("fps", 30),
+            bitrate: number("bitrate", 3_500_000), mic: (map["mic"] as? NSNumber)?.boolValue ?? true,
+            container: container)
+    }
+
+    private init(url: String, name: String, place: String, width: Int, height: Int, fps: Int, bitrate: Int, mic: Bool, container: URL) {
+        self.url = url
+        self.name = name
+        self.place = place
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.bitrate = bitrate
+        statusFile = container.appendingPathComponent("stream_out_status.json")
+        voice = StreamVoice(path: container.appendingPathComponent("stream_voice").path, wanted: mic)
+        super.init()
+    }
+
+    func start() {
+        var video = VideoCodecSettings(
+            videoSize: CGSize(width: width, height: height),
+            bitRate: bitrate,
+            profileLevel: kVTProfileLevel_H264_Main_AutoLevel as String,
+            scalingMode: .letterbox,
+            bitRateMode: .average,
+            maxKeyFrameIntervalDuration: 2)
+        if fps <= 30 { video.frameInterval = VideoCodecSettings.frameInterval30 }
+        stream.videoSettings = video
+        var audio = stream.audioSettings
+        audio.bitRate = 128_000
+        stream.audioSettings = audio
+        // Sends less on slow internet, and back up to the chosen quality when it can.
+        stream.bitrateStrategy = IOStreamVideoAdaptiveBitRateStrategy(mamimumVideoBitrate: bitrate)
+        if #available(iOS 16.0, *) { rotator = VideoRotator() }
+        connection.addEventListener(.rtmpStatus, selector: #selector(onStatus(_:)), observer: self)
+        connection.addEventListener(.ioError, selector: #selector(onError(_:)), observer: self)
+        queue.async {
+            self.write()
+            self.connection.connect(self.url)
+        }
+        // The app takes a status older than a few seconds as "the stream is gone" (iOS can close this extension).
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 2, repeating: 2)
+        timer.setEventHandler { [weak self] in self?.write() }
+        timer.resume()
+        self.timer = timer
+    }
+
+    /// Stopped by the person (the app's button, or iOS's own).
+    func stop() {
+        queue.sync {
+            guard !stopped else { return }
+            stopped = true
+            state = "off"
+            write()
+            close()
+        }
+    }
+
+    func append(_ sampleBuffer: CMSampleBuffer, type: RPSampleBufferType) {
+        guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
+        switch type {
+        case .video:
+            if #available(iOS 16.0, *), let rotator = rotator as? VideoRotator {
+                if case .success(let turned) = rotator.rotate(buffer: sampleBuffer) {
+                    stream.append(turned)
+                }
+            } else {
+                stream.append(sampleBuffer)
+            }
+        case .audioApp:
+            stream.append(voice.mixed(into: sampleBuffer) ?? sampleBuffer)
+        case .audioMic:
+            voice.microphone(sampleBuffer)
+        @unknown default:
+            break
+        }
+    }
+
+    private func close() {
+        timer?.cancel()
+        timer = nil
+        connection.removeEventListener(.rtmpStatus, selector: #selector(onStatus(_:)), observer: self)
+        connection.removeEventListener(.ioError, selector: #selector(onError(_:)), observer: self)
+        stream.close()
+        connection.close()
+    }
+
+    @objc private func onStatus(_ notification: Notification) {
+        let event = Event.from(notification)
+        guard let data = event.data as? ASObject, let code = data["code"] as? String else { return }
+        queue.async { self.handle(code) }
+    }
+
+    @objc private func onError(_ notification: Notification) {
+        queue.async { self.lost() }
+    }
+
+    private func handle(_ code: String) {
+        guard !stopped else { return }
+        switch code {
+        case RTMPConnection.Code.connectSuccess.rawValue:
+            stream.publish(name)
+        case RTMPStream.Code.publishStart.rawValue:
+            everLive = true
+            retries = 0
+            state = "live"
+            write()
+        case RTMPConnection.Code.connectClosed.rawValue, RTMPConnection.Code.connectFailed.rawValue,
+             RTMPConnection.Code.connectRejected.rawValue, RTMPConnection.Code.connectInvalidApp.rawValue,
+             RTMPStream.Code.publishBadName.rawValue, RTMPStream.Code.connectClosed.rawValue,
+             RTMPStream.Code.connectFailed.rawValue, RTMPStream.Code.connectRejected.rawValue:
+            lost()
+        default:
+            break
+        }
+    }
+
+    /// The connection dropped: tries again a few times once it has been live; a stream that never got through (a
+    /// wrong key or address) ends at once.
+    private func lost() {
+        guard !stopped, !waitingToRetry else { return }
+        if !everLive || retries >= 8 {
+            let message = everLive
+                ? "The connection to \(place) was lost."
+                : "\(place) didn't accept the stream. Check the stream key."
+            stopped = true
+            state = "off"
+            write(error: message)
+            close()
+            onEnd?(message)
+            return
+        }
+        retries += 1
+        waitingToRetry = true
+        state = "reconnecting"
+        write()
+        queue.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self = self else { return }
+            self.waitingToRetry = false
+            guard !self.stopped else { return }
+            self.connection.connect(self.url)
+        }
+    }
+
+    private func write(error: String? = nil) {
+        var map: [String: Any] = ["state": state, "at": Date().timeIntervalSince1970]
+        if state == "live" { map["bitrate"] = Int(stream.info.currentBytesPerSecond) * 8 }
+        if let error = error { map["error"] = error }
+        if let data = try? JSONSerialization.data(withJSONObject: map) {
+            try? data.write(to: statusFile, options: .atomic)
+        }
+    }
+}
+
+/// Your voice on a stream to Twitch or YouTube, mixed into the phone's sound.
+///  * In a voice room: the call's own microphone after its clean-up, which the app writes into `stream_voice` in the
+///    shared app group (StreamVoiceWriter in app/ios/Runner/MicCleanup.m; the same layout as AppSound's file). So it
+///    sounds as it does in the call, and muted there is muted on the stream.
+///  * Out of voice: the microphone iOS hands this extension, when it was turned on in the Start Broadcast sheet.
+final class StreamVoice {
+    private static let rate = 48000.0
+    private static let ring = 48000
+
+    private let wanted: Bool
+    private let lock = NSLock()
+    // The call's voice (the app writes it).
+    private var map: UnsafeMutableRawPointer?
+    private var callSeen: UInt64 = 0
+    private var callSeenAt = 0.0
+    private var callReadAt = -1.0
+    // The extension's own microphone.
+    private var mic = [Float](repeating: 0, count: StreamVoice.ring)
+    private var micWritten: UInt64 = 0
+    private var micReadAt = -1.0
+
+    init(path: String, wanted: Bool) {
+        self.wanted = wanted
+        guard wanted else { return }
+        let size = MemoryLayout<UInt64>.size + StreamVoice.ring * MemoryLayout<Float>.size
+        let fd = open(path, O_RDWR | O_CREAT, 0o644)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var info = stat()
+        if fstat(fd, &info) == 0, Int(info.st_size) < size { ftruncate(fd, off_t(size)) }
+        if let m = mmap(nil, size, PROT_READ, MAP_SHARED, fd, 0), m != UnsafeMutableRawPointer(bitPattern: -1) {
+            map = m
+            callSeen = m.load(as: UInt64.self)
+        }
+    }
+
+    deinit {
+        if let map = map { munmap(map, MemoryLayout<UInt64>.size + StreamVoice.ring * MemoryLayout<Float>.size) }
+    }
+
+    /// Sound as 16-bit values held as floats, one array per channel (at most two).
+    private static func samples(_ sampleBuffer: CMSampleBuffer) -> (channels: [[Float]], rate: Double)? {
+        guard let description = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let format = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
+              format.mFormatID == kAudioFormatLinearPCM, format.mSampleRate > 0 else { return nil }
+        let frames = CMSampleBufferGetNumSamples(sampleBuffer)
+        guard frames > 0 else { return nil }
+        let isFloat = format.mFormatFlags & kAudioFormatFlagIsFloat != 0
+        let bigEndian = format.mFormatFlags & kAudioFormatFlagIsBigEndian != 0
+        let separate = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+        let channels = max(1, Int(format.mChannelsPerFrame))
+        let bits = Int(format.mBitsPerChannel)
+        guard (isFloat && bits == 32) || (!isFloat && bits == 16) else { return nil }
+        let kept = min(2, channels)
+        var out = [[Float]](repeating: [Float](repeating: 0, count: frames), count: kept)
+        do {
+            try sampleBuffer.withAudioBufferList { list, _ in
+                func sample(_ buffer: AudioBuffer, _ index: Int) -> Float {
+                    guard let data = buffer.mData else { return 0 }
+                    if isFloat {
+                        guard (index + 1) * 4 <= Int(buffer.mDataByteSize) else { return 0 }
+                        var raw = data.loadUnaligned(fromByteOffset: index * 4, as: UInt32.self)
+                        if bigEndian { raw = raw.byteSwapped }
+                        return Float(bitPattern: raw) * 32768
+                    }
+                    guard (index + 1) * 2 <= Int(buffer.mDataByteSize) else { return 0 }
+                    var raw = data.loadUnaligned(fromByteOffset: index * 2, as: UInt16.self)
+                    if bigEndian { raw = raw.byteSwapped }
+                    return Float(Int16(bitPattern: raw))
+                }
+                for c in 0..<kept {
+                    if separate {
+                        guard c < list.count else { break }
+                        let buffer = list[c]
+                        for i in 0..<frames { out[c][i] = sample(buffer, i) }
+                    } else {
+                        guard let first = list.first else { break }
+                        for i in 0..<frames { out[c][i] = sample(first, i * channels + c) }
+                    }
+                }
+            }
+        } catch {
+            return nil
+        }
+        return (out, format.mSampleRate)
+    }
+
+    /// The extension's own microphone: kept at 48 kHz, mono.
+    func microphone(_ sampleBuffer: CMSampleBuffer) {
+        guard wanted, let got = StreamVoice.samples(sampleBuffer), let first = got.channels.first else { return }
+        let second = got.channels.count > 1 ? got.channels[1] : first
+        let step = got.rate / StreamVoice.rate
+        lock.lock()
+        defer { lock.unlock() }
+        var t = 0.0
+        let count = Double(first.count)
+        while t < count {
+            let i = Int(t)
+            mic[Int(micWritten % UInt64(StreamVoice.ring))] = (first[i] + second[i]) * 0.5
+            micWritten += 1
+            t += step
+        }
+    }
+
+    /// The phone's sound in [sampleBuffer] with your voice added, as a new buffer for the same moment (16-bit stereo
+    /// at the same rate); nil when it can't be read (the caller then sends it as it is).
+    func mixed(into sampleBuffer: CMSampleBuffer) -> CMSampleBuffer? {
+        guard let got = StreamVoice.samples(sampleBuffer), let left = got.channels.first else { return nil }
+        let right = got.channels.count > 1 ? got.channels[1] : left
+        let frames = left.count
+        var voice = [Float](repeating: 0, count: frames)
+        if wanted {
+            lock.lock()
+            let step = StreamVoice.rate / got.rate
+            let now = ProcessInfo.processInfo.systemUptime
+            var fromCall = false
+            if let map = map {
+                let written = map.load(as: UInt64.self)
+                if written != callSeen {
+                    callSeen = written
+                    callSeenAt = now
+                }
+                // The call's voice while the app has written some in the last few seconds; else the microphone here.
+                if callSeenAt > 0, now - callSeenAt < 3 {
+                    fromCall = true
+                    let ring = (map + MemoryLayout<UInt64>.size).assumingMemoryBound(to: Float.self)
+                    StreamVoice.read(&voice, written: written, readAt: &callReadAt, step: step) { ring[$0] }
+                }
+            }
+            if !fromCall {
+                StreamVoice.read(&voice, written: micWritten, readAt: &micReadAt, step: step) { mic[$0] }
+            }
+            lock.unlock()
+        }
+        var mix = [Int16](repeating: 0, count: frames * 2)
+        for i in 0..<frames {
+            let l = left[i] + voice[i], r = right[i] + voice[i]
+            mix[i * 2] = l.isFinite ? Int16(max(-32768, min(32767, l))) : 0
+            mix[i * 2 + 1] = r.isFinite ? Int16(max(-32768, min(32767, r))) : 0
+        }
+        return StreamVoice.buffer(mix, frames: frames, rate: got.rate, at: CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+    }
+
+    /// The next samples of a ring written at 48 kHz, read about 60 ms behind what's written.
+    private static func read(_ out: inout [Float], written: UInt64, readAt: inout Double, step: Double, _ at: (Int) -> Float) {
+        let end = Double(written)
+        if readAt < 0 || readAt > end || end - readAt > rate / 5 {
+            readAt = max(0, end - rate * 0.06)
+        }
+        for i in 0..<out.count {
+            if readAt + 1 >= end { break }
+            out[i] = at(Int(UInt64(readAt) % UInt64(ring)))
+            readAt += step
+        }
+    }
+
+    private static func buffer(_ samples: [Int16], frames: Int, rate: Double, at time: CMTime) -> CMSampleBuffer? {
+        var description = AudioStreamBasicDescription(
+            mSampleRate: rate, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 2, mBitsPerChannel: 16,
+            mReserved: 0)
+        var format: CMAudioFormatDescription?
+        guard CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault, asbd: &description, layoutSize: 0, layout: nil, magicCookieSize: 0,
+            magicCookie: nil, extensions: nil, formatDescriptionOut: &format) == noErr, let format = format else { return nil }
+        let bytes = frames * 4
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: bytes, blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil, offsetToData: 0, dataLength: bytes, flags: kCMBlockBufferAssureMemoryNowFlag,
+            blockBufferOut: &block) == kCMBlockBufferNoErr, let block = block else { return nil }
+        let copied = samples.withUnsafeBytes { raw -> OSStatus in
+            guard let base = raw.baseAddress else { return -1 }
+            return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes)
+        }
+        guard copied == kCMBlockBufferNoErr else { return nil }
+        var made: CMSampleBuffer?
+        guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format, sampleCount: frames,
+            presentationTimeStamp: time, packetDescriptions: nil, sampleBufferOut: &made) == noErr else { return nil }
+        return made
     }
 }
