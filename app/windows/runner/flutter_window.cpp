@@ -332,6 +332,8 @@ bool FlutterWindow::OnCreate() {
           };
           content.target = text_of("target");
           content.about = text_of("about");
+          content.answer = text_of("answer");
+          content.decline = text_of("decline");
           const auto pixels = args.find(flutter::EncodableValue("pixels"));
           if (pixels != args.end()) {
             if (const auto* bytes = std::get_if<std::vector<uint8_t>>(&pixels->second)) content.picture = *bytes;
