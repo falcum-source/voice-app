@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -109,7 +110,33 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     // The app's own noise suppression, when it's on, also keeps out the hiss while the engine learns (its noise
     // removal needs no learning, and its gate starts closed), so the settling below is only for when it's off.
     if (!cleanup_.Process(buffer, num_frames)) Settle(buffer, num_frames);
+    const Clock::time_point cleaned = Clock::now();
     chain_.Process(buffer, num_frames);
+    // For the performance report: how long the clean-up and the chain took (this runs 100 times a second).
+    const Clock::time_point done = Clock::now();
+    const int64_t cleanup_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(cleaned - now).count();
+    blocks_.fetch_add(1, std::memory_order_relaxed);
+    cleanup_ns_.fetch_add(cleanup_ns, std::memory_order_relaxed);
+    chain_ns_.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(done - cleaned).count(),
+                        std::memory_order_relaxed);
+    if (cleanup_ns > worst_ns_.load(std::memory_order_relaxed)) worst_ns_.store(cleanup_ns, std::memory_order_relaxed);
+  }
+
+  // Since the last call: 10 ms blocks processed, the time the clean-up and the chain took in all, the clean-up's
+  // longest block (all in milliseconds), and what cleans the sound (MicCleanup::Running).
+  struct Timing {
+    int64_t blocks;
+    double cleanup_ms, chain_ms, worst_ms;
+    int running;
+  };
+  Timing TakeTiming() {
+    Timing t;
+    t.blocks = blocks_.exchange(0);
+    t.cleanup_ms = cleanup_ns_.exchange(0) / 1e6;
+    t.chain_ms = chain_ns_.exchange(0) / 1e6;
+    t.worst_ms = worst_ns_.exchange(0) / 1e6;
+    t.running = cleanup_.Running();
+    return t;
   }
 
  private:
@@ -187,6 +214,7 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     }
   }
 
+  std::atomic<int64_t> blocks_{0}, cleanup_ns_{0}, chain_ns_{0}, worst_ns_{0};
   std::mutex mutex_;
   MicChainSettings settings_;
   SoundChain chain_;
@@ -279,6 +307,17 @@ void StartMicChain(flutter::BinaryMessenger* messenger) {
       }
       g_processor->SetCleanup(strength, engine, model_dir);
       result->Success(flutter::EncodableValue(Attach()));
+      return;
+    }
+    if (call.method_name() == "timing") {
+      const MicChainProcessor::Timing t = g_processor->TakeTiming();
+      result->Success(flutter::EncodableValue(flutter::EncodableMap{
+          {flutter::EncodableValue("blocks"), flutter::EncodableValue(t.blocks)},
+          {flutter::EncodableValue("cleanupMs"), flutter::EncodableValue(t.cleanup_ms)},
+          {flutter::EncodableValue("chainMs"), flutter::EncodableValue(t.chain_ms)},
+          {flutter::EncodableValue("worstMs"), flutter::EncodableValue(t.worst_ms)},
+          {flutter::EncodableValue("running"), flutter::EncodableValue(t.running)},
+      }));
       return;
     }
     if (call.method_name() == "settle") {

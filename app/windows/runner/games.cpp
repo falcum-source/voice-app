@@ -132,8 +132,17 @@ bool CoversScreen(HWND window) {
 BOOL CALLBACK EachWindow(HWND window, LPARAM param) {
   Found& found = *reinterpret_cast<Found*>(param);
   if (!IsWindowVisible(window) || GetWindow(window, GW_OWNER) != nullptr) return TRUE;
+  // Small windows (tool windows, pop-ups) aren't an app's own. A minimised one (a full-screen game you tabbed out of)
+  // is measured as it'll be when it's back: left out, its game stopped showing and its time started over.
   RECT box;
-  if (!GetWindowRect(window, &box) || box.right - box.left < 200 || box.bottom - box.top < 150) return TRUE;
+  if (IsIconic(window)) {
+    WINDOWPLACEMENT placement = {sizeof(placement)};
+    if (!GetWindowPlacement(window, &placement)) return TRUE;
+    box = placement.rcNormalPosition;
+  } else if (!GetWindowRect(window, &box)) {
+    return TRUE;
+  }
+  if (box.right - box.left < 200 || box.bottom - box.top < 150) return TRUE;
   DWORD process_id = 0;
   GetWindowThreadProcessId(window, &process_id);
   if (process_id == 0 || process_id == found.own_process) return TRUE;

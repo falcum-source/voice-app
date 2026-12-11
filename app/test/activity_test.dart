@@ -49,6 +49,24 @@ void main() {
     expect(spacedName('Payday2'), 'Payday2');
   });
 
+  test('a game back within a few minutes counts on from its start; later, or another one, starts over', () {
+    final recent = RecentActivities();
+    final start = DateTime(2026, 12, 11, 20);
+    DateTime at(int minutes) => start.add(Duration(minutes: minutes));
+    expect(recent.sinceFor('Hollow Knight', 'playing', start), start);
+    recent.ended(Activity('Hollow Knight', start), at(25));
+    expect(recent.sinceFor('Celeste', 'playing', at(26)), at(26));
+    expect(recent.sinceFor('Hollow Knight', 'using', at(26)), at(26));
+    expect(recent.sinceFor('Hollow Knight', 'playing', at(27)), start);
+    // Stopped for longer: a new session.
+    recent.ended(Activity('Hollow Knight', start), at(40));
+    expect(recent.sinceFor('Hollow Knight', 'playing', at(46)), at(46));
+    // Signed out in between: nothing is kept for the next account.
+    recent.ended(Activity('Hollow Knight', start), at(50));
+    recent.clear();
+    expect(recent.sinceFor('Hollow Knight', 'playing', at(51)), at(51));
+  });
+
   test('streaming now: where it is only when the server says, and a room you can’t join can’t be watched', () {
     final room = User.fromJson({
       'id': 'u1',
