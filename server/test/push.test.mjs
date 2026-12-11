@@ -8,11 +8,11 @@ import { openDatabase } from '../db.mjs';
 import { apnsSender } from '../push.mjs';
 import { liveKit } from '../livekit.mjs';
 
-const sent = []; // { token, sandbox, payload }
+const sent = []; // { token, sandbox, payload, headers }
 const gone = new Set(); // tokens Apple answers 410 for
 const fakeApns = {
-  send: async (token, sandbox, payload) => {
-    sent.push({ token, sandbox, payload });
+  send: async (token, sandbox, payload, headers = {}) => {
+    sent.push({ token, sandbox, payload, headers });
     return gone.has(token) ? { status: 410, reason: 'Unregistered' } : { status: 200, reason: null };
   },
 };
@@ -283,4 +283,90 @@ test('a picture, video or GIF without words says what was sent', async () => {
   assert.equal(await bodyOf({ text: 'https://media2.giphy.com/media/abc123/giphy.gif' }), '📷 Sent a GIF');
   // With words, the words show.
   assert.equal(await bodyOf({ text: 'look', pictureId: (await upload(png)).id }), 'look');
+});
+
+test('reading a chat on another device takes its pushes off the iPhone', async () => {
+  const [ana, ben] = [await person('readana'), await person('readben')];
+  await befriend(ana, ben);
+  // Ben's iPhone, his iPad (another sign-in) and his PC (a third, without a push token).
+  const signIn = async () => (await api('POST', '/api/login', { body: { login: 'readben@example.com', password: 'password123' } })).body.token;
+  const [pad, pc] = [{ ...ben, token: await signIn() }, { ...ben, token: await signIn() }];
+  await api('POST', '/api/me/push', { token: ben.token, body: { token: tokenFor(5) } });
+  await api('POST', '/api/me/push', { token: pad.token, body: { token: tokenFor(6) } });
+  const dm = (await api('POST', '/api/dms', { token: ana.token, body: { userIds: [ben.id] } })).body.dm;
+  const reads = () => sent.filter(s => s.payload.read);
+  const read = who => api('POST', `/api/channels/${dm.channelId}/read`, { token: who.token, body: {} });
+
+  // Nothing was pushed yet: reading tells the phones nothing.
+  sent.length = 0;
+  await read(pc);
+  await settle();
+  assert.equal(sent.length, 0);
+
+  // A DM is pushed to both; read on the PC, both are told, with a push iOS doesn't show.
+  await say(ana, dm.channelId, 'one');
+  await settle();
+  assert.equal(sent.length, 2);
+  sent.length = 0;
+  await read(pc);
+  await settle();
+  assert.deepEqual(sent.map(s => s.token).sort(), [tokenFor(5), tokenFor(6)]);
+  assert.deepEqual(sent[0].payload, { aps: { 'content-available': 1 }, read: [`dm:${dm.id}`] });
+  assert.deepEqual(sent[0].headers, { 'apns-push-type': 'background', 'apns-priority': '5' });
+  // Only once: reading again sends nothing more.
+  sent.length = 0;
+  await read(pc);
+  await settle();
+  assert.equal(sent.length, 0);
+
+  // Read on the iPhone: only the iPad is told (the iPhone takes its own away).
+  await say(ana, dm.channelId, 'two');
+  await settle();
+  sent.length = 0;
+  await read(ben);
+  await settle();
+  assert.deepEqual(sent.map(s => [s.token, s.payload.read]), [[tokenFor(6), [`dm:${dm.id}`]]]);
+
+  // Answering from the PC is reading it too.
+  await say(ana, dm.channelId, 'three');
+  await settle();
+  sent.length = 0;
+  await say(pc, dm.channelId, 'answer');
+  await settle();
+  assert.deepEqual(reads().map(s => s.token).sort(), [tokenFor(5), tokenFor(6)]);
+
+  // A server: its pushes go once no mention of you is left unread, not when another channel is read.
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Readers' } })).body.group;
+  await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
+  const general = (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels[0].id;
+  const other = (await api('POST', `/api/groups/${group.id}/channels`, { token: ana.token, body: { name: 'other' } })).body.channel.id;
+  await say(ana, general, 'hi @readben');
+  await say(ana, other, 'not for anyone');
+  await settle();
+  sent.length = 0;
+  await api('POST', `/api/channels/${other}/read`, { token: pc.token, body: {} });
+  await settle();
+  assert.equal(sent.length, 0);
+  await api('POST', `/api/channels/${general}/read`, { token: pc.token, body: {} });
+  await settle();
+  assert.deepEqual(sent.map(s => s.payload.read), [[`group:${group.id}`], [`group:${group.id}`]]);
+
+  // "Mark all read" on the PC: everything pushed and unread goes in one push per device.
+  await say(ana, dm.channelId, 'four');
+  await say(ana, general, 'again @readben');
+  await settle();
+  sent.length = 0;
+  await api('POST', '/api/read-all', { token: pc.token, body: {} });
+  await settle();
+  assert.equal(sent.length, 2);
+  assert.deepEqual([...sent[0].payload.read].sort(), [`dm:${dm.id}`, `group:${group.id}`]);
+
+  // A phone signed out gets none.
+  await say(ana, dm.channelId, 'five');
+  await settle();
+  await api('POST', '/api/logout', { token: pad.token });
+  sent.length = 0;
+  await read(pc);
+  await settle();
+  assert.deepEqual(sent.map(s => s.token), [tokenFor(5)]);
 });

@@ -572,7 +572,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   if (mediaDir) media.start();
   const chat = createChat({ db, fail, text, now, transaction, memberGroup: (...a) => memberOfAny(...a),
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
-    titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a), onPing: ids => pinged(ids), groupChanged: id => groupChanged(id),
+    titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a), onRead: (group, userId, session) => pushRead([group], userId, session), onPing: ids => pinged(ids), groupChanged: id => groupChanged(id),
     keyVersion: (groupId, version) => Boolean(kq.version.get(groupId, version)),
     checkPicture: (...a) => moderation.checkPicture(...a),
     checkVideo: (...a) => moderation.checkVideo(...a),
@@ -1530,10 +1530,22 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const only = req.body?.only;
     if (only !== undefined && only !== 'servers' && only !== 'dms') fail(400, 'Mark servers, dms or everything read.');
     let channels = 0;
-    if (only !== 'dms') for (const g of q.groupsOf.all(req.user.id)) channels += chat.readAllIn(g.id, req.user.id);
+    const read = [];
+    if (only !== 'dms') {
+      for (const g of q.groupsOf.all(req.user.id)) {
+        channels += chat.readAllIn(g.id, req.user.id);
+        read.push({ id: g.id, kind: 'server' });
+      }
+    }
     let chats = 0;
-    if (only !== 'servers') for (const g of q.chatsOf.all(req.user.id)) chats += chat.readAllIn(g.id, req.user.id) > 0 ? 1 : 0;
+    if (only !== 'servers') {
+      for (const g of q.chatsOf.all(req.user.id)) {
+        chats += chat.readAllIn(g.id, req.user.id) > 0 ? 1 : 0;
+        read.push(g);
+      }
+    }
     if (chats) dmsChanged(null, req.user.id); // gone from your other devices' DM lists too
+    pushRead(read, req.user.id, req.tokenHash);
     return { channels, chats };
   }));
 
@@ -2068,6 +2080,20 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       userId: id, kind: tagged.has(id) ? 'mention' : 'reply', title, body, target: `group:${group.id}`, groupId: group.id,
       subtitle: `${group.name} · #${channel.name}`, from,
     })));
+  }
+  // Chats someone read (or wrote in) on the device signed in as [session]: their pushes leave Notification Centre on
+  // their iPhones (push.mjs). A DM or group chat once nothing in it is unread; a server once no mention of them or
+  // reply to them is (as the app does for what it has read itself).
+  function pushRead(groups, userId, session) {
+    if (!push.on) return;
+    const targets = [];
+    for (const g of groups) {
+      const target = `${g.kind === 'server' ? 'group' : 'dm'}:${g.id}`;
+      if (!push.shown(userId, target)) continue;
+      const left = chat.unreadOf(g.id, userId);
+      if (g.kind === 'server' ? left.mentions === 0 : !left.unread) targets.push(target);
+    }
+    if (targets.length) push.read(userId, targets, session);
   }
   function dmSummary(group, viewerId, encrypted = false) {
     const channelId = chat.firstChannel(group.id);
@@ -2691,21 +2717,28 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       button: inviteButtonOf(rq.settings.get(group.id)) };
   };
   const cardVersion = facts => createHash('sha1').update(JSON.stringify(facts)).digest('base64url').slice(0, 12);
-  app.get('/invite/:code/card.png', async (req, res, next) => {
+  // Drawn once per server and look: a moving card takes a few seconds, so the link's page starts it (drawCard) and
+  // the picture, asked for right after, waits for the same drawing.
+  const drawCard = group => {
+    const facts = inviteCardFacts(group);
+    const key = `${group.id}:${cardVersion(facts)}`;
+    let card = cards.get(key);
+    if (!card) {
+      card = inviteCard({ ...facts, banner: facts.bannerAt ? eq.banner.get(group.id)?.image : null,
+        icon: facts.iconAt ? eq.icon.get(group.id)?.image : null }).catch(error => { cards.delete(key); throw error; });
+      cards.set(key, card);
+      if (cards.size > 100) cards.delete(cards.keys().next().value);
+    }
+    return { card, version: cardVersion(facts) };
+  };
+  // /card.png: the first links shared (it may be a GIF all the same; apps go by the content type).
+  app.get(['/invite/:code/card', '/invite/:code/card.png'], async (req, res, next) => {
     try {
       const group = q.groupByCode.get(codeOf(req.params.code));
       if (!group) return next(new ApiError(404, 'No such invite.'));
-      const facts = inviteCardFacts(group);
-      const key = `${group.id}:${cardVersion(facts)}`;
-      let png = cards.get(key);
-      if (!png) {
-        png = await inviteCard({ ...facts, banner: facts.bannerAt ? eq.banner.get(group.id)?.image : null,
-          icon: facts.iconAt ? eq.icon.get(group.id)?.image : null });
-        if (!png) return next(new ApiError(404, 'No card.'));
-        cards.set(key, png);
-        if (cards.size > 200) cards.delete(cards.keys().next().value);
-      }
-      res.set({ 'cache-control': 'public, max-age=3600', 'content-type': 'image/png' }).end(png);
+      const card = await drawCard(group).card;
+      if (!card) return next(new ApiError(404, 'No card.'));
+      res.set({ 'cache-control': 'public, max-age=3600', 'content-type': card.type }).end(card.bytes);
     } catch (e) { next(e); }
   });
 
@@ -4296,15 +4329,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     app.get('/invite/:code', (req, res) => {
       const group = q.groupByCode.get(codeOf(req.params.code));
       const members = group ? q.memberCount.get(group.id).n : 0;
-      // The picture: the app's invite card (banner, picture, name, counts, Join button) where the server can draw it,
-      // else the banner alone.
+      // The title "You're invited to …", and as the picture the app's invite card (banner, picture, name, counts, Join
+      // button) where the server can draw it, else the banner alone.
       const bannerAt = group && eq.bannerAt.get(group.id)?.updated_at;
       const base = group && `https://${req.get('host')}/invite/${encodeURIComponent(group.invite_code)}`;
       const image = group && (canDrawCards()
-        ? `${base}/card.png?v=${cardVersion(inviteCardFacts(group))}`
+        ? `${base}/card?v=${drawCard(group).version}`
         : bannerAt && `${base}/banner?v=${bannerAt.toString(36)}`);
       res.set('cache-control', 'no-cache').type('html').send(group
-        ? page(`Join ${group.name} on Destinova`, `You’re invited to ${group.name} (${members} ${members === 1 ? 'member' : 'members'}).`, image)
+        ? page(`You’re invited to ${group.name}`, `Join on Destinova (${members} ${members === 1 ? 'member' : 'members'}).`, image)
         : page('Destinova', 'This invite link doesn’t work anymore.'));
     });
     app.get('/add/:code', (req, res) => {
@@ -4314,7 +4347,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         : page('Destinova', 'This friend link doesn’t work anymore.'));
     });
     app.get('/download', (_req, res) => res.set('cache-control', 'no-cache').type('html')
-      .send(page('Download Destinova', 'Get Destinova for Windows and Android: voice chat that doesn’t silence your game.')));
+      .send(page('Download Destinova', 'Get Destinova for Windows, Android and iOS: voice chat that doesn’t silence your game.')));
     // A download that isn't there (the apps weren't built for this site yet) says so, instead of opening the site.
     app.get('/downloads/{*path}', (_req, res) => res.status(404).type('text')
       .send('This download isn’t available yet. Try again in a few minutes, or ask whoever runs this site.'));

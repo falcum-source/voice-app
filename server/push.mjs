@@ -5,6 +5,10 @@
 // Settings → Notifications (each kind's "Notification", muted servers, Do not disturb). While the app is open in
 // front it doesn't show them (it tells you itself).
 //
+// Reading a chat on another device (the PC app, the website, another iPhone or iPad) takes its pushes out of
+// Notification Centre again: the server sends the iPhone a push iOS doesn't show (`read`), which wakes the app for a
+// moment to remove them (AppDelegate.swift).
+//
 // Off unless APNS_KEY_ID, APNS_TEAM_ID and the key (APNS_KEY_FILE: the .p8 file from Apple's developer site, or
 // APNS_KEY: its text) are set. The token is kept with the sign-in it came with, so signing out stops them.
 import { createPrivateKey, sign } from 'node:crypto';
@@ -86,16 +90,26 @@ export function createPush({ db, now, sender, fail }) {
     sandbox INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
   );
-  CREATE INDEX IF NOT EXISTS push_devices_by_user ON push_devices(user_id)`);
+  CREATE INDEX IF NOT EXISTS push_devices_by_user ON push_devices(user_id);
+  -- Chats someone was sent a push about and hasn't read since ('dm:…' or 'group:…', the push's target): only those
+  -- need taking out of Notification Centre once they're read somewhere else (see read below).
+  CREATE TABLE IF NOT EXISTS push_shown (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    target TEXT NOT NULL,
+    PRIMARY KEY (user_id, target)
+  )`);
   const q = {
     save: db.prepare(`INSERT INTO push_devices (token, user_id, session, sandbox, created_at) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, session = excluded.session, sandbox = excluded.sandbox`),
     remove: db.prepare('DELETE FROM push_devices WHERE token = ? AND user_id = ?'),
     forget: db.prepare('DELETE FROM push_devices WHERE token = ?'),
     // Only tokens whose sign-in is still there: signing out (or a password change ending it) stops them.
-    devices: db.prepare(`SELECT d.token, d.sandbox, u.username, u.status, u.settings FROM push_devices d
+    devices: db.prepare(`SELECT d.token, d.sandbox, d.session, u.username, u.status, u.settings FROM push_devices d
       JOIN sessions s ON s.token_hash = d.session JOIN users u ON u.id = d.user_id WHERE d.user_id = ?`),
     name: db.prepare('SELECT username FROM users WHERE id = ?'),
+    show: db.prepare('INSERT OR IGNORE INTO push_shown (user_id, target) VALUES (?, ?)'),
+    shown: db.prepare('SELECT 1 FROM push_shown WHERE user_id = ? AND target = ?'),
+    unshow: db.prepare('DELETE FROM push_shown WHERE user_id = ? AND target = ?'),
     // Every saved iPhone, for the admins' check: whether its sign-in is still there (gone: it gets nothing).
     all: db.prepare(`SELECT d.token, d.sandbox, d.created_at, u.username, u.status,
         EXISTS (SELECT 1 FROM sessions s WHERE s.token_hash = d.session) AS signed_in
@@ -178,15 +192,45 @@ export function createPush({ db, now, sender, fail }) {
           ...(r.sealed && { e: r.sealed }),
           ...(r.from && { f: r.from }),
         };
-        sender.send(d.token, d.sandbox === 1, payload).then(({ status, reason }) => {
-          note({ event: 'sent', kind: r.kind, user: d.username, token: d.token.slice(-6), sandbox: d.sandbox === 1, status, reason: reason ?? null });
-          // The app was deleted, or the token is no longer good: no more sends to it.
-          if (status === 410 || (status === 400 && ['BadDeviceToken', 'DeviceTokenNotForTopic'].includes(reason))) {
-            q.forget.run(d.token);
-          } else if (status !== 200) {
-            console.error(`Push to an iPhone failed: ${status} ${reason ?? ''}`);
-          }
-        }, () => {});
+        q.show.run(r.userId, r.target);
+        sender.send(d.token, d.sandbox === 1, payload).then(answered(d, { event: 'sent', kind: r.kind }), () => {});
+      }
+    }
+  }
+
+  // Apple's answer to a push, kept for the admins' check.
+  const answered = (d, entry) => ({ status, reason }) => {
+    note({ ...entry, user: d.username, token: d.token.slice(-6), sandbox: d.sandbox === 1, status, reason: reason ?? null });
+    // The app was deleted, or the token is no longer good: no more sends to it.
+    if (status === 410 || (status === 400 && ['BadDeviceToken', 'DeviceTokenNotForTopic'].includes(reason))) {
+      q.forget.run(d.token);
+    } else if (status !== 200) {
+      console.error(`Push to an iPhone failed: ${status} ${reason ?? ''}`);
+    }
+  };
+
+  /// Whether [userId] was sent a push about [target] and hasn't read it since.
+  const shown = (userId, target) => Boolean(sender) && q.shown.get(userId, target) !== undefined;
+
+  /// [userId] read these chats ([targets], each a push's `target`) on the device signed in as [session]: their pushes
+  /// leave Notification Centre and the lock screen on their iPhones and iPads (the one they read it on takes its own
+  /// away). Sent as a push iOS doesn't show: it wakes the app for a moment, which removes them (AppDelegate.swift).
+  /// iOS doesn't pass it on to an app swiped away in the app switcher; opening the app clears them then.
+  function read(userId, targets, session = null) {
+    if (!sender) return;
+    const read = targets.filter(target => q.unshow.run(userId, target).changes > 0);
+    if (!read.length) return;
+    let devices;
+    try { devices = q.devices.all(userId); } catch (error) {
+      note({ event: 'error', kind: 'read', reason: error.message });
+      return;
+    }
+    for (const d of devices) {
+      if (d.session === session) continue;
+      // A push holds 4 KB: many chats read at once ("mark all read") go in several.
+      for (let i = 0; i < read.length; i += 60) {
+        sender.send(d.token, d.sandbox === 1, { aps: { 'content-available': 1 }, read: read.slice(i, i + 60) },
+          { 'apns-push-type': 'background', 'apns-priority': '5' }).then(answered(d, { event: 'read' }), () => {});
       }
     }
   }
@@ -218,5 +262,5 @@ export function createPush({ db, now, sender, fail }) {
     return { sent: devices.length, on: true };
   }
 
-  return { routes, tell, report, test, on: Boolean(sender) };
+  return { routes, tell, read, shown, report, test, on: Boolean(sender) };
 }
