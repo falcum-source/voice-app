@@ -76,7 +76,7 @@ class _HomeScreenState extends State<HomeScreen> {
         final state = AppScope.of(context);
         final link = startLink();
         if (link == null) return;
-        replaceWebAddress('/');
+        replaceWebAddress('/app');
         unawaited(openAppLink(context, state, link));
       });
     } else {

@@ -4492,6 +4492,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       res.type(extname(path));
       res.sendFile(path + '.br', { cacheControl: false }, error => error && next(error));
     });
+    // The front page (home.html): what Destinova is, with its downloads. The web app itself opens at /app (and every
+    // other address); the front page sends anyone already signed in there. Without home.html, / is the app as before.
+    app.get('/', (_req, res) => res.set('cache-control', 'no-cache')
+      .sendFile(existsSync(join(webDir, 'home.html')) ? 'home.html' : 'index.html', { root: webDir }));
     app.use(express.static(webDir, {
       setHeaders: (res, path) => {
         res.set('cache-control', cacheControl(path));

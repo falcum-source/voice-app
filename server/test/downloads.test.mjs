@@ -18,6 +18,7 @@ before(async () => {
   writeFileSync(join(webDir, 'main.dart.js'), 'console.log(1)');
   writeFileSync(join(webDir, 'main.dart.js.br'), brotliCompressSync('console.log(1)'));
   writeFileSync(join(webDir, 'noise.js'), 'console.log(2)');
+  writeFileSync(join(webDir, 'home.html'), '<html>front page</html>');
   server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), webDir }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -32,6 +33,11 @@ test('a download that is there is sent, a missing one is a 404, other pages open
   assert.equal(missing.status, 404);
   assert.match(await missing.text(), /isn’t available yet/);
   assert.equal(await (await fetch(base + '/some/page')).text(), '<html>site</html>');
+});
+
+test('the front page is at /, the app at /app', async () => {
+  assert.equal(await (await fetch(base + '/')).text(), '<html>front page</html>');
+  assert.equal(await (await fetch(base + '/app')).text(), '<html>site</html>');
 });
 
 test('files squeezed ahead of time are sent squeezed to browsers that can open them', async () => {
