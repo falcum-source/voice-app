@@ -39,6 +39,7 @@ class User {
     this.customStatus,
     this.activity,
     this.streaming,
+    this.live = const [],
   });
   final String id;
   final String username;
@@ -72,6 +73,7 @@ class User {
     customStatus: customStatus,
     activity: activity,
     streaming: streaming,
+    live: live,
   );
 
   /// The short line they set to show under their name ("🎮 Playing Valorant"), if they set one.
@@ -89,13 +91,17 @@ class User {
     customStatus: customStatus,
     activity: activity,
     streaming: streaming,
+    live: live,
   );
 
   /// What they're playing now (the Windows app sees the game running), if anything.
   final Activity? activity;
 
-  /// Sharing their screen in a call right now, if they are.
+  /// Sharing their screen right now in a call you can get into, if they are.
   final Streaming? streaming;
+
+  /// The channels they linked (Twitch, YouTube) that are live right now.
+  final List<LiveStream> live;
 
   /// In a server's member list, when the server has levels on: their level there.
   final int? level;
@@ -121,6 +127,7 @@ class User {
     customStatus: CustomStatus.fromJson(json['customStatus']),
     activity: Activity.fromJson(json['activity']),
     streaming: Streaming.fromJson(json['streaming']),
+    live: LiveStream.listFrom(json['live']),
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -136,6 +143,7 @@ class User {
     if (customStatus != null) 'customStatus': customStatus!.toJson(),
     if (activity != null) 'activity': activity!.toJson(),
     if (streaming != null) 'streaming': streaming!.toJson(),
+    if (live.isNotEmpty) 'live': [for (final l in live) l.toJson()],
   };
 }
 
@@ -178,8 +186,52 @@ class Activity {
   };
 }
 
-/// Someone sharing their screen in a call right now ("Streaming now"): since when and, on their profile card when
-/// it's a call you can see, where: a server's voice room, or a DM's or group chat's call.
+/// A stream outside Destinova that's live right now, on a channel someone linked: on Twitch or YouTube, with its link.
+class LiveStream {
+  const LiveStream(this.on, this.url, {this.channel = '', this.title, this.since});
+
+  /// 'twitch' or 'youtube'.
+  final String on;
+
+  /// The stream's page.
+  final String url;
+
+  /// Their channel there (a Twitch name, a YouTube @handle).
+  final String channel;
+
+  /// The stream's title and when it started, when the site says.
+  final String? title;
+  final DateTime? since;
+
+  String get site => on == 'twitch' ? 'Twitch' : 'YouTube';
+
+  /// From the server's `live` (absent, or from an older server: none). Only Twitch and YouTube links are taken.
+  static List<LiveStream> listFrom(Object? json) => [
+    if (json is List)
+      for (final l in json)
+        if (l is Map && (l['on'] == 'twitch' || l['on'] == 'youtube') && l['url'] is String)
+          if (Uri.tryParse(l['url'] as String) case final Uri link
+              when link.scheme == 'https' && const {'www.twitch.tv', 'www.youtube.com'}.contains(link.host))
+            LiveStream(
+              l['on'] as String,
+              l['url'] as String,
+              channel: l['channel'] is String ? l['channel'] as String : '',
+              title: l['title'] is String ? l['title'] as String : null,
+              since: l['since'] is num ? DateTime.fromMillisecondsSinceEpoch((l['since'] as num).toInt()) : null,
+            ),
+  ];
+
+  Map<String, dynamic> toJson() => {
+    'on': on,
+    'url': url,
+    'channel': channel,
+    'title': ?title,
+    if (since != null) 'since': since!.millisecondsSinceEpoch,
+  };
+}
+
+/// Someone sharing their screen in a call right now ("Streaming now"), only told to those who can get into that call:
+/// since when, and where: a server's voice room, or a DM's or group chat's call.
 class Streaming {
   const Streaming(
     this.since, {
@@ -2370,6 +2422,24 @@ class Api {
   /// others see "Streaming now" on your profile card; neither: you stopped.
   Future<void> setStreaming({String? roomId, String? callId}) =>
       _send('PUT', '/api/me/streaming', {'room': ?roomId, 'call': ?callId});
+
+  /// The Twitch and YouTube channels you linked (null: none), and which are live right now.
+  Future<({String? twitch, String? youtube, List<LiveStream> live})> myChannels() async =>
+      _channels(await _send('GET', '/api/me/channels'));
+
+  /// Links your Twitch and YouTube channels (a name, @handle or link; null or empty: none), so people see "Streaming
+  /// now" with a link while one is live. Answers with them as the server keeps them.
+  Future<({String? twitch, String? youtube, List<LiveStream> live})> setMyChannels({String? twitch, String? youtube}) async =>
+      _channels(await _send('PUT', '/api/me/channels', {'twitch': twitch, 'youtube': youtube}, const Duration(seconds: 40)));
+
+  ({String? twitch, String? youtube, List<LiveStream> live}) _channels(Map<String, dynamic> json) {
+    final channels = json['channels'] as Map<String, dynamic>? ?? const {};
+    return (
+      twitch: channels['twitch'] as String?,
+      youtube: channels['youtube'] as String?,
+      live: LiveStream.listFrom(json['live']),
+    );
+  }
 
   /// The icon of what [userId] is doing now ([iconId] from their activity).
   Future<Uint8List?> activityIcon(String userId, String iconId) =>

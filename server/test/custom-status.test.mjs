@@ -231,7 +231,7 @@ test('an app you added shows with your own text and its icon', async () => {
   assert.equal((await fetch(`${base}/api/users/${ivy.id}/activity-icon`, { headers: { authorization: 'Bearer ' + jon.token } })).status, 404);
 });
 
-test('sharing your screen shows as streaming now, with where only to those who can go and watch', async () => {
+test('sharing your screen shows as streaming now, only to those who can get into that call', async () => {
   const [host, streamer, friend] = [await person('hosthost'), await person('streamer'), await person('farfriend')];
   const group = (await api('POST', '/api/groups', { token: host.token, body: { name: 'Stream team' } })).body.group;
   await api('POST', '/api/groups/join', { token: streamer.token, body: { code: group.inviteCode } });
@@ -240,17 +240,21 @@ test('sharing your screen shows as streaming now, with where only to those who c
   const card = async viewer => (await api('GET', `/api/users/${streamer.id}`, { token: viewer.token })).body.user.streaming;
   const inServer = async () =>
     (await api('GET', `/api/groups/${group.id}`, { token: host.token })).body.group.members.find(m => m.id === streamer.id).streaming;
+  const inFriends = async () =>
+    (await api('GET', '/api/friends', { token: friend.token })).body.friends.find(f => f.id === streamer.id).streaming;
   assert.equal(await card(host), undefined);
 
   const set = await api('PUT', '/api/me/streaming', { token: streamer.token, body: { room: room.id } });
   assert.equal(set.status, 200);
   const since = set.body.streaming.since;
   assert.ok(Math.abs(since - Date.now()) < 5e3);
-  // Someone in the server sees where; a friend who isn't in it only that she's live.
-  assert.deepEqual(await card(host), { since, server: group.id, serverName: 'Stream team', room: room.id, roomName: room.name });
-  assert.deepEqual(await card(friend), { since });
-  assert.deepEqual(await inServer(), { since });
-  assert.deepEqual((await api('GET', '/api/friends', { token: friend.token })).body.friends.find(f => f.id === streamer.id).streaming, { since });
+  // Someone in the server sees it, with where; a friend who isn't in it isn't told at all.
+  const where = { since, server: group.id, serverName: 'Stream team', room: room.id, roomName: room.name };
+  assert.deepEqual(await card(host), where);
+  assert.deepEqual(await inServer(), where);
+  assert.deepEqual((await api('GET', '/api/me', { token: streamer.token })).body.user.streaming, where);
+  assert.equal(await card(friend), undefined);
+  assert.equal(await inFriends(), undefined);
   // Said again: the same start.
   await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal((await api('PUT', '/api/me/streaming', { token: streamer.token, body: { room: room.id } })).body.streaming.since, since);
@@ -262,12 +266,14 @@ test('sharing your screen shows as streaming now, with where only to those who c
   await api('PUT', '/api/me/status', { token: streamer.token, body: { status: 'online' } });
   assert.equal((await card(host)).room, room.id);
 
-  // In a DM's call: the one she's calling sees where, the others don't.
+  // In a DM's call: the one she's calling sees it, the others don't.
   const { dm } = (await api('POST', '/api/dms', { token: streamer.token, body: { userIds: [friend.id] } })).body;
   assert.equal((await api('PUT', '/api/me/streaming', { token: streamer.token, body: { call: dm.id } })).status, 200);
   const inCall = await card(friend);
   assert.deepEqual(inCall, { since: inCall.since, call: dm.id });
-  assert.deepEqual(Object.keys(await card(host)), ['since']);
+  assert.deepEqual(await inFriends(), inCall);
+  assert.equal(await card(host), undefined);
+  assert.equal(await inServer(), undefined);
 
   // Not a room or chat of hers: refused. Stopped: gone.
   assert.equal((await api('PUT', '/api/me/streaming', { token: friend.token, body: { room: room.id } })).status, 404);
@@ -275,6 +281,64 @@ test('sharing your screen shows as streaming now, with where only to those who c
   assert.equal((await api('PUT', '/api/me/streaming', { token: streamer.token, body: { call: group.id } })).status, 404);
   assert.deepEqual((await api('PUT', '/api/me/streaming', { token: streamer.token, body: {} })).body, { streaming: null });
   assert.equal(await card(friend), undefined);
+});
+
+test('a linked Twitch or YouTube channel shows to everyone while it’s live', async () => {
+  // What the sites would say, for the test to change.
+  const sites = { 'twitch:coolstreamer': { live: false }, 'youtube:@CoolStreamer': { live: false } };
+  const asked = [];
+  const liveChannels = { check: async (on, channel) => { asked.push(`${on}:${channel}`); return sites[`${on}:${channel}`]; } };
+  const second = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000,
+    liveChannels, liveCheckMs: 150, liveTickMs: 20 }).listen(0);
+  await new Promise(resolve => second.once('listening', resolve));
+  after(() => { second.closeAllConnections(); second.close(); });
+  const at = `http://127.0.0.1:${second.address().port}`;
+  const [cool, fan] = [await person('coolcool', at), await person('fanfanfan', at)];
+  await api('POST', '/api/friends', { at, token: cool.token, body: { username: fan.username } });
+  await api('POST', `/api/friends/${cool.id}/accept`, { at, token: fan.token });
+  const card = async () => (await api('GET', `/api/users/${cool.id}`, { at, token: fan.token })).body.user.live;
+  const inFriends = async () => (await api('GET', '/api/friends', { at, token: fan.token })).body.friends.find(f => f.id === cool.id).live;
+  const until = async check => { for (let i = 0; i < 100 && !await check(); i++) await new Promise(r => setTimeout(r, 20)); };
+
+  // Typed as a link or a name: kept tidy. Something that isn't a channel is refused.
+  assert.deepEqual((await api('GET', '/api/me/channels', { at, token: cool.token })).body, { channels: { twitch: null, youtube: null }, live: [] });
+  assert.equal((await api('PUT', '/api/me/channels', { at, token: cool.token, body: { twitch: 'not a channel!' } })).status, 400);
+  assert.equal((await api('PUT', '/api/me/channels', { at, token: cool.token, body: { youtube: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' } })).status, 400);
+  const set = await api('PUT', '/api/me/channels', { at, token: cool.token,
+    body: { twitch: 'https://www.twitch.tv/CoolStreamer', youtube: 'youtube.com/@CoolStreamer/streams' } });
+  assert.deepEqual(set.body, { channels: { twitch: 'coolstreamer', youtube: '@CoolStreamer' }, live: [] });
+  assert.deepEqual(asked.sort(), ['twitch:coolstreamer', 'youtube:@CoolStreamer']); // looked at right away
+  assert.equal(await card(), undefined);
+
+  // Live on Twitch: everyone who sees her sees it, with the link; a title with swearing is left out.
+  const since = Date.now() - 60e3;
+  sites['twitch:coolstreamer'] = { live: true, url: 'https://www.twitch.tv/coolstreamer', title: 'Ranked grind', since };
+  await until(async () => (await card())?.length === 1);
+  const twitch = { on: 'twitch', channel: 'coolstreamer', url: 'https://www.twitch.tv/coolstreamer', title: 'Ranked grind', since };
+  assert.deepEqual(await card(), [twitch]);
+  assert.deepEqual(await inFriends(), [twitch]);
+  sites['youtube:@CoolStreamer'] = { live: true, url: 'https://www.youtube.com/watch?v=abcdefghijk', title: 'what the fuck is this' };
+  await until(async () => (await card())?.length === 2);
+  assert.deepEqual((await card())[1], { on: 'youtube', channel: '@CoolStreamer', url: 'https://www.youtube.com/watch?v=abcdefghijk' });
+
+  // Not live any more: gone. A site that can't be read for a moment: what was known stays; for longer: gone too.
+  sites['twitch:coolstreamer'] = { live: false };
+  await until(async () => (await card())?.[0]?.on === 'youtube');
+  sites['youtube:@CoolStreamer'] = null;
+  const askedBefore = asked.filter(a => a.startsWith('youtube')).length;
+  await until(() => asked.filter(a => a.startsWith('youtube')).length > askedBefore);
+  assert.equal((await card())?.[0]?.on, 'youtube');
+  await until(async () => await card() === undefined);
+  assert.equal(await card(), undefined);
+  // Hidden while she shows as offline; unlinked: gone for good.
+  sites['youtube:@CoolStreamer'] = { live: true, url: 'https://www.youtube.com/watch?v=abcdefghijk' };
+  await api('PUT', '/api/me/status', { at, token: cool.token, body: { status: 'offline' } });
+  assert.equal(await card(), undefined);
+  await api('PUT', '/api/me/status', { at, token: cool.token, body: { status: 'online' } });
+  await until(async () => (await card())?.length === 1);
+  const cleared = await api('PUT', '/api/me/channels', { at, token: cool.token, body: { twitch: '', youtube: null } });
+  assert.deepEqual(cleared.body, { channels: { twitch: null, youtube: null }, live: [] });
+  assert.equal(await card(), undefined);
 });
 
 test('a stream the app stopped saying is over after a while', async () => {

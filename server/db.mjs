@@ -528,6 +528,11 @@ export function openDatabase(dataDir) {
   for (const [column, type] of [['custom_status', 'TEXT'], ['custom_status_emoji', 'TEXT'], ['custom_status_until', 'INTEGER']]) {
     if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
   }
+  // The Twitch and YouTube channels someone linked, to show "Streaming now" while one is live (see live-channels.mjs):
+  // a Twitch name, and a YouTube '@handle' or 'channel/UC…'.
+  for (const column of ['twitch_channel', 'youtube_channel']) {
+    if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} TEXT`);
+  }
   // Only friends can message you: no new DMs, messages or calls in a DM from anyone who isn't a friend (1: on).
   if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'dms_friends_only')) {
     db.exec('ALTER TABLE users ADD COLUMN dms_friends_only INTEGER NOT NULL DEFAULT 0');

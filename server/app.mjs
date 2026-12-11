@@ -17,6 +17,7 @@ import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunis
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
 import { createCops } from './cops.mjs';
+import { createLiveChannels, twitchChannel, youtubeChannel } from './live-channels.mjs';
 import { fetchRoleIcon, fetchTemplate, planImport, templateCode } from './discord-import.mjs';
 import { legalRoutes } from './legal.mjs';
 import { appLinkRoutes } from './app-links.mjs';
@@ -101,7 +102,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
 // before then counts as one of the app's testers.
 export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, streamMs = 5 * 60e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3 }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -288,6 +289,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     setBadges: db.prepare('UPDATE users SET badges = ? WHERE id = ?'),
     setCardStyle: db.prepare('UPDATE users SET card_style = ? WHERE id = ?'),
     setProfile: db.prepare('UPDATE users SET bio = ?, banner_color = ? WHERE id = ?'),
+    setChannels: db.prepare('UPDATE users SET twitch_channel = ?, youtube_channel = ? WHERE id = ?'),
     settingsOf: db.prepare('SELECT settings FROM users WHERE id = ?'),
     setSettings: db.prepare('UPDATE users SET settings = ? WHERE id = ?'),
     blockedEither: db.prepare('SELECT 1 FROM blocks WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)'),
@@ -331,8 +333,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // The name people see in words the server writes (DM titles, welcomes, friend messages): their display name, else
   // the name part of their username.
   const seenName = username => displayNames.get(username) ?? shownName(username);
+  // (Only ever given to the person themself, so what they're doing is as they see it.)
   const publicUser = user => ({ id: user.id, username: user.username, ...(user.email && { email: user.email }),
-    ...(user.status && { status: user.status }), ...withCustomStatus(user.id), ...withActivity(user.id, user.status) });
+    ...(user.status && { status: user.status }), ...withCustomStatus(user.id), ...withActivity(user.id, user.status, user.id) });
 
   // ---------- Status ----------
   // Someone is online while their app keeps asking the server for things (it always has a wait open, renewed at least
@@ -394,33 +397,95 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // while another of their devices keeps them online) lapses after STREAM_MS.
   const streams = new Map();
   const STREAM_MS = streamMs;
-  const streamingOf = (userId, chosen) => {
-    const live = streams.get(userId);
-    if (!live || now() - live.at > STREAM_MS || statusOf(userId, chosen) === 'offline') return null;
-    return { since: live.since };
-  };
-  // Where [userId] is live, for [viewerId] to go and watch: only a call the viewer can see (a server's voice room they
-  // see, a DM or group chat they're in). Anyone else only hears that they're live.
+  // Where [userId] is live, for [viewerId] to go and watch: only a call the viewer can get into (a server's voice room
+  // they see, a DM or group chat they're in). Null for anyone else: they aren't told about it at all.
   const streamPlace = (userId, viewerId) => {
     const live = streams.get(userId);
-    if (!live) return {};
-    if (live.chatId) return q.member.get(live.chatId, viewerId) ? { call: live.chatId } : {};
+    if (!live || !viewerId) return null;
+    if (live.chatId) return q.member.get(live.chatId, viewerId) ? { call: live.chatId } : null;
     const room = q.room.get(live.roomId);
     const group = room && q.group.get(room.group_id);
-    if (!group || !q.member.get(group.id, viewerId) || !chat.seesPlace(room, group, viewerId)) return {};
+    if (!group || !q.member.get(group.id, viewerId) || !chat.seesPlace(room, group, viewerId)) return null;
     return { server: group.id, serverName: group.name, room: room.id, roomName: room.name,
       ...(!chat.joinsRoom(room, group, viewerId) && { canJoin: false }) };
   };
-  // `activity` is only there while someone is playing, `streaming` while they share their screen; apps from before
-  // ignore them. [chosen]: their chosen status, when the caller has it (otherwise read).
-  const withActivity = (userId, chosen) => {
-    if (!activities.has(userId) && !streams.has(userId)) return {};
-    const status = chosen === undefined ? q.userById.get(userId)?.status : chosen;
-    const playing = activityOf(userId, status), streaming = streamingOf(userId, status);
-    return { ...(playing && { activity: playing }), ...(streaming && { streaming }) };
+  const streamingOf = (userId, chosen, viewerId) => {
+    const live = streams.get(userId);
+    if (!live || now() - live.at > STREAM_MS || statusOf(userId, chosen) === 'offline') return null;
+    const place = streamPlace(userId, viewerId);
+    return place && { since: live.since, ...place };
   };
-  const withStatus = ({ status, ...member }) => ({ ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id),
-    ...withActivity(member.id, status) });
+  // Streams outside Destinova: the Twitch and YouTube channels people linked (PUT /api/me/channels), and which are
+  // live now, read from those sites every LIVE_CHECK_MS while the person is online (see live-channels.mjs). Unlike
+  // a screen shared here, anyone who sees them sees these: the streams are public. What's live is kept only in memory.
+  const STREAM_SITES = ['twitch', 'youtube'];
+  const LIVE_CHECK_MS = liveCheckMs;
+  const linked = new Map(); // user id → { twitch, youtube } (only people who linked one)
+  for (const u of db.prepare(`SELECT id, twitch_channel, youtube_channel FROM users
+    WHERE twitch_channel IS NOT NULL OR youtube_channel IS NOT NULL`).all()) {
+    linked.set(u.id, { twitch: u.twitch_channel, youtube: u.youtube_channel });
+  }
+  const liveState = new Map(); // `${userId}:${platform}` → { at: last checked, fails: in a row, live: null | { url, title, since } }
+  const liveOf = (userId, chosen) => {
+    const channels = linked.get(userId);
+    if (!channels || statusOf(userId, chosen) === 'offline') return [];
+    return STREAM_SITES.flatMap(on => {
+      const live = channels[on] && liveState.get(`${userId}:${on}`)?.live;
+      return live ? [{ on, channel: channels[on], ...live }] : [];
+    });
+  };
+  async function checkLive(userId, on) {
+    const channel = linked.get(userId)?.[on];
+    if (!channel) return;
+    const key = `${userId}:${on}`;
+    const state = liveState.get(key) ?? { at: 0, fails: 0, live: null };
+    state.at = now();
+    liveState.set(key, state);
+    const found = await liveChannels.check(on, channel).catch(() => null);
+    if (linked.get(userId)?.[on] !== channel || liveState.get(key) !== state) return; // unlinked or changed meanwhile
+    const before = JSON.stringify(state.live);
+    if (!found) {
+      if (++state.fails >= 3) state.live = null; // couldn't tell: what was known stays for a few tries
+    } else {
+      state.fails = 0;
+      const title = typeof found.title === 'string' && found.title && !hasProfanity(found.title) ? found.title : null;
+      state.live = found.live && typeof found.url === 'string'
+        ? { url: found.url, ...(title && { title }), ...(Number.isFinite(found.since) && { since: found.since }) } : null;
+    }
+    if (JSON.stringify(state.live) !== before) presenceChanged(userId);
+  }
+  let checkingLive = false;
+  setInterval(async () => {
+    if (checkingLive) return;
+    checkingLive = true;
+    try {
+      const due = [];
+      for (const [userId, channels] of linked) {
+        if (now() - (lastSeen.get(userId) ?? 0) > ONLINE_MS || q.userById.get(userId)?.status === 'offline') continue;
+        for (const on of STREAM_SITES) {
+          if (channels[on] && now() - (liveState.get(`${userId}:${on}`)?.at ?? 0) >= LIVE_CHECK_MS) due.push([userId, on]);
+        }
+      }
+      // A few at a time, so a full list doesn't hammer the sites.
+      for (let i = 0; i < due.length; i += 4) await Promise.all(due.slice(i, i + 4).map(([userId, on]) => checkLive(userId, on)));
+    } catch (error) {
+      console.error('Live channels:', error);
+    } finally {
+      checkingLive = false;
+    }
+  }, liveTickMs).unref();
+  // `activity` is only there while someone is playing, `streaming` while they share their screen in a call [viewerId]
+  // can get into, `live` while a channel they linked is live; apps from before ignore them. [chosen]: their chosen
+  // status, when the caller has it (otherwise read).
+  const withActivity = (userId, chosen, viewerId) => {
+    if (!activities.has(userId) && !streams.has(userId) && !linked.has(userId)) return {};
+    const status = chosen === undefined ? q.userById.get(userId)?.status : chosen;
+    const playing = activityOf(userId, status), streaming = streamingOf(userId, status, viewerId), live = liveOf(userId, status);
+    return { ...(playing && { activity: playing }), ...(streaming && { streaming }), ...(live.length && { live }) };
+  };
+  // [viewerId]: who it's for (see withActivity).
+  const withStatus = ({ status, ...member }, viewerId) => ({ ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id),
+    ...withActivity(member.id, status, viewerId) });
   // Their servers show the change straight away (DM lists catch up at their next check, every few seconds).
   // Friends and the people you have DMs with hear at once too (their friends and DM lists reload).
   const presenceChanged = userId => {
@@ -435,7 +500,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     for (const [userId, at] of lastSeen) {
       if (now() - at <= ONLINE_MS) wentAway.delete(userId);
       else if (!wentAway.has(userId)) {
-        wentAway.add(userId); away.delete(userId); activities.delete(userId); streams.delete(userId); presenceChanged(userId);
+        wentAway.add(userId); away.delete(userId); activities.delete(userId); streams.delete(userId);
+        for (const on of STREAM_SITES) liveState.delete(`${userId}:${on}`); // looked at afresh when they're back
+        presenceChanged(userId);
       }
       // Away for long and already told: forgotten (no entry reads the same, as offline), so the map doesn't grow forever.
       else if (now() - at > 10 * ONLINE_MS) { lastSeen.delete(userId); wentAway.delete(userId); }
@@ -792,7 +859,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ...((mine.perms.has('mention_everyone') || Boolean(rq.settings.get(group.id)?.everyone_mentions)) && { canMentionEveryone: true }),
       members: members.map(m => {
         const until = mutedUntil(group.id, m.id);
-        return { ...withStatus(m), roleIds: roleIdsOf.get(m.id) ?? [], ...(until != null && { mutedUntil: until }),
+        return { ...withStatus(m, viewerId), roleIds: roleIdsOf.get(m.id) ?? [], ...(until != null && { mutedUntil: until }),
           ...(levelsOn && { level: levelOfMember.get(m.id) ?? 0 }),
           // The name they go by in this server, if they set one (apps from before nicknames ignore it).
           ...(nicknameOf.has(m.id) && { nickname: nicknameOf.get(m.id) }) };
@@ -1246,6 +1313,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     wentAway.delete(req.user.id);
     activities.delete(req.user.id);
     streams.delete(req.user.id);
+    linked.delete(req.user.id);
     await Promise.all([...ownedRooms.map(room => liveKit.removeAll(voiceRoom(room.id))),
       ...joinedRooms.map(room => liveKit.removeParticipant(voiceRoom(room.id), req.user.id))]);
   }));
@@ -1368,7 +1436,31 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const lapsed = before && now() - before.at > STREAM_MS;
     streams.set(req.user.id, { roomId, chatId, since: same && !lapsed ? before.since : now(), at: now() });
     if (!same || lapsed) presenceChanged(req.user.id);
-    return { streaming: streamingOf(req.user.id, req.user.status) };
+    return { streaming: streamingOf(req.user.id, req.user.status, req.user.id) };
+  }));
+  // Your Twitch and YouTube channels, to show "Streaming now" with a link while one is live: { twitch, youtube }, each
+  // its name, @handle or link as typed (null or empty: none). Answers with them as kept, and what's live right now.
+  const channelsOf = userId => ({ twitch: linked.get(userId)?.twitch ?? null, youtube: linked.get(userId)?.youtube ?? null });
+  app.get('/api/me/channels', auth, route(req =>
+    ({ channels: channelsOf(req.user.id), live: liveOf(req.user.id, req.user.status) })));
+  app.put('/api/me/channels', auth, limiter(30, 600e3, req => req.user.id), route(async req => {
+    const twitch = twitchChannel(req.body?.twitch), youtube = youtubeChannel(req.body?.youtube);
+    if (twitch === undefined) fail(400, 'That doesn’t look like a Twitch channel. Use its name or its twitch.tv link.');
+    if (youtube === undefined) fail(400, 'That doesn’t look like a YouTube channel. Use its @handle or its youtube.com link.');
+    const id = req.user.id;
+    const before = channelsOf(id), wasLive = JSON.stringify(liveOf(id, req.user.status));
+    q.setChannels.run(twitch, youtube, id);
+    if (twitch || youtube) linked.set(id, { twitch, youtube });
+    else linked.delete(id);
+    // A new or changed channel is looked at right away, so it shows at once when it's live.
+    await Promise.all(STREAM_SITES.map(on => {
+      if (before[on] === channelsOf(id)[on]) return null;
+      liveState.delete(`${id}:${on}`);
+      return checkLive(id, on);
+    }));
+    const live = liveOf(id, req.user.status);
+    if (JSON.stringify(live) !== wasLive) presenceChanged(id);
+    return { channels: channelsOf(id), live };
   }));
   // The icon of what someone is doing now (its id is in their `activity`), for anyone who can see it.
   app.get('/api/users/:userId/activity-icon', auth, (req, res, next) => {
@@ -1992,7 +2084,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // ---------- Friends ----------
   const MAX_PENDING = 100;
   const unfriend = (a, b) => { q.dropFriends.run(a, b, b, a); q.dropRequests.run(a, b, b, a); friendsChanged(a, b); };
-  const friendList = userId => ({ friends: q.friendsOf.all(userId).map(withStatus), incoming: q.incoming.all(userId), outgoing: q.outgoing.all(userId) });
+  const friendList = userId => ({ friends: q.friendsOf.all(userId).map(f => withStatus(f, userId)), incoming: q.incoming.all(userId), outgoing: q.outgoing.all(userId) });
   function befriend(a, b) {
     transaction(() => {
       q.dropRequests.run(a, b, b, a);
@@ -2086,12 +2178,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     // Opened from a server (?server=id) both are in: when they joined it.
     const server = typeof req.query.server === 'string' && q.member.get(req.query.server, me) ? req.query.server : null;
     const serverJoinedAt = server ? q.memberSince.get(server, other.id)?.joined_at : undefined;
-    // Live now: with where, when it's a call you can see (the card's Watch button).
-    const shown = withActivity(other.id, other.status);
-    if (shown.streaming) shown.streaming = { ...shown.streaming, ...streamPlace(other.id, me) };
     return {
       user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status),
-        ...withCustomStatus(other.id), ...shown, ...profileShape(other.id) },
+        ...withCustomStatus(other.id), ...withActivity(other.id, other.status, me), ...profileShape(other.id) },
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
@@ -2163,7 +2252,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const channelId = chat.firstChannel(group.id);
     return {
       id: group.id, kind: group.kind, name: group.name || null, title: chatTitle(group, viewerId),
-      ownerId: group.owner_id, isOwner: group.owner_id === viewerId, members: q.members.all(group.id).map(withStatus),
+      ownerId: group.owner_id, isOwner: group.owner_id === viewerId, members: q.members.all(group.id).map(m => withStatus(m, viewerId)),
       channelId, unread: chat.channelsFor(group.id, viewerId)[0]?.unread ?? 0,
       last: chat.lastMessage(channelId, viewerId, encrypted), createdAt: group.created_at,
     };
