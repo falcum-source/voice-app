@@ -88,6 +88,8 @@ class SettingsScreen extends StatelessWidget {
           SettingsNavRow(icon: Icons.speed_rounded, title: 'Performance', onTap: () => open(const PerformanceScreen())),
           if (canStartWithWindows) const _StartWithWindowsTile(),
           if (CloseToTray.available) const _CloseToTrayTile(),
+          // The in-game overlay's on/off, here too so it's easy to find (its other settings: Voice & audio).
+          if (GameOverlay.available) const _GameOverlayTile(),
         ]),
         const SizedBox(height: 8),
         // Which build this is, to tell us when something's wrong (selectable, to copy).
@@ -207,6 +209,26 @@ class _GameOverlaySection extends StatelessWidget {
           ),
         ],
       ]),
+    );
+  }
+}
+
+/// Turns the in-game overlay on or off, on the main Settings page (the rest of its settings are under Voice & audio).
+class _GameOverlayTile extends StatelessWidget {
+  const _GameOverlayTile();
+
+  @override
+  Widget build(BuildContext context) {
+    final overlay = GameOverlay.instance;
+    return ListenableBuilder(
+      listenable: overlay,
+      builder: (context, _) => AppSwitchTile(
+        value: overlay.on,
+        onChanged: overlay.setOn,
+        secondary: const Icon(Icons.layers_outlined),
+        title: const Text('In-game overlay'),
+        subtitle: const Text('Who’s in the call, over your game. Corner, size and more: Voice & audio.'),
+      ),
     );
   }
 }

@@ -2,8 +2,8 @@
 // over the game, with the green ring on whoever is talking and the muted and deafened marks. It's a see-through window
 // of its own that clicks go through, shown while you're in a call and a game (or anything full screen) is in front;
 // never over the app itself. Games in exclusive full screen draw over every window: it shows over borderless or
-// windowed ones. It's kept out of shared screens and recordings. Settings → Voice & audio → In-game overlay; kept on
-// this device only.
+// windowed ones. It's kept out of shared screens and recordings. Settings → Voice & audio → In-game overlay (its on/off
+// also on the main Settings page); kept on this device only.
 //
 // Its shortcut ([GameChat]) opens your messages over the game in the same phone-style box as on a stream watched full
 // screen (phone_chat_box.dart): the app's own window becomes the box, above the game with the keyboard, and goes back
