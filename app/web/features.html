@@ -120,13 +120,6 @@
     .res span { width: 26px; height: 26px; border-radius: 50%; flex: none; display: grid; place-items: center; font-size: 13px;
                 color: #111; font-weight: 700; }
     .res small { margin-left: auto; color: #6d727c; font-size: 12px; }
-    .thumbs { display: flex; justify-content: space-between; margin-top: 18px; padding: 0 10%; }
-    .thumb { display: flex; flex-direction: column; align-items: center; gap: 2px; color: var(--accent); font-size: 12px; font-weight: 600; }
-    .thumb i { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--accent); background: rgba(201,245,105,.15);
-               animation: swipe 1.8s ease-in-out infinite; }
-    .thumb em { font-style: normal; font-size: 18px; line-height: 1; animation: swipe 1.8s ease-in-out infinite; }
-    @keyframes swipe { 0% { transform: translateY(-6px); opacity: .3; } 60% { transform: translateY(8px); opacity: 1; } 100% { transform: translateY(8px); opacity: 0; } }
-
     .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
     .tile b { display: block; margin-bottom: 4px; } .tile span { color: var(--muted); font-size: 14px; }
@@ -140,6 +133,70 @@
     td.y { color: var(--accent); font-weight: 700; } td.n { color: #4c5058; }
     td small { display: block; color: #7d828c; font-size: 12px; font-weight: 400; }
     .table-wrap { overflow-x: auto; }
+
+
+    /* Search: Phone / Computer */
+    .modes { display: inline-flex; gap: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 4px;
+             margin: 0 auto 18px; position: relative; left: 50%; transform: translateX(-50%); }
+    .modes button { font: inherit; font-size: 14px; font-weight: 600; color: var(--muted); background: none; border: 0; border-radius: 999px;
+                    padding: 7px 18px; cursor: pointer; }
+    .modes button.on { background: var(--accent); color: var(--ink); }
+    .mode { display: none; } .mode.on { display: block; }
+    .keys { text-align: center; margin-bottom: 16px; color: var(--muted); }
+    .keys kbd { font-size: 16px; padding: 4px 12px; }
+
+    .phone { position: relative; width: 290px; height: 590px; margin: 0 auto; border-radius: 42px; background: #0d0e10; overflow: hidden;
+             border: 8px solid #2a2c31; box-shadow: 0 30px 80px rgba(0,0,0,.5); font-size: 12px; }
+    .ph-status { display: flex; justify-content: space-between; align-items: center; padding: 10px 20px 6px; font-weight: 700; font-size: 11px; }
+    .ph-status .isle { width: 78px; height: 22px; border-radius: 999px; background: #000; }
+    .ph-head { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+    .ph-head b { font-size: 14px; } .ph-head .back { font-size: 22px; line-height: 1; color: var(--muted); }
+    .ph-head svg, .ph-bar svg { width: 16px; height: 16px; fill: none; stroke: var(--muted); stroke-width: 2; margin-left: auto; flex: none; }
+    .ph-chat, .ph-dm { position: absolute; left: 0; right: 0; top: 92px; bottom: 52px; padding: 12px; display: flex; flex-direction: column;
+                       justify-content: flex-end; gap: 10px; transition: opacity .3s; }
+    .ph-dm { opacity: 0; }
+    .phone.dm .ph-chat { opacity: 0; } .phone.dm .ph-dm { opacity: 1; }
+    .cm { display: flex; gap: 8px; align-items: flex-start; color: #dfe2e7; }
+    .cm b { display: block; font-size: 11px; color: var(--accent); }
+    .cm.me { justify-content: flex-end; } .cm.me div { background: #23262d; padding: 6px 10px; border-radius: 12px; }
+    .ph-input { position: absolute; left: 10px; right: 10px; bottom: 12px; display: flex; gap: 8px; align-items: center; }
+    .ph-input span { width: 30px; height: 30px; border-radius: 50%; background: #23262d; display: grid; place-items: center; color: var(--muted); }
+    .ph-input i { flex: 1; font-style: normal; background: #23262d; border-radius: 999px; padding: 7px 12px; color: #6d727c; }
+    .ph-dim { position: absolute; inset: 0; background: rgba(0,0,0,.45); opacity: 0; transition: opacity .3s; pointer-events: none; }
+    .ph-search { position: absolute; left: 10px; right: 10px; top: 64px; background: #1e2026; border: 1px solid rgba(255,255,255,.1);
+                 border-radius: 14px; padding: 8px; opacity: 0; transform: translateY(-14px); transition: opacity .3s, transform .3s; }
+    .ph-bar { display: flex; align-items: center; gap: 4px; background: #23262d; border-radius: 10px; padding: 8px 10px; font-size: 13px; }
+    .ph-bar svg { margin: 0 4px 0 0; } .ph-bar .caret { width: 2px; height: 14px; background: var(--accent); animation: blink 1s steps(1) infinite; }
+    .ph-ph { color: #6d727c; margin-left: -2px; }
+    .ph-results { display: none; padding-top: 8px; }
+    .ph-results small { display: block; color: #7d828c; font-size: 10.5px; margin: 8px 4px 4px; }
+    .chips { display: flex; gap: 5px; overflow: hidden; }
+    .chips span { flex: none; font-size: 10.5px; padding: 4px 9px; border-radius: 999px; background: #2a2d33; color: var(--muted); }
+    .chips span.on { background: var(--accent); color: var(--ink); font-weight: 600; }
+    .r { display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 9px; color: #dfe2e7; font-weight: 600; transition: background .2s; }
+    .r.top { background: #2a2d33; } .r.pressed { background: rgba(201,245,105,.25); }
+    .r.msgr { align-items: flex-start; font-weight: 400; } .r em { display: block; font-style: normal; color: #7d828c; font-size: 10px; }
+    mark { background: rgba(201,245,105,.3); color: inherit; border-radius: 3px; }
+    .kb { position: absolute; left: 0; right: 0; bottom: 0; background: #2b2d31; padding: 8px 6px 18px; transform: translateY(100%);
+          transition: transform .35s; text-align: center; color: #e5e7eb; font-size: 13px; letter-spacing: .55em; }
+    .kb div { padding: 6px 0; } .kb-row { display: flex; gap: 6px; letter-spacing: 0; }
+    .kb-row i { font-style: normal; background: #3a3d43; border-radius: 6px; padding: 6px 8px; font-size: 11px; }
+    .kb-row .sp { flex: 1; } .kb-row .go { background: #3b82f6; }
+    .phone.searching .ph-dim { opacity: 1; } .phone.searching .ph-search { opacity: 1; transform: none; }
+    .phone.searching .kb { transform: none; } .phone.typed .ph-results { display: block; }
+    .finger { position: absolute; width: 38px; height: 38px; border-radius: 50%; background: rgba(255,255,255,.35);
+              border: 2px solid rgba(255,255,255,.8); opacity: 0; top: 230px; pointer-events: none; }
+    .finger.fl { left: 22px; } .finger.fr { right: 22px; }
+    .phone.two-thumbs .finger.fl, .phone.two-thumbs .finger.fr { opacity: 1; }
+    .phone.swiping .finger.fl, .phone.swiping .finger.fr { top: 320px; opacity: 0; transition: top .7s ease-in, opacity .7s ease-in .3s; }
+    .finger.tap { left: 120px; top: 168px; transform: scale(1.4); }
+    .phone.tapping .finger.tap { opacity: 1; transform: scale(1); transition: transform .25s, opacity .2s; }
+    .steps { list-style: none; counter-reset: s; padding: 0; margin: 18px auto 0; max-width: 290px; display: grid; gap: 6px; }
+    .steps li { counter-increment: s; display: flex; gap: 10px; align-items: center; color: #6d727c; font-size: 14px; transition: color .3s; }
+    .steps li::before { content: counter(s); width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px;
+                        font-weight: 700; background: #23262d; flex: none; transition: background .3s, color .3s; }
+    .steps li.on { color: var(--text); } .steps li.on::before { background: var(--accent); color: var(--ink); }
+    .pfp.alex { background: linear-gradient(135deg, #a3e635, #16a34a); }
 
     @media (max-width: 900px) {
       .feature .wrap { grid-template-columns: 1fr; gap: 32px; }
@@ -334,19 +391,64 @@
             </ul>
           </div>
         </div>
-        <div class="visual search" aria-hidden="true">
-          <div class="bar">
-            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-            <span>@ja</span><i class="caret"></i><span class="ghost">de</span><kbd class="tab">Tab</kbd>
+        <div class="visual">
+          <div class="modes" role="tablist">
+            <button class="on" data-mode="phone">Phone</button><button data-mode="pc">Computer</button>
           </div>
-          <div class="results">
-            <div class="res top"><span style="background:#f9a8d4">J</span>Jade<small>Top hit</small></div>
-            <div class="res"><span style="background:#7dd3fc">J</span>Jamie<small>Friend</small></div>
-            <div class="res"><span style="background:#fdba74">J</span>Jayden<small>In Squad</small></div>
+          <div class="mode on" data-mode="phone" aria-hidden="true">
+            <div class="phone" id="sp">
+              <div class="ph-status"><span>16:56</span><span class="isle"></span><span>▮▮ 5G</span></div>
+              <div class="ph-head" id="sp-head"><span class="back">‹</span><b id="sp-title"># general</b>
+                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></div>
+              <div class="ph-chat" id="sp-chat">
+                <div class="cm"><span class="pfp small sam"></span><div><b>Sam</b>anyone on tonight?</div></div>
+                <div class="cm"><span class="pfp small jade"></span><div><b>Jade</b>after 8, need to eat first</div></div>
+                <div class="cm"><span class="pfp small max"></span><div><b>Max</b>@Alex you coming?</div></div>
+                <div class="cm me"><div>yeah I’m in</div></div>
+              </div>
+              <div class="ph-dm" id="sp-dm">
+                <div class="cm"><span class="pfp small alex"></span><div><b>Alex</b>ranked or casual?</div></div>
+                <div class="cm me"><div>ranked, let’s go</div></div>
+              </div>
+              <div class="ph-input"><span>+</span><i id="sp-input">Message # general</i></div>
+              <div class="ph-dim" id="sp-dim"></div>
+              <div class="ph-search" id="sp-search">
+                <div class="ph-bar"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                  <span id="sp-typed"></span><i class="caret"></i><span class="ph-ph" id="sp-ph">Search # general</span></div>
+                <div class="ph-results" id="sp-results">
+                  <div class="chips"><span class="on">All</span><span>People</span><span>Group chats</span><span>Channels</span><span>Servers</span></div>
+                  <small>Top hit</small>
+                  <div class="r top" id="sp-top"><span class="pfp small alex"></span>Alex</div>
+                  <small>People</small>
+                  <div class="r"><span class="pfp small jade"></span>Alina</div>
+                  <div class="r"><span class="pfp small max"></span>Malik</div>
+                  <small>Messages</small>
+                  <div class="r msgr"><span class="pfp small max"></span><div><mark>@Al</mark>ex you coming?<em>Max · # general</em></div></div>
+                </div>
+              </div>
+              <div class="kb" id="sp-kb">
+                <div>q w e r t y u i o p</div><div>a s d f g h j k l</div><div>z x c v b n m</div><div class="kb-row"><i>123</i><i class="sp"></i><i class="go">⌕</i></div>
+              </div>
+              <i class="finger fl" id="sp-fl"></i><i class="finger fr" id="sp-fr"></i><i class="finger tap" id="sp-tap"></i>
+            </div>
+            <ol class="steps" id="sp-steps">
+              <li data-s="0">In any chat or page</li>
+              <li data-s="1">Swipe down with two thumbs</li>
+              <li data-s="2">Type what you’re looking for</li>
+              <li data-s="3">Tap a result to open it</li>
+            </ol>
           </div>
-          <div class="thumbs">
-            <div class="thumb"><i></i><em>↓</em></div>
-            <div class="thumb"><i></i><em>↓</em></div>
+          <div class="mode search" data-mode="pc" aria-hidden="true">
+            <div class="keys"><kbd>Ctrl</kbd> + <kbd>F</kbd></div>
+            <div class="bar">
+              <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+              <span>@ja</span><i class="caret"></i><span class="ghost">de</span><kbd class="tab">Tab</kbd>
+            </div>
+            <div class="results">
+              <div class="res top"><span style="background:#f9a8d4">J</span>Jade<small>Top hit</small></div>
+              <div class="res"><span style="background:#7dd3fc">J</span>Jamie<small>Friend</small></div>
+              <div class="res"><span style="background:#fdba74">J</span>Jayden<small>In Squad</small></div>
+            </div>
           </div>
         </div>
       </div>
@@ -506,6 +608,38 @@
         $('tab-srv').classList.toggle('on', step >= 2);
       };
       if (!still) setInterval(() => { step = (step + 1) % 4; go(); }, 1800);
+    })();
+
+    // Search: the Phone / Computer tabs, and the phone going through a search on its own.
+    (() => {
+      document.querySelectorAll('.modes button').forEach(b => b.addEventListener('click', () => {
+        document.querySelectorAll('.modes button').forEach(x => x.classList.toggle('on', x === b));
+        document.querySelectorAll('.mode').forEach(m => m.classList.toggle('on', m.dataset.mode === b.dataset.mode));
+      }));
+      const ph = document.getElementById('sp'), $ = id => document.getElementById(id);
+      const step = n => document.querySelectorAll('#sp-steps li').forEach(li => li.classList.toggle('on', +li.dataset.s === n));
+      const reset = () => {
+        ph.className = 'phone'; $('sp-typed').textContent = ''; $('sp-ph').hidden = false; $('sp-top').classList.remove('pressed');
+        $('sp-title').textContent = '# general'; $('sp-input').textContent = 'Message # general'; step(0);
+      };
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        ph.classList.add('searching', 'typed'); $('sp-typed').textContent = 'al'; $('sp-ph').hidden = true; step(2); return;
+      }
+      const at = (ms, f) => setTimeout(f, ms);
+      const run = () => {
+        reset();
+        at(1200, () => { ph.classList.add('two-thumbs'); step(1); });
+        at(1700, () => ph.classList.add('swiping'));
+        at(2500, () => { ph.classList.remove('two-thumbs', 'swiping'); ph.classList.add('searching'); });
+        at(3300, () => { step(2); $('sp-ph').hidden = true; $('sp-typed').textContent = 'a'; });
+        at(3650, () => { $('sp-typed').textContent = 'al'; ph.classList.add('typed'); });
+        at(5600, () => { step(3); ph.classList.add('tapping'); $('sp-top').classList.add('pressed'); });
+        at(6100, () => {
+          ph.classList.remove('searching', 'typed', 'tapping'); ph.classList.add('dm');
+          $('sp-title').textContent = 'Alex'; $('sp-input').textContent = 'Message Alex';
+        });
+      };
+      run(); setInterval(run, 9000);
     })();
     document.getElementById('year').textContent = new Date().getFullYear();
   </script>
