@@ -451,8 +451,8 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "appIcon") {
           int width = 0, height = 0;
           std::vector<uint8_t> pixels;
-          if (desktop::AppIcon(WideArgument(args, "path"), static_cast<int>(IntArgument(args, "size")), &width, &height,
-                               &pixels)) {
+          if (desktop::AppIcon(WideArgument(args, "path"), static_cast<int>(IntArgument(args, "size")),
+                               BoolArgument(args, "window"), &width, &height, &pixels)) {
             result->Success(flutter::EncodableValue(flutter::EncodableMap{
                 {flutter::EncodableValue("width"), flutter::EncodableValue(width)},
                 {flutter::EncodableValue("height"), flutter::EncodableValue(height)},

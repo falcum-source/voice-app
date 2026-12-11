@@ -32,6 +32,16 @@ void main() {
     expect(gameName(r'C:\Games\Thing\Launcher.exe', 'Thing', windowsSaysGame: true), isNull);
   });
 
+  test('a phone game in Google Play Games is named by its window, whatever game it is', () {
+    const emulator = r'C:\Program Files\Google\Play Games\current\emulator\crosvm.exe';
+    expect(isEmulator(emulator), true);
+    expect(gameName(emulator, 'Critical Ops'), 'Critical Ops');
+    expect(gameName(emulator, 'Clash Royale'), 'Clash Royale');
+    expect(gameName(emulator, ''), isNull);
+    expect(gameName(emulator, 'Google Play Games'), isNull);
+    expect(isEmulator(r'D:\Tools\crosvm.exe'), false);
+  });
+
   test('added apps are saved and found again by their file name', () {
     const apps = [ActivityApp(r'C:\Users\me\AppData\Roaming\Spotify\Spotify.exe', 'Vibing')];
     final back = ActivityApp.listFrom(ActivityApp.listToJson(apps));

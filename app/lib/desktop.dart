@@ -310,9 +310,10 @@ class Desktop {
   }
 
   /// The icon of the program at [path], about [size] pixels: its width, height and pixels (blue, green, red, alpha, top
-  /// row first). Null when it has none.
-  static Future<(int, int, Uint8List)?> appIcon(String path, int size) async {
-    final got = await _call<Map<Object?, Object?>>('appIcon', {'path': path, 'size': size});
+  /// row first). Null when it has none. [window]: the icon its open window shows comes first (an emulator's window
+  /// shows the game's icon).
+  static Future<(int, int, Uint8List)?> appIcon(String path, int size, {bool window = false}) async {
+    final got = await _call<Map<Object?, Object?>>('appIcon', {'path': path, 'size': size, 'window': window});
     final (width, height, pixels) = (got?['width'], got?['height'], got?['pixels']);
     if (width is int && height is int && pixels is Uint8List && width > 0 && pixels.length >= width * height * 4) {
       return (width, height, pixels);

@@ -166,8 +166,10 @@ struct RunningApp {
 std::vector<RunningApp> RunningApps();
 
 // The icon of the program at [path] (as Explorer shows it), about [size] pixels: [pixels] blue, green, red, alpha, top
-// row first. False when it has none that can be read.
-bool AppIcon(const std::wstring& path, int size, int* width, int* height, std::vector<uint8_t>* pixels);
+// row first. False when it has none that can be read. [from_window]: the icon its open window shows (the taskbar's)
+// comes first: an emulator's window shows the game's icon, its program the emulator's.
+bool AppIcon(const std::wstring& path, int size, bool from_window, int* width, int* height,
+             std::vector<uint8_t>* pixels);
 
 // The fonts installed on this computer (fonts.cpp), by family name ("Segoe UI", "Comic Sans MS"), as the app can ask
 // for them. Empty if Windows can't say.

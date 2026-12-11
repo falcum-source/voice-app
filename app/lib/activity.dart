@@ -1,9 +1,10 @@
 // "What you're doing": the Windows app looks at the apps with a window open every 15 seconds and, when one is a game
 // or an app you added (Settings → Privacy & safety → Activity, with your own text), tells the server with the program's
 // icon, so it shows on your profile card ("Hollow Knight, for 25 min"). A game is one of the known ones below,
-// anything installed in a game store's library folder (Steam, Epic, Riot, Xbox, GOG, Ubisoft, EA), or anything
-// Windows itself takes for a game (Game Bar's list of games, or full screen with DirectX in front). The phone apps and
-// the website can't see other apps, so they show nothing of their own.
+// anything installed in a game store's library folder (Steam, Epic, Riot, Xbox, GOG, Ubisoft, EA), a phone game in
+// Google Play Games (named by its window), or anything Windows itself takes for a game (Game Bar's list of games, or
+// full screen with DirectX in front). The phone apps and the website can't see other apps, so they show nothing of
+// their own.
 //
 // "Streaming now": every app (not only Windows) tells the server while you share your screen in a call, so your profile
 // card says so, with a Watch button, to the people who can get into that call and to nobody else (Settings → Privacy
@@ -231,7 +232,10 @@ class _ActivityWatcher {
         windowsSaysGame: app.game || _windowsGames.contains(path),
         ownName: app.name,
       );
-      final added = state.activityApps.where((a) => a.exe == exeOf(app.path)).firstOrNull;
+      // An emulator runs every game it has under one program: added, it would give them all the one text.
+      final added = game != null && isEmulator(app.path)
+          ? null
+          : state.activityApps.where((a) => a.exe == exeOf(app.path)).firstOrNull;
       final name = added?.label ?? game;
       if (name == null) continue;
       final had = found[name];
@@ -252,7 +256,8 @@ class _ActivityWatcher {
     } else if (candidates.isNotEmpty) {
       final pick = candidates.where((f) => f.value.inFront).firstOrNull ?? candidates.first;
       final since = _recent.sinceFor(pick.key, pick.value.kind, DateTime.now());
-      next = Activity(pick.key, since, kind: pick.value.kind, icon: await appIconPng(pick.value.path));
+      final icon = await appIconPng(pick.value.path, game: isEmulator(pick.value.path) ? pick.key : null);
+      next = Activity(pick.key, since, kind: pick.value.kind, icon: icon);
       _missed = 0;
     } else if (current != null && ++_missed < 2) {
       next = current; // a game can close its window for a moment (loading, changing the display mode)
@@ -299,15 +304,24 @@ class RecentActivities {
 final _icons = <String, Uint8List?>{};
 
 /// The icon of the program at [path] as a small PNG (at most 64 pixels, under the server's 20 kB), or null.
-Future<Uint8List?> appIconPng(String path) async {
-  if (_icons.containsKey(path)) return _icons[path];
-  final got = await Desktop.appIcon(path, 64);
+/// [game]: the game an emulator at [path] is running, whose icon its window shows (kept per game, not per program).
+Future<Uint8List?> appIconPng(String path, {String? game}) async {
+  final key = game == null ? path : '$path\n$game';
+  if (_icons.containsKey(key)) return _icons[key];
+  final got = await Desktop.appIcon(path, 64, window: game != null);
   Uint8List? png;
   try {
     if (got != null) png = await compute(_png, got);
   } catch (_) {}
   if (_icons.length > 200) _icons.clear();
-  return _icons[path] = png;
+  return _icons[key] = png;
+}
+
+/// Whether [path] is an emulator that runs phone games in a window of their own, titled with the game's name (Google
+/// Play Games on PC: every game runs in its crosvm.exe).
+bool isEmulator(String path) {
+  final lower = path.toLowerCase();
+  return lower.endsWith(r'\crosvm.exe') && lower.contains(r'\google\play games');
 }
 
 Uint8List? _png((int, int, Uint8List) icon) {
@@ -409,6 +423,11 @@ String? gameName(String path, String title, {bool windowsSaysGame = false, Strin
   final exe = lower.substring(lower.lastIndexOf(r'\') + 1);
   if (_knownGames[exe] case final known?) return known;
   if ((exe == 'javaw.exe' || exe == 'java.exe') && title.startsWith('Minecraft')) return 'Minecraft';
+  // Google Play Games: the window is titled with the game it runs ("Critical Ops").
+  if (isEmulator(path)) {
+    final shown = title.trim();
+    return shown.isEmpty || shown.length > 60 || shown.toLowerCase().startsWith('google play games') ? null : shown;
+  }
   if (_helpers.hasMatch(exe)) return null;
   for (final library in _libraries) {
     final at = lower.indexOf(library);

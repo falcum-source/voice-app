@@ -164,6 +164,39 @@ BOOL CALLBACK EachWindow(HWND window, LPARAM param) {
   return TRUE;
 }
 
+// For WindowIcon: the open window of the program at [path] (lower case), and its icon once found.
+struct IconSearch {
+  std::wstring path;
+  HICON icon = nullptr;
+};
+
+BOOL CALLBACK EachWindowForIcon(HWND window, LPARAM param) {
+  IconSearch& search = *reinterpret_cast<IconSearch*>(param);
+  if (!IsWindowVisible(window) || GetWindow(window, GW_OWNER) != nullptr) return TRUE;
+  DWORD process_id = 0;
+  GetWindowThreadProcessId(window, &process_id);
+  if (process_id == 0 || Lower(ExePath(process_id)) != search.path) return TRUE;
+  HICON icon = nullptr;
+  for (const WPARAM which : {static_cast<WPARAM>(ICON_BIG), static_cast<WPARAM>(ICON_SMALL2)}) {
+    DWORD_PTR got = 0;
+    if (SendMessageTimeoutW(window, WM_GETICON, which, 0, SMTO_ABORTIFHUNG, 200, &got) && got) {
+      icon = reinterpret_cast<HICON>(got);
+      break;
+    }
+  }
+  if (!icon) icon = reinterpret_cast<HICON>(GetClassLongPtrW(window, GCLP_HICON));
+  if (!icon) return TRUE;
+  search.icon = CopyIcon(icon);  // the window's own stays the window's
+  return search.icon ? FALSE : TRUE;
+}
+
+// The icon an open window of the program at [path] shows (the taskbar's), or null.
+HICON WindowIcon(const std::wstring& path) {
+  IconSearch search{Lower(path)};
+  EnumWindows(EachWindowForIcon, reinterpret_cast<LPARAM>(&search));
+  return search.icon;
+}
+
 }  // namespace
 
 std::vector<RunningApp> RunningApps() {
@@ -182,9 +215,10 @@ std::vector<RunningApp> RunningApps() {
   return apps;
 }
 
-bool AppIcon(const std::wstring& path, int size, int* width, int* height, std::vector<uint8_t>* pixels) {
-  HICON icon = nullptr;
-  if (SHDefExtractIconW(path.c_str(), 0, 0, &icon, nullptr, MAKELONG(size, size)) != S_OK) icon = nullptr;
+bool AppIcon(const std::wstring& path, int size, bool from_window, int* width, int* height,
+             std::vector<uint8_t>* pixels) {
+  HICON icon = from_window ? WindowIcon(path) : nullptr;
+  if (!icon && SHDefExtractIconW(path.c_str(), 0, 0, &icon, nullptr, MAKELONG(size, size)) != S_OK) icon = nullptr;
   if (!icon) {
     SHFILEINFOW info = {};
     if (SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON)) icon = info.hIcon;
