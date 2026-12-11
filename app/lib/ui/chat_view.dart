@@ -2879,6 +2879,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             focus.requestFocus();
           },
           onReactions: () => _showReactions(m),
+          onReact: (emoji) => _react(m, emoji).catchError((Object e) {
+            if (mounted) showError(context, e);
+          }),
           onEdit: _editable(m) ? () => _startEdit(m) : null,
           onForward: () => _forward(m).catchError((Object e) {
             if (mounted) showError(context, e);
@@ -4263,6 +4266,7 @@ class _MessageRow extends StatefulWidget {
     required this.onReply,
     this.onEdit,
     required this.onReactions,
+    required this.onReact,
     required this.onForward,
     required this.onDelete,
     required this.onReport,
@@ -4289,6 +4293,9 @@ class _MessageRow extends StatefulWidget {
   /// Your own message: changes it (null for others' messages).
   final VoidCallback? onEdit;
   final VoidCallback onReactions;
+
+  /// Adds this reaction for you (a tap on one in the badge when you haven't reacted yet).
+  final void Function(String emoji) onReact;
   final VoidCallback onForward;
   final VoidCallback onDelete;
   final VoidCallback onReport;
@@ -4415,7 +4422,7 @@ class _MessageRowState extends State<_MessageRow> {
             opacity: widget.hidden ? 0 : 1,
             child: ConstrainedBox(
               constraints: BoxConstraints(maxWidth: maxBubble),
-              child: _Bubble(m, chat: widget.chat, key: bubbleKey, onReactions: widget.onReactions),
+              child: _Bubble(m, chat: widget.chat, key: bubbleKey, onReactions: widget.onReactions, onReact: widget.onReact),
             ),
           ),
         ),
@@ -4766,11 +4773,12 @@ int _emojiCount(String text) {
 
 /// The bubble: the reply it answers, the words (links can be opened), and the reactions badge on its top corner.
 class _Bubble extends StatelessWidget {
-  const _Bubble(this.message, {super.key, required this.chat, this.lifted = false, this.onReactions});
+  const _Bubble(this.message, {super.key, required this.chat, this.lifted = false, this.onReactions, this.onReact});
   final ChatMessage message;
   final ChannelChat chat;
   final bool lifted;
   final VoidCallback? onReactions;
+  final void Function(String emoji)? onReact;
 
   @override
   Widget build(BuildContext context) {
@@ -5060,8 +5068,26 @@ class _Bubble extends StatelessWidget {
     // Reactions sit as a small badge on the bubble's top corner (on the side facing the middle), as in iMessage.
     final shown = [for (final r in m.reactions) r.emoji];
     final count = m.reactions.fold(0, (n, r) => n + r.users.length);
+    // Without a reaction of your own, tapping one of the emojis adds it for you (holding or right-clicking the
+    // badge still shows who reacted). With one, a tap shows who reacted, where you can also take yours off.
+    final joining = onReact != null && !m.reactions.any((r) => r.mine);
+    Widget emojiIn(String e) {
+      final glyph = EmojiGlyph(e, size: 14, group: group);
+      if (!joining) return glyph;
+      return Tooltip(
+        message: 'React with this',
+        waitDuration: const Duration(milliseconds: 600),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => onReact!(e),
+          child: Padding(padding: const EdgeInsets.symmetric(horizontal: 1), child: glyph),
+        ),
+      );
+    }
     final badge = GestureDetector(
       onTap: onReactions,
+      onLongPress: joining ? onReactions : null,
+      onSecondaryTap: joining ? onReactions : null,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
         decoration: BoxDecoration(
@@ -5072,7 +5098,7 @@ class _Bubble extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            for (final e in shown.take(3)) EmojiGlyph(e, size: 14, group: group),
+            for (final e in shown.take(3)) emojiIn(e),
             if (count > 1)
               Padding(
                 padding: const EdgeInsets.only(left: 3),
