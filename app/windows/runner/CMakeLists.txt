@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "crash_windows.cpp"
   "banner.cpp"
+  "chat_window.cpp"
   "desktop.cpp"
   "flutter_window.cpp"
   "fonts.cpp"

@@ -33,25 +33,6 @@ class FlutterWindow : public Win32Window {
   // back after each change.
   void SetFullScreen(bool on);
 
-  // The in-game chat (lib/ui/game_overlay.dart): the window becomes a small phone-style chat box over the game in
-  // front, above it and taking the keyboard ([width] x [height] at 100% scaling); off puts the window back where and
-  // how it was (hidden in the tray, minimized, behind) and gives the game the keyboard back. Only the window's size,
-  // place and topmost change: never its style or the glass. False when it isn't on.
-  bool SetGameChat(bool on, int width, int height);
-
-  // Shows the in-game chat once the box has been drawn at its size (SetGameChat keeps it invisible till then), in
-  // front with the keyboard.
-  void RevealGameChat();
-
-  bool game_chat_ = false;
-  WINDOWPLACEMENT placement_before_game_chat_ = {sizeof(WINDOWPLACEMENT)};
-  bool visible_before_game_chat_ = true;
-  HWND game_window_ = nullptr;
-  // Where it was last dragged to, from its monitor's top left (none yet: on the right, in the middle).
-  bool game_chat_moved_ = false;
-  POINT game_chat_offset_ = {0, 0};
-  RECT game_chat_opened_ = {0, 0, 0, 0};  // where it opened this time
-
   // Full screen is on (see SetFullScreen), with the window's style and placement from before it.
   bool full_screen_ = false;
   LONG_PTR style_before_full_screen_ = 0;

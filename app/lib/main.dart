@@ -93,7 +93,12 @@ void launch(AppState state) {
   watchActivity(state);
   Appearance.instance.addListener(state.alerts.refreshTitle);
   final app = DestinovaApp(state);
-  runApp(app);
+  if (GameOverlay.available) {
+    // Windows: the main window's view, and the in-game chat's own window while it's open.
+    runWidget(GameChatViews(app: app, chat: (_) => GameChatApp(state)));
+  } else {
+    runApp(app);
+  }
   // A test Windows app started with its trial WebRTC library: it got this far, so the next start may use it again.
   Timer(const Duration(seconds: 10), WebRtcLibrary.confirmStarted);
   // Windows: if it's set to open when Windows starts, the entry points at this copy of the app.
@@ -336,7 +341,7 @@ class DestinovaApp extends StatelessWidget {
         // On the website, a bar along the top offers the apps until it's closed.
         // The "… is calling" popup sits above every page.
         builder: (context, child) => _sized(context, MiddleClickScroll(child: SeasonalOverlay(child: AppBackground(child: !kIsWeb
-            ? GameChatHost(child: WindowFrame(child: _withCalls(child!)))
+            ? WindowFrame(child: _withCalls(child!))
             : ListenableBuilder(
                 listenable: state,
                 builder: (context, _) => OverlayHost(child: Column(
@@ -416,6 +421,24 @@ class _RestyleState extends State<_Restyle> {
 }
 
 /// Gives every screen access to the app state.
+/// The in-game chat's own window (ui/game_overlay.dart): the same app (its state, look and text size), only its box.
+class GameChatApp extends StatelessWidget {
+  const GameChatApp(this.state, {super.key});
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) => AppScope(
+    state: state,
+    child: _Restyle(builder: (context) => MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: buildTheme(),
+      scrollBehavior: const AppScrollBehavior(),
+      builder: (context, child) => DestinovaApp._sized(context, child!),
+      home: const GameChatBox(),
+    )),
+  );
+}
+
 class AppScope extends InheritedWidget {
   const AppScope({super.key, required this.state, required super.child});
   final AppState state;
