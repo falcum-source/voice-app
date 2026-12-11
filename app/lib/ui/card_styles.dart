@@ -3,6 +3,8 @@
 import 'dart:math';
 import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/rendering.dart' show RenderProxyBox;
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:material_ui/material_ui.dart';
 
 import 'theme.dart';
@@ -575,6 +577,10 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   /// What plays once each time the card opens (the die's roll, the slot machine's spin...), landing on [_face] (the
   /// die) or what [_seed] picks (the reels, the suit, the number).
   late final _roll = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500));
+
+  /// Where the card's banner is (see [CardEffectOver]), so an effect drawn behind the text is drawn over it too.
+  final _over = ValueNotifier<Rect?>(null);
+  final _cardKey = GlobalKey();
   int _face = 1;
   int _seed = 0;
 
@@ -643,6 +649,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   void dispose() {
     _scroll?.removeListener(_queueCheck);
     _roll.dispose();
+    _over.dispose();
     super.dispose();
   }
 
@@ -666,7 +673,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
                   painter: _Frame(null, 0, glow: false, radius: widget.radius, decor: style.decor, time: _turn.value),
                   child: child,
                 ),
-                child: widget.child,
+                child: CardEffectScope(area: _over, card: _cardKey, child: widget.child),
               ),
             )
           : widget.child,
@@ -680,8 +687,9 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
     if (frame == null && style.decor == CardDecor.none) return body;
     // Its own layer: a moving card redraws only itself, not the whole page around it.
     return RepaintBoundary(
+      key: _cardKey,
       child: AnimatedBuilder(
-        animation: Listenable.merge([if (style.moving && _onScreen) _turn, _roll]),
+        animation: Listenable.merge([if (style.moving && _onScreen) _turn, _roll, if (behind) _over]),
         builder: (context, child) => CustomPaint(
           foregroundPainter: _Frame(
             frame,
@@ -689,7 +697,9 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
             glow: style.glow,
             blocky: style.blocky,
             radius: widget.radius,
-            decor: behind ? CardDecor.none : style.decor,
+            // An effect drawn behind the text is drawn again here over the banner only (a picture would hide it).
+            decor: behind && _over.value == null ? CardDecor.none : style.decor,
+            decorClip: behind ? _over.value : null,
             time: _turn.value,
             roll: _roll.value,
             face: _face,
@@ -700,6 +710,68 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
         child: body,
       ),
     );
+  }
+}
+
+/// Given by a styled card to its contents: where to tell it its banner is (see [CardEffectOver]).
+class CardEffectScope extends InheritedWidget {
+  const CardEffectScope({super.key, required this.area, required this.card, required super.child});
+  final ValueNotifier<Rect?> area;
+  final GlobalKey card;
+
+  @override
+  bool updateShouldNotify(CardEffectScope old) => old.area != area || old.card != card;
+}
+
+/// Marks a styled card's banner: the card's effect, which is drawn behind the card's text so it can be read, is
+/// drawn over this too, so a banner picture or GIF doesn't hide it. Works out where it is on the card each time
+/// it's drawn (so it follows the card's scrolling).
+class CardEffectOver extends SingleChildRenderObjectWidget {
+  const CardEffectOver({super.key, super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      RenderCardEffectOver(context.dependOnInheritedWidgetOfExactType<CardEffectScope>());
+
+  @override
+  void updateRenderObject(BuildContext context, RenderCardEffectOver renderObject) =>
+      renderObject.scope = context.dependOnInheritedWidgetOfExactType<CardEffectScope>();
+}
+
+class RenderCardEffectOver extends RenderProxyBox {
+  RenderCardEffectOver(this._scope);
+  CardEffectScope? _scope;
+  set scope(CardEffectScope? value) => _scope = value;
+  bool _queued = false;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+    final scope = _scope, card = scope?.card.currentContext?.findRenderObject();
+    if (scope == null || card is! RenderBox || !card.attached) return;
+    final rect = MatrixUtils.transformRect(getTransformTo(card), Offset.zero & size);
+    _report(rect);
+  }
+
+  @override
+  void detach() {
+    _report(null);
+    super.detach();
+  }
+
+  // Told after the frame: the card can't be told to redraw while it's being drawn.
+  void _report(Rect? rect) {
+    final area = _scope?.area;
+    if (area == null || area.value == rect || _queued) return;
+    _queued = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _queued = false;
+      try {
+        area.value = rect;
+      } on FlutterError {
+        // The card's gone.
+      }
+    });
   }
 }
 
@@ -717,7 +789,11 @@ class _Frame extends CustomPainter {
     this.roll = 1,
     this.face = 1,
     this.seed = 0,
+    this.decorClip,
   });
+
+  /// Where to draw the effect (the banner); null: the whole card.
+  final Rect? decorClip;
   final List<Color>? colors;
   final double turn;
   final bool glow;
@@ -742,6 +818,7 @@ class _Frame extends CustomPainter {
     final rect = Offset.zero & size;
     canvas.save();
     canvas.clipRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)));
+    if (decorClip != null) canvas.clipRect(decorClip!);
     switch (decor) {
       case CardDecor.snow:
         _snow(canvas, size);
@@ -2631,6 +2708,7 @@ class _Frame extends CustomPainter {
       old.roll != roll ||
       old.face != face ||
       old.seed != seed ||
+      old.decorClip != decorClip ||
       old.colors != colors ||
       old.blocky != blocky ||
       old.glow != glow ||
@@ -2675,7 +2753,7 @@ class CardStyleSample extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Container(height: 22, color: banner),
+                    CardEffectOver(child: Container(height: 22, color: banner)),
                     const SizedBox(height: 8),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8),

@@ -240,7 +240,7 @@ class _Preview extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Container(height: 48, color: banner),
+          CardEffectOver(child: Container(height: 48, color: banner)),
           const SizedBox(height: 14),
           for (final w in [.7, .45])
             Padding(
