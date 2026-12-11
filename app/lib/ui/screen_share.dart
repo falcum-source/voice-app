@@ -477,7 +477,15 @@ class _SourceTile extends StatelessWidget {
           children: [
             Expanded(
               child: thumbnail != null && thumbnail.isNotEmpty
-                  ? Image.memory(thumbnail, gaplessPlayback: true, fit: BoxFit.contain)
+                  // Decoded small: a preview comes as a picture of the whole screen or window, and at full size
+                  // each one took as much memory as that screen (30 MB for a wide one), kept after the list closed.
+                  ? Image.memory(
+                      thumbnail,
+                      gaplessPlayback: true,
+                      fit: BoxFit.contain,
+                      cacheWidth: 480,
+                      filterQuality: FilterQuality.medium,
+                    )
                   : const Center(child: Icon(Icons.desktop_windows_rounded, color: mutedText)),
             ),
             const SizedBox(height: 6),
