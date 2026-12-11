@@ -1,16 +1,17 @@
-<!-- id: 2026-12-11-release -->
+<!-- id: 2026-12-11-evening -->
 ## Added
-- Calls ring outside the app with Answer and Decline.
-- Full screen streams: a chat button opens your DMs in a small box, with a Servers tab.
-- Invites can pick the channel new people open in.
-- Pixel card style, and a Pixel frame.
+- Streaming now: a screen you share shows on your profile card (with Watch) and under your name in a DM. Linked Twitch and YouTube channels show there too.
+- What people are playing shows in the member list and a DM's header.
+- Profile cards: new effects (dragons, fire, lightning, smoke, snow, rain, glow), and saved looks (Settings, Your account).
+- Tickets can have videos; GIFs can be bigger (25 MB as a picture, 3 MB as an emoji).
 
 ## Fixed
-- Holding a server in the left bar drags it into a folder again.
-- Voice rooms show who's in them again for people not in the room.
-- Spamming the mute or deafen button no longer crashes the app.
-- Smoother drag-select, dialog blur and call bar.
+- The message box stays above the navigation buttons or a tablet's taskbar.
+- Voice lists update the moment someone joins or leaves.
+- Server order, folders and settings follow your other devices at once; dragging a category takes its channels along.
+- Falling snow is lighter on the phone.
+- Smaller chat fixes: the New messages line, reactions, drop-downs.
 
 ## To test
-- Calls ringing outside the app.
-- Picking an invite's channel.
+- Streaming now on a profile card.
+- The new card effects and saved looks.
