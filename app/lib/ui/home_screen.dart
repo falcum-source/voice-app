@@ -538,12 +538,16 @@ class _RailServer extends StatelessWidget {
   final AppState state;
   final GroupSummary g;
 
+  bool get _othersInVoice => state.voice.groupId != g.id && g.voice > 0;
+
   @override
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Tooltip(
-        message: g.name,
+        message: _othersInVoice ? null : g.name,
+        // Others in its voice rooms (and you aren't): their pictures under the name, like Discord.
+        richMessage: _othersInVoice ? WidgetSpan(child: _VoiceHover(g)) : null,
         preferBelow: false,
         // On a phone, holding a server drags it (into a folder or another place); the name's own hold would win
         // over the drag, so it isn't shown on a hold there.
@@ -624,6 +628,69 @@ class _RailServer extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// What hovering a server with people in voice shows: its name, then a speaker and their pictures (a few, then +N).
+class _VoiceHover extends StatelessWidget {
+  const _VoiceHover(this.g);
+  final GroupSummary g;
+
+  @override
+  Widget build(BuildContext context) {
+    const size = 24.0, overlap = 7.0;
+    final people = g.voicePeople.take(5).toList();
+    final more = g.voice - people.length;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(g.name, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white)),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.volume_up, size: 16, color: mutedText),
+              const SizedBox(width: 6),
+              if (people.isNotEmpty)
+                SizedBox(
+                  width: size + (people.length - 1) * (size - overlap),
+                  height: size,
+                  child: Stack(
+                    children: [
+                      for (var i = 0; i < people.length; i++)
+                        Positioned(
+                          left: i * (size - overlap),
+                          // The picture's own ring space filled with the tooltip's colour, so each looks cut out of
+                          // the one after it.
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(shape: BoxShape.circle, color: dialogColor.withValues(alpha: 1)),
+                            child: Avatar(people[i], size: size),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              if (more > 0)
+                Container(
+                  margin: EdgeInsets.only(left: people.isEmpty ? 0 : 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: .1),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    '+$more',
+                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.white),
+                  ),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }
