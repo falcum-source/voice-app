@@ -292,14 +292,6 @@
     .ip-btns { position: absolute; right: 9%; bottom: 14%; display: flex; gap: 10px; }
     .ip-btns i { width: 36px; height: 36px; border-radius: 50%; background: rgba(255,255,255,.12); border: 2px solid rgba(255,255,255,.22); }
     .ip-island { position: absolute; left: 8px; top: 50%; width: 16px; height: 56px; border-radius: 999px; background: #000; transform: translateY(-50%); }
-    .ios-note { position: absolute; top: 6%; left: 50%; width: 58%; display: flex; gap: 10px; align-items: center; padding: 10px 12px;
-                border-radius: 18px; background: rgba(60,62,70,.72); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
-                transform: translate(-50%, -160%); opacity: 0; transition: transform .45s cubic-bezier(.2,.8,.2,1), opacity .45s; }
-    .ios-note.show { transform: translate(-50%, 0); opacity: 1; }
-    .ios-note b { display: block; font-size: 13px; } .ios-note small { display: block; color: #e5e7eb; font-size: 12.5px; }
-    .ios-note em { font-style: normal; color: #b6bbc5; font-size: 11px; margin-left: auto; align-self: flex-start; }
-    .ios-pic { position: relative; flex: none; display: block; } .ios-pic .pfp { display: block; width: 38px; height: 38px; }
-    .ios-pic img { position: absolute; right: -3px; bottom: -3px; width: 17px; height: 17px; border-radius: 5px; box-shadow: 0 0 0 2px rgba(60,62,70,1); }
 
 
     /* Search on a computer */
@@ -327,6 +319,46 @@
     #sc-keys { margin: 16px 0 0; display: flex; justify-content: center; gap: 8px; }
     #sc-keys kbd { transition: background .15s, color .15s, transform .15s; }
     #sc-keys kbd.down { background: var(--accent); color: var(--ink); border-color: var(--accent); transform: translateY(2px); }
+
+
+    /* The iPhone's call in the Dynamic Island */
+    .la { background: #000; }
+    .la-game { position: absolute; inset: 0; background: radial-gradient(120% 60% at 70% 100%, #3b2a5a 0%, transparent 60%),
+               radial-gradient(90% 50% at 10% 0%, #1f4d4a 0%, transparent 60%), linear-gradient(170deg, #1b2a3a, #14161c 70%); }
+    .la-game .ip-stick { left: 12%; bottom: 8%; } .la-game .ip-btns { right: 10%; bottom: 9%; }
+    .island { position: absolute; left: 50%; top: 10px; width: 150px; height: 32px; border-radius: 20px; background: #000; overflow: hidden;
+              transform: translateX(-50%); transition: width .45s cubic-bezier(.3,1.3,.5,1), height .45s cubic-bezier(.3,1.3,.5,1), border-radius .45s, scale .15s; z-index: 2; }
+    .la.press .island { scale: 1.06; }
+    .la.open .island { width: 262px; height: 146px; border-radius: 40px; }
+    .island svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .isl-compact { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between; padding: 0 14px;
+                   color: var(--accent); transition: opacity .2s; }
+    .la-mic { display: grid; place-items: center; } .isl-compact svg { width: 15px; height: 15px; } .isl-compact b { font-size: 12px; font-variant-numeric: tabular-nums; }
+    .la.open .isl-compact { opacity: 0; }
+    .isl-full { position: absolute; left: 0; top: 0; width: 262px; padding: 16px 16px 14px; opacity: 0; transition: opacity .25s; }
+    .la.open .isl-full { opacity: 1; transition-delay: .2s; }
+    .la-row { display: flex; align-items: center; gap: 10px; }
+    .la-row b { display: block; font-size: 14px; } .la-row small { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+    .la-badge { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; flex: none;
+                background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); }
+    .la-badge svg { width: 16px; height: 16px; }
+    .la-count { margin-left: auto; display: flex; align-items: center; gap: 4px; font-size: 22px; font-weight: 800; }
+    .la-count svg { width: 14px; height: 14px; fill: #fff; stroke: none; }
+    .la-others { display: block; color: var(--muted); font-size: 12px; margin: 10px 0; }
+    .la-btns { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+    .la-btns i { display: flex; align-items: center; justify-content: center; gap: 4px; font-style: normal; font-size: 11px; font-weight: 600;
+                 background: rgba(255,255,255,.14); border-radius: 999px; padding: 8px 0; transition: background .2s; }
+    .la-btns svg { width: 12px; height: 12px; } .la-btns .la-leave { background: #f0475a; } .la-btns .la-leave svg { fill: #fff; stroke: none; }
+    .la.tap-mute .la-mute { background: rgba(255,255,255,.3); }
+    .la.muted .isl-compact, .la.muted .la-badge { color: #f0475a; }
+    .la.muted .la-badge { background: rgba(240,71,90,.22); }
+    .la.muted .la-mic svg, .la.muted .la-badge svg { stroke: #f0475a; }
+    .la.muted .la-mic, .la.muted .la-badge { position: relative; }
+    .la.muted .la-mic::after, .la.muted .la-badge::after { content: ""; position: absolute; left: 50%; top: 50%; width: 2px; height: 20px;
+               background: #f0475a; transform: translate(-50%, -50%) rotate(45deg); border-radius: 1px; }
+    .finger.la-tap { left: 125px; top: 8px; z-index: 3; }
+    .la.press .finger.la-tap { opacity: 1; transform: scale(1); transition: transform .25s, opacity .2s; }
+    .la.tap-mute .finger.la-tap { left: 36px; top: 120px; opacity: 1; transform: scale(1); transition: transform .25s, opacity .2s; }
 
     @media (max-width: 900px) {
       .feature .wrap { grid-template-columns: 1fr; gap: 32px; }
@@ -443,8 +475,8 @@
               <li>Click the card to open the chat. For a call, press Answer or Decline.</li>
               <li>Drag it up to get rid of it.</li>
               <li>Windows: Settings → Notifications → <em>Destinova style</em>. Turn it off to use Windows’ own notifications.</li>
-              <li>iPhone: messages show the sender’s picture with Destinova’s logo in the corner, even while you’re in a call
-                and playing.</li>
+              <li>iPhone: your call stays in the Dynamic Island and on the lock screen. Hold it to mute, deafen or leave without
+                leaving your game.</li>
             </ul>
           </div>
         </div>
@@ -459,16 +491,25 @@
             <div class="hud"><i></i><i></i><i></i><i></i></div>
           </div>
           <div class="mode" data-mode="ios" aria-hidden="true">
-            <div class="iphone-land">
-              <div class="ip-game"><i class="cross"></i><div class="hud"><i></i><i></i><i></i></div>
-                <div class="ip-stick"></div><div class="ip-btns"><i></i><i></i></div></div>
-              <span class="ip-island"></span>
-              <div class="ios-note" id="ios-note">
-                <span class="ios-pic"><span class="pfp sam" id="ios-pfp"></span><img src="/icons/Icon-192.png" alt=""></span>
-                <div><b id="ios-name">Sam</b><small id="ios-text">you on yet? we’re queueing</small></div><em>now</em>
+            <div class="phone la" id="la">
+              <div class="la-game"><i class="cross"></i><div class="ip-stick"></div><div class="ip-btns"><i></i><i></i></div></div>
+              <div class="island">
+                <div class="isl-compact"><span class="la-mic"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0014 0M12 19v3"/></svg></span><b class="la-timer">0:42</b></div>
+                <div class="isl-full">
+                  <div class="la-row"><span class="la-badge"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0014 0M12 19v3"/></svg></span>
+                    <div><b>Voice</b><small>Squad · <span class="la-timer">0:42</span></small></div>
+                    <span class="la-count">3 <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0114 0z"/><circle cx="17" cy="9" r="3"/><path d="M16 14a6 6 0 016 7h-5"/></svg></span></div>
+                  <small class="la-others">Sam, Jade</small>
+                  <div class="la-btns"><i class="la-mute"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0014 0M12 19v3"/></svg><span>Mute</span></i><i><svg viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>Deafen</i><i class="la-leave"><svg viewBox="0 0 24 24"><path d="M4 15c4-4 12-4 16 0l-2 3-3-1v-3c-2-.6-4-.6-6 0v3l-3 1z"/></svg>Leave</i></div>
+                </div>
               </div>
+              <i class="finger tap la-tap"></i>
             </div>
-            <p class="pc-label">You stay in the call while you play. Messages show who sent them, with Destinova’s logo in the corner.</p>
+            <ol class="steps" id="la-steps">
+              <li data-s="0">Your call stays in the Dynamic Island</li>
+              <li data-s="1">Hold it to open the call</li>
+              <li data-s="2">Mute, deafen or leave, right from there</li>
+            </ol>
           </div>
         </div>
       </div>
@@ -812,7 +853,7 @@
               <tr><td>Voice, servers, DMs and group chats</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td></tr>
               <tr><td>Game sound stays loud</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="n">—</td></tr>
               <tr><td>In-game overlay</td><td class="y">✓</td><td class="n">—</td><td class="n">—</td><td class="n">—</td></tr>
-              <tr><td>Notifications over games</td><td class="y">✓</td><td class="n">—</td><td class="y">✓<small>With profile pictures</small></td><td class="n">—</td></tr>
+              <tr><td>Notifications over games</td><td class="y">✓</td><td class="n">—</td><td class="y">✓<small>Call in the Dynamic Island</small></td><td class="n">—</td></tr>
               <tr><td>Chat over your game</td><td class="y">✓</td><td class="n">—</td><td class="n">—</td><td class="n">—</td></tr>
               <tr><td>Search</td><td class="y">✓<small>Ctrl+F</small></td><td class="y">✓<small>Two-thumb swipe</small></td><td class="y">✓<small>Two-thumb swipe</small></td><td class="y">✓</td></tr>
               <tr><td>Share your screen</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓<small>On a computer</small></td></tr>
@@ -983,22 +1024,24 @@
       if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setInterval(show, 1600);
     })();
 
-    // The iPhone's notifications, while in a call and a game.
+    // The iPhone: the call in the Dynamic Island, opened, muted from there.
     (() => {
-      const note = document.getElementById('ios-note'), $ = id => document.getElementById(id);
-      const msgs = [
-        { who: 'sam', name: 'Sam', text: 'you on yet? we’re queueing' },
-        { who: 'jade', name: 'Jade', text: 'Squad · #squad-chat: gg, one more?' },
-      ];
-      let n = 0;
-      const show = () => {
-        const m = msgs[n++ % msgs.length];
-        $('ios-pfp').className = 'pfp ' + m.who; $('ios-name').textContent = m.name; $('ios-text').textContent = m.text;
-        note.classList.add('show');
-        if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setTimeout(() => note.classList.remove('show'), 2600);
+      const la = document.getElementById('la');
+      const step = n => document.querySelectorAll('#la-steps li').forEach(li => li.classList.toggle('on', +li.dataset.s === n));
+      let secs = 42;
+      setInterval(() => { secs++; la.querySelectorAll('.la-timer').forEach(t => t.textContent = Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0')); }, 1000);
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) { la.classList.add('open'); step(1); return; }
+      const at = (ms, f) => setTimeout(f, ms);
+      const run = () => {
+        la.className = 'phone la'; la.querySelector('.la-mute span').textContent = 'Mute'; step(0);
+        at(1800, () => { la.classList.add('press'); step(1); });
+        at(2300, () => { la.classList.remove('press'); la.classList.add('open'); });
+        at(3800, () => { la.classList.add('tap-mute'); step(2); });
+        at(4100, () => { la.classList.add('muted'); la.querySelector('.la-mute span').textContent = 'Unmute'; });
+        at(4500, () => la.classList.remove('tap-mute'));
+        at(6200, () => la.classList.remove('open'));
       };
-      show();
-      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setInterval(show, 3400);
+      run(); setInterval(run, 9000);
     })();
 
     // Search on a computer: Ctrl+F, typing, Tab, Enter.
