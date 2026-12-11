@@ -3270,6 +3270,232 @@ Future<String?> _askActivityText(BuildContext context, String text) async {
   return trimmed == null || trimmed.isEmpty ? null : trimmed;
 }
 
+/// Windows' own helper programs that own windows but aren't apps anyone would show: left out of the list.
+const _windowsHelpers = {
+  'applicationframehost.exe',
+  'textinputhost.exe',
+  'shellexperiencehost.exe',
+  'startmenuexperiencehost.exe',
+  'searchhost.exe',
+  'lockapp.exe',
+  'systemsettingsbroker.exe',
+};
+
+/// The "Add an app" picker: the apps open now, with a search box; pops the one picked.
+class _AppPicker extends StatefulWidget {
+  const _AppPicker(this.apps);
+  final List<RunningApp> apps;
+
+  @override
+  State<_AppPicker> createState() => _AppPickerState();
+}
+
+class _AppPickerState extends State<_AppPicker> {
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final query = _search.text.trim().toLowerCase();
+    final shown = [
+      for (final app in widget.apps)
+        if (query.isEmpty ||
+            appNameOf(app).toLowerCase().contains(query) ||
+            app.title.toLowerCase().contains(query) ||
+            exeOf(app.path).contains(query))
+          app,
+    ];
+    return Dialog(
+      backgroundColor: dialogColor,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460, maxHeight: 560),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 12, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Add an app', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                        SizedBox(height: 4),
+                        Text(
+                          'Pick an app that’s open now. It shows on your profile card while it runs.',
+                          style: TextStyle(color: mutedText, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Close',
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              if (widget.apps.length > 6) ...[
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: TextField(
+                    controller: _search,
+                    autofocus: true,
+                    onChanged: (_) => setState(() {}),
+                    onSubmitted: (_) {
+                      if (shown.length == 1) Navigator.pop(context, shown.single);
+                    },
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: 'Search',
+                      prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                      filled: true,
+                      fillColor: surfaceColor,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(color: lineColor),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(color: lineColor),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: accent),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              Flexible(
+                child: shown.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 40),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.apps_rounded, size: 32, color: mutedText),
+                            const SizedBox(height: 10),
+                            Text(
+                              widget.apps.isEmpty ? 'No other apps are open.' : 'No open app matches that.',
+                              style: const TextStyle(color: mutedText),
+                            ),
+                          ],
+                        ),
+                      )
+                    : ListView.separated(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.only(right: 8),
+                        itemCount: shown.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 6),
+                        itemBuilder: (context, i) => _AppPickerTile(
+                          shown[i],
+                          onTap: () => Navigator.pop(context, shown[i]),
+                        ),
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One open app in the picker: its icon in a rounded box, its name and window title, and a + on hover.
+class _AppPickerTile extends StatefulWidget {
+  const _AppPickerTile(this.app, {required this.onTap});
+  final RunningApp app;
+  final VoidCallback onTap;
+
+  @override
+  State<_AppPickerTile> createState() => _AppPickerTileState();
+}
+
+class _AppPickerTileState extends State<_AppPickerTile> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final app = widget.app;
+    final title = app.title.trim();
+    final name = appNameOf(app);
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            decoration: BoxDecoration(
+              color: _hover ? cardColor : surfaceColor,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: _hover ? accent.withValues(alpha: .5) : lineColor),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: .05),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: FittedBox(child: _AppIcon(app.path)),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      if (title.isNotEmpty && title != name) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: mutedText, fontSize: 12),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                AnimatedOpacity(
+                  duration: const Duration(milliseconds: 120),
+                  opacity: _hover ? 1 : 0,
+                  child: Icon(Icons.add_circle_rounded, color: accent, size: 22),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Lists the apps open now to pick one, then asks for its text (its name to start with) and adds it.
 Future<void> _addActivityApp(BuildContext context, AppState state) async {
   final running = await Desktop.runningApps();
@@ -3277,40 +3503,12 @@ Future<void> _addActivityApp(BuildContext context, AppState state) async {
   final byExe = <String, RunningApp>{};
   for (final app in running) {
     final exe = exeOf(app.path);
-    if (state.activityApps.any((a) => a.exe == exe)) continue;
+    if (state.activityApps.any((a) => a.exe == exe) || _windowsHelpers.contains(exe)) continue;
     byExe.putIfAbsent(exe, () => app);
   }
   final apps = byExe.values.toList()..sort((a, b) => appNameOf(a).toLowerCase().compareTo(appNameOf(b).toLowerCase()));
   if (!context.mounted) return;
-  final picked = await showAppDialog<RunningApp>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('Add an app'),
-      contentPadding: const EdgeInsets.symmetric(vertical: 12),
-      content: SizedBox(
-        width: 420,
-        height: 420,
-        child: apps.isEmpty
-            ? const Center(child: Text('No other apps are open.', style: TextStyle(color: mutedText)))
-            : ListView(
-                children: [
-                  for (final app in apps)
-                    ListTile(
-                      leading: _AppIcon(app.path),
-                      title: Text(appNameOf(app), maxLines: 1, overflow: TextOverflow.ellipsis),
-                      subtitle: Text(
-                        app.title.isEmpty ? exeOf(app.path) : app.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      onTap: () => Navigator.pop(context, app),
-                    ),
-                ],
-              ),
-      ),
-      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel'))],
-    ),
-  );
+  final picked = await showAppDialog<RunningApp>(context: context, builder: (_) => _AppPicker(apps));
   if (picked == null || !context.mounted) return;
   final label = await _askActivityText(context, appNameOf(picked));
   if (label == null) return;
