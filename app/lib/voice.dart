@@ -2552,6 +2552,10 @@ class VoiceController extends ChangeNotifier {
   /// higher quality without asking (see [setLiveScreenQuality]).
   ({String? sourceId, String? cameraId, String? label, bool window})? _liveSource;
 
+  /// What you're live with (see [_liveSource]), for the Go live dialog to open on it; null when you aren't live.
+  ({String? sourceId, String? cameraId, String? label, bool window})? get liveSource =>
+      sharingScreen ? _liveSource : null;
+
   /// The quality your live screen goes out at (what you picked; the call's limit may lower it, see [screenLoweredTo]).
   ScreenQuality get liveScreenQuality => _liveQuality ?? screenQuality;
 
