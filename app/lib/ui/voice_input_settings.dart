@@ -5,9 +5,10 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../audio_mode.dart' show onPhone;
 import '../desktop.dart';
 import '../voice.dart';
-import 'message_search.dart' show SearchShortcut;
+import 'message_search.dart' show SearchShortcut, DoubleTapReply;
 import 'settings_screen.dart' show SettingsSection;
 import 'theme.dart';
 
@@ -226,6 +227,23 @@ Widget searchKeySection(BuildContext context, VoiceController voice) => Settings
               icon: const Icon(Icons.restart_alt),
             ),
         ],
+      ),
+    ),
+  ),
+]);
+
+/// Double-clicking (PC) or double-tapping (phone) a message replies to it: shown here so people know, with a switch
+/// to turn it off.
+Widget doubleTapReplySection() => SettingsSection('Messages', [
+  ValueListenableBuilder<bool>(
+    valueListenable: DoubleTapReply.on,
+    builder: (context, on, _) => AppSwitchTile(
+      value: on,
+      onChanged: DoubleTapReply.set,
+      secondary: const Icon(Icons.undo_rounded),
+      title: Text(onPhone ? 'Double tap to reply' : 'Double click to reply'),
+      subtitle: Text(
+        onPhone ? 'Double-tap a message to reply to it.' : 'Double-click a message to reply to it.',
       ),
     ),
   ),

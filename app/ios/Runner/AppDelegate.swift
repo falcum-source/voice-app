@@ -203,15 +203,7 @@ import UserNotifications
         case "clear":
           // Chats you've read in the app (lib/push.dart): their pushes leave Notification Centre.
           guard let targets = call.arguments as? [String], !targets.isEmpty else { return result(nil) }
-          let read = Set(targets)
-          let center = UNUserNotificationCenter.current()
-          center.getDeliveredNotifications { delivered in
-            let ids = delivered.filter {
-              guard let target = $0.request.content.userInfo["target"] as? String else { return false }
-              return read.contains(target)
-            }.map { $0.request.identifier }
-            if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
-          }
+          AppDelegate.clearPushes(targets)
           result(nil)
         case "takeOpened":
           result(self?.pendingTarget)
@@ -239,6 +231,42 @@ import UserNotifications
   ) {
     pushChannel?.invokeMethod("error", arguments: error.localizedDescription)
     super.application(application, didFailToRegisterForRemoteNotificationsWithError: error)
+  }
+
+  /// Takes the pushes about these chats (their `target`: 'dm:…' or 'group:…') out of Notification Centre and off the
+  /// lock screen; [done] once they're gone.
+  static func clearPushes(_ targets: [String], done: (() -> Void)? = nil) {
+    let read = Set(targets)
+    let center = UNUserNotificationCenter.current()
+    center.getDeliveredNotifications { delivered in
+      let ids = delivered.filter {
+        guard let target = $0.request.content.userInfo["target"] as? String else { return false }
+        return read.contains(target)
+      }.map { $0.request.identifier }
+      guard !ids.isEmpty else {
+        done?()
+        return
+      }
+      center.removeDeliveredNotifications(withIdentifiers: ids)
+      // iOS removes them a moment after that call returns: wait for it before saying it's done.
+      if let done { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: done) }
+    }
+  }
+
+  // A chat read on another device (the PC app, the website, another iPhone or iPad): the server sends a push iOS
+  // doesn't show, naming the chats (`read`, see the server's push.mjs), and their pushes leave Notification Centre
+  // here too. iOS wakes the app for it in the background ("remote-notification" in Info.plist), but not an app that
+  // was swiped away in the app switcher: opening the app clears them then (lib/alerts.dart).
+  override func application(
+    _ application: UIApplication,
+    didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+    fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+  ) {
+    guard let targets = userInfo["read"] as? [String], !targets.isEmpty else {
+      completionHandler(.noData)
+      return
+    }
+    AppDelegate.clearPushes(targets) { completionHandler(.newData) }
   }
 
   private func isPush(_ notification: UNNotification) -> Bool {

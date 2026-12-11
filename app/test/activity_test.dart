@@ -1,4 +1,5 @@
 import 'package:destinova/activity.dart';
+import 'package:destinova/api.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -46,5 +47,56 @@ void main() {
     expect(spacedName('iRacing'), 'iRacing');
     expect(spacedName('Hollow Knight'), 'Hollow Knight');
     expect(spacedName('Payday2'), 'Payday2');
+  });
+
+  test('a game back within a few minutes counts on from its start; later, or another one, starts over', () {
+    final recent = RecentActivities();
+    final start = DateTime(2026, 12, 11, 20);
+    DateTime at(int minutes) => start.add(Duration(minutes: minutes));
+    expect(recent.sinceFor('Hollow Knight', 'playing', start), start);
+    recent.ended(Activity('Hollow Knight', start), at(25));
+    expect(recent.sinceFor('Celeste', 'playing', at(26)), at(26));
+    expect(recent.sinceFor('Hollow Knight', 'using', at(26)), at(26));
+    expect(recent.sinceFor('Hollow Knight', 'playing', at(27)), start);
+    // Stopped for longer: a new session.
+    recent.ended(Activity('Hollow Knight', start), at(40));
+    expect(recent.sinceFor('Hollow Knight', 'playing', at(46)), at(46));
+    // Signed out in between: nothing is kept for the next account.
+    recent.ended(Activity('Hollow Knight', start), at(50));
+    recent.clear();
+    expect(recent.sinceFor('Hollow Knight', 'playing', at(51)), at(51));
+  });
+
+  test('streaming now: where it is only when the server says, and a room you can’t join can’t be watched', () {
+    final room = User.fromJson({
+      'id': 'u1',
+      'username': 'ana#0001',
+      'streaming': {'since': 1765400000000, 'server': 's1', 'serverName': 'Squad', 'room': 'r1', 'roomName': 'General'},
+    }).streaming!;
+    expect(room.since, DateTime.fromMillisecondsSinceEpoch(1765400000000));
+    expect((room.serverName, room.roomName, room.canWatch), ('Squad', 'General', true));
+    expect(Streaming.fromJson({...room.toJson(), 'canJoin': false})!.canWatch, false);
+    expect(Streaming.fromJson({'since': 1765400000000, 'call': 'c1'})!.canWatch, true);
+    // Someone who can't get into the call isn't told; an older server says nothing either.
+    expect(User.fromJson({'id': 'u1', 'username': 'ana#0001'}).streaming, isNull);
+  });
+
+  test('live on Twitch or YouTube: read with its link, and only links to those sites are taken', () {
+    final live = User.fromJson({
+      'id': 'u1',
+      'username': 'ana#0001',
+      'live': [
+        {'on': 'twitch', 'channel': 'ana', 'url': 'https://www.twitch.tv/ana', 'title': 'Ranked', 'since': 1765400000000},
+        {'on': 'youtube', 'channel': '@ana', 'url': 'https://www.youtube.com/watch?v=abcdefghijk'},
+        {'on': 'twitch', 'channel': 'ana', 'url': 'https://evil.example/ana'},
+        {'on': 'kick', 'channel': 'ana', 'url': 'https://www.twitch.tv/ana'},
+      ],
+    }).live;
+    expect([for (final l in live) (l.site, l.url, l.title)], [
+      ('Twitch', 'https://www.twitch.tv/ana', 'Ranked'),
+      ('YouTube', 'https://www.youtube.com/watch?v=abcdefghijk', null),
+    ]);
+    expect(live.first.since, DateTime.fromMillisecondsSinceEpoch(1765400000000));
+    expect(User.fromJson({'id': 'u1', 'username': 'ana#0001'}).live, isEmpty);
   });
 }

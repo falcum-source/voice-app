@@ -1118,6 +1118,11 @@ class VoiceController extends ChangeNotifier {
   /// Called once you're connected to a room (the app tells the server, so others see you there at once).
   void Function(String roomId)? onJoined;
 
+  /// Called when a room's connection was closed without you ever being in it: you hung up or picked another room
+  /// while it was still connecting, or it failed part-way. The voice server may have had you in it for a moment, so
+  /// the app tells the server, and nobody keeps seeing you there. [dmCall]: it was a DM's or group chat's call.
+  void Function(String roomId, {required bool dmCall})? onJoinDropped;
+
   /// Alone in a voice room (nobody else in it) for [aloneLimit], you're taken out of voice. [aloneWarning] before
   /// that, a popup asks whether you're still there ("Stay" starts the time again). Not in calls (they ring instead).
   static const aloneLimit = Duration(minutes: 5);
@@ -1700,6 +1705,28 @@ class VoiceController extends ChangeNotifier {
     _applyListening();
     notifyListeners();
   }
+
+  /// Watches [id]'s screen as soon as it's there: you just joined the call to watch it (Watch on their profile card),
+  /// and their screen takes a moment to arrive. Given up on after 15 seconds, or when you leave the call.
+  void watchSoon(String id) {
+    _watchSoon?.cancel();
+    var tries = 0;
+    bool look() {
+      if (!screens.any((s) => s.id == id && !s.isYou)) return false;
+      watch(id);
+      return true;
+    }
+
+    if (_room == null || look()) return;
+    _watchSoon = Timer.periodic(const Duration(milliseconds: 300), (timer) {
+      if (_room == null || look() || ++tries >= 50) {
+        timer.cancel();
+        if (_watchSoon == timer) _watchSoon = null;
+      }
+    });
+  }
+
+  Timer? _watchSoon;
 
   void stopWatching(String id) {
     if (!_watching.remove(id)) return;
@@ -2525,6 +2552,10 @@ class VoiceController extends ChangeNotifier {
   /// higher quality without asking (see [setLiveScreenQuality]).
   ({String? sourceId, String? cameraId, String? label, bool window})? _liveSource;
 
+  /// What you're live with (see [_liveSource]), for the Go live dialog to open on it; null when you aren't live.
+  ({String? sourceId, String? cameraId, String? label, bool window})? get liveSource =>
+      sharingScreen ? _liveSource : null;
+
   /// The quality your live screen goes out at (what you picked; the call's limit may lower it, see [screenLoweredTo]).
   ScreenQuality get liveScreenQuality => _liveQuality ?? screenQuality;
 
@@ -3309,7 +3340,13 @@ class VoiceController extends ChangeNotifier {
     // closes while this one gets ready, instead of first. Phones still wait for it: closing a call can reset the
     // phone's audio session, which the steps below set up for the new one.
     final leaving = leave(switching: true);
-    if (isPhone) await leaving;
+    // This join's number: hanging up or picking another room while it's still connecting takes over from it (see
+    // _joins), and it then closes what it opened instead of putting you in two rooms.
+    final attempt = ++_joins;
+    if (isPhone) {
+      await leaving;
+      if (attempt != _joins) return;
+    }
     this.dmCall = dmCall;
     _gameAudioAsked = gameAudio;
     connecting = true;
@@ -3320,6 +3357,7 @@ class VoiceController extends ChangeNotifier {
     this.groupId = groupId;
     notifyListeners();
     Room? made;
+    var opened = false; // connecting has started: the voice server may know of you in the room from here on
     try {
       // These don't depend on each other, so they run at the same time.
       final results = await Future.wait<Object?>([
@@ -3339,6 +3377,8 @@ class VoiceController extends ChangeNotifier {
       if (isPhone && !(results.first as PermissionStatus).isGranted) {
         throw ApiException(0, 'Allow microphone access in your phone’s settings to talk.');
       }
+      // Left, or another room picked, while getting ready: this room is never connected to.
+      if (attempt != _joins) return;
       final pass = results.last as VoicePass;
       serverMuted = pass.muted;
       final room = made = _prepared != null && identical(_preparedWith, processing) ? _prepared! : _newRoom();
@@ -3442,19 +3482,19 @@ class VoiceController extends ChangeNotifier {
         });
       // The microphone is opened once in (by _applyMic, below), silent for its first moments: see _micSettle.
       unawaited(_readPlays());
+      opened = true;
       try {
         await room.connect(pass.url, pass.token, connectOptions: _connectOptions);
       } on ConnectException catch (e) {
         // On some networks (e.g. from Russia) the voice server's answer sometimes doesn't arrive; once more usually
         // gets through. Not when the pass was refused or you've left meanwhile.
-        if (e.reason != ConnectionErrorReason.Timeout || this.roomId != roomId) rethrow;
+        if (e.reason != ConnectionErrorReason.Timeout || attempt != _joins) rethrow;
         debugPrint('Joining voice timed out; trying once more: $e');
         await room.connect(pass.url, pass.token, connectOptions: _connectOptions);
       }
-      if (this.roomId != roomId) {
+      if (attempt != _joins) {
         // Left or switched rooms while this one was connecting.
-        await room.disconnect();
-        await room.dispose();
+        await _closeDropped(room, roomId, dmCall: dmCall);
         return;
       }
       _room = room;
@@ -3505,7 +3545,7 @@ class VoiceController extends ChangeNotifier {
         _headphonesPoll = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(checkHeadphones()));
       }
     } catch (e) {
-      if (this.roomId == roomId) {
+      if (attempt == _joins && this.roomId == roomId) {
         error = e is ApiException ? e.message : 'Couldn’t join voice: $e';
         final room = _room;
         _room = null;
@@ -3514,22 +3554,43 @@ class VoiceController extends ChangeNotifier {
       }
       // A room that never got connected isn't anyone's: it's closed here.
       if (made != null && !identical(made, _room)) {
-        try {
-          await made.disconnect();
-        } catch (_) {}
-        unawaited(made.dispose());
+        if (opened) {
+          await _closeDropped(made, roomId, dmCall: dmCall);
+        } else {
+          try {
+            await made.disconnect();
+          } catch (_) {}
+          unawaited(made.dispose());
+        }
       }
     } finally {
       // Left, or another room was picked, while this one was connecting: the newer join is in charge of these now.
-      if (this.roomId == roomId || this.roomId == null) {
+      if (attempt == _joins) {
         connecting = false;
         notifyListeners();
       }
     }
   }
 
+  // Counts joins and hang-ups. A join still connecting when the number moves on has been overtaken: you hung up or
+  // picked another room (even the same one again, which the room's id alone couldn't tell).
+  int _joins = 0;
+
+  /// Closes a room whose join didn't end with you in it, and says so ([onJoinDropped]) unless you're in, or joining,
+  /// that same room again by now.
+  Future<void> _closeDropped(Room room, String roomId, {required bool dmCall}) async {
+    try {
+      await room.disconnect().timeout(const Duration(seconds: 5));
+    } catch (e) {
+      debugPrint('Closing a room that was never joined: $e');
+    }
+    unawaited(room.dispose().catchError((Object _) => false));
+    if (this.roomId != roomId) onJoinDropped?.call(roomId, dmCall: dmCall);
+  }
+
   /// Hangs up. Your name goes from the room at once; the connection closes just after.
   Future<void> leave({bool switching = false}) async {
+    _joins++; // a join still connecting is overtaken
     final room = _room;
     final wasIn = room != null || connecting;
     _room = null;
@@ -3578,6 +3639,8 @@ class VoiceController extends ChangeNotifier {
     _micStopped = false;
     serverMuted = false;
     _watching.clear();
+    _watchSoon?.cancel();
+    _watchSoon = null;
     for (final t in _stoppedScreens.values) {
       t.cancel();
     }

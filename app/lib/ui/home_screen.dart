@@ -2,9 +2,11 @@
 // the open channel, voice room (or the member list) filling the rest, like Discord. On a phone: the channels and rooms
 // list, with a voice bar along the bottom; a channel opens as its own page.
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/services.dart';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:material_ui/material_ui.dart';
@@ -629,9 +631,9 @@ class _RailServer extends StatelessWidget {
 
 // ---------- Server folders (see server_folders.dart) ----------
 
-/// On phones and tablets a server is picked up by holding it (a plain drag scrolls the list); with a mouse at once.
-bool get _holdToDrag =>
-    !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
+/// On phones and tablets (the website there too) a server is picked up by holding it (a plain drag scrolls the
+/// list); with a mouse at once.
+bool get _holdToDrag => _touchFirst;
 
 /// What a place in the server list is called when something is dropped beside it.
 String _entryKey(RailEntry e) => e.folder == null ? e.server.id : ServerLayout.folderKey(e.folder!.id);
@@ -641,41 +643,95 @@ Color _folderColor(ServerFolder f) => f.color == null ? accent : Color(0xFF00000
 String _folderTitle(ServerFolder f, List<GroupSummary> servers) =>
     f.name.isNotEmpty ? f.name : servers.map((g) => g.name).join(', ');
 
-/// A server (its id) or a folder (`folder:<id>`) that can be dragged to another place in the server list.
+/// A server (its id) or a folder (`folder:<id>`) that can be dragged to another place in the server list. It only
+/// moves up and down, in its own column ([inset]: how far in its picture is), and doesn't leave the list.
 class _ServerDrag extends StatelessWidget {
-  const _ServerDrag({required this.dragKey, required this.feedback, required this.child, this.hold = false});
+  const _ServerDrag({
+    required this.dragKey,
+    required this.feedback,
+    required this.child,
+    this.hold = false,
+    this.inset = 12,
+  });
   final String dragKey;
   final Widget feedback;
   final Widget child;
   final bool hold;
+  final double inset;
+
+  /// Where the pointer is in what's dragged: level with its top (the picture is drawn half its height up from
+  /// there, so it's held by its middle, and the drop targets go by where the pointer is), and as far in as it is in
+  /// the row, so the picture stays in its column.
+  static Offset _anchor(Draggable<Object> draggable, BuildContext context, Offset position) {
+    final box = context.findRenderObject()! as RenderBox;
+    return Offset(box.globalToLocal(position).dx, 0);
+  }
 
   @override
   Widget build(BuildContext context) {
-    // Held under the pointer by its middle; the drop targets go by where the pointer is.
+    final list = Scrollable.maybeOf(context)?.context;
     final shown = Transform.translate(
-      offset: const Offset(-24, -24),
-      child: Material(
-        type: MaterialType.transparency,
-        child: Opacity(opacity: .85, child: feedback),
+      offset: Offset(inset, -24),
+      child: _KeepIn(
+        within: list,
+        child: Material(
+          type: MaterialType.transparency,
+          child: Opacity(opacity: .85, child: feedback),
+        ),
       ),
     );
     final left = Opacity(opacity: .3, child: child);
     return hold
         ? LongPressDraggable<String>(
             data: dragKey,
+            axis: Axis.vertical,
             feedback: shown,
             childWhenDragging: left,
-            dragAnchorStrategy: pointerDragAnchorStrategy,
+            dragAnchorStrategy: _anchor,
             hapticFeedbackOnStart: true,
             child: child,
           )
         : Draggable<String>(
             data: dragKey,
+            axis: Axis.vertical,
             feedback: shown,
             childWhenDragging: left,
-            dragAnchorStrategy: pointerDragAnchorStrategy,
+            dragAnchorStrategy: _anchor,
             child: child,
           );
+  }
+}
+
+/// Draws [child] no higher or lower than the list [within] reaches on screen, wherever it's put (a dragged server
+/// stops at the ends of the server bar).
+class _KeepIn extends SingleChildRenderObjectWidget {
+  const _KeepIn({required this.within, super.child});
+  final BuildContext? within;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderKeepIn(within);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderKeepIn renderObject) => renderObject.within = within;
+}
+
+class _RenderKeepIn extends RenderProxyBox {
+  _RenderKeepIn(this.within);
+  BuildContext? within;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final child = this.child;
+    if (child == null) return;
+    var shift = 0.0;
+    final list = within != null && within!.mounted ? within!.findRenderObject() : null;
+    if (list is RenderBox && list.attached && list.hasSize) {
+      final top = localToGlobal(Offset.zero).dy;
+      final first = list.localToGlobal(Offset.zero).dy;
+      final last = math.max(first, first + list.size.height - size.height);
+      shift = top.clamp(first, last) - top;
+    }
+    context.paintChild(child, offset + Offset(0, shift));
   }
 }
 
@@ -1280,6 +1336,7 @@ class GroupList extends StatelessWidget {
     child: _ServerDrag(
       dragKey: g.id,
       hold: true,
+      inset: indent ? 32 : 16,
       feedback: ServerAvatar(g.id, g.name, icon: g.icon, size: 40),
       child: Material(
         type: MaterialType.transparency,
@@ -1579,8 +1636,9 @@ class _Room extends _Entry {
 
 /// The server's channels and voice rooms: those in no category at the top, then each category (its header, then its
 /// channels and rooms, mixed, in their order). A category's header folds it away. Those who can manage channels drag
-/// anything anywhere (a channel into another category, a room above a channel, a whole category up or down), with the
-/// mouse straight away or on a phone by holding it first; the new order shows at once and is then saved.
+/// anything anywhere (a channel into another category, a room above a channel, a whole category up or down, with
+/// everything in it under its header while it's dragged), with the mouse straight away or on a phone by holding it
+/// first; the new order shows at once and is then saved.
 class _ChannelTree extends StatefulWidget {
   const _ChannelTree(this.state, this.group);
   final AppState state;
@@ -1604,6 +1662,9 @@ class _ChannelTreeState extends State<_ChannelTree> {
   Offset _downAt = Offset.zero;
   bool _strayed = false;
   _Entry? _held;
+
+  /// The category being dragged (its id): what's in it leaves the list and goes along under its header (see _list).
+  String? _carried;
 
   void _down(PointerDownEvent e) {
     if (_pointer != null) return;
@@ -1732,7 +1793,12 @@ class _ChannelTreeState extends State<_ChannelTree> {
       // A whole category moves: it goes after as many other headers as are above where it was dropped.
       final rest = shown.toList()..removeAt(from);
       final above = rest.take(to).whereType<_Header>().length;
-      final headers = all.whereType<_Header>().where((h) => h != dragged).toList()..insert(above, dragged);
+      final headers = all.whereType<_Header>().toList();
+      // Put down where it was (among its own channels, say): nothing to save.
+      if (headers.indexOf(dragged) == above) return;
+      headers
+        ..remove(dragged)
+        ..insert(above, dragged);
       next = [
         ...loose,
         for (final h in headers) ...[h, ...held[h.category.id]!],
@@ -1824,29 +1890,131 @@ class _ChannelTreeState extends State<_ChannelTree> {
     );
   }
 
+  /// The channels and rooms of [shown] under the category being dragged.
+  List<_Entry> _carriedRows(List<_Entry> shown) {
+    final rows = <_Entry>[];
+    String? under;
+    for (final entry in shown) {
+      if (entry is _Header) {
+        under = entry.category.id;
+      } else if (under != null && under == _carried) {
+        rows.add(entry);
+      }
+    }
+    return rows;
+  }
+
+  /// The dragged category is down again: its channels and rooms are back in the list.
+  void _putDown() {
+    if (mounted && _carried != null) setState(() => _carried = null);
+  }
+
   Widget _list(List<_Entry> shown) {
+    // The rows of the category being dragged are under its header, in the card that follows the pointer: in the list
+    // they have no height meanwhile (they stay in it: the list drops a drag when its length changes).
+    final carried = _carried == null ? const <_Entry>{} : _carriedRows(shown).toSet();
     return ReorderableListView(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
       buildDefaultDragHandles: false,
-      onReorderStart: (index) => _held = index < shown.length ? shown[index] : null,
+      onReorderStart: (index) {
+        final held = index < shown.length ? shown[index] : null;
+        _held = held;
+        if (held is _Header) setState(() => _carried = held.category.id);
+      },
       onReorderItem: _move,
-      proxyDecorator: (child, _, _) =>
-          Material(color: cardColor, elevation: 6, borderRadius: BorderRadius.circular(8), child: child),
+      proxyDecorator: (child, index, animation) {
+        // As they are now (who's in a room can change during the drag).
+        final header = index < shown.length ? shown[index] : null;
+        final rows = header is _Header && header.category.id == _carried
+            ? _carriedRows(_shown(moved ?? _fromGroup()))
+            : const <_Entry>[];
+        return _Dragged(
+          animation: animation,
+          onDown: _putDown,
+          child: Material(
+            color: cardColor,
+            elevation: 6,
+            borderRadius: BorderRadius.circular(8),
+            child: rows.isEmpty
+                ? child
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [child, for (final entry in rows) _row(entry, (row) => row)],
+                  ),
+          ),
+        );
+      },
       children: [
         for (final (index, entry) in shown.indexed)
           KeyedSubtree(
             key: ValueKey(entry.key),
-            child: _row(
-              entry,
-              (child) => _touchFirst
-                  ? ReorderableDelayedDragStartListener(index: index, child: child)
-                  : ReorderableDragStartListener(index: index, child: child),
-            ),
+            child: carried.contains(entry)
+                ? const SizedBox.shrink()
+                : _row(
+                    entry,
+                    (child) => _touchFirst
+                        ? ReorderableDelayedDragStartListener(index: index, child: child)
+                        : ReorderableDragStartListener(index: index, child: child),
+                  ),
           ),
       ],
     );
   }
+}
+
+/// The card that follows the pointer while a row of the channel list is dragged. [onDown] runs once it's put down: as
+/// its drop ends (before the list hears of the new order, so both show together), or when the drag ends some other
+/// way.
+class _Dragged extends StatefulWidget {
+  const _Dragged({required this.animation, required this.onDown, required this.child});
+  final Animation<double> animation;
+  final VoidCallback onDown;
+  final Widget child;
+
+  @override
+  State<_Dragged> createState() => _DraggedState();
+}
+
+class _DraggedState extends State<_Dragged> {
+  bool _down = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.animation.addListener(_tick);
+  }
+
+  @override
+  void didUpdateWidget(_Dragged old) {
+    super.didUpdateWidget(old);
+    if (old.animation != widget.animation) {
+      old.animation.removeListener(_tick);
+      widget.animation.addListener(_tick);
+    }
+  }
+
+  // The list lifts the card (forward) and lets it settle where it's dropped (back to the start).
+  void _tick() {
+    if (!widget.animation.isDismissed || _down) return;
+    _down = true;
+    widget.onDown();
+  }
+
+  @override
+  void dispose() {
+    widget.animation.removeListener(_tick);
+    if (!_down) {
+      final onDown = widget.onDown;
+      WidgetsBinding.instance.addPostFrameCallback((_) => onDown());
+    }
+    super.dispose();
+  }
+
+  // Nothing in the card answers the pointer (no hover on the rows it passes over).
+  @override
+  Widget build(BuildContext context) => IgnorePointer(child: widget.child);
 }
 
 /// A category's name above its channels and rooms. Tapping it folds them away; those who can manage channels add a
@@ -3458,8 +3626,10 @@ class MembersView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // On Android the last members scroll clear of the navigation buttons or a tablet's taskbar (drawn over the app).
+    final under = defaultTargetPlatform == TargetPlatform.android ? MediaQuery.paddingOf(context).bottom : 0.0;
     return ListView(
-      padding: EdgeInsets.all(compact ? 10 : 16),
+      padding: EdgeInsets.all(compact ? 10 : 16).add(EdgeInsets.only(bottom: under)),
       children: [
         if (showHeader) ...[
           Text(group.name, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
@@ -3608,9 +3778,12 @@ class MembersView extends StatelessWidget {
                       ),
                   ],
                 ),
-                // Their roles show on their profile card (tap them), not here. Their custom status does show.
+                // Their roles show on their profile card (tap them), not here. What they're doing now does (streaming,
+                // a game, an app they added), as under their name in a DM; else their custom status.
                 subtitle: state.isBlocked(m.id)
                     ? const Text('Blocked', style: TextStyle(color: danger))
+                    : ActivityLine.has(m.activity, m.streaming != null, m.live.firstOrNull)
+                    ? ActivityLine(activity: m.activity, streaming: m.streaming != null, live: m.live.firstOrNull)
                     : _customStatus(m) == null
                     ? null
                     : CustomStatusLine(_customStatus(m)),
@@ -3731,9 +3904,9 @@ class UserBar extends StatelessWidget {
     final custom = state.user == null ? null : state.customStatusOf(state.user!);
     // Your own moving picture plays while the mouse is over this bar.
     // On a phone the bar runs down to the bottom edge, its buttons low, just clear of the home indicator (the whole
-    // safe-area gap under them would leave an empty band).
+    // safe-area gap under them would leave an empty band); on Android, above the navigation buttons or the taskbar.
     final inset = MediaQuery.paddingOf(context);
-    final below = inset.bottom * .4;
+    final below = bottomBarInset(context);
     return PlayGifsOnHover(
       child: SnowLedge(
         child: Container(

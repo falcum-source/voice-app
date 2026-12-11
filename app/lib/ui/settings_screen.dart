@@ -67,8 +67,7 @@ class SettingsScreen extends StatelessWidget {
         SettingsSection('Account settings', [
           SettingsNavRow(icon: Icons.person_outline, title: 'Your account', onTap: () => open(const AccountSettings())),
           SettingsNavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
-          if (!onPhone)
-            SettingsNavRow(icon: Icons.keyboard_outlined, title: 'Shortcuts', onTap: () => open(const ShortcutSettings())),
+          SettingsNavRow(icon: Icons.keyboard_outlined, title: 'Shortcuts', onTap: () => open(const ShortcutSettings())),
           SettingsNavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
         ]),
         if (state.admin)
@@ -323,7 +322,7 @@ class AccountSettings extends StatelessWidget {
   }
 }
 
-/// Mute, deafen and search shortcuts. Not on phones.
+/// Mute, deafen and search shortcuts (not on phones), and double tap to reply.
 class ShortcutSettings extends StatelessWidget {
   const ShortcutSettings({super.key});
 
@@ -333,9 +332,10 @@ class ShortcutSettings extends StatelessWidget {
     return SettingsPage(
       title: 'Shortcuts',
       builder: () => [
-        toggleKeysSection(context, state.voice),
+        if (!onPhone) toggleKeysSection(context, state.voice),
         if (GameOverlay.available) SettingsSection('In-game', [gameChatKeyTile(context, state.voice)]),
-        searchKeySection(context, state.voice),
+        if (!onPhone) searchKeySection(context, state.voice),
+        doubleTapReplySection(),
       ],
     );
   }
@@ -1225,9 +1225,14 @@ class SafetySettings extends StatelessWidget {
       // A builder, so the list changes as soon as someone is unblocked.
       builder: () => [
         const SettingsSection('Who can message you', [_DmMode()]),
-        // Only the Windows app can see which game or app is running (activity.dart).
-        if (Desktop.available)
+        // Only the Windows app can see which game or app is running (activity.dart); every app says when you share
+        // your screen.
+        if (!Desktop.available)
+          SettingsSection('Activity', [_streamingSwitch(state), _LiveChannels(state.api)])
+        else
           SettingsSection('Activity', [
+            _streamingSwitch(state),
+            _LiveChannels(state.api),
             AppSwitchTile(
               value: state.shareActivity,
               onChanged: state.setShareActivity,
@@ -3244,6 +3249,121 @@ class _AppIcon extends StatelessWidget {
 }
 
 /// Asks for the text to show for an app (starting as [text]); null if cancelled or left empty.
+/// Privacy & safety → Activity: whether others see "Streaming now" on your profile card while you share your screen.
+Widget _streamingSwitch(AppState state) => AppSwitchTile(
+  value: state.shareStreaming,
+  onChanged: state.setShareStreaming,
+  secondary: const Icon(Icons.live_tv_outlined),
+  title: const Text('Show when you’re streaming'),
+  subtitle: const Text(
+    'Shows “Streaming now” on your profile card while you share your screen, with a Watch button. Only people who '
+    'can get into that channel or call see it.',
+  ),
+);
+
+/// Privacy & safety → Activity: your Twitch and YouTube channels. While one is live, everyone who sees you sees "Live
+/// on Twitch" (or YouTube) on your profile card, with a button to watch.
+class _LiveChannels extends StatefulWidget {
+  const _LiveChannels(this.api);
+  final Api api;
+
+  @override
+  State<_LiveChannels> createState() => _LiveChannelsState();
+}
+
+class _LiveChannelsState extends State<_LiveChannels> {
+  ({String? twitch, String? youtube, List<LiveStream> live})? channels; // null: not loaded (yet)
+  String? saving; // 'twitch' or 'youtube' while it's being saved
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(
+      widget.api.myChannels().then((loaded) {
+        if (mounted) setState(() => channels = loaded);
+      }, onError: (Object _) {}), // a server from before this: the rows stay as "not linked"
+    );
+  }
+
+  Future<void> _edit(String site) async {
+    final now = channels;
+    final current = site == 'twitch' ? now?.twitch : now?.youtube;
+    final typed = await _askChannel(context, site, current ?? '');
+    if (typed == null || !mounted) return;
+    setState(() => saving = site);
+    try {
+      final saved = await widget.api.setMyChannels(
+        twitch: site == 'twitch' ? typed : now?.twitch,
+        youtube: site == 'youtube' ? typed : now?.youtube,
+      );
+      if (mounted) setState(() => channels = saved);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => saving = null);
+    }
+  }
+
+  Widget _row(String site, String name, IconData icon, String? channel) {
+    final live = channels?.live.any((l) => l.on == site) ?? false;
+    return ListTile(
+      leading: Icon(icon),
+      title: Text('$name channel'),
+      subtitle: Text(
+        channel == null
+            ? 'Not linked. Link it to show “Live on $name” on your profile card while you stream there.'
+            : live
+            ? '$channel · live now'
+            : channel,
+      ),
+      trailing: saving == site
+          ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+          : const Icon(Icons.edit_outlined),
+      onTap: saving != null ? null : () => _edit(site),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      _row('twitch', 'Twitch', Icons.live_tv_outlined, channels?.twitch),
+      _row('youtube', 'YouTube', Icons.smart_display_outlined, channels?.youtube),
+    ],
+  );
+}
+
+/// Asks for a Twitch or YouTube channel ([site]): what was typed (empty: unlink it), or null when cancelled.
+Future<String?> _askChannel(BuildContext context, String site, String current) {
+  final field = TextEditingController(text: current);
+  final twitch = site == 'twitch';
+  return showAppDialog<String>(
+    context: context,
+    builder: (context) => DisposeWith([field], child: AlertDialog(
+      title: Text(twitch ? 'Your Twitch channel' : 'Your YouTube channel'),
+      content: SizedBox(
+        width: 380,
+        child: TextField(
+          controller: field,
+          autofocus: true,
+          maxLength: 120,
+          decoration: InputDecoration(
+            labelText: twitch ? 'Channel name or twitch.tv link' : '@handle or youtube.com link',
+            helperText: 'Leave it empty to unlink. It can take a couple of minutes to show after you go live.',
+            helperMaxLines: 3,
+            counterText: '',
+          ),
+          onSubmitted: (value) => Navigator.pop(context, value.trim()),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(context, field.text.trim()), child: const Text('Save')),
+      ],
+    )),
+  );
+}
+
 Future<String?> _askActivityText(BuildContext context, String text) async {
   final field = TextEditingController(text: text);
   final chosen = await showAppDialog<String>(

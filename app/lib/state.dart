@@ -40,6 +40,14 @@ class AppState extends ChangeNotifier {
           .catchError((Object _) {})
           .then((_) => loadDms().catchError((Object _) {})),
     );
+    // A room picked and left again (or swapped for another) before its connection was up: the server is told, so
+    // you don't stay listed in it next to the room you're really in.
+    voice.onJoinDropped = (roomId, {required dmCall}) => unawaited(
+      api.droppedVoice(roomId, call: dmCall).catchError((Object _) {}).then((_) {
+        unawaited(loadDms().catchError((Object _) {}));
+        return reloadGroup(quiet: true);
+      }),
+    );
     voice.onStayAlone = (roomId) => unawaited(api.stayInVoice(roomId).catchError((Object _) {}));
     // Muted or deafened in a server's room: everyone with the server open sees it (a DM call shows only to those in it).
     voice.onAnnounce = (roomId, {required micOff, required deafened}) {
@@ -159,6 +167,7 @@ class AppState extends ChangeNotifier {
     iphoneFixesOn = showIphoneFixes ? (prefs.getStringList('iphoneFixes') ?? const []).toSet() : <String>{};
     state.askBeforeJoining = prefs.getBool('askBeforeJoining') ?? true;
     state.shareActivity = prefs.getBool('shareActivity') ?? true;
+    state.shareStreaming = prefs.getBool('shareStreaming') ?? true;
     state.activityApps = ActivityApp.listFrom(prefs.getString('activityApps'));
     state.emojiHistory = prefs.getStringList('emojiHistory') ?? [];
     state.favoriteEmojis = prefs.getStringList('favoriteEmojis') ?? [];
@@ -1074,6 +1083,68 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Whether others see "Streaming now" on your profile card while you share your screen (activity.dart).
+  bool shareStreaming = true;
+
+  Future<void> setShareStreaming(bool on) async {
+    shareStreaming = on;
+    await _prefs.setBool('shareStreaming', on);
+    notifyListeners();
+  }
+
+  /// You sharing your screen right now, as others see it (null: you aren't, or it's not shown).
+  Streaming? myStreaming;
+
+  void setMyStreaming(Streaming? streaming) {
+    if (streaming?.roomId == myStreaming?.roomId &&
+        streaming?.callId == myStreaming?.callId &&
+        (streaming == null) == (myStreaming == null)) {
+      return;
+    }
+    myStreaming = streaming;
+    notifyListeners();
+  }
+
+  /// Whether you're already in the call [live] is in.
+  bool inCallOfStream(Streaming live) {
+    final id = live.callId ?? live.roomId;
+    return id != null &&
+        voice.roomId == id &&
+        voice.dmCall == (live.callId != null) &&
+        (voice.connected || voice.connecting);
+  }
+
+  /// Goes to where [userId] shares their screen ([live], from their profile card: a server's voice room or a DM's
+  /// call), joins that call if you aren't in it, and watches their screen once it's there.
+  Future<void> watchStream(String userId, Streaming live) async {
+    if (live.callId case final id?) {
+      var dm = dms.where((d) => d.id == id).firstOrNull;
+      if (dm == null) {
+        await loadDms().catchError((Object _) {});
+        dm = dms.where((d) => d.id == id).firstOrNull;
+      }
+      if (dm == null) return;
+      openDmChat(dm);
+      if (!inCallOf(dm)) {
+        // Only a call that's still going: joining one that ended would start it again and ring everyone.
+        if (dm.inCall.isEmpty) throw ApiException(409, 'That call has ended.');
+        await callDm(dm);
+      }
+    } else {
+      final serverId = live.serverId;
+      if (serverId == null || live.roomId == null) return;
+      if (group?.id != serverId || showFriends) await openGroup(serverId);
+      final room = group?.id == serverId ? group!.rooms.where((r) => r.id == live.roomId).firstOrNull : null;
+      if (room == null) return;
+      if (inCallOfStream(live)) {
+        closeChannel(); // the room's call view shows where a channel would
+      } else {
+        await joinVoice(room);
+      }
+    }
+    if (voice.error == null) voice.watchSoon(userId);
+  }
+
   Future<void> setGameAudio(bool on) async {
     gameAudio = on;
     await _prefs.setBool('gameAudio', on);
@@ -1356,6 +1427,7 @@ class AppState extends ChangeNotifier {
       // Someone pinged you in a server: the mentions are fetched now (with their sound), not at the next check.
       if (pingsBefore != null && api.lastPings != pingsBefore) unawaited(refreshGroups().catchError((Object _) {}));
       _followMove(api.lastMove);
+      settingsSync.seen(api.lastSettings); // another device moved a server or changed the look: taken on at once
       if (friendsBefore != null && api.lastFriends != friendsBefore) {
         unawaited(loadFriends(poll: true).catchError((Object _) {}));
       }

@@ -38,6 +38,8 @@ class User {
     this.nickname,
     this.customStatus,
     this.activity,
+    this.streaming,
+    this.live = const [],
   });
   final String id;
   final String username;
@@ -70,6 +72,8 @@ class User {
     nickname: nickname,
     customStatus: customStatus,
     activity: activity,
+    streaming: streaming,
+    live: live,
   );
 
   /// The short line they set to show under their name ("🎮 Playing Valorant"), if they set one.
@@ -86,10 +90,18 @@ class User {
     nickname: nickname,
     customStatus: customStatus,
     activity: activity,
+    streaming: streaming,
+    live: live,
   );
 
   /// What they're playing now (the Windows app sees the game running), if anything.
   final Activity? activity;
+
+  /// Sharing their screen right now in a call you can get into, if they are.
+  final Streaming? streaming;
+
+  /// The channels they linked (Twitch, YouTube) that are live right now.
+  final List<LiveStream> live;
 
   /// In a server's member list, when the server has levels on: their level there.
   final int? level;
@@ -114,6 +126,8 @@ class User {
     nickname: json['nickname'] as String?,
     customStatus: CustomStatus.fromJson(json['customStatus']),
     activity: Activity.fromJson(json['activity']),
+    streaming: Streaming.fromJson(json['streaming']),
+    live: LiveStream.listFrom(json['live']),
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -128,6 +142,8 @@ class User {
     if (nickname != null) 'nickname': nickname,
     if (customStatus != null) 'customStatus': customStatus!.toJson(),
     if (activity != null) 'activity': activity!.toJson(),
+    if (streaming != null) 'streaming': streaming!.toJson(),
+    if (live.isNotEmpty) 'live': [for (final l in live) l.toJson()],
   };
 }
 
@@ -167,6 +183,106 @@ class Activity {
     'name': name,
     'since': since.millisecondsSinceEpoch,
     'icon': ?iconId,
+  };
+}
+
+/// A stream outside Destinova that's live right now, on a channel someone linked: on Twitch or YouTube, with its link.
+class LiveStream {
+  const LiveStream(this.on, this.url, {this.channel = '', this.title, this.since});
+
+  /// 'twitch' or 'youtube'.
+  final String on;
+
+  /// The stream's page.
+  final String url;
+
+  /// Their channel there (a Twitch name, a YouTube @handle).
+  final String channel;
+
+  /// The stream's title and when it started, when the site says.
+  final String? title;
+  final DateTime? since;
+
+  String get site => on == 'twitch' ? 'Twitch' : 'YouTube';
+
+  /// From the server's `live` (absent, or from an older server: none). Only Twitch and YouTube links are taken.
+  static List<LiveStream> listFrom(Object? json) => [
+    if (json is List)
+      for (final l in json)
+        if (l is Map && (l['on'] == 'twitch' || l['on'] == 'youtube') && l['url'] is String)
+          if (Uri.tryParse(l['url'] as String) case final Uri link
+              when link.scheme == 'https' && const {'www.twitch.tv', 'www.youtube.com'}.contains(link.host))
+            LiveStream(
+              l['on'] as String,
+              l['url'] as String,
+              channel: l['channel'] is String ? l['channel'] as String : '',
+              title: l['title'] is String ? l['title'] as String : null,
+              since: l['since'] is num ? DateTime.fromMillisecondsSinceEpoch((l['since'] as num).toInt()) : null,
+            ),
+  ];
+
+  Map<String, dynamic> toJson() => {
+    'on': on,
+    'url': url,
+    'channel': channel,
+    'title': ?title,
+    if (since != null) 'since': since!.millisecondsSinceEpoch,
+  };
+}
+
+/// Someone sharing their screen in a call right now ("Streaming now"), only told to those who can get into that call:
+/// since when, and where: a server's voice room, or a DM's or group chat's call.
+class Streaming {
+  const Streaming(
+    this.since, {
+    this.serverId,
+    this.serverName,
+    this.roomId,
+    this.roomName,
+    this.callId,
+    this.canJoin = true,
+  });
+  final DateTime since;
+
+  /// In a server's voice room you can see: the server and the room.
+  final String? serverId;
+  final String? serverName;
+  final String? roomId;
+  final String? roomName;
+
+  /// In the call of a DM or group chat you're in: that chat.
+  final String? callId;
+
+  /// False for a room you see but can't join (only some roles can).
+  final bool canJoin;
+
+  /// Whether you can go and watch it.
+  bool get canWatch => callId != null || (serverId != null && roomId != null && canJoin);
+
+  /// From the server's `streaming` (absent, or from an older server: null).
+  static Streaming? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final since = json['since'];
+    String? text(String key) => json[key] is String ? json[key] as String : null;
+    return Streaming(
+      since is num ? DateTime.fromMillisecondsSinceEpoch(since.toInt()) : DateTime.now(),
+      serverId: text('server'),
+      serverName: text('serverName'),
+      roomId: text('room'),
+      roomName: text('roomName'),
+      callId: text('call'),
+      canJoin: json['canJoin'] != false,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'since': since.millisecondsSinceEpoch,
+    'server': ?serverId,
+    'serverName': ?serverName,
+    'room': ?roomId,
+    'roomName': ?roomName,
+    'call': ?callId,
+    if (!canJoin) 'canJoin': false,
   };
 }
 
@@ -2302,6 +2418,29 @@ class Api {
     },
   });
 
+  /// You're sharing your screen in a server's voice room ([roomId]) or a DM's or group chat's call ([callId]), so
+  /// others see "Streaming now" on your profile card; neither: you stopped.
+  Future<void> setStreaming({String? roomId, String? callId}) =>
+      _send('PUT', '/api/me/streaming', {'room': ?roomId, 'call': ?callId});
+
+  /// The Twitch and YouTube channels you linked (null: none), and which are live right now.
+  Future<({String? twitch, String? youtube, List<LiveStream> live})> myChannels() async =>
+      _channels(await _send('GET', '/api/me/channels'));
+
+  /// Links your Twitch and YouTube channels (a name, @handle or link; null or empty: none), so people see "Streaming
+  /// now" with a link while one is live. Answers with them as the server keeps them.
+  Future<({String? twitch, String? youtube, List<LiveStream> live})> setMyChannels({String? twitch, String? youtube}) async =>
+      _channels(await _send('PUT', '/api/me/channels', {'twitch': twitch, 'youtube': youtube}, const Duration(seconds: 40)));
+
+  ({String? twitch, String? youtube, List<LiveStream> live}) _channels(Map<String, dynamic> json) {
+    final channels = json['channels'] as Map<String, dynamic>? ?? const {};
+    return (
+      twitch: channels['twitch'] as String?,
+      youtube: channels['youtube'] as String?,
+      live: LiveStream.listFrom(json['live']),
+    );
+  }
+
   /// The icon of what [userId] is doing now ([iconId] from their activity).
   Future<Uint8List?> activityIcon(String userId, String iconId) =>
       _bytes('GET', '/api/users/$userId/activity-icon?v=$iconId');
@@ -2714,6 +2853,7 @@ class Api {
     lastPings = json['pings'] as String?;
     lastCalls = jsonEncode(json['calls']);
     lastFriends = json['friends'] as String?;
+    lastSettings = json['settings'] as String?;
     final move = json['move'];
     lastMove = move is Map<String, dynamic> ? VoiceMove.fromJson(move) : null;
     return (
@@ -2732,11 +2872,20 @@ class Api {
   /// From the last [incomingCalls]: changes each time someone pings you in a server.
   String? lastPings;
 
+  /// From the last [incomingCalls]: changes each time one of your devices saves your settings (null from a server
+  /// too old to say).
+  String? lastSettings;
+
   /// From the last [incomingCalls]: a moderator moved you to another voice room (in the last minute).
   VoiceMove? lastMove;
 
   /// Tells the server you're now in a room's voice, so the others see you at once.
   Future<void> joinedVoice(String roomId) => _send('POST', '/api/rooms/$roomId/joined');
+
+  /// A room's voice (or with [call] a DM's or group chat's call) was closed before this app was properly in it: the
+  /// server takes this device out of it if it's still there, and tells everyone who sees the room.
+  Future<void> droppedVoice(String id, {required bool call}) =>
+      _send('POST', call ? '/api/dms/$id/call/left' : '/api/rooms/$id/left', {'device': device});
 
   /// "Stay" in the "Still there?" popup: the server's own time alone in [roomId] starts again too (server/alone.mjs).
   Future<void> stayInVoice(String roomId) => _send('POST', '/api/rooms/$roomId/stay');

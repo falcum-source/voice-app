@@ -83,6 +83,21 @@ test('settings follow the account', async () => {
   assert.deepEqual((await api('GET', '/api/me', { token: ana.token })).body.settings, { accent: 123, textScale: 1.2 });
 });
 
+test('saving settings wakes the account\'s other open apps', async () => {
+  const [ana, ben] = [await person('wana'), await person('wben')];
+  const first = (await api('GET', '/api/calls', { token: ana.token })).body;
+  const benFirst = (await api('GET', '/api/calls', { token: ben.token })).body;
+  const waiting = api('GET', `/api/calls?mark=${first.mark}`, { token: ana.token });
+  await api('PUT', '/api/me/settings', { token: ana.token, body: { settings: { serverFolders: ['b', 'a'] } } });
+  const woken = (await waiting).body;
+  assert.notEqual(woken.settings, first.settings);
+  assert.notEqual(woken.mark, first.mark);
+  // Nobody else's, and not when nothing changed.
+  assert.equal((await api('GET', '/api/calls', { token: ben.token })).body.settings, benFirst.settings);
+  await api('PUT', '/api/me/settings', { token: ana.token, body: { settings: { serverFolders: ['b', 'a'] } } });
+  assert.equal((await api('GET', '/api/calls', { token: ana.token })).body.settings, woken.settings);
+});
+
 test('forwarded messages say so, and pings wake whoever is pinged', async () => {
   const [ana, ben, cy] = [await person('fana'), await person('fben'), await person('fcy')];
   const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Fwd' } })).body.group;

@@ -14,11 +14,11 @@ export function liveEntries(now, { idleMs = 10 * 60e3, busy = () => false, fresh
     // The thing's entry, made if needed (as it stands now: no change).
     entry(id) {
       let entry = map.get(id);
-      if (!entry) map.set(id, entry = { version: floor, dms: floor, pings: floor, waiters: new Set(), ...fresh() });
+      if (!entry) map.set(id, entry = { version: floor, dms: floor, pings: floor, settings: floor, waiters: new Set(), ...fresh() });
       entry.at = now();
       return entry;
     },
-    // One of the thing's counters (version, dms, pings), also for things without an entry.
+    // One of the thing's counters (version, dms, pings, settings), also for things without an entry.
     value: (id, field = 'version') => map.get(id)?.[field] ?? floor,
     // A new value for a counter that changed.
     next: () => ++seq,

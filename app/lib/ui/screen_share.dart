@@ -26,18 +26,71 @@ import 'stream_stats.dart';
 import 'theme.dart';
 import 'voice_view.dart' show CallControls, StreamHealthRow;
 
-/// Starts sharing, after choosing what and how in [GoLiveDialog], or stops.
+/// Starts sharing, after choosing what and how in [GoLiveDialog]. While you're live it opens [showLiveMenu] above the
+/// button ([context] is the button's own): stop, or change what you share and how. On phones, where the system
+/// chooses what's shared, it stops straight away.
 Future<void> toggleScreenShare(BuildContext context, VoiceController voice) async {
-  if (voice.sharingScreen) return voice.setScreenShare(false);
+  if (voice.sharingScreen) {
+    if (!VoiceController.choosesWhatToShare) return voice.setScreenShare(false);
+    return showLiveMenu(context, voice);
+  }
   // The iPhone: the system's "Start Broadcast" sheet.
   if (!VoiceController.choosesWhatToShare) return voice.setScreenShare(true);
   await chooseAndShare(context, voice);
 }
 
-/// Opens [GoLiveDialog] and goes live with what's chosen (switching over if you're already live).
+/// The menu on the streaming button while you're live, opening upwards from the button ([context] is the
+/// button's): stop streaming, or change the stream's settings ([GoLiveDialog], open on what you share now).
+Future<void> showLiveMenu(BuildContext context, VoiceController voice) async {
+  final picked = await pickFromLiveMenu(context);
+  if (picked == 'stop') return voice.setScreenShare(false);
+  if (picked == 'settings' && context.mounted) await chooseAndShare(context, voice);
+}
+
+/// [showLiveMenu]'s menu itself: 'stop', 'settings', or null when it's closed without picking.
+@visibleForTesting
+Future<String?> pickFromLiveMenu(BuildContext context) {
+  final button = context.findRenderObject()! as RenderBox;
+  final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+  final at = button.localToGlobal(Offset.zero, ancestor: overlay) & button.size;
+  // Two rows and the menu's own padding (8 above and below), with a little room to the button. Too close to the
+  // top of the window for that: below the button instead.
+  const height = 2 * kMinInteractiveDimension + 16, room = 6.0;
+  final top = at.top - height - room >= 8 ? at.top - height - room : at.bottom + room;
+  PopupMenuItem<String> item(String value, IconData icon, String label, {Color? color}) => PopupMenuItem(
+    value: value,
+    child: Row(
+      children: [
+        Icon(icon, size: 20, color: color ?? accent),
+        const SizedBox(width: 12),
+        Flexible(child: Text(label, overflow: TextOverflow.ellipsis, style: TextStyle(color: color))),
+      ],
+    ),
+  );
+  return showMenu<String>(
+    context: context,
+    position: RelativeRect.fromRect(Rect.fromLTWH(at.left, top, at.width, 0), Offset.zero & overlay.size),
+    items: [
+      item('stop', Icons.stop_screen_share_rounded, 'Stop streaming', color: danger),
+      item('settings', Icons.tune_rounded, 'Change streaming settings'),
+    ],
+  );
+}
+
+/// Opens [GoLiveDialog] and goes live with what's chosen. Already live: switches over to it, or, when only the
+/// quality changed (the apps, where what you share is known), changes that without sharing again, so viewers keep
+/// watching.
 Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
   final choice = await showAppDialog<ShareChoice>(context: context, builder: (_) => GoLiveDialog(voice));
   if (choice == null) return;
+  final live = voice.liveSource;
+  if (!kIsWeb &&
+      live != null &&
+      live.sourceId == choice.sourceId &&
+      live.cameraId == choice.cameraId &&
+      (choice.sound == null || choice.sound == voice.shareScreenSound)) {
+    return voice.setLiveScreenQuality(choice.quality);
+  }
   await voice.setScreenShare(
     true,
     sourceId: choice.sourceId,
@@ -83,7 +136,9 @@ class GoLiveDialog extends StatefulWidget {
 enum _ShareKind { screen, window, camera }
 
 class _GoLiveDialogState extends State<GoLiveDialog> {
-  late ScreenQuality _picked = widget.voice.screenQuality;
+  /// Whether you're live already: the dialog then opens on what you share now, as your stream's settings.
+  late final bool _live = widget.voice.sharingScreen;
+  late ScreenQuality _picked = _live ? widget.voice.liveScreenQuality : widget.voice.screenQuality;
 
   /// The chosen window's size, checked when it's picked (see [_checkWindow]).
   ({String id, double short})? _window;
@@ -136,7 +191,21 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
         ..add(desktopCapturer.onRemoved.stream.listen((s) => changed(_sources.remove(s.id) ?? s)))
         ..add(desktopCapturer.onThumbnailChanged.stream.listen(changed))
         ..add(desktopCapturer.onNameChanged.stream.listen(changed));
+    }
+    // Live already: open on the screen, window or camera you share now.
+    if (widget.voice.liveSource case final live?) {
+      _kind = live.cameraId != null
+          ? _ShareKind.camera
+          : live.window
+          ? _ShareKind.window
+          : _ShareKind.screen;
+      _selected = live.cameraId ?? live.sourceId;
+    }
+    if (_kind == _ShareKind.camera) {
+      unawaited(_loadCameras());
+    } else if (!kIsWeb) {
       unawaited(_loadSources());
+      unawaited(_checkWindow());
     }
     unawaited(() async {
       if (await VoiceController.canShareIn('av1') && mounted) setState(() => _canBetter = true);
@@ -253,8 +322,11 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
           children: [
             Row(
               children: [
-                const Expanded(
-                  child: Text('Go live', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                Expanded(
+                  child: Text(
+                    _live ? 'Streaming settings' : 'Go live',
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                  ),
                 ),
                 IconButton(
                   tooltip: 'Close',
@@ -379,8 +451,8 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
                 TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
                 const SizedBox(width: 8),
                 FilledButton.icon(
-                  icon: const Icon(Icons.sensors_rounded),
-                  label: const Text('Go live'),
+                  icon: Icon(_live ? Icons.check_rounded : Icons.sensors_rounded),
+                  label: Text(_live ? 'Apply' : 'Go live'),
                   onPressed: _choice == null ? null : _goLive,
                 ),
               ],
@@ -414,13 +486,15 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
       );
     }
     if (kIsWeb) {
-      return const Center(
+      return Center(
         child: Padding(
-          padding: EdgeInsets.symmetric(horizontal: 24),
+          padding: const EdgeInsets.symmetric(horizontal: 24),
           child: Text(
-            'After Go live, your browser asks which screen, window or tab to share.',
+            _live
+                ? 'After Apply, your browser asks again which screen, window or tab to share.'
+                : 'After Go live, your browser asks which screen, window or tab to share.',
             textAlign: TextAlign.center,
-            style: TextStyle(color: mutedText),
+            style: const TextStyle(color: mutedText),
           ),
         ),
       );
