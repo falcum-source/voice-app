@@ -149,6 +149,13 @@ room:
     - mime: video/rtx
 keys:
   $LK_KEY: $LK_SECRET
+webhook:
+  # Tells both sites the moment someone joins or leaves voice (or starts or stops sharing), so everyone's list is
+  # right at once, also after a crash or a closed tab (POST /api/livekit/webhook in server/app.mjs).
+  api_key: $LK_KEY
+  urls:
+    - http://127.0.0.1:8080/api/livekit/webhook
+    - http://127.0.0.1:8081/api/livekit/webhook
 EOF
 chown root:livekit "$LK_CONF"; chmod 640 "$LK_CONF"
 }

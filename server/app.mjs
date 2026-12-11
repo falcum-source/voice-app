@@ -715,13 +715,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return pending;
   }
 
-  async function groupDetail(group, viewerId) {
+  // [found]: for the app's own look at the group (GET): `voiceMoved` is set on it when voice isn't as everyone was
+  // last told (see voiceShown).
+  async function groupDetail(group, viewerId, found = null) {
     const members = q.members.all(group.id);
     const names = new Map(members.map(m => [m.id, m.username]));
     // Private rooms and categories (and the rooms in them) only for those who can see them, with who's in them.
     const roomRows = q.rooms.all(group.id).filter(room => chat.seesPlace(room, group, viewerId));
     const managing = group.kind === 'server' && powers(group, viewerId).perms.has('manage_channels');
     const inRooms = await liveKit.occupants(roomRows.map(room => voiceRoom(room.id)));
+    if (found && voiceSeen(group, roomRows, inRooms)) found.voiceMoved = true;
     // Someone just moved to another room shows there at once, before their app has left the old one and joined it.
     for (const [id, move] of pendingMoves(group.id, inRooms)) {
       if (!roomRows.some(room => room.id === move.roomId)) continue;
@@ -1648,7 +1651,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (res.destroyed) return;
     const group = memberGroup(req); // may have been deleted, or you removed, while waiting
     const mark = groupMark(group.id); // taken first, so a change during the lookup isn't missed
-    return { group: await groupDetail(group, req.user.id), mark };
+    const found = {};
+    const detail = await groupDetail(group, req.user.id, found);
+    // Voice isn't as everyone was last told (someone's call ended by a crash, say), and this look is the first to
+    // find out: everyone else with the group open is told now, instead of each at their own next look. This answer
+    // already has it, so it gets the new mark.
+    if (found.voiceMoved && groupMark(group.id) === mark) {
+      groupChanged(group.id);
+      return { group: detail, mark: groupMark(group.id) };
+    }
+    return { group: detail, mark };
   }));
 
   app.patch('/api/groups/:groupId', auth, route(async req => {
@@ -3217,14 +3229,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!device) fail(400, 'Missing device.');
     // Only calls from before this: an app switching rooms may already be in the next one (see removeDevice).
     const asked = Date.now();
-    const groups = q.groupsOf.all(req.user.id);
-    const rooms = groups.flatMap(g => q.rooms.all(g.id));
+    const groups = q.groupsOf.all(req.user.id).map(g => [g, q.rooms.all(g.id)]);
     const chats = q.chatsOf.all(req.user.id);
-    await Promise.all([
-      ...rooms.map(room => liveKit.removeDevice(voiceRoom(room.id), req.user.id, device, asked)),
-      ...chats.map(g => liveKit.removeDevice(callRoom(g.id), req.user.id, device, asked)),
-    ]);
-    for (const g of groups) groupChanged(g.id);
+    // Only the rooms that are running can have you in them (one question to LiveKit instead of one for each of your
+    // rooms and conversations, every time an app opens).
+    const running = await Promise.resolve(liveKit.rooms?.()).then(names => names && new Set(names), () => null);
+    const names = [...groups.flatMap(([, rooms]) => rooms.map(room => voiceRoom(room.id))), ...chats.map(g => callRoom(g.id))];
+    await Promise.all(names.filter(name => !running || running.has(name))
+      .map(name => liveKit.removeDevice(name, req.user.id, device, asked)));
+    // Everyone with one of your groups open is told if you're seen to have gone from its voice (when LiveKit tells
+    // us of changes itself, it has said so already, and only the rooms just looked at are asked about again).
+    await voiceMoved(groups, { fresh: !liveKit.pushing, unknown: false });
     // A call you started and left before anyone answered stops ringing.
     for (const g of chats) if (ringing.get(g.id)?.from.id === req.user.id) stopRinging(g.id);
     if (chats.some(g => calls.has(g.id))) await checkCalls();
@@ -3239,18 +3254,93 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!device) fail(400, 'Missing device.');
     // Only a connection from before this: the app may be on its way back into the room (as in /api/voice/leave).
     await liveKit.removeDevice(voiceRoom(room.id), req.user.id, device, Date.now());
-    liveKit.forget(voiceRoom(room.id));
-    groupChanged(group.id);
+    await voiceMoved([[group, [room]]]);
   }));
 
   // What your app says about you in a room's voice: microphone off, deafened (see voiceState). Everyone with the group
   // open sees it at once. Kept until the server restarts; only shown while you're in the room.
   const voiceStates = new Map();
-  app.post('/api/rooms/:roomId/state', auth, limiter(120, 60e3, req => req.user.id), route(req => {
+  app.post('/api/rooms/:roomId/state', auth, limiter(120, 60e3, req => req.user.id), route(async req => {
     const { room, group } = roomFor(req);
     if (voiceStates.size > 20000) voiceStates.clear();
     voiceStates.set(`${room.id}:${req.user.id}`, { micOff: req.body?.micOff === true, deafened: req.body?.deafened === true });
-    groupChanged(group.id);
+    // Told only if it shows: not when it's what was already shown, or you aren't in the room (yet).
+    await voiceMoved([[group, [room]]], { fresh: false });
+  }));
+
+  // ---------- Who's in voice, told at once ----------
+  // What everyone with a group open was last told about each of its voice rooms: who's in it and how (microphone off,
+  // deafened, sharing), and the group's mark then. Whatever reports a change (LiveKit's own message, the app's
+  // "joined" or "left", its microphone state), everyone is told only when this differs: one join is one update.
+  const voiceShown = new Map(); // room id → { sig, version }
+  function roomSig(room, ids) {
+    const described = liveKit.described?.(voiceRoom(room.id)) ?? new Map();
+    return JSON.stringify([...ids].sort().map(id => [id, voiceState(described.get(id), voiceStates.get(`${room.id}:${id}`))]));
+  }
+  // Looks at who's in these rooms (each entry: a group and some of its rooms) and tells everyone with a group open
+  // whose voice changed. [fresh]: LiveKit is asked again, not what was last known used. [unknown]: whether a room
+  // nobody has been told about yet counts as changed (it can't, where nobody can have seen it differently).
+  async function voiceMoved(list, { fresh = true, unknown = true } = {}) {
+    const all = list.flatMap(([, rooms]) => rooms);
+    if (fresh) for (const room of all) liveKit.forget(voiceRoom(room.id));
+    const inRooms = await liveKit.occupants(all.map(room => voiceRoom(room.id)));
+    if (voiceShown.size > 50000) voiceShown.clear();
+    for (const [group, rooms] of list) {
+      const sigs = rooms.map(room => roomSig(room, inRooms.get(voiceRoom(room.id)) ?? []));
+      const moved = rooms.some((room, i) => { const was = voiceShown.get(room.id); return was ? was.sig !== sigs[i] : unknown; });
+      // LiveKit didn't answer (or isn't set up): nothing to compare, so they're told, as before, and look themselves.
+      const sure = rooms.every(room => liveKit.known?.(voiceRoom(room.id)) ?? true);
+      if (moved || !sure) groupChanged(group.id);
+      const version = groupLives.value(group.id);
+      rooms.forEach((room, i) => voiceShown.set(room.id, { sig: sigs[i], version }));
+    }
+  }
+  // An app looked at [group] and got [inRooms]: true when that isn't what everyone was last told and nobody has been
+  // told anything since (a call ended by a crash, a message from LiveKit that didn't arrive), so the others should be.
+  function voiceSeen(group, rooms, inRooms) {
+    const version = groupLives.value(group.id);
+    let moved = false;
+    for (const room of rooms) {
+      const sig = roomSig(room, inRooms.get(voiceRoom(room.id)) ?? []);
+      const was = voiceShown.get(room.id);
+      if (was && was.sig !== sig && was.version === version) moved = true;
+      voiceShown.set(room.id, { sig, version });
+    }
+    return moved;
+  }
+  // The same for DM and group chat calls: who's in each, as the conversations' lists were last told.
+  const callShown = new Map(); // chat id → ids
+  // LiveKit says the moment someone joins or leaves a room, or starts or stops sharing (its `webhook` setting, which
+  // vps/setup.sh writes): everyone who sees the room is told at once, also when no app says so (a crash, a closed
+  // browser tab, a lost connection). The test and live sites share one LiveKit, so each also hears of the other's rooms.
+  const VOICE_EVENTS = new Set(['participant_joined', 'participant_left', 'participant_connection_aborted', 'track_published',
+    'track_unpublished', 'room_finished']);
+  async function voicePushed(name) {
+    if (name.startsWith(voiceRoom(''))) {
+      const room = q.room.get(name.slice(voiceRoom('').length));
+      const group = room && q.group.get(room.group_id);
+      if (group) await voiceMoved([[group, [room]]]);
+    } else if (name.startsWith(callRoom(''))) {
+      const chatId = name.slice(callRoom('').length);
+      if (!q.group.get(chatId)) return;
+      liveKit.forget(name);
+      const ids = [...((await liveKit.occupants([name])).get(name) ?? [])].sort().join(' ');
+      if (callShown.size > 50000) callShown.clear();
+      if (callShown.get(chatId) !== ids) {
+        callShown.set(chatId, ids);
+        dmsChanged(chatId, null);
+      }
+      if (calls.has(chatId)) await checkCalls(); // the last one out: the call's line says how long it lasted, now
+    }
+  }
+  app.post('/api/livekit/webhook', express.raw({ type: () => true, limit: '256kb' }), route(req => {
+    const event = liveKit.webhook?.(req.get('authorization'), req.body);
+    if (!event) fail(401, 'Not from the voice server.');
+    const name = event.room?.name;
+    // Answered at once (LiveKit sends a room's next message only after this one), and looked into after.
+    if (typeof name === 'string' && VOICE_EVENTS.has(event.event)) {
+      voicePushed(name).catch(error => console.error('Voice change from LiveKit:', error?.message ?? error));
+    }
   }));
 
   // Alone in a room’s voice for 5 minutes (looked at once a minute, see alone.mjs): taken out by the server, for
@@ -3274,9 +3364,6 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.post('/api/rooms/:roomId/joined', auth, route(async req => {
     const { room, group } = roomFor(req);
     const vr = voiceRoom(room.id);
-    // The group's other rooms are asked about afresh too: you may have just left one of them (or closed it while it
-    // was still connecting), and what was known a moment ago would show you in both.
-    for (const other of q.rooms.all(group.id)) liveKit.forget(voiceRoom(other.id));
     // In with a pass from before the room was limited to some roles: out again.
     if (!chat.joinsRoom(room, group, req.user.id)) {
       await liveKit.removeParticipant(vr, req.user.id);
@@ -3284,6 +3371,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       fail(403, `You can’t join ${room.name}: only some roles can.`);
     }
     if (room.user_limit > 0 && !passesLimit(group, room, req.user.id)) {
+      liveKit.forget(vr);
       const ids = (await liveKit.occupants([vr])).get(vr) ?? [];
       if (ids.includes(req.user.id) && ids.length > room.user_limit) {
         const described = liveKit.described?.(vr) ?? new Map();
@@ -3302,7 +3390,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         }
       }
     }
-    groupChanged(group.id);
+    // The group's other rooms are asked about afresh too: you may have just left one of them (or closed it while it
+    // was still connecting), and what was known a moment ago would show you in both. Not when LiveKit tells us of
+    // changes itself and has already said you're here: then everyone knows, and nothing is asked or told again.
+    const told = liveKit.pushing && (await liveKit.occupants([vr])).get(vr)?.includes(req.user.id);
+    await voiceMoved([[group, q.rooms.all(group.id)]], { fresh: !told });
   }));
 
   // ---------- People limits of voice rooms ----------
