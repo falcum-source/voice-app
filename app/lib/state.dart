@@ -304,6 +304,7 @@ class AppState extends ChangeNotifier {
       user = me;
       admin = isAdmin;
       unawaited(settingsSync.start()); // your look and notification choices, from your account
+      unawaited(loadShop());
       if (starting) notifyListeners();
       await unlocking;
       // Your encryption key isn't on this device (signed in from before encryption, or the key was made on another
@@ -386,6 +387,24 @@ class AppState extends ChangeNotifier {
 
   /// Whether you're one of Destinova's admins: Settings then has the moderation queue.
   bool admin = false;
+
+  /// The shop as it stands for you (see shop_view.dart); null when it doesn't show for you, which is everyone but
+  /// Destinova's admins for now, and then nothing is held back (every style, 1440p).
+  ShopInfo? shop;
+
+  /// Loads the shop again (after signing in, and when it's opened).
+  Future<void> loadShop() async {
+    try {
+      shop = await api.shop();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  /// Puts in what the shop says now (after a claim, a purchase...).
+  void setShop(ShopInfo? info) {
+    shop = info;
+    notifyListeners();
+  }
   List<GroupSummary> groups = [];
   Group? group;
   List<User> blocked = [];
@@ -740,6 +759,7 @@ class AppState extends ChangeNotifier {
     unawaited(settingsSync.start()); // your look and notification choices, from your account
     await api.e2ee.start(password: password).catchError((Object _) {});
     admin = await api.isAdmin().catchError((Object _) => false);
+    unawaited(loadShop());
     notifyListeners();
     await clearLeftoverVoice();
     // Each list loads on its own: one that fails (a slow or dropped connection right after signing in) mustn't
@@ -928,6 +948,7 @@ class AppState extends ChangeNotifier {
     ChatCache.clear();
     api.e2ee.forget();
     admin = false;
+    shop = null;
     _stopPolls();
     dms = [];
     closeChannel(notify: false);

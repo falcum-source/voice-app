@@ -1,0 +1,307 @@
+// The shop (Settings → Shop): profile card styles to buy one at a time or in bundles of 5, seasonal cards to claim for
+// free while their season lasts, and the membership (every paid style and 1440p streaming). New accounts get everything
+// for their first 7 days; the app's testers keep everything.
+//
+// Hidden for now: the server only shows it to Destinova's admins, on the test site, where buying is pretend (nothing is
+// paid). An admin picks whom they see it as (themselves, a new account in its trial, one whose trial is over) to try
+// how it all works.
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../api.dart';
+import '../main.dart' show AppScope;
+import 'card_styles.dart';
+import 'settings_screen.dart' show SettingsPage, SettingsSection;
+import 'theme.dart';
+
+/// A price in euro cents as people read it: €0.99.
+String euros(int cents) => '€${(cents / 100).toStringAsFixed(2)}';
+
+/// Whether [shop] lets you use the card saved as [id] (one put together in the Customise menu needs each of its
+/// parts). Without a shop everything may be used.
+bool shopAllows(ShopInfo? shop, String? id) {
+  if (shop == null || id == null) return true;
+  final parts = CardParts.of(id);
+  return (parts.custom || shop.usable(parts.colours)) &&
+      (parts.frame == null || shop.usable(parts.frame!)) &&
+      shopAllowsEffect(shop, parts.decor);
+}
+
+/// Whether [shop] lets you use an effect: it comes with any style that has it.
+bool shopAllowsEffect(ShopInfo? shop, CardDecor decor) {
+  if (shop == null || decor == CardDecor.none) return true;
+  final withIt = [for (final s in cardStyles) if (s.decor == decor) s.id];
+  return withIt.isEmpty || withIt.any(shop.usable);
+}
+
+/// Opens the shop.
+void openShop(BuildContext context) =>
+    unawaited(Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const ShopScreen())));
+
+class ShopScreen extends StatefulWidget {
+  const ShopScreen({super.key});
+  @override
+  State<ShopScreen> createState() => _ShopScreenState();
+}
+
+class _ShopScreenState extends State<ShopScreen> {
+  bool busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(AppScope.of(context).loadShop());
+    });
+  }
+
+  /// Runs a shop call and puts in what the shop says after it.
+  Future<void> _do(Future<ShopInfo?> Function() call, {String? done}) async {
+    if (busy) return;
+    final state = AppScope.of(context);
+    setState(() => busy = true);
+    try {
+      state.setShop(await call());
+      if (mounted && done != null) showMessage(context, done);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  /// Buying: pretend on the test site (after saying so); real payments aren't in yet.
+  Future<void> _buy(ShopInfo shop, String what, int price, Future<ShopInfo?> Function() call) async {
+    if (!shop.test) {
+      showMessage(context, 'Payments are not set up yet.');
+      return;
+    }
+    final ok = await showAppDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Buy $what?'),
+        content: Text('${euros(price)}. This is a test purchase: you get it, but nothing is paid.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Buy (test)')),
+        ],
+      ),
+    );
+    if (ok == true) await _do(call, done: 'You got $what.');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    return SettingsPage(
+      title: 'Shop',
+      builder: () {
+        final shop = state.shop;
+        if (shop == null) {
+          return [const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator()))];
+        }
+        final api = state.api;
+        final seasonal = shop.styles.where((s) => s.seasonName != null && s.state != 'gone').toList();
+        final paid = shop.styles.where((s) => s.price != null).toList();
+        return [
+          _status(shop),
+          if (shop.admin) _adminTools(shop),
+          SettingsSection('Membership', [
+            ListTile(
+              leading: const Icon(Icons.workspace_premium_rounded, color: Color(0xFFFFC857)),
+              title: Text('Member · ${euros(shop.membershipPrice)} a month', style: const TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: Text(shop.membershipPerks.join(' · ')),
+              trailing: shop.memberUntil != null
+                  ? Text('Until ${_date(shop.memberUntil!)}', style: const TextStyle(color: mutedText))
+                  : FilledButton(
+                      onPressed: busy
+                          ? null
+                          : () => _buy(shop, 'a month of membership', shop.membershipPrice, () => api.testBuy('membership')),
+                      child: const Text('Join'),
+                    ),
+            ),
+          ]),
+          if (seasonal.isNotEmpty)
+            SettingsSection('${seasonal.first.seasonName} cards · free to claim until ${_date(seasonal.first.until!.subtract(const Duration(minutes: 1)))}', [
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: Wrap(
+                  spacing: 10,
+                  runSpacing: 12,
+                  children: [
+                    for (final s in seasonal)
+                      _item(
+                        s.id,
+                        s.state == 'claimed' ? 'Yours' : 'Claim',
+                        s.state == 'claimed' || busy ? null : () => _do(() => api.claimCard(s.id), done: 'Claimed.'),
+                      ),
+                  ],
+                ),
+              ),
+            ]),
+          SettingsSection('Bundles · 5 styles each', [
+            for (final b in shop.bundles)
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(child: Text(b.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15))),
+                        if (b.owned)
+                          const Text('Yours', style: TextStyle(color: mutedText))
+                        else
+                          FilledButton(
+                            onPressed: busy ? null : () => _buy(shop, 'the ${b.name}', b.price, () => api.testBuy('bundle', b.id)),
+                            child: Text(euros(b.price)),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(spacing: 8, runSpacing: 8, children: [for (final id in b.styles) _sample(id)]),
+                  ],
+                ),
+              ),
+          ]),
+          SettingsSection('Styles · ${euros(shop.stylePrice)} each', [
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 12,
+                children: [
+                  for (final s in paid)
+                    _item(
+                      s.id,
+                      s.state == 'owned' ? 'Yours' : s.usable ? 'Included' : euros(s.price!),
+                      s.state == 'owned' || busy
+                          ? null
+                          : () => _buy(shop, cardStyleOf(s.id).name, s.price!, () => api.testBuy('style', s.id)),
+                    ),
+                ],
+              ),
+            ),
+          ]),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(4, 0, 4, 20),
+            child: Text(
+              'Free for everyone: Plain, Banner colour, your own gradient, Midnight, Sunset, Ocean and Forest.',
+              style: TextStyle(color: mutedText, fontSize: 12),
+            ),
+          ),
+        ];
+      },
+    );
+  }
+
+  Widget _status(ShopInfo shop) {
+    final (icon, title, line) = switch (shop.status) {
+      'trial' => (
+        Icons.hourglass_top_rounded,
+        'Free trial: ${_left(shop.trialUntil!)} left',
+        'Every style and 1440p streaming are yours until ${_date(shop.trialUntil!)}. Keep what you like after.',
+      ),
+      'member' => (Icons.workspace_premium_rounded, 'You\'re a member', 'Every paid style and 1440p streaming, until ${_date(shop.memberUntil!)}.'),
+      'basic' => (
+        Icons.lock_outline_rounded,
+        'Your free trial is over',
+        'Keep your favourite style for ${euros(shop.stylePrice)}, a bundle of 5, or become a member for every style and 1440p.',
+      ),
+      _ => (Icons.verified_rounded, 'Everything is yours', 'As one of Destinova\'s testers you keep every style and 1440p streaming.'),
+    };
+    return SettingsSection('Your styles', [
+      ListTile(
+        leading: Icon(icon, color: accent),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text(line),
+      ),
+    ]);
+  }
+
+  Widget _adminTools(ShopInfo shop) {
+    final api = AppScope.of(context).api;
+    return SettingsSection('Admin · only you see the shop for now', [
+      Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('See it as', style: TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            SegmentedButton<String>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(value: 'me', label: Text('Me')),
+                ButtonSegment(value: 'trial', label: Text('New, in trial')),
+                ButtonSegment(value: 'expired', label: Text('Trial over')),
+              ],
+              selected: {shop.preview ?? 'me'},
+              onSelectionChanged: busy ? null : (s) => _do(() => api.previewShopAs(s.first)),
+            ),
+            if (shop.test) ...[
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton(
+                    onPressed: busy ? null : () => _do(api.testResetShop, done: 'Test purchases and claims forgotten.'),
+                    child: const Text('Forget my test purchases'),
+                  ),
+                  if (shop.memberUntil != null)
+                    OutlinedButton(
+                      onPressed: busy ? null : () => _do(api.testEndMembership, done: 'Membership ended.'),
+                      child: const Text('End membership now'),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              const Text('Test site: buying is pretend, nothing is paid.', style: TextStyle(color: mutedText, fontSize: 12)),
+            ],
+          ],
+        ),
+      ),
+    ]);
+  }
+
+  static const _banner = Color(0xFF3A4A7A);
+
+  Widget _sample(String id) => IgnorePointer(
+    child: CardStyleSample(style: cardStyleOf(id), banner: _banner, selected: false, onTap: () {}),
+  );
+
+  /// A style with a button under it ([label]; [onTap] null: shown as done).
+  Widget _item(String id, String label, VoidCallback? onTap) => SizedBox(
+    width: 96,
+    child: Column(
+      children: [
+        _sample(id),
+        const SizedBox(height: 4),
+        SizedBox(
+          height: 30,
+          child: onTap == null
+              ? Center(child: Text(label, style: const TextStyle(color: mutedText, fontSize: 12)))
+              : FilledButton.tonal(
+                  style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10)),
+                  onPressed: onTap,
+                  child: Text(label, style: const TextStyle(fontSize: 12)),
+                ),
+        ),
+      ],
+    ),
+  );
+
+  static String _date(DateTime at) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${at.day} ${months[at.month - 1]}';
+  }
+
+  static String _left(DateTime until) {
+    final left = until.difference(DateTime.now());
+    if (left.inDays >= 1) return '${left.inDays} day${left.inDays == 1 ? '' : 's'}';
+    if (left.inHours >= 1) return '${left.inHours} hour${left.inHours == 1 ? '' : 's'}';
+    return 'less than an hour';
+  }
+}

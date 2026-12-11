@@ -101,6 +101,13 @@ const app = createApp({
   // iPhone: the Apple team ID (APNS_TEAM_ID's is the same team).
   androidCerts: (env.ANDROID_CERT_SHA256 ?? '').split(',').map(s => s.trim()).filter(Boolean),
   appleTeamId: env.APPLE_TEAM_ID?.trim() || env.APNS_TEAM_ID?.trim() || null,
+  // The shop (see shop.mjs): on for the test site (it has ACCOUNTS_FROM) unless SHOP=0; SHOP=1 turns it on anywhere.
+  // Only admins see it until SHOP_EVERYONE=1. Test purchases (no money) only on the test site, or with SHOP_TEST=1.
+  shop: {
+    enabled: env.SHOP?.trim() ? env.SHOP.trim() === '1' : Boolean(env.ACCOUNTS_FROM?.trim()),
+    everyone: env.SHOP_EVERYONE?.trim() === '1',
+    testMode: env.SHOP_TEST?.trim() ? env.SHOP_TEST.trim() === '1' : Boolean(env.ACCOUNTS_FROM?.trim()),
+  },
 });
 const port = Number(env.PORT) || 8080;
 app.listen(port, () => {

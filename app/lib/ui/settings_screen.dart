@@ -27,6 +27,7 @@ import '../state.dart';
 import '../updater.dart';
 import '../webrtc_library.dart';
 import 'card_customiser.dart';
+import 'shop_view.dart';
 import 'card_styles.dart';
 import 'admins_view.dart';
 import 'crash_reports_view.dart';
@@ -69,6 +70,9 @@ class SettingsScreen extends StatelessWidget {
           SettingsNavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
           SettingsNavRow(icon: Icons.keyboard_outlined, title: 'Shortcuts', onTap: () => open(const ShortcutSettings())),
           SettingsNavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
+          // Only shows for those the server shows the shop to (Destinova's admins, for now).
+          if (state.shop != null)
+            SettingsNavRow(icon: Icons.storefront_outlined, title: 'Shop', onTap: () => open(const ShopScreen())),
         ]),
         if (state.admin)
           SettingsSection('Admin', [

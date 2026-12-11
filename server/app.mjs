@@ -31,6 +31,7 @@ import { voiceState } from './livekit.mjs';
 import { levelOf, XP_PER_MESSAGE } from './levels.mjs';
 import { createPush } from './push.mjs';
 import { aloneWatch } from './alone.mjs';
+import { createShop } from './shop.mjs';
 
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
@@ -102,7 +103,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
 // before then counts as one of the app's testers.
 export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, shop: shopOptions = {} }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -699,6 +700,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
   const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner, testersBefore,
     mediaDir: media.dir, evidenceDir: `${media.dir}-evidence` });
+  // The shop (see shop.mjs): hidden from all but Destinova's admins for now, and only where it's turned on.
+  const shop = createShop({ db, now, fail, isAdmin: moderation.isAdmin, isTester: moderation.isTester, ...shopOptions });
+  shop.routes(app, { auth, route, limiter });
 
   function memberOfAny(req, groupId) {
     const group = q.group.get(groupId);
@@ -1570,8 +1574,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const row = q.profileOf.get(userId) ?? {};
     const bannerAt = q.bannerAt.get(userId)?.updated_at;
     const badges = shownBadges(row);
+    // A style they may no longer use (a trial that ended, a membership that ran out) shows as the plain card.
+    const cardStyle = row.card_style && shop.cardStyleAllowed({ ...row, id: userId }, row.card_style) ? row.card_style : null;
     return { ...(row.bio && { bio: row.bio }), ...(row.banner_color != null && { bannerColor: row.banner_color }),
-      ...(bannerAt && { banner: bannerAt.toString(36) }), ...(row.card_style && { cardStyle: row.card_style }),
+      ...(bannerAt && { banner: bannerAt.toString(36) }), ...(cardStyle && { cardStyle }),
       ...(badges.length && { badges }) };
   }
   // Badges on the profile card: 'admin' for Destinova's admins (the owners and those they made admins; not a server's
@@ -1599,6 +1605,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.put('/api/me/card-style', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
     const style = req.body?.style ?? null;
     if (style !== null && !(typeof style === 'string' && /^[a-z0-9_-]{1,48}$/.test(style))) fail(400, 'Unknown card style.');
+    if (style !== null && !shop.cardStyleAllowed(req.user, style)) fail(403, 'Get this style in the shop first.');
     q.setCardStyle.run(style === 'plain' ? null : style, req.user.id);
     return { profile: profileShape(req.user.id) };
   }));

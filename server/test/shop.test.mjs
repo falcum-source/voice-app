@@ -1,0 +1,132 @@
+// The shop (shop.mjs): hidden from everyone but admins, who can look at it as a new account; seasonal cards to claim,
+// test purchases, a 7-day trial and a membership.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../app.mjs';
+import { openDatabase } from '../db.mjs';
+import { liveKit } from '../livekit.mjs';
+import { styleAllowed } from '../shop.mjs';
+
+const servers = [];
+after(() => { for (const s of servers) { s.closeAllConnections(); s.close(); } });
+
+async function start(shop) {
+  const server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000,
+    adminEmails: ['boss@example.com'], testersBefore: 0, shop }).listen(0);
+  servers.push(server);
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const call = async (method, path, token, body) => {
+    const response = await fetch(base + path, {
+      method,
+      headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) },
+      ...(body && { body: JSON.stringify(body) }),
+    });
+    return { status: response.status, body: await response.json().catch(() => null) };
+  };
+  const signUp = async (email, username) =>
+    (await call('POST', '/api/signup', null, { email, username, password: 'hunter2hunter2', acceptedTerms: true })).body;
+  return { call, signUp };
+}
+
+test('a style put together in the Customise menu needs each of its parts', () => {
+  const owns = ids => id => ids.includes(id);
+  assert.equal(styleAllowed(null, owns([])), true);
+  assert.equal(styleAllowed('midnight', owns([])), true);
+  assert.equal(styleAllowed('custom-112233-445566', owns([])), true);
+  assert.equal(styleAllowed('holo', owns([])), false);
+  assert.equal(styleAllowed('holo', owns(['holo'])), true);
+  // Free colours, a paid frame.
+  assert.equal(styleAllowed('mix_midnight_neon_none', owns([])), false);
+  assert.equal(styleAllowed('mix_midnight_neon_none', owns(['neon'])), true);
+  // Your own gradient with no frame and an effect that comes with a paid style.
+  assert.equal(styleAllowed('mix_112233-445566_none_dice', owns([])), false);
+  assert.equal(styleAllowed('mix_112233-445566_none_dice', owns(['dice'])), true);
+  // Snow comes with any of the winter cards.
+  assert.equal(styleAllowed('mix_ocean_none_snow', owns(['frost'])), true);
+  // A style the shop doesn't know (from a newer app) is left alone.
+  assert.equal(styleAllowed('someday', owns([])), true);
+});
+
+test('the shop is hidden from everyone but admins, and nothing changes for anyone else', async () => {
+  const { call, signUp } = await start({ enabled: true, testMode: true });
+  const boss = await signUp('boss@example.com', 'boss');
+  const tess = await signUp('t@example.com', 'tess');
+  assert.deepEqual((await call('GET', '/api/shop', tess.token)).body, { shown: false });
+  assert.equal((await call('POST', '/api/shop/test-buy', tess.token, { kind: 'style', item: 'holo' })).status, 404);
+  // A tester keeps every style.
+  assert.equal((await call('PUT', '/api/me/card-style', tess.token, { style: 'holo' })).status, 200);
+  const shop = (await call('GET', '/api/shop', boss.token)).body;
+  assert.equal(shop.shown, true);
+  assert.equal(shop.status, 'open');
+  assert.equal(shop.stream1440, true);
+
+  // Turned off (the live site): not even admins see it.
+  const off = await start({});
+  const offBoss = await off.signUp('boss@example.com', 'boss');
+  assert.deepEqual((await off.call('GET', '/api/shop', offBoss.token)).body, { shown: false });
+});
+
+test('an admin looking as a new account: trial, then basic, claims, test purchases and a membership', async () => {
+  const { call, signUp } = await start({ enabled: true, testMode: true });
+  const boss = await signUp('boss@example.com', 'boss');
+  const t = boss.token;
+  await call('PUT', '/api/me/card-style', t, { style: 'holo' });
+
+  let shop = (await call('PUT', '/api/shop/preview', t, { as: 'trial' })).body;
+  assert.equal(shop.status, 'trial');
+  assert.ok(shop.trialUntil > Date.now() + 6 * 864e5);
+  assert.equal(shop.stream1440, true);
+
+  shop = (await call('PUT', '/api/shop/preview', t, { as: 'expired' })).body;
+  assert.equal(shop.status, 'basic');
+  assert.equal(shop.stream1440, false);
+  // The paid style they had shows as the plain card, and can't be picked again.
+  assert.equal((await call('GET', '/api/me', t)).body.profile.cardStyle, undefined);
+  assert.equal((await call('PUT', '/api/me/card-style', t, { style: 'neon' })).status, 403);
+  assert.equal((await call('PUT', '/api/me/card-style', t, { style: 'ocean' })).status, 200);
+  // Seasonal cards: claimed for free while the season lasts.
+  assert.equal((await call('PUT', '/api/me/card-style', t, { style: 'frost' })).status, 403);
+  shop = (await call('POST', '/api/shop/claim', t, { style: 'frost' })).body;
+  assert.equal(shop.styles.find(s => s.id === 'frost').state, 'claimed');
+  assert.equal((await call('PUT', '/api/me/card-style', t, { style: 'frost' })).status, 200);
+  assert.equal((await call('POST', '/api/shop/claim', t, { style: 'holo' })).status, 400);
+
+  // A style, then a bundle.
+  shop = (await call('POST', '/api/shop/test-buy', t, { kind: 'style', item: 'neon' })).body;
+  assert.equal(shop.styles.find(s => s.id === 'neon').usable, true);
+  assert.equal((await call('PUT', '/api/me/card-style', t, { style: 'mix_midnight_neon_none' })).status, 200);
+  shop = (await call('POST', '/api/shop/test-buy', t, { kind: 'bundle', item: 'casino' })).body;
+  assert.equal(shop.bundles.find(b => b.id === 'casino').owned, true);
+  assert.equal(shop.styles.find(s => s.id === 'roulette').usable, true);
+  assert.equal(shop.styles.find(s => s.id === 'holo').usable, false);
+
+  // A membership opens every paid style and 1440p; ended, they're gone again (bought ones stay).
+  shop = (await call('POST', '/api/shop/test-buy', t, { kind: 'membership' })).body;
+  assert.equal(shop.status, 'member');
+  assert.equal(shop.stream1440, true);
+  assert.equal(shop.styles.find(s => s.id === 'holo').usable, true);
+  shop = (await call('POST', '/api/shop/test-end-membership', t)).body;
+  assert.equal(shop.status, 'basic');
+  assert.equal(shop.styles.find(s => s.id === 'holo').usable, false);
+  assert.equal(shop.styles.find(s => s.id === 'neon').usable, true);
+
+  // Starting over, then back to themselves (a tester: everything).
+  shop = (await call('POST', '/api/shop/test-reset', t)).body;
+  assert.equal(shop.styles.find(s => s.id === 'neon').usable, false);
+  assert.equal(shop.styles.find(s => s.id === 'frost').state, 'claimable');
+  shop = (await call('PUT', '/api/shop/preview', t, { as: 'me' })).body;
+  assert.equal(shop.status, 'open');
+  assert.equal((await call('GET', '/api/me', t)).body.profile.cardStyle, 'mix_midnight_neon_none');
+});
+
+test('no test purchases outside test mode, and seasons end', async () => {
+  let clock = Date.parse('2027-03-01T12:00:00Z');
+  const { call, signUp } = await start({ enabled: true, everyone: true, now: () => clock });
+  const boss = await signUp('boss@example.com', 'boss');
+  await call('PUT', '/api/shop/preview', boss.token, { as: 'expired' });
+  assert.equal((await call('POST', '/api/shop/test-buy', boss.token, { kind: 'style', item: 'holo' })).status, 403);
+  assert.equal((await call('POST', '/api/shop/claim', boss.token, { style: 'frost' })).status, 410);
+  const shop = (await call('GET', '/api/shop', boss.token)).body;
+  assert.equal(shop.styles.find(s => s.id === 'frost').state, 'gone');
+});

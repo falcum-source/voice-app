@@ -1,0 +1,228 @@
+// The shop: profile card styles to buy (one at a time or in bundles), seasonal cards to claim for free while their
+// season lasts, a 7-day trial of everything for new accounts, and a membership (every paid style and 1440p streaming).
+//
+// For now it's hidden: it only shows on a server with the shop on (SHOP=1; on by itself on the test site), and there
+// only to Destinova's admins, who pick in the shop whom they see it as (a tester, a new account in its trial, one whose
+// trial is over). Nobody else is held to it: everyone keeps every style as before. SHOP_EVERYONE=1 (at launch) holds
+// everyone who isn't a tester to it.
+//
+// Paying is only pretend so far (test purchases: the item is given, no money changes hands), and only where the shop is
+// in test mode (the test site). Real payments (Apple's in-app purchases, Google Play, Stripe or Mollie) come later and
+// record their purchases the same way, with their own `source`.
+
+export const TRIAL_MS = 7 * 864e5;
+export const MEMBERSHIP_MS = 30 * 864e5;
+
+/** Prices in euro cents. */
+export const PRICES = { style: 99, bundle: 299, membership: 399 };
+
+/** Free for everyone: the plain card, the banner colour, your own gradient and the simple gradients. */
+export const FREE_STYLES = ['plain', 'banner', 'custom', 'midnight', 'sunset', 'ocean', 'forest'];
+
+/** Paid styles (each PRICES.style), with the effect each brings (for cards put together in the Customise menu). */
+export const PAID_STYLES = {
+  sakura: null, gold: null, neon: null, holo: null, ember: null, aurora: null, storm: 'lightning', smoke: 'smoke',
+  inferno: 'fire', waves: 'water', dice: 'dice', jackpot: 'slots', 'royal-flush': 'cards', roulette: 'roulette',
+  shootout: 'bullets', pixel: 'pixels',
+};
+
+/** Bundles of 5 paid styles (each PRICES.bundle). What's in one is fixed and shown: never anything random. */
+export const BUNDLES = [
+  { id: 'glow', name: 'Glow pack', styles: ['gold', 'neon', 'holo', 'ember', 'aurora'] },
+  { id: 'casino', name: 'Casino pack', styles: ['dice', 'jackpot', 'royal-flush', 'roulette', 'shootout'] },
+  { id: 'elements', name: 'Elements pack', styles: ['storm', 'smoke', 'inferno', 'waves', 'sakura'] },
+];
+
+/**
+ * Seasonal cards: free to claim until `until`, kept for good once claimed; not claimable (or for sale) after that.
+ * Each style with the effect it brings.
+ */
+export const SEASONS = [
+  {
+    id: 'winter-2026', name: 'Winter', until: Date.parse('2027-02-01T00:00:00+01:00'),
+    styles: { christmas: 'lights', evergreen: 'snow', 'candy-cane': null, gingerbread: 'lights', snowfall: 'snow', frost: 'snow' },
+  },
+];
+
+const seasonalStyles = Object.fromEntries(SEASONS.flatMap(s => Object.entries(s.styles).map(([id, decor]) => [id, { season: s, decor }])));
+const decorOf = id => PAID_STYLES[id] ?? seasonalStyles[id]?.decor ?? null;
+/** Whether a style is one the shop knows (and so may be locked). Others (from a newer app) are left alone. */
+const known = id => FREE_STYLES.includes(id) || id in PAID_STYLES || id in seasonalStyles;
+
+/** Whether a saved card style (a style's id, custom-rrggbb-rrggbb, or mix_<colours>_<frame>_<effect>) only uses styles
+ * in `allowed` (a function of a style's id). */
+export function styleAllowed(style, allowed) {
+  if (style == null || style === 'plain' || /^custom-[0-9a-f]{6}-[0-9a-f]{6}$/.test(style)) return true;
+  const ok = id => !known(id) || FREE_STYLES.includes(id) || allowed(id);
+  const mix = /^mix_([^_]+)_([^_]+)_([^_]+)$/.exec(style);
+  if (!mix) return ok(style);
+  const [, colours, frame, decor] = mix;
+  if (!/^[0-9a-f]{6}-[0-9a-f]{6}$/.test(colours) && !ok(colours)) return false;
+  if (frame !== 'none' && !ok(frame)) return false;
+  if (decor === 'none') return true;
+  // An effect comes with the styles that have it: any of them will do.
+  const with_ = [...Object.keys(PAID_STYLES), ...Object.keys(seasonalStyles)].filter(id => decorOf(id) === decor);
+  return with_.length === 0 || with_.some(ok);
+}
+
+export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, everyone = false, testMode = false }) {
+  db.exec(`CREATE TABLE IF NOT EXISTS shop_items (
+    id INTEGER PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,            -- 'style', 'bundle', 'membership' or 'claim' (a seasonal card)
+    item TEXT NOT NULL,            -- the style's or bundle's id; 'member' for a membership
+    source TEXT NOT NULL,          -- 'test' (pretend), later 'apple', 'google', 'stripe'...
+    created_at INTEGER NOT NULL,
+    until INTEGER                  -- a membership's end; null: for good
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS shop_items_user ON shop_items (user_id)');
+  // Whom an admin sees the shop as: null (themselves), 'trial' (a new account in its trial, from preview_at) or
+  // 'expired' (a new account whose trial is over).
+  for (const column of ['shop_preview TEXT', 'shop_preview_at INTEGER']) {
+    const name = column.split(' ')[0];
+    if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === name)) db.exec(`ALTER TABLE users ADD COLUMN ${column}`);
+  }
+  const q = {
+    items: db.prepare('SELECT kind, item, until FROM shop_items WHERE user_id = ?'),
+    add: db.prepare('INSERT INTO shop_items (user_id, kind, item, source, created_at, until) VALUES (?, ?, ?, ?, ?, ?)'),
+    member: db.prepare("SELECT max(until) AS until FROM shop_items WHERE user_id = ? AND kind = 'membership'"),
+    endMember: db.prepare("UPDATE shop_items SET until = ? WHERE user_id = ? AND kind = 'membership' AND until > ?"),
+    clearTest: db.prepare("DELETE FROM shop_items WHERE user_id = ? AND source = 'test'"),
+    preview: db.prepare('SELECT shop_preview, shop_preview_at FROM users WHERE id = ?'),
+    setPreview: db.prepare('UPDATE users SET shop_preview = ?, shop_preview_at = ? WHERE id = ?'),
+  };
+
+  /** Whether the shop shows for this person at all. */
+  const shown = user => enabled && Boolean(user) && (everyone || isAdmin(user));
+
+  /**
+   * Where this person stands: null when the shop doesn't hold them to anything (every style, 1440p: as before);
+   * otherwise { tester, trialUntil, memberUntil, owned (Set of style ids), claimed (Set), preview }.
+   */
+  function standing(user) {
+    if (!shown(user)) return null;
+    const p = q.preview.get(user.id) ?? {};
+    const preview = isAdmin(user) && (p.shop_preview === 'trial' || p.shop_preview === 'expired') ? p.shop_preview : null;
+    // Testers (everyone from before Destinova went public) keep everything, unless an admin looks as someone new.
+    const tester = !preview && isTester(user);
+    if (!tester && !preview && !everyone) return null;
+    const trialFrom = preview === 'trial' ? (p.shop_preview_at ?? now()) : preview === 'expired' ? -Infinity : user.created_at;
+    const owned = new Set();
+    const claimed = new Set();
+    for (const row of q.items.all(user.id)) {
+      if (row.kind === 'style') owned.add(row.item);
+      if (row.kind === 'bundle') for (const s of BUNDLES.find(b => b.id === row.item)?.styles ?? []) owned.add(s);
+      if (row.kind === 'claim') claimed.add(row.item);
+    }
+    const memberUntil = q.member.get(user.id)?.until ?? null;
+    return { tester, preview, trialUntil: trialFrom + TRIAL_MS, memberUntil: memberUntil > now() ? memberUntil : null, owned, claimed };
+  }
+
+  const inTrial = s => s.trialUntil > now();
+  /** Whether everything (every style, 1440p) is open to them now. */
+  const allOpen = s => !s || s.tester || inTrial(s);
+
+  /** Whether they may use a style (by id) now. */
+  function mayUse(s, id) {
+    if (allOpen(s) || FREE_STYLES.includes(id) || !known(id)) return true;
+    if (id in seasonalStyles) return s.claimed.has(id);
+    return s.owned.has(id) || Boolean(s.memberUntil);
+  }
+
+  /** Whether they may use this saved card style (see styleAllowed). */
+  const cardStyleAllowed = (user, style) => {
+    const s = standing(user);
+    return !s || styleAllowed(style, id => mayUse(s, id));
+  };
+
+  function shape(user) {
+    const s = standing(user);
+    const t = now();
+    const season = id => seasonalStyles[id]?.season;
+    const state = id => (FREE_STYLES.includes(id) ? 'free'
+      : season(id) ? (s?.claimed.has(id) ? 'claimed' : season(id).until > t ? 'claimable' : 'gone')
+      : s?.owned.has(id) ? 'owned' : 'for-sale');
+    return {
+      shown: true,
+      test: testMode,
+      admin: isAdmin(user),
+      preview: s?.preview ?? null,
+      // How they stand: 'open' (nothing held back: a tester, or the shop doesn't apply to them), 'trial', 'member' or
+      // 'basic'.
+      status: !s || s.tester ? 'open' : inTrial(s) ? 'trial' : s.memberUntil ? 'member' : 'basic',
+      tester: !s || s.tester,
+      trialUntil: s && !s.tester ? s.trialUntil : null,
+      memberUntil: s?.memberUntil ?? null,
+      stream1440: allOpen(s) || Boolean(s.memberUntil),
+      prices: PRICES,
+      currency: 'EUR',
+      styles: [
+        ...FREE_STYLES.filter(id => id !== 'custom').map(id => ({ id, state: 'free', usable: true })),
+        ...Object.keys(PAID_STYLES).map(id => ({ id, state: state(id), usable: mayUse(s, id), price: PRICES.style })),
+        ...Object.keys(seasonalStyles).map(id => ({ id, state: state(id), usable: mayUse(s, id), season: season(id).id,
+          seasonName: season(id).name, until: season(id).until })),
+      ],
+      bundles: BUNDLES.map(b => ({ ...b, price: PRICES.bundle, owned: b.styles.every(id => s?.owned.has(id)) })),
+      membership: { price: PRICES.membership, days: MEMBERSHIP_MS / 864e5, perks: ['Every paid style', '1440p, 60 fps streaming at 16 Mbit/s'] },
+    };
+  }
+
+  function routes(app, { auth, route, limiter }) {
+    const shopUser = req => {
+      if (!shown(req.user)) fail(404, 'Not found.');
+      return req.user;
+    };
+    const limit = limiter(120, 3600e3, req => req.user.id);
+    app.get('/api/shop', auth, route(req => (shown(req.user) ? shape(req.user) : { shown: false })));
+    // Claims a seasonal card while its season lasts (free; kept for good).
+    app.post('/api/shop/claim', auth, limit, route(req => {
+      const user = shopUser(req);
+      const id = String(req.body?.style ?? '');
+      const season = seasonalStyles[id]?.season;
+      if (!season) fail(400, 'That card can\'t be claimed.');
+      if (season.until <= now()) fail(410, 'That card\'s season is over.');
+      if (!standing(user)?.claimed.has(id)) q.add.run(user.id, 'claim', id, 'free', now(), null);
+      return shape(user);
+    }));
+    // A pretend purchase (test mode only): the style, bundle or a month of membership is given; no money is taken.
+    app.post('/api/shop/test-buy', auth, limit, route(req => {
+      const user = shopUser(req);
+      if (!testMode) fail(403, 'Test purchases are only on the test site.');
+      const kind = String(req.body?.kind ?? '');
+      const item = String(req.body?.item ?? '');
+      if (kind === 'style' && item in PAID_STYLES) q.add.run(user.id, 'style', item, 'test', now(), null);
+      else if (kind === 'bundle' && BUNDLES.some(b => b.id === item)) q.add.run(user.id, 'bundle', item, 'test', now(), null);
+      else if (kind === 'membership') {
+        const from = Math.max(now(), q.member.get(user.id)?.until ?? 0);
+        q.add.run(user.id, 'membership', 'member', 'test', now(), from + MEMBERSHIP_MS);
+      } else fail(400, 'Nothing like that is for sale.');
+      return shape(user);
+    }));
+    // Test mode: ends the membership now, to try what happens after.
+    app.post('/api/shop/test-end-membership', auth, limit, route(req => {
+      const user = shopUser(req);
+      if (!testMode) fail(403, 'Only on the test site.');
+      q.endMember.run(now(), user.id, now());
+      return shape(user);
+    }));
+    // Test mode: forgets your test purchases and claims, to start over.
+    app.post('/api/shop/test-reset', auth, limit, route(req => {
+      const user = shopUser(req);
+      if (!testMode) fail(403, 'Only on the test site.');
+      q.clearTest.run(user.id);
+      db.prepare("DELETE FROM shop_items WHERE user_id = ? AND kind = 'claim'").run(user.id);
+      return shape(user);
+    }));
+    // Admins: whom they see the shop as ('me', 'trial': a new account's trial starting now, 'expired').
+    app.put('/api/shop/preview', auth, limit, route(req => {
+      const user = shopUser(req);
+      if (!isAdmin(user)) fail(403, 'Admins only.');
+      const as = req.body?.as;
+      if (!['me', 'trial', 'expired'].includes(as)) fail(400, 'Pick me, trial or expired.');
+      q.setPreview.run(as === 'me' ? null : as, as === 'trial' ? now() : null, user.id);
+      return shape(user);
+    }));
+  }
+
+  return { routes, shown, standing, cardStyleAllowed, shape, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
+}
