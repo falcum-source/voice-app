@@ -1,23 +1,23 @@
-// The picture an invite link shows when it's shared in another app (Discord, WhatsApp, ...): the same card the app
-// shows for an invite (app/lib/ui/app_links.dart), drawn three times as big: "YOU'VE BEEN INVITED TO JOIN A SERVER",
-// the banner, the server's picture, its name, "● 3 Online ● 6 Members" and a Join button in the server's colours.
+// The picture an invite link shows when it's shared in another app (Discord, WhatsApp, ...): the card the app shows
+// for an invite (app/lib/ui/app_links.dart), drawn bigger: the banner, the server's picture, its name,
+// "● 3 Online ● 6 Members" and a Join button in the server's colours. The words "You're invited to …" are the link's
+// title, above the picture. A GIF banner or server picture moves in it too (an animated GIF, drawn a bit smaller).
 // Drawn with sharp (an optional package): without it, the link shows the banner as before.
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const S = 3; // the app's card is 400 wide
-const W = 400 * S, PAD = 14 * S, BANNER_H = 110 * S, ICON = 52 * S, BTN_H = 40 * S, BTN_MIN = 84 * S;
 const BG = '#191B20', MUTED = '#B6BBC5', ACCENT = '#C9F569', ACCENT_INK = '#182509';
 const FONTS = { bold: fileURLToPath(new URL('./fonts/Inter-Bold.ttf', import.meta.url)),
   semibold: fileURLToPath(new URL('./fonts/Inter-SemiBold.ttf', import.meta.url)) };
 // The colours of letter pictures, as Avatar.colorFor in the app.
 const LETTER_COLOURS = ['#8B5CF6', '#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#EC4899', '#14B8A6'];
+// A moving card: at most this many frames (about 6 seconds of a GIF), so it stays quick to draw and small to send.
+const MAX_FRAMES = 150;
 
 // sharp is looked for once, when the server starts.
 let drawable = false;
 const sharpLoaded = import('sharp').then(m => (drawable = existsSync(FONTS.bold) && existsSync(FONTS.semibold)) ? m.default : null,
   () => null);
-const loadSharp = () => sharpLoaded;
 /// Whether cards can be drawn here (sharp and the fonts are there; false until that's been looked at).
 export const canDrawCards = () => drawable;
 
@@ -30,14 +30,14 @@ const luminance = colour => {
 };
 
 // One line of text as a picture (transparent around it), cut short with "…" to fit [max] pixels.
-async function text(sharp, words, { weight = 'bold', size, colour, spacing = 0, max = Infinity }) {
+async function text(sharp, words, { weight = 'bold', size, colour, max = Infinity }) {
   const draw = async s => {
-    const span = `<span foreground="${colour}" letter_spacing="${Math.round(spacing * 1024)}">${xml(s)}</span>`;
-    const { data, info } = await sharp({ text: { text: span, font: `Inter ${weight === 'bold' ? 'Bold' : 'SemiBold'} ${size}px`, fontfile: FONTS[weight], rgba: true, dpi: 72 } })
+    const { data, info } = await sharp({ text: { text: `<span foreground="${colour}">${xml(s)}</span>`,
+      font: `Inter ${weight === 'bold' ? 'Bold' : 'SemiBold'} ${size}px`, fontfile: FONTS[weight], rgba: true, dpi: 72 } })
       .png().toBuffer({ resolveWithObject: true });
     return { data, width: info.width, height: info.height };
   };
-  let out = await draw(words);
+  const out = await draw(words);
   if (out.width <= max) return out;
   const chars = [...words];
   let lo = 0, hi = chars.length;
@@ -48,87 +48,108 @@ async function text(sharp, words, { weight = 'bold', size, colour, spacing = 0, 
   return draw(chars.slice(0, lo).join('').trimEnd() + '…');
 }
 
-const rounded = (w, h, r, fill = '#fff') =>
-  Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" rx="${r}" ry="${r}" fill="${fill}"/></svg>`);
+const svg = (w, h, inner) => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">${inner}</svg>`);
+const rounded = (w, h, r, fill = '#fff') => svg(w, h, `<rect width="${w}" height="${h}" rx="${r}" ry="${r}" fill="${fill}"/>`);
 
-// A picture cut to [w]×[h] (cover) with rounded corners; null if it can't be read.
-async function roundedPicture(sharp, bytes, w, h, r) {
+// A picture's frames (one for a still picture), cut to [w]×[h] (cover) with rounded corners, and how long each shows.
+// null if it can't be read.
+async function frames(sharp, bytes, w, h, r, moving) {
   try {
-    return await sharp(Buffer.from(bytes)).resize(w, h, { fit: 'cover' })
-      .composite([{ input: rounded(w, h, r), blend: 'dest-in' }]).png().toBuffer();
+    const input = Buffer.from(bytes);
+    const meta = await sharp(input).metadata();
+    const count = moving ? Math.min(meta.pages ?? 1, MAX_FRAMES) : 1;
+    const out = [];
+    for (let page = 0; page < count; page++) {
+      out.push(await sharp(input, { page }).resize(w, h, { fit: 'cover' })
+        .composite([{ input: rounded(w, h, r), blend: 'dest-in' }]).png().toBuffer());
+    }
+    const delays = count > 1 ? (meta.delay ?? []).slice(0, count).map(d => (d > 10 ? d : 100)) : [];
+    return { pictures: out, delays };
   } catch { return null; }
 }
 
-/// The card as a PNG, or null without sharp. [banner] and [icon]: the pictures' bytes, if the server has them.
-/// [button]: { color, effect } as the server's owner styled it.
+const pagesOf = async (sharp, bytes) => {
+  try { return bytes ? (await sharp(Buffer.from(bytes)).metadata()).pages ?? 1 : 1; } catch { return 1; }
+};
+
+/// The card, or null without sharp: { bytes, type } (a PNG, or a GIF when the banner or picture moves).
+/// [banner] and [icon]: the pictures' bytes, if the server has them. [button]: { color, effect } as the owner styled it.
 export async function inviteCard({ name, online = null, members, banner = null, icon = null, button = {} }) {
-  const sharp = await loadSharp();
+  const sharp = await sharpLoaded;
   if (!sharp) return null;
+  const moving = (await pagesOf(sharp, banner)) > 1 || (await pagesOf(sharp, icon)) > 1;
+  const S = moving ? 1.5 : 3; // the app's card is 400 wide
+  const u = n => Math.round(n * S);
+  const W = u(400), PAD = u(14), BANNER_H = u(110), ICON = u(52), BTN_H = u(40), BTN_MIN = u(84);
+
   const layers = [];
   let y = PAD;
-  const header = await text(sharp, 'YOU’VE BEEN INVITED TO JOIN A SERVER', { size: 11 * S, colour: MUTED, spacing: .6 * S });
-  layers.push({ input: header.data, left: PAD, top: y });
-  y += header.height + 10 * S;
-  const bannerPicture = banner && await roundedPicture(sharp, banner, W - 2 * PAD, BANNER_H, 8 * S);
-  if (bannerPicture) {
-    layers.push({ input: bannerPicture, left: PAD, top: y });
-    y += BANNER_H + 12 * S;
-  }
+  const bannerFrames = banner && await frames(sharp, banner, W - 2 * PAD, BANNER_H, u(8), moving);
+  const bannerTop = y;
+  if (bannerFrames) y += BANNER_H + u(12);
   const rowTop = y;
   // The server's picture, else its first letters on a colour.
-  let iconPicture = icon && await roundedPicture(sharp, icon, ICON, ICON, Math.round(ICON * .26));
-  if (!iconPicture) {
+  let iconFrames = icon && await frames(sharp, icon, ICON, ICON, Math.round(ICON * .26), moving);
+  if (!iconFrames) {
     const colour = LETTER_COLOURS[[...String(name)].join('').split('').reduce((a, c) => a + c.charCodeAt(0), 0) % LETTER_COLOURS.length];
     const letters = await text(sharp, [...String(name).trim()].slice(0, 2).join('').toUpperCase() || '?',
       { size: Math.round(ICON * .34), colour: '#FFFFFF' });
-    iconPicture = await sharp(rounded(ICON, ICON, Math.round(ICON * .26), colour))
+    iconFrames = { delays: [], pictures: [await sharp(rounded(ICON, ICON, Math.round(ICON * .26), colour))
       .composite([{ input: letters.data, left: Math.round((ICON - letters.width) / 2), top: Math.round((ICON - letters.height) / 2) }])
-      .png().toBuffer();
+      .png().toBuffer()] };
   }
-  layers.push({ input: iconPicture, left: PAD, top: rowTop });
 
   // The Join button, on the right.
   const rainbow = button.effect === 'rainbow';
   const fill = button.color == null ? ACCENT : hex(button.color);
   const ink = rainbow ? '#000000' : button.color == null ? ACCENT_INK : luminance(fill) > .45 ? '#000000' : '#FFFFFF';
-  const label = await text(sharp, 'Join', { size: 14 * S, colour: ink });
-  const btnW = Math.max(BTN_MIN, label.width + 32 * S);
+  const label = await text(sharp, 'Join', { size: u(14), colour: ink });
+  const btnW = Math.max(BTN_MIN, label.width + u(32));
   const btnLeft = W - PAD - btnW, btnTop = rowTop + Math.round((ICON - BTN_H) / 2);
-  const paint = rainbow
-    ? `<defs><linearGradient id="g"><stop offset="0" stop-color="#FF7373"/><stop offset=".5" stop-color="#FFFF73"/><stop offset="1" stop-color="#73FF73"/></linearGradient></defs>`
-    : '';
-  const glow = button.effect === 'glow' ? 14 * S : 0;
-  const btnSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${btnW + 2 * glow}" height="${BTN_H + 2 * glow}">${paint}` +
+  const glow = button.effect === 'glow' ? u(14) : 0;
+  layers.push({ left: btnLeft - glow, top: btnTop - glow, input: svg(btnW + 2 * glow, BTN_H + 2 * glow,
+    (rainbow ? '<defs><linearGradient id="g"><stop offset="0" stop-color="#FF7373"/><stop offset=".5" stop-color="#FFFF73"/><stop offset="1" stop-color="#73FF73"/></linearGradient></defs>' : '') +
     (glow ? `<defs><filter id="b" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="${glow / 2.5}"/></filter></defs>` +
-      `<rect x="${glow}" y="${glow}" width="${btnW}" height="${BTN_H}" rx="${10 * S}" fill="${fill}" opacity=".7" filter="url(#b)"/>` : '') +
-    `<rect x="${glow}" y="${glow}" width="${btnW}" height="${BTN_H}" rx="${10 * S}" fill="${rainbow ? 'url(#g)' : fill}"/></svg>`;
-  layers.push({ input: Buffer.from(btnSvg), left: btnLeft - glow, top: btnTop - glow });
+      `<rect x="${glow}" y="${glow}" width="${btnW}" height="${BTN_H}" rx="${u(10)}" fill="${fill}" opacity=".7" filter="url(#b)"/>` : '') +
+    `<rect x="${glow}" y="${glow}" width="${btnW}" height="${BTN_H}" rx="${u(10)}" fill="${rainbow ? 'url(#g)' : fill}"/>`) });
   layers.push({ input: label.data, left: btnLeft + Math.round((btnW - label.width) / 2), top: btnTop + Math.round((BTN_H - label.height) / 2) });
 
   // The name and the counts, between the picture and the button.
-  const textLeft = PAD + ICON + 12 * S, textMax = btnLeft - 12 * S - textLeft;
-  const title = await text(sharp, name, { size: 16 * S, colour: '#FFFFFF', max: textMax });
+  const textLeft = PAD + ICON + u(12), textMax = btnLeft - u(12) - textLeft;
+  const title = await text(sharp, name, { size: u(16), colour: '#FFFFFF', max: textMax });
   const counts = [];
   if (online != null) counts.push(['#3BA55C', `${online} Online`]);
   counts.push(['#80848E', `${members} ${members === 1 ? 'Member' : 'Members'}`]);
-  const countPictures = await Promise.all(counts.map(([, words]) => text(sharp, words, { weight: 'semibold', size: 13 * S, colour: MUTED })));
+  const countPictures = await Promise.all(counts.map(([, words]) => text(sharp, words, { weight: 'semibold', size: u(13), colour: MUTED })));
   const lineH = Math.max(...countPictures.map(p => p.height));
-  const blockH = title.height + 2 * S + lineH;
-  const titleTop = rowTop + Math.round((ICON - blockH) / 2);
+  const titleTop = rowTop + Math.round((ICON - (title.height + u(2) + lineH)) / 2);
   layers.push({ input: title.data, left: textLeft, top: titleTop });
   let x = textLeft;
-  const countTop = titleTop + title.height + 2 * S;
-  const dot = 8 * S;
+  const countTop = titleTop + title.height + u(2);
+  const dot = u(8);
   for (const [i, [colour]] of counts.entries()) {
     const p = countPictures[i];
-    if (x + dot + 5 * S + p.width > btnLeft - 12 * S) break;
-    layers.push({ input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${dot}" height="${dot}"><circle cx="${dot / 2}" cy="${dot / 2}" r="${dot / 2}" fill="${colour}"/></svg>`),
+    if (x + dot + u(5) + p.width > btnLeft - u(12)) break;
+    layers.push({ input: svg(dot, dot, `<circle cx="${dot / 2}" cy="${dot / 2}" r="${dot / 2}" fill="${colour}"/>`),
       left: x, top: countTop + Math.round((lineH - dot) / 2) });
-    x += dot + 5 * S;
+    x += dot + u(5);
     layers.push({ input: p.data, left: x, top: countTop + Math.round((lineH - p.height) / 2) });
-    x += p.width + 12 * S;
+    x += p.width + u(12);
   }
 
   const H = rowTop + ICON + PAD;
-  return sharp(rounded(W, H, 12 * S, BG)).composite(layers).png().toBuffer();
+  const frame = async i => {
+    const moved = [];
+    if (bannerFrames) moved.push({ input: bannerFrames.pictures[i % bannerFrames.pictures.length], left: PAD, top: bannerTop });
+    moved.push({ input: iconFrames.pictures[i % iconFrames.pictures.length], left: PAD, top: rowTop });
+    return sharp(rounded(W, H, u(12), BG)).composite([...moved, ...layers]);
+  };
+  // The frames follow whichever picture has more of them; the other loops along.
+  const lead = [bannerFrames, iconFrames].filter(Boolean).sort((a, b) => b.pictures.length - a.pictures.length)[0];
+  if (lead.pictures.length < 2) return { bytes: await (await frame(0)).png().toBuffer(), type: 'image/png' };
+  const pictures = [];
+  for (let i = 0; i < lead.pictures.length; i++) pictures.push(await (await frame(i)).png().toBuffer());
+  const bytes = await sharp(pictures, { join: { animated: true } })
+    .gif({ delay: lead.delays.length === pictures.length ? lead.delays : 100, loop: 0, effort: 1, reuse: false, interFrameMaxError: 8 }).toBuffer();
+  return { bytes, type: 'image/gif' };
 }
