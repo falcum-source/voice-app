@@ -1781,8 +1781,17 @@ class _NoTransitions extends PageTransitionsBuilder {
 }
 
 
-/// For a bar at the bottom of the screen (the message box): like SafeArea, but only a little of the home indicator's
-/// gap is kept under it, so the bar sits low, just clear of the indicator, with no empty band below (as your bar).
+/// The gap a bar at the bottom edge of the screen (the message box, your bar) keeps under its contents. On an iPhone
+/// or iPad the inset there is the home indicator's: only a little of it, so the bar sits low, just clear of the
+/// indicator, with no empty band below. On Android it's the navigation buttons or a tablet's taskbar, which are drawn
+/// over the app: all of it, or the bar is hidden behind them. Keep the two apart.
+double bottomBarInset(BuildContext context) {
+  final inset = MediaQuery.paddingOf(context).bottom;
+  return defaultTargetPlatform == TargetPlatform.iOS ? inset * .4 : inset;
+}
+
+/// For a bar at the bottom of the screen (the message box): like SafeArea, with [bottomBarInset] under it (as your
+/// bar).
 class BottomBarSafeArea extends StatelessWidget {
   const BottomBarSafeArea({super.key, required this.child});
   final Widget child;
@@ -1791,7 +1800,7 @@ class BottomBarSafeArea extends StatelessWidget {
   Widget build(BuildContext context) => SafeArea(
     top: false,
     bottom: false,
-    child: Padding(padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom * .4), child: child),
+    child: Padding(padding: EdgeInsets.only(bottom: bottomBarInset(context)), child: child),
   );
 }
 

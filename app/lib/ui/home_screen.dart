@@ -3569,8 +3569,10 @@ class MembersView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // On Android the last members scroll clear of the navigation buttons or a tablet's taskbar (drawn over the app).
+    final under = defaultTargetPlatform == TargetPlatform.android ? MediaQuery.paddingOf(context).bottom : 0.0;
     return ListView(
-      padding: EdgeInsets.all(compact ? 10 : 16),
+      padding: EdgeInsets.all(compact ? 10 : 16).add(EdgeInsets.only(bottom: under)),
       children: [
         if (showHeader) ...[
           Text(group.name, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
@@ -3842,9 +3844,9 @@ class UserBar extends StatelessWidget {
     final custom = state.user == null ? null : state.customStatusOf(state.user!);
     // Your own moving picture plays while the mouse is over this bar.
     // On a phone the bar runs down to the bottom edge, its buttons low, just clear of the home indicator (the whole
-    // safe-area gap under them would leave an empty band).
+    // safe-area gap under them would leave an empty band); on Android, above the navigation buttons or the taskbar.
     final inset = MediaQuery.paddingOf(context);
-    final below = inset.bottom * .4;
+    final below = bottomBarInset(context);
     return PlayGifsOnHover(
       child: SnowLedge(
         child: Container(
