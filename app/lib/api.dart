@@ -38,6 +38,7 @@ class User {
     this.nickname,
     this.customStatus,
     this.activity,
+    this.streaming,
   });
   final String id;
   final String username;
@@ -70,6 +71,7 @@ class User {
     nickname: nickname,
     customStatus: customStatus,
     activity: activity,
+    streaming: streaming,
   );
 
   /// The short line they set to show under their name ("🎮 Playing Valorant"), if they set one.
@@ -86,10 +88,14 @@ class User {
     nickname: nickname,
     customStatus: customStatus,
     activity: activity,
+    streaming: streaming,
   );
 
   /// What they're playing now (the Windows app sees the game running), if anything.
   final Activity? activity;
+
+  /// Sharing their screen in a call right now, if they are.
+  final Streaming? streaming;
 
   /// In a server's member list, when the server has levels on: their level there.
   final int? level;
@@ -114,6 +120,7 @@ class User {
     nickname: json['nickname'] as String?,
     customStatus: CustomStatus.fromJson(json['customStatus']),
     activity: Activity.fromJson(json['activity']),
+    streaming: Streaming.fromJson(json['streaming']),
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -128,6 +135,7 @@ class User {
     if (nickname != null) 'nickname': nickname,
     if (customStatus != null) 'customStatus': customStatus!.toJson(),
     if (activity != null) 'activity': activity!.toJson(),
+    if (streaming != null) 'streaming': streaming!.toJson(),
   };
 }
 
@@ -167,6 +175,62 @@ class Activity {
     'name': name,
     'since': since.millisecondsSinceEpoch,
     'icon': ?iconId,
+  };
+}
+
+/// Someone sharing their screen in a call right now ("Streaming now"): since when and, on their profile card when
+/// it's a call you can see, where: a server's voice room, or a DM's or group chat's call.
+class Streaming {
+  const Streaming(
+    this.since, {
+    this.serverId,
+    this.serverName,
+    this.roomId,
+    this.roomName,
+    this.callId,
+    this.canJoin = true,
+  });
+  final DateTime since;
+
+  /// In a server's voice room you can see: the server and the room.
+  final String? serverId;
+  final String? serverName;
+  final String? roomId;
+  final String? roomName;
+
+  /// In the call of a DM or group chat you're in: that chat.
+  final String? callId;
+
+  /// False for a room you see but can't join (only some roles can).
+  final bool canJoin;
+
+  /// Whether you can go and watch it.
+  bool get canWatch => callId != null || (serverId != null && roomId != null && canJoin);
+
+  /// From the server's `streaming` (absent, or from an older server: null).
+  static Streaming? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final since = json['since'];
+    String? text(String key) => json[key] is String ? json[key] as String : null;
+    return Streaming(
+      since is num ? DateTime.fromMillisecondsSinceEpoch(since.toInt()) : DateTime.now(),
+      serverId: text('server'),
+      serverName: text('serverName'),
+      roomId: text('room'),
+      roomName: text('roomName'),
+      callId: text('call'),
+      canJoin: json['canJoin'] != false,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'since': since.millisecondsSinceEpoch,
+    'server': ?serverId,
+    'serverName': ?serverName,
+    'room': ?roomId,
+    'roomName': ?roomName,
+    'call': ?callId,
+    if (!canJoin) 'canJoin': false,
   };
 }
 
@@ -2301,6 +2365,11 @@ class Api {
       if (activity.icon != null) 'icon': base64Encode(activity.icon!),
     },
   });
+
+  /// You're sharing your screen in a server's voice room ([roomId]) or a DM's or group chat's call ([callId]), so
+  /// others see "Streaming now" on your profile card; neither: you stopped.
+  Future<void> setStreaming({String? roomId, String? callId}) =>
+      _send('PUT', '/api/me/streaming', {'room': ?roomId, 'call': ?callId});
 
   /// The icon of what [userId] is doing now ([iconId] from their activity).
   Future<Uint8List?> activityIcon(String userId, String iconId) =>

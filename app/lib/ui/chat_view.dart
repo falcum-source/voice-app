@@ -188,6 +188,7 @@ class _ChannelTitle extends StatelessWidget {
             Avatar(other.username, size: 32, status: state.statusOf(other), statusRing: surfaceColor),
             custom: custom,
             activity: other.activity,
+            streaming: other.streaming != null,
             person: other.username,
           );
         },
@@ -198,7 +199,16 @@ class _ChannelTitle extends StatelessWidget {
 
   /// [person]: in a DM, the other person's username (their name shows in the font they picked for it).
   /// [activity]: what they're playing (or the app they added) right now; shown in place of their custom status.
-  Widget _row(BuildContext context, Widget? picture, {CustomStatus? custom, Activity? activity, String? person}) => Row(
+  /// [streaming]: they're sharing their screen in a call right now; shown before all of that ("Streaming Hollow
+  /// Knight" when they're in a game, else "Streaming now").
+  Widget _row(
+    BuildContext context,
+    Widget? picture, {
+    CustomStatus? custom,
+    Activity? activity,
+    bool streaming = false,
+    String? person,
+  }) => Row(
     children: [
       if (picture != null)
         picture
@@ -224,7 +234,23 @@ class _ChannelTitle extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: person == null ? _titleStyle : nameStyleOf(person, _titleStyle),
             ),
-            if (activity != null)
+            if (streaming)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.live_tv_rounded, size: 14, color: danger),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      activity != null && activity.kind != 'using' ? 'Streaming ${activity.name}' : 'Streaming now',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: mutedText, fontSize: 12, height: 1.2),
+                    ),
+                  ),
+                ],
+              )
+            else if (activity != null)
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [

@@ -1,4 +1,5 @@
 import 'package:destinova/activity.dart';
+import 'package:destinova/api.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -46,5 +47,20 @@ void main() {
     expect(spacedName('iRacing'), 'iRacing');
     expect(spacedName('Hollow Knight'), 'Hollow Knight');
     expect(spacedName('Payday2'), 'Payday2');
+  });
+
+  test('streaming now: where it is only when the server says, and a room you can’t join can’t be watched', () {
+    final room = User.fromJson({
+      'id': 'u1',
+      'username': 'ana#0001',
+      'streaming': {'since': 1765400000000, 'server': 's1', 'serverName': 'Squad', 'room': 'r1', 'roomName': 'General'},
+    }).streaming!;
+    expect(room.since, DateTime.fromMillisecondsSinceEpoch(1765400000000));
+    expect((room.serverName, room.roomName, room.canWatch), ('Squad', 'General', true));
+    expect(Streaming.fromJson({...room.toJson(), 'canJoin': false})!.canWatch, false);
+    expect(Streaming.fromJson({'since': 1765400000000, 'call': 'c1'})!.canWatch, true);
+    // Someone who can't see the call only hears that they're live; an older server says nothing.
+    expect(Streaming.fromJson({'since': 1765400000000})!.canWatch, false);
+    expect(User.fromJson({'id': 'u1', 'username': 'ana#0001'}).streaming, isNull);
   });
 }

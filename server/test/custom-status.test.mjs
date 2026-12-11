@@ -230,3 +230,66 @@ test('an app you added shows with your own text and its icon', async () => {
   await api('PUT', '/api/me/activity', { token: ivy.token, body: { name: null } });
   assert.equal((await fetch(`${base}/api/users/${ivy.id}/activity-icon`, { headers: { authorization: 'Bearer ' + jon.token } })).status, 404);
 });
+
+test('sharing your screen shows as streaming now, with where only to those who can go and watch', async () => {
+  const [host, streamer, friend] = [await person('hosthost'), await person('streamer'), await person('farfriend')];
+  const group = (await api('POST', '/api/groups', { token: host.token, body: { name: 'Stream team' } })).body.group;
+  await api('POST', '/api/groups/join', { token: streamer.token, body: { code: group.inviteCode } });
+  await befriend(streamer, friend);
+  const room = group.rooms[0];
+  const card = async viewer => (await api('GET', `/api/users/${streamer.id}`, { token: viewer.token })).body.user.streaming;
+  const inServer = async () =>
+    (await api('GET', `/api/groups/${group.id}`, { token: host.token })).body.group.members.find(m => m.id === streamer.id).streaming;
+  assert.equal(await card(host), undefined);
+
+  const set = await api('PUT', '/api/me/streaming', { token: streamer.token, body: { room: room.id } });
+  assert.equal(set.status, 200);
+  const since = set.body.streaming.since;
+  assert.ok(Math.abs(since - Date.now()) < 5e3);
+  // Someone in the server sees where; a friend who isn't in it only that she's live.
+  assert.deepEqual(await card(host), { since, server: group.id, serverName: 'Stream team', room: room.id, roomName: room.name });
+  assert.deepEqual(await card(friend), { since });
+  assert.deepEqual(await inServer(), { since });
+  assert.deepEqual((await api('GET', '/api/friends', { token: friend.token })).body.friends.find(f => f.id === streamer.id).streaming, { since });
+  // Said again: the same start.
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal((await api('PUT', '/api/me/streaming', { token: streamer.token, body: { room: room.id } })).body.streaming.since, since);
+
+  // Hidden while she shows as offline.
+  await api('PUT', '/api/me/status', { token: streamer.token, body: { status: 'offline' } });
+  assert.equal(await card(host), undefined);
+  assert.equal(await inServer(), undefined);
+  await api('PUT', '/api/me/status', { token: streamer.token, body: { status: 'online' } });
+  assert.equal((await card(host)).room, room.id);
+
+  // In a DM's call: the one she's calling sees where, the others don't.
+  const { dm } = (await api('POST', '/api/dms', { token: streamer.token, body: { userIds: [friend.id] } })).body;
+  assert.equal((await api('PUT', '/api/me/streaming', { token: streamer.token, body: { call: dm.id } })).status, 200);
+  const inCall = await card(friend);
+  assert.deepEqual(inCall, { since: inCall.since, call: dm.id });
+  assert.deepEqual(Object.keys(await card(host)), ['since']);
+
+  // Not a room or chat of hers: refused. Stopped: gone.
+  assert.equal((await api('PUT', '/api/me/streaming', { token: friend.token, body: { room: room.id } })).status, 404);
+  assert.equal((await api('PUT', '/api/me/streaming', { token: host.token, body: { call: dm.id } })).status, 404);
+  assert.equal((await api('PUT', '/api/me/streaming', { token: streamer.token, body: { call: group.id } })).status, 404);
+  assert.deepEqual((await api('PUT', '/api/me/streaming', { token: streamer.token, body: {} })).body, { streaming: null });
+  assert.equal(await card(friend), undefined);
+});
+
+test('a stream the app stopped saying is over after a while', async () => {
+  const second = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, streamMs: 60 }).listen(0);
+  await new Promise(resolve => second.once('listening', resolve));
+  const at = `http://127.0.0.1:${second.address().port}`;
+  const [ana, ben] = [await person('lapseana', at), await person('lapseben', at)];
+  const group = (await api('POST', '/api/groups', { at, token: ana.token, body: { name: 'Lapse' } })).body.group;
+  await api('POST', '/api/groups/join', { at, token: ben.token, body: { code: group.inviteCode } });
+  const first = (await api('PUT', '/api/me/streaming', { at, token: ben.token, body: { room: group.rooms[0].id } })).body.streaming;
+  assert.ok((await api('GET', `/api/users/${ben.id}`, { at, token: ana.token })).body.user.streaming);
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert.equal((await api('GET', `/api/users/${ben.id}`, { at, token: ana.token })).body.user.streaming, undefined);
+  // Saying it again after that is a new stream.
+  const again = (await api('PUT', '/api/me/streaming', { at, token: ben.token, body: { room: group.rooms[0].id } })).body.streaming;
+  assert.ok(again.since > first.since);
+  second.closeAllConnections(); second.close();
+});

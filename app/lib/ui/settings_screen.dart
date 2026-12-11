@@ -1225,9 +1225,13 @@ class SafetySettings extends StatelessWidget {
       // A builder, so the list changes as soon as someone is unblocked.
       builder: () => [
         const SettingsSection('Who can message you', [_DmMode()]),
-        // Only the Windows app can see which game or app is running (activity.dart).
-        if (Desktop.available)
+        // Only the Windows app can see which game or app is running (activity.dart); every app says when you share
+        // your screen.
+        if (!Desktop.available)
+          SettingsSection('Activity', [_streamingSwitch(state)])
+        else
           SettingsSection('Activity', [
+            _streamingSwitch(state),
             AppSwitchTile(
               value: state.shareActivity,
               onChanged: state.setShareActivity,
@@ -3244,6 +3248,18 @@ class _AppIcon extends StatelessWidget {
 }
 
 /// Asks for the text to show for an app (starting as [text]); null if cancelled or left empty.
+/// Privacy & safety → Activity: whether others see "Streaming now" on your profile card while you share your screen.
+Widget _streamingSwitch(AppState state) => AppSwitchTile(
+  value: state.shareStreaming,
+  onChanged: state.setShareStreaming,
+  secondary: const Icon(Icons.live_tv_outlined),
+  title: const Text('Show when you’re streaming'),
+  subtitle: const Text(
+    'Shows “Streaming now” on your profile card while you share your screen. People who can join that call can '
+    'watch from there.',
+  ),
+);
+
 Future<String?> _askActivityText(BuildContext context, String text) async {
   final field = TextEditingController(text: text);
   final chosen = await showAppDialog<String>(
