@@ -277,8 +277,9 @@ class MicProcessing {
   final int noiseStrength;
   bool get noiseSuppression => noiseStrength > 0;
 
-  /// The apps: which noise removal does it (ios/Runner/MicCleanup.m's gEngine, native/mic_cleanup.h): 0 Standard
-  /// (DeepFilterNet 3), 1 Speed (RNNoise), 2 Test (DeepFilterNet's low-latency model, then RNNoise).
+  /// The apps: which noise removal does it (ios/Runner/MicCleanup.m's gEngine, native/mic_cleanup.h): 0 DeepFilterNet 3
+  /// ("Lighter" in Settings; the native code's "Standard"), 1 Speed (RNNoise), 2 DeepFilterNet's low-latency model,
+  /// then RNNoise ("Standard" in Settings and the Windows app's default, state.dart; the native code's "Test").
   final int noiseEngine;
   final bool echoCancellation;
 

@@ -1,5 +1,6 @@
 // The Customise menu for your profile card (Settings > Profile): pick its colours, then a frame, then an effect, with
-// the card shown as it will look. Nothing is saved until Save.
+// the card shown as it will look. Each step lists its choices in a few named sections (CardParts.colourGroups...), not
+// one long grid. Nothing is saved until Save.
 import 'package:material_ui/material_ui.dart';
 
 import 'card_styles.dart';
@@ -8,13 +9,15 @@ import 'server_settings.dart' show GradientEnd, GradientSwatch;
 import 'theme.dart';
 
 /// Opens the menu on the card saved as [start]; the name to save it by (null for the plain card) once Save is
-/// pressed, or [start] when it's closed some other way.
+/// pressed, or [start] when it's closed some other way or nothing was changed.
 Future<String?> customiseCard(BuildContext context, {required String? start, required Color banner}) async {
+  // A colour or frame the menu no longer lists opens on the listed one that looks the same.
+  final listed = CardParts.of(start).listed;
   final saved = await showAppDialog<(String?,)>(
     context: context,
-    builder: (context) => _CardCustomiser(start: CardParts.of(start), banner: banner),
+    builder: (context) => _CardCustomiser(start: listed, banner: banner),
   );
-  return saved == null ? start : saved.$1;
+  return saved == null || saved.$1 == listed.id ? start : saved.$1;
 }
 
 class _CardCustomiser extends StatefulWidget {
@@ -86,58 +89,97 @@ class _CardCustomiserState extends State<_CardCustomiser> {
   Widget _option(String label, CardStyle style, bool selected, VoidCallback onTap) =>
       CardStyleSample(style: style, label: label, banner: widget.banner, selected: selected, onTap: onTap);
 
-  Widget _grid(List<Widget> children) => Wrap(spacing: 8, runSpacing: 10, children: children);
+  static const _heading = TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600, letterSpacing: .4);
+
+  /// The step's choices, a headed grid for each of its sections; [under] goes below the first one.
+  Widget _sections(List<(String, List<Widget>)> sections, {Widget? under}) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      for (final (i, (title, options)) in sections.indexed) ...[
+        if (i > 0) const SizedBox(height: 18),
+        Text(title.toUpperCase(), style: _heading),
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, runSpacing: 10, children: options),
+        if (i == 0 && under != null) under,
+      ],
+    ],
+  );
 
   Widget _colours() {
     final g = parts.gradient ?? defaultCardGradient;
     void gradient(int top, int bottom) =>
         setState(() => parts = parts.copyWith(colours: CardParts.customColours, gradient: (top, bottom)));
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _grid([
-          for (final s in CardParts.backgrounds)
-            _option(s.name, parts.copyWith(colours: s.id).style, !parts.custom && parts.colours == s.id,
-                () => setState(() => parts = parts.copyWith(colours: s.id))),
-          _option('Custom gradient', parts.copyWith(colours: CardParts.customColours).style, parts.custom,
-              () => gradient(g.$1, g.$2)),
-        ]),
-        if (parts.custom) ...[
-          const SizedBox(height: 16),
-          const Text('Your gradient', style: TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              for (final (label, a, b) in rolePresets)
-                GradientSwatch(label: label, color: a, color2: b, selected: g.$1 == a && g.$2 == b, onTap: () => gradient(a, b)),
+    return _sections(
+      [
+        for (final (title, picks) in CardParts.colourGroups)
+          (
+            title,
+            [
+              for (final c in picks)
+                if (c.id == CardParts.customColours)
+                  _option(c.name, parts.copyWith(colours: c.id).style, parts.custom, () => gradient(g.$1, g.$2))
+                else
+                  _option(c.name, parts.copyWith(colours: c.id).style, !parts.custom && parts.colours == c.id,
+                      () => setState(() => parts = parts.copyWith(colours: c.id))),
             ],
           ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(child: GradientEnd(label: 'Top', color: g.$1, onPicked: (c) => gradient(c, g.$2))),
-              IconButton(tooltip: 'Swap', onPressed: () => gradient(g.$2, g.$1), icon: const Icon(Icons.swap_vert)),
-              Expanded(child: GradientEnd(label: 'Bottom', color: g.$2, onPicked: (c) => gradient(g.$1, c))),
-            ],
-          ),
-        ],
       ],
+      // Your own gradient's colours, right under the section its sample is in.
+      under: !parts.custom
+          ? null
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 14),
+                const Text('Your gradient', style: TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    for (final (label, a, b) in rolePresets)
+                      GradientSwatch(label: label, color: a, color2: b, selected: g.$1 == a && g.$2 == b, onTap: () => gradient(a, b)),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(child: GradientEnd(label: 'Top', color: g.$1, onPicked: (c) => gradient(c, g.$2))),
+                    IconButton(tooltip: 'Swap', onPressed: () => gradient(g.$2, g.$1), icon: const Icon(Icons.swap_vert)),
+                    Expanded(child: GradientEnd(label: 'Bottom', color: g.$2, onPicked: (c) => gradient(g.$1, c))),
+                  ],
+                ),
+              ],
+            ),
     );
   }
 
-  Widget _frames() => _grid([
-    _option('No frame', parts.copyWith(noFrame: true).style, parts.frame == null,
-        () => setState(() => parts = parts.copyWith(noFrame: true))),
-    for (final s in CardParts.frames)
-      _option(s.name, parts.copyWith(frame: s.id).style, parts.frame == s.id,
-          () => setState(() => parts = parts.copyWith(frame: s.id))),
+  Widget _frames() => _sections([
+    for (final (title, picks) in CardParts.frameGroups)
+      (
+        title,
+        [
+          for (final f in picks)
+            if (f.id == CardParts.noFrame)
+              _option(f.name, parts.copyWith(noFrame: true).style, parts.frame == null,
+                  () => setState(() => parts = parts.copyWith(noFrame: true)))
+            else
+              _option(f.name, parts.copyWith(frame: f.id).style, parts.frame == f.id,
+                  () => setState(() => parts = parts.copyWith(frame: f.id))),
+        ],
+      ),
   ]);
 
-  Widget _effects() => _grid([
-    for (final d in CardDecor.values)
-      _option(d.label, parts.copyWith(decor: d).style, parts.decor == d, () => setState(() => parts = parts.copyWith(decor: d))),
+  Widget _effects() => _sections([
+    for (final (title, effects) in CardParts.effectGroups)
+      (
+        title,
+        [
+          for (final d in effects)
+            _option(d.label, parts.copyWith(decor: d).style, parts.decor == d,
+                () => setState(() => parts = parts.copyWith(decor: d))),
+        ],
+      ),
   ]);
 }
 

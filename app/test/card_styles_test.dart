@@ -65,6 +65,62 @@ void main() {
     expect(cardStyleOf('mix_what_ever_this').plain, true);
   });
 
+  test('the Customise menu lists each look once, under a name of its own', () {
+    final colours = [for (final (_, picks) in CardParts.colourGroups) ...picks];
+    final frames = [for (final (_, picks) in CardParts.frameGroups) ...picks];
+    final effects = [for (final (_, effects) in CardParts.effectGroups) ...effects];
+    for (final picks in [colours, frames]) {
+      expect({for (final p in picks) p.id}.length, picks.length);
+      expect({for (final p in picks) p.name}.length, picks.length);
+    }
+    expect(effects.toSet(), CardDecor.values.toSet());
+    expect(effects.length, CardDecor.values.length);
+    // Every listed one is a real background or frame, and every one left out opens on a listed one.
+    final colourIds = {for (final p in colours) p.id}, frameIds = {for (final p in frames) p.id};
+    expect(colourIds.difference({for (final s in CardParts.backgrounds) s.id, CardParts.customColours}), isEmpty);
+    expect(frameIds.difference({for (final s in CardParts.frames) s.id, CardParts.noFrame}), isEmpty);
+    for (final s in CardParts.backgrounds) {
+      expect(colourIds, contains(CardParts(colours: s.id).listed.colours), reason: s.id);
+    }
+    for (final s in CardParts.frames) {
+      expect(frameIds, contains(CardParts(frame: s.id).listed.frame), reason: s.id);
+    }
+    // The Christmas style's frame is the gold one: it's listed as Gold, once.
+    expect(CardParts.of('christmas').listed.frame, 'gold');
+    expect(frames.where((p) => p.name.contains('Christmas')), isEmpty);
+  });
+
+  testWidgets('a card the menu lists differently stays as saved until something is changed', (tester) async {
+    tester.view.physicalSize = const Size(1200, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    String? saved = 'nothing yet';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async => saved = await customiseCard(context, start: 'christmas', banner: const Color(0xFF336699)),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('RED AND PURPLE'), findsOneWidget);
+    expect(find.text('Christmas'), findsNothing);
+    await tester.tap(find.text('Save'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(saved, 'christmas');
+    await tester.tap(find.text('open'));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('Forest'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Save'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(saved, 'mix_forest_gold_lights');
+  });
+
   testWidgets('the Customise menu goes colours, frame, effect and saves what was picked', (tester) async {
     tester.view.physicalSize = const Size(1200, 1600);
     tester.view.devicePixelRatio = 1;

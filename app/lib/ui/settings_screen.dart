@@ -2031,7 +2031,7 @@ class _ProfileState extends State<_Profile> {
                 children: [
                   CardStyleSample(
                     style: cardStyleOf(look.cardStyle),
-                    label: cardStyleOf(look.cardStyle).name,
+                    label: 'Your card',
                     banner: ProfileBanner.colorOf(name, look),
                     selected: false,
                     onTap: () => _customiseCard(name),
@@ -3261,8 +3261,10 @@ class _IphoneMicModeTileState extends State<_IphoneMicModeTile> with WidgetsBind
   }
 }
 
-/// The apps' choice of noise removal (ios/Runner/MicCleanup.m, native/mic_cleanup.h): Standard (DeepFilterNet 3),
-/// Speed (RNNoise) or Test. Windows and Android download DeepFilterNet's model the first time (noise_models.dart).
+/// The apps' choice of noise removal (ios/Runner/MicCleanup.m, native/mic_cleanup.h): Standard (DeepFilterNet's
+/// low-latency model, then RNNoise: engine 2, called Test before), Lighter (DeepFilterNet 3: engine 0, the standard
+/// one before) or Speed (RNNoise). Windows and Android download DeepFilterNet's model the first time
+/// (noise_models.dart).
 class _NoiseRemovalChoice extends StatelessWidget {
   const _NoiseRemovalChoice(this.state, this.processing);
 
@@ -3279,18 +3281,18 @@ class _NoiseRemovalChoice extends StatelessWidget {
       Text(switch (processing.noiseEngine) {
         1 => 'Speed: RNNoise. Less work for your ${isPhone ? 'phone' : 'computer'} and less delay, but noise under '
             'your voice stays while you talk.',
-        2 => 'Test: DeepFilterNet’s low-latency model with a light RNNoise pass after it, to try out.'
-            '${isIOS ? '' : ' Downloaded the first time (36 MB).'}',
-        _ => 'Standard: DeepFilterNet 3. Cleans noise out from under your voice too, with a little more delay.'
-            '${isIOS ? '' : ' Downloaded the first time (8 MB); Speed until then.'}',
+        2 => 'Standard: DeepFilterNet’s low-latency model with a light RNNoise pass after it. Cleans noise out from '
+            'under your voice too.${isIOS ? '' : ' Downloaded the first time (36 MB); Speed until then.'}',
+        _ => 'Lighter: DeepFilterNet 3. Cleans noise out from under your voice too, for about a third of the work, '
+            'with a little more delay.${isIOS ? '' : ' Downloaded the first time (8 MB); Speed until then.'}',
       }),
       const SizedBox(height: 10),
       SegmentedButton<int>(
         showSelectedIcon: false,
         segments: const [
-          ButtonSegment(value: 0, label: Text('Standard')),
+          ButtonSegment(value: 2, label: Text('Standard')),
+          ButtonSegment(value: 0, label: Text('Lighter')),
           ButtonSegment(value: 1, label: Text('Speed')),
-          ButtonSegment(value: 2, label: Text('Test')),
         ],
         selected: {processing.noiseEngine},
         onSelectionChanged: (picked) => state.setMicProcessing(processing.copyWith(noiseEngine: picked.first)),

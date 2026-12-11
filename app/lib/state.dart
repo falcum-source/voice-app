@@ -182,7 +182,7 @@ class AppState extends ChangeNotifier {
       noiseStrength: noiseLocked
           ? lockedNoiseStrength
           : prefs.getInt('noiseStrength') ?? ((prefs.getBool('noiseSuppression') ?? true) ? 2 : 0),
-      noiseEngine: noiseLocked && isIOS ? lockedIphoneNoiseEngine : (prefs.getInt('noiseEngine') ?? 0).clamp(0, 2),
+      noiseEngine: noiseLocked && isIOS ? lockedIphoneNoiseEngine : _savedNoiseEngine(prefs),
       // Off with headphones, on without (VoiceController.checkHeadphones); in the Windows app a setting.
       echoCancellation: Desktop.available ? state.voice.windowsEcho : !state.voice.headphones,
       // Automatic mic volume used to be on for everyone; now it starts off (it made microphones hiss).
@@ -1874,4 +1874,23 @@ class AppState extends ChangeNotifier {
     await api.addToGroup(groupId, userId);
     if (group?.id == groupId) await reloadGroup(quiet: true);
   }
+}
+
+/// The noise removal saved on this device (MicProcessing.noiseEngine). In the Windows app the low-latency
+/// DeepFilterNet with RNNoise after it (2, "Test" before) is now the standard one, as on the iPhone: once, everyone
+/// who had the old standard (0: DeepFilterNet 3, saved along with any other microphone setting, so rarely a choice)
+/// moves to it. Whoever picked Speed keeps it, and "Lighter" in Settings brings DeepFilterNet 3 back. Android keeps
+/// DeepFilterNet 3 unless chosen otherwise: the low-latency model is three times the work, too much to give every
+/// phone unasked.
+int _savedNoiseEngine(SharedPreferences prefs) {
+  final saved = prefs.getInt('noiseEngine');
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return (saved ?? 0).clamp(0, 2);
+  if (prefs.getBool('noiseEngine.lowLatencyStandard') != true) {
+    unawaited(prefs.setBool('noiseEngine.lowLatencyStandard', true));
+    if (saved == null || saved == 0) {
+      unawaited(prefs.setInt('noiseEngine', 2));
+      return 2;
+    }
+  }
+  return (saved ?? 2).clamp(0, 2);
 }
