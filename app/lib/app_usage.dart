@@ -66,6 +66,34 @@ class AppUsage {
   }
 }
 
+/// Where the app's processor time and memory go (Windows only, while the performance report records).
+class UsageDetail {
+  const UsageDetail({
+    this.threads = const [],
+    this.threadCount = 0,
+    this.workingSetMb,
+    this.privateMb,
+    this.heapsMb,
+    this.heapsUsedMb,
+    this.bigBlocksMb,
+    this.bigBlocks = 0,
+    this.imageMb,
+    this.mappedMb,
+  });
+
+  /// The busiest threads since the reading before: name (with the program file it runs from) and percent of one core.
+  final List<({String name, double percent})> threads;
+  final int threadCount;
+
+  /// In the computer's memory now; the app's own memory; of that in Windows' heaps (native code's), and how much of
+  /// the heaps is handed out; of the own memory in blocks of 16 MB or more, and how many; program files; mapped files.
+  final double? workingSetMb, privateMb, heapsMb, heapsUsedMb, bigBlocksMb, imageMb, mappedMb;
+  final int bigBlocks;
+}
+
+/// See [UsageDetail]; null where it can't be read.
+Future<UsageDetail?> readUsageDetail() => impl.readUsageDetail();
+
 /// What the app runs on.
 class MachineInfo {
   const MachineInfo({this.processor, this.cores, this.graphicsCards = const []});

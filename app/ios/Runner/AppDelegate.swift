@@ -11,6 +11,7 @@ import UserNotifications
   private var pushChannel: FlutterMethodChannel?
   private var pendingTarget: String?
   private var deviceChannel: FlutterMethodChannel?
+  private var snowChannel: FlutterMethodChannel?
   /// Tells Dart the app's window was closed, so it hangs up before the app quits (SceneDelegate.swift).
   static var closingChannel: FlutterMethodChannel?
 
@@ -160,6 +161,19 @@ import UserNotifications
         }
       }
     }
+    // The falling snow, drawn by iOS over the app (SnowOverlay below, lib/ui/snowfall.dart).
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DestinovaSnow") {
+      let channel = FlutterMethodChannel(name: "destinova/snow", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { call, result in
+        if call.method == "set", let args = call.arguments as? [String: Any] {
+          SnowOverlay.apply(args)
+          result(true)
+        } else {
+          result(FlutterMethodNotImplemented)
+        }
+      }
+      snowChannel = channel
+    }
     // The call on the lock screen and in the Dynamic Island (CallActivityManager.swift, lib/call_activity.dart).
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DestinovaCallActivity") {
       CallActivityManager.shared.start(messenger: registrar.messenger())
@@ -262,5 +276,181 @@ import UserNotifications
       }
     }
     completionHandler()
+  }
+}
+
+/// The falling snow on the iPhone and iPad, drawn by iOS itself in a see-through view over the app
+/// (lib/ui/snowfall.dart sets it through the "destinova/snow" channel). Drawn by Flutter, every snow frame redrew the
+/// whole screen (with its blurs): that is what made the snow dear on a phone. Here each flake is a small layer that
+/// iOS moves by itself (Core Animation), so the app does no work while it snows.
+///
+/// The same flakes as the Flutter snow (four layers, far to near). It never takes touches.
+final class SnowOverlay: UIView {
+  private static var shared: SnowOverlay?
+
+  private struct Kind {
+    let count: Double
+    let radius: CGFloat
+    let opacity: Float
+    let speed: CGFloat  // points a second
+  }
+  private static let kinds = [
+    Kind(count: 34, radius: 1.1, opacity: 0.32, speed: 18), Kind(count: 24, radius: 1.7, opacity: 0.45, speed: 28),
+    Kind(count: 12, radius: 2.5, opacity: 0.6, speed: 40), Kind(count: 5, radius: 3.6, opacity: 0.5, speed: 58),
+  ]
+
+  private var amount = 1.0
+  private var flakeSize: CGFloat = 1
+  private var speed: CGFloat = 1
+  private var quality = "medium"
+  private var falling = true
+  private var shields: [CGRect] = []
+  private var builtFor = CGSize.zero
+  private let flakes = CALayer()
+
+  /// "set" from Dart: on, amount, size, speed, quality, falling, and shields (where no snow shows: four numbers each).
+  static func apply(_ args: [String: Any]) {
+    guard args["on"] as? Bool == true else {
+      shared?.removeFromSuperview()
+      shared = nil
+      return
+    }
+    if shared == nil {
+      // The app's own window (the one Flutter draws in), as in didFinishLaunching above.
+      let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
+      guard let window = windows.first(where: { $0.rootViewController is FlutterViewController }) else { return }
+      let view = SnowOverlay(frame: window.bounds)
+      view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      view.isUserInteractionEnabled = false
+      view.backgroundColor = .clear
+      view.layer.addSublayer(view.flakes)
+      window.addSubview(view)
+      // iOS takes a layer's animations away while the app is in the background: put the snow back on return.
+      NotificationCenter.default.addObserver(
+        view, selector: #selector(rebuild), name: UIApplication.didBecomeActiveNotification, object: nil)
+      shared = view
+    }
+    shared?.update(args)
+  }
+
+  private func update(_ args: [String: Any]) {
+    let newAmount = (args["amount"] as? NSNumber)?.doubleValue ?? 1
+    let newSize = CGFloat((args["size"] as? NSNumber)?.doubleValue ?? 1)
+    let newSpeed = CGFloat((args["speed"] as? NSNumber)?.doubleValue ?? 1)
+    let newQuality = args["quality"] as? String ?? "medium"
+    let newFalling = args["falling"] as? Bool ?? true
+    let numbers = (args["shields"] as? [NSNumber] ?? []).map { CGFloat($0.doubleValue) }
+    var newShields: [CGRect] = []
+    var i = 0
+    while i + 3 < numbers.count {
+      newShields.append(
+        CGRect(x: numbers[i], y: numbers[i + 1], width: numbers[i + 2] - numbers[i], height: numbers[i + 3] - numbers[i + 1]))
+      i += 4
+    }
+    let changed =
+      newAmount != amount || newSize != flakeSize || newSpeed != speed || newQuality != quality || newFalling != falling
+    amount = newAmount
+    flakeSize = newSize
+    speed = newSpeed
+    quality = newQuality
+    if newShields != shields {
+      shields = newShields
+      applyShields()
+    }
+    if newFalling != falling {
+      falling = newFalling
+      if falling {
+        rebuild()
+        UIView.animate(withDuration: 1.5) { self.alpha = 1 }
+      } else {
+        // A phone left alone: the snow fades out and stops, so nothing on the screen moves.
+        UIView.animate(withDuration: 3, animations: { self.alpha = 0 }) { _ in
+          if !self.falling { self.clear() }
+        }
+      }
+    } else if changed || builtFor != bounds.size {
+      rebuild()
+    }
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if builtFor != bounds.size {
+      rebuild()
+      applyShields()
+    }
+  }
+
+  private func clear() {
+    flakes.sublayers?.forEach { $0.removeFromSuperlayer() }
+  }
+
+  private func applyShields() {
+    if shields.isEmpty {
+      layer.mask = nil
+      return
+    }
+    let path = UIBezierPath(rect: bounds)
+    for shield in shields { path.append(UIBezierPath(rect: shield)) }
+    let mask = CAShapeLayer()
+    mask.frame = bounds
+    mask.fillRule = .evenOdd
+    mask.path = path.cgPath
+    layer.mask = mask
+  }
+
+  @objc private func rebuild() {
+    builtFor = bounds.size
+    let width = bounds.width
+    let height = bounds.height
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    clear()
+    flakes.frame = bounds
+    if falling && width > 0 && height > 0 {
+      let now = CACurrentMediaTime()
+      for (index, kind) in SnowOverlay.kinds.enumerated() {
+        if index == SnowOverlay.kinds.count - 1 && quality != "high" { continue }
+        let share = quality == "low" ? 0.5 : 1.0
+        let count = min(Int((kind.count * 3).rounded(.up)), max(1, Int((kind.count * amount * share).rounded())))
+        let radius = kind.radius * flakeSize
+        for _ in 0..<count {
+          let flake = CALayer()
+          flake.bounds = CGRect(x: 0, y: 0, width: radius * 2, height: radius * 2)
+          flake.cornerRadius = radius
+          flake.backgroundColor = UIColor.white.cgColor
+          flake.opacity = kind.opacity
+          let x = CGFloat.random(in: 0...width)
+          flake.position = CGPoint(x: x, y: -20)  // out of sight when not animated
+          // Falling: top to bottom at this flake's speed, over and over, each starting somewhere along the way.
+          let fall = CABasicAnimation(keyPath: "position.y")
+          fall.fromValue = -10
+          fall.toValue = height + 10
+          fall.duration = CFTimeInterval((height + 20) / (kind.speed * speed * CGFloat.random(in: 0.8...1.25)))
+          fall.repeatCount = .infinity
+          fall.beginTime = now - CFTimeInterval.random(in: 0...fall.duration)
+          // Swaying from side to side.
+          let sway = CABasicAnimation(keyPath: "position.x")
+          sway.fromValue = x - 14
+          sway.toValue = x + 14
+          sway.duration = CFTimeInterval.random(in: 2.6...7.8)
+          sway.autoreverses = true
+          sway.repeatCount = .infinity
+          sway.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+          sway.beginTime = now - CFTimeInterval.random(in: 0...sway.duration)
+          if #available(iOS 15.0, *) {
+            // Asks iOS to move the snow 30 times a second (60 at high quality) rather than at the screen's full rate.
+            let top: Float = quality == "high" ? 60 : 30
+            let rate = CAFrameRateRange(minimum: quality == "low" ? 15 : 20, maximum: top, preferred: top)
+            fall.preferredFrameRateRange = rate
+            sway.preferredFrameRateRange = rate
+          }
+          flake.add(fall, forKey: "fall")
+          flake.add(sway, forKey: "sway")
+          flakes.addSublayer(flake)
+        }
+      }
+    }
+    CATransaction.commit()
   }
 }

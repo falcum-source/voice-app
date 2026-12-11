@@ -278,6 +278,27 @@ bool FlutterWindow::OnCreate() {
               {flutter::EncodableValue("gpuMemoryMb"), flutter::EncodableValue(usage.gpu_memory_mb)},
               {flutter::EncodableValue("gpu"), flutter::EncodableValue(gpu)},
           }));
+        } else if (method == "usageDetail") {
+          const desktop::UsageDetail detail = desktop::ReadUsageDetail();
+          flutter::EncodableList threads;
+          for (const desktop::ThreadUse& thread : detail.threads) {
+            threads.push_back(flutter::EncodableValue(flutter::EncodableMap{
+                {flutter::EncodableValue("name"), flutter::EncodableValue(thread.name)},
+                {flutter::EncodableValue("percent"), flutter::EncodableValue(thread.percent)},
+            }));
+          }
+          result->Success(flutter::EncodableValue(flutter::EncodableMap{
+              {flutter::EncodableValue("threads"), flutter::EncodableValue(threads)},
+              {flutter::EncodableValue("threadCount"), flutter::EncodableValue(detail.thread_count)},
+              {flutter::EncodableValue("workingSetMb"), flutter::EncodableValue(detail.working_set_mb)},
+              {flutter::EncodableValue("privateMb"), flutter::EncodableValue(detail.private_mb)},
+              {flutter::EncodableValue("heapsMb"), flutter::EncodableValue(detail.heaps_mb)},
+              {flutter::EncodableValue("heapsUsedMb"), flutter::EncodableValue(detail.heaps_used_mb)},
+              {flutter::EncodableValue("bigBlocksMb"), flutter::EncodableValue(detail.big_blocks_mb)},
+              {flutter::EncodableValue("bigBlocks"), flutter::EncodableValue(detail.big_blocks)},
+              {flutter::EncodableValue("imageMb"), flutter::EncodableValue(detail.image_mb)},
+              {flutter::EncodableValue("mappedMb"), flutter::EncodableValue(detail.mapped_mb)},
+          }));
         } else if (method == "perfGraphOpen") {
           perf_graph::Open([this]() {
             if (desktop_channel_) desktop_channel_->InvokeMethod("perfGraphClosed", nullptr);

@@ -102,6 +102,26 @@ struct Usage {
 };
 Usage ReadUsage();
 
+// Where the app's processor time and memory go, for the performance report while it records (dearer than ReadUsage:
+// it looks at every thread and at all of the app's memory, a few milliseconds).
+struct ThreadUse {
+  std::string name;  // the thread's own name if it has one, and the program file it runs from ("libwebrtc.dll")
+  double percent;    // of one core, since the reading before; threads with the same name are added up
+};
+struct UsageDetail {
+  std::vector<ThreadUse> threads;  // the busiest first, at most 12; empty on the first reading
+  int thread_count = 0;
+  double working_set_mb = -1;   // in the computer's memory right now
+  double private_mb = -1;       // the app's own memory in use (what "memory" counts), by walking through it
+  double heaps_mb = -1;         // of that, in Windows' heaps: native code's own (WebRTC, the engine, drivers)
+  double heaps_used_mb = -1;    // of the heaps, handed out (the rest is kept free in them)
+  double big_blocks_mb = -1;    // of the private memory, in blocks of 16 MB or more (picture and video buffers,
+  int big_blocks = 0;           //   Dart's memory), and how many
+  double image_mb = -1;         // program files (the app's and Windows' DLLs)
+  double mapped_mb = -1;        // files and shared memory mapped in
+};
+UsageDetail ReadUsageDetail();
+
 // The processor's name ("AMD Ryzen 7 5800X 8-Core Processor") and the graphics cards' ("NVIDIA GeForce RTX 3070").
 std::string ProcessorName();
 std::vector<std::string> GraphicsCards();

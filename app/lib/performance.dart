@@ -138,10 +138,14 @@ class PerfSample {
     this.frames,
     this.inFront,
     this.context,
+    this.detail,
   });
 
   final DateTime time;
   final AppUsage? usage;
+
+  /// Windows, while recording: the busiest threads and what the memory is made of.
+  final UsageDetail? detail;
 
   /// Frames the app drew a second since the reading before (each redraws the whole window), and whether it was the
   /// window you were using.
@@ -292,6 +296,7 @@ class PerformanceRecorder extends ChangeNotifier {
     _wasWatching.clear();
     _lastPlace = null;
     _lastMemory = null;
+    _lastDetail = null;
     _wasInCall = null;
     _listenToVoiceLibrary();
     recording = true;
@@ -495,6 +500,7 @@ class PerformanceRecorder extends ChangeNotifier {
     _sampling = true;
     try {
       final usage = await readAppUsage();
+      final detail = recording ? await readUsageDetail() : null;
       final reports = await voice.callStats();
       final byId = {for (final r in reports) r.id: r};
       final screens = voice.screens;
@@ -623,6 +629,7 @@ class PerformanceRecorder extends ChangeNotifier {
         frames: _framesPerSecond(),
         inFront: windowActive.value,
         context: PerfContextCollector.instance.take(),
+        detail: detail,
       );
       latest = sample;
       recent.add(sample);
@@ -660,6 +667,62 @@ class PerformanceRecorder extends ChangeNotifier {
       }
     }
     _lastPath = path;
+  }
+
+  UsageDetail? _lastDetail;
+
+  // Which part of the memory changed between two readings (Windows): native heaps, big blocks, the rest.
+  static String _memoryParts(UsageDetail? now, UsageDetail? before) {
+    if (now == null || before == null) return '';
+    String change(String name, double? a, double? b) {
+      if (a == null || b == null) return '';
+      final d = (a - b).round();
+      return '$name ${d >= 0 ? '+' : ''}$d MB';
+    }
+
+    final parts = [
+      change('native heaps', now.heapsMb, before.heapsMb),
+      change('big blocks', now.bigBlocksMb, before.bigBlocksMb),
+      if (now.bigBlocks != before.bigBlocks) 'now ${now.bigBlocks} big blocks (${before.bigBlocks} before)',
+      change('mapped files', now.mappedMb, before.mappedMb),
+    ].where((p) => p.isNotEmpty);
+    return parts.isEmpty ? '' : ' [${parts.join(', ')}]';
+  }
+
+  // Windows: which threads the processor time went to, and what the memory was made of.
+  void _detailSummary(StringBuffer b, List<PerfSample> list) {
+    void threads(String title, bool Function(PerfSample s) which) {
+      final some = list.where((s) => s.detail != null && s.detail!.threads.isNotEmpty && which(s)).toList();
+      if (some.isEmpty) return;
+      final total = <String, double>{};
+      for (final s in some) {
+        for (final t in s.detail!.threads) {
+          total[t.name] = (total[t.name] ?? 0) + t.percent;
+        }
+      }
+      final top = total.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+      b.writeln(
+        '  Busiest threads $title (${some.length} readings, % of one core, average):'
+        ' ${top.take(10).map((e) => '${e.key} ${(e.value / some.length).toStringAsFixed(1)}%').join('; ')}',
+      );
+    }
+
+    threads('overall', (s) => true);
+    threads('while sharing', (s) => s.sent.isNotEmpty);
+    threads('while watching', (s) => s.watched.isNotEmpty);
+    threads('in front with no input, not sharing or watching', (s) => s.inFront == true && s.context?.hadInput == false && s.sent.isEmpty && s.watched.isEmpty);
+    threads('behind another window', (s) => s.inFront == false);
+    final details = list.map((s) => s.detail).whereType<UsageDetail>().where((d) => d.privateMb != null).toList();
+    if (details.isEmpty) return;
+    String line(UsageDetail d) =>
+        'own ${d.privateMb?.round() ?? '?'} MB (native heaps ${d.heapsMb?.round() ?? '?'} MB, of which'
+        ' ${d.heapsUsedMb?.round() ?? '?'} MB handed out; ${d.bigBlocks} blocks of 16 MB or more: ${d.bigBlocksMb?.round() ?? '?'} MB),'
+        ' program files ${d.imageMb?.round() ?? '?'} MB, mapped files ${d.mappedMb?.round() ?? '?'} MB,'
+        ' in the computer\'s memory ${d.workingSetMb?.round() ?? '?'} MB, ${d.threadCount} threads';
+    final highest = details.reduce((a, c) => (c.privateMb ?? 0) > (a.privateMb ?? 0) ? c : a);
+    final lowest = details.reduce((a, c) => (c.privateMb ?? 0) < (a.privateMb ?? 0) ? c : a);
+    b.writeln('  Memory at its lowest: ${line(lowest)}');
+    b.writeln('  Memory at its highest: ${line(highest)}');
   }
 
   void _event(DateTime at, String what) {
@@ -700,14 +763,18 @@ class PerformanceRecorder extends ChangeNotifier {
       if (before != null && memory - before >= 150) {
         _event(
           s.time,
-          'Memory up ${(memory - before).round()} MB to ${memory.round()} MB'
+          'Memory up ${(memory - before).round()} MB to ${memory.round()} MB${_memoryParts(s.detail, _lastDetail)}'
           '${c == null ? '' : ' (pictures held ${c.pictureCacheMb?.round() ?? '?'} MB, ${c.pictures} on screen;'
                     ' ${c.receivedKb} KB from the server; ${c.hadInput ? 'while in use' : 'with no input'})'}',
         );
       } else if (before != null && before - memory >= 150) {
-        _event(s.time, 'Memory down ${(before - memory).round()} MB to ${memory.round()} MB');
+        _event(
+          s.time,
+          'Memory down ${(before - memory).round()} MB to ${memory.round()} MB${_memoryParts(s.detail, _lastDetail)}',
+        );
       }
       _lastMemory = memory;
+      _lastDetail = s.detail ?? _lastDetail;
     }
     final inCall = voice.connected;
     if (_wasInCall != null && inCall != _wasInCall) {
@@ -1088,6 +1155,7 @@ class PerformanceRecorder extends ChangeNotifier {
       );
     }
     _contextSummary(b, list);
+    _detailSummary(b, list);
     // iPhone and iPad: how hot iOS said the device was (from "hot" on, the app does less: device_heat.dart).
     final heats = list.map((s) => s.usage?.heat).whereType<int>().toList();
     if (heats.isNotEmpty) {
