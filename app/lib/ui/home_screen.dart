@@ -2,9 +2,11 @@
 // the open channel, voice room (or the member list) filling the rest, like Discord. On a phone: the channels and rooms
 // list, with a voice bar along the bottom; a channel opens as its own page.
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/services.dart';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:material_ui/material_ui.dart';
@@ -629,9 +631,9 @@ class _RailServer extends StatelessWidget {
 
 // ---------- Server folders (see server_folders.dart) ----------
 
-/// On phones and tablets a server is picked up by holding it (a plain drag scrolls the list); with a mouse at once.
-bool get _holdToDrag =>
-    !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
+/// On phones and tablets (the website there too) a server is picked up by holding it (a plain drag scrolls the
+/// list); with a mouse at once.
+bool get _holdToDrag => _touchFirst;
 
 /// What a place in the server list is called when something is dropped beside it.
 String _entryKey(RailEntry e) => e.folder == null ? e.server.id : ServerLayout.folderKey(e.folder!.id);
@@ -641,41 +643,95 @@ Color _folderColor(ServerFolder f) => f.color == null ? accent : Color(0xFF00000
 String _folderTitle(ServerFolder f, List<GroupSummary> servers) =>
     f.name.isNotEmpty ? f.name : servers.map((g) => g.name).join(', ');
 
-/// A server (its id) or a folder (`folder:<id>`) that can be dragged to another place in the server list.
+/// A server (its id) or a folder (`folder:<id>`) that can be dragged to another place in the server list. It only
+/// moves up and down, in its own column ([inset]: how far in its picture is), and doesn't leave the list.
 class _ServerDrag extends StatelessWidget {
-  const _ServerDrag({required this.dragKey, required this.feedback, required this.child, this.hold = false});
+  const _ServerDrag({
+    required this.dragKey,
+    required this.feedback,
+    required this.child,
+    this.hold = false,
+    this.inset = 12,
+  });
   final String dragKey;
   final Widget feedback;
   final Widget child;
   final bool hold;
+  final double inset;
+
+  /// Where the pointer is in what's dragged: level with its top (the picture is drawn half its height up from
+  /// there, so it's held by its middle, and the drop targets go by where the pointer is), and as far in as it is in
+  /// the row, so the picture stays in its column.
+  static Offset _anchor(Draggable<Object> draggable, BuildContext context, Offset position) {
+    final box = context.findRenderObject()! as RenderBox;
+    return Offset(box.globalToLocal(position).dx, 0);
+  }
 
   @override
   Widget build(BuildContext context) {
-    // Held under the pointer by its middle; the drop targets go by where the pointer is.
+    final list = Scrollable.maybeOf(context)?.context;
     final shown = Transform.translate(
-      offset: const Offset(-24, -24),
-      child: Material(
-        type: MaterialType.transparency,
-        child: Opacity(opacity: .85, child: feedback),
+      offset: Offset(inset, -24),
+      child: _KeepIn(
+        within: list,
+        child: Material(
+          type: MaterialType.transparency,
+          child: Opacity(opacity: .85, child: feedback),
+        ),
       ),
     );
     final left = Opacity(opacity: .3, child: child);
     return hold
         ? LongPressDraggable<String>(
             data: dragKey,
+            axis: Axis.vertical,
             feedback: shown,
             childWhenDragging: left,
-            dragAnchorStrategy: pointerDragAnchorStrategy,
+            dragAnchorStrategy: _anchor,
             hapticFeedbackOnStart: true,
             child: child,
           )
         : Draggable<String>(
             data: dragKey,
+            axis: Axis.vertical,
             feedback: shown,
             childWhenDragging: left,
-            dragAnchorStrategy: pointerDragAnchorStrategy,
+            dragAnchorStrategy: _anchor,
             child: child,
           );
+  }
+}
+
+/// Draws [child] no higher or lower than the list [within] reaches on screen, wherever it's put (a dragged server
+/// stops at the ends of the server bar).
+class _KeepIn extends SingleChildRenderObjectWidget {
+  const _KeepIn({required this.within, super.child});
+  final BuildContext? within;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderKeepIn(within);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderKeepIn renderObject) => renderObject.within = within;
+}
+
+class _RenderKeepIn extends RenderProxyBox {
+  _RenderKeepIn(this.within);
+  BuildContext? within;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final child = this.child;
+    if (child == null) return;
+    var shift = 0.0;
+    final list = within != null && within!.mounted ? within!.findRenderObject() : null;
+    if (list is RenderBox && list.attached && list.hasSize) {
+      final top = localToGlobal(Offset.zero).dy;
+      final first = list.localToGlobal(Offset.zero).dy;
+      final last = math.max(first, first + list.size.height - size.height);
+      shift = top.clamp(first, last) - top;
+    }
+    context.paintChild(child, offset + Offset(0, shift));
   }
 }
 
@@ -1280,6 +1336,7 @@ class GroupList extends StatelessWidget {
     child: _ServerDrag(
       dragKey: g.id,
       hold: true,
+      inset: indent ? 32 : 16,
       feedback: ServerAvatar(g.id, g.name, icon: g.icon, size: 40),
       child: Material(
         type: MaterialType.transparency,
@@ -3721,9 +3778,12 @@ class MembersView extends StatelessWidget {
                       ),
                   ],
                 ),
-                // Their roles show on their profile card (tap them), not here. Their custom status does show.
+                // Their roles show on their profile card (tap them), not here. What they're doing now does (streaming,
+                // a game, an app they added), as under their name in a DM; else their custom status.
                 subtitle: state.isBlocked(m.id)
                     ? const Text('Blocked', style: TextStyle(color: danger))
+                    : ActivityLine.has(m.activity, m.streaming != null, m.live.firstOrNull)
+                    ? ActivityLine(activity: m.activity, streaming: m.streaming != null, live: m.live.firstOrNull)
                     : _customStatus(m) == null
                     ? null
                     : CustomStatusLine(_customStatus(m)),

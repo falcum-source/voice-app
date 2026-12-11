@@ -243,46 +243,8 @@ class _ChannelTitle extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: person == null ? _titleStyle : nameStyleOf(person, _titleStyle),
               ),
-              if (streaming || live != null)
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.live_tv_rounded, size: 14, color: danger),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        !streaming
-                            ? 'Live on ${live!.site}'
-                            : activity != null && activity.kind != 'using'
-                            ? 'Streaming ${activity.name}'
-                            : 'Streaming now',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: mutedText, fontSize: 12, height: 1.2),
-                      ),
-                    ),
-                  ],
-                )
-              else if (activity != null)
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      activity.kind == 'using' ? Icons.apps_rounded : Icons.sports_esports_rounded,
-                      size: 14,
-                      color: mutedText,
-                    ),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        activity.kind == 'using' ? activity.name : 'Playing ${activity.name}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: mutedText, fontSize: 12, height: 1.2),
-                      ),
-                    ),
-                  ],
-                )
+              if (ActivityLine.has(activity, streaming, live))
+                ActivityLine(activity: activity, streaming: streaming, live: live)
               else if (custom != null)
                 CustomStatusLine(custom),
             ],
