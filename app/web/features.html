@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- The features page (destinovacall.com/features): what Destinova does, how to use it, and on which platforms. -->
+  <title>Features – Destinova</title>
+  <meta name="description" content="Everything Destinova does: game sound that stays loud, an in-game overlay, chat over your game, quick search and more.">
+  <meta property="og:site_name" content="Destinova">
+  <meta property="og:title" content="Destinova features">
+  <meta property="og:description" content="Voice chat that doesn’t silence your game, and everything else it does.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://destinovacall.com/features">
+  <meta property="og:image" content="https://destinovacall.com/icons/Icon-512.png">
+  <meta name="twitter:card" content="summary">
+  <meta name="theme-color" content="#121316">
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="apple-touch-icon" href="/icons/Icon-192.png">
+  <link rel="stylesheet" href="/site.css">
+  <style>
+    .page-head { padding: 72px 0 24px; position: relative; overflow: hidden; }
+    .page-head::before { content: ""; position: absolute; inset: -60% auto auto -10%; width: 640px; height: 640px;
+                         background: radial-gradient(circle, rgba(201,245,105,.13), transparent 62%); pointer-events: none; }
+    .page-head h1 { font-size: clamp(36px, 5vw, 54px); }
+    .jump { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    .jump a { text-decoration: none; font-size: 14px; color: var(--muted); border: 1px solid var(--line); background: var(--panel);
+              padding: 7px 14px; border-radius: 999px; }
+    .jump a:hover { color: var(--text); border-color: rgba(255,255,255,.2); }
+
+    .feature { padding: 56px 0; border-top: 1px solid var(--line); scroll-margin-top: 72px; }
+    .feature .wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: center; }
+    .feature:nth-of-type(even) .visual { order: -1; }
+    .feature h2 { margin-bottom: 10px; }
+    .feature p { color: var(--muted); font-size: 16.5px; margin: 0 0 14px; }
+    .how { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; margin-top: 18px; }
+    .how b { display: block; font-size: 13px; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); margin-bottom: 8px; }
+    .how ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 15px; }
+    .how li + li { margin-top: 6px; }
+    kbd { font-family: inherit; font-size: 13px; font-weight: 600; color: var(--text); background: #2a2d33; border: 1px solid #3a3e46;
+          border-bottom-width: 2px; border-radius: 6px; padding: 1px 7px; }
+
+    .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+    .tag { font-size: 12.5px; font-weight: 600; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); color: #6d727c; }
+    .tag.on { color: var(--accent); background: rgba(201,245,105,.1); border-color: rgba(201,245,105,.28); }
+
+    /* Pretend screens */
+    .screen { position: relative; aspect-ratio: 16 / 10; border-radius: 18px; overflow: hidden; border: 1px solid var(--line);
+              box-shadow: 0 30px 80px rgba(0,0,0,.45);
+              background: radial-gradient(120% 80% at 70% 110%, #3b2a5a 0%, transparent 60%),
+                          radial-gradient(90% 70% at 10% 0%, #1f4d4a 0%, transparent 60%),
+                          linear-gradient(160deg, #1b2a3a, #14161c 70%); }
+    .screen .hud { position: absolute; left: 50%; bottom: 7%; transform: translateX(-50%); display: flex; gap: 8px; }
+    .screen .hud i { width: 34px; height: 34px; border-radius: 8px; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.12); }
+    .screen .cross { position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; transform: translate(-50%, -50%); }
+    .screen .cross::before, .screen .cross::after { content: ""; position: absolute; background: rgba(255,255,255,.55); }
+    .screen .cross::before { left: 8px; top: 0; width: 2px; height: 18px; }
+    .screen .cross::after { top: 8px; left: 0; height: 2px; width: 18px; }
+
+    .ov { position: absolute; top: 5%; left: 4%; display: grid; gap: 6px; }
+    .ov div { display: flex; align-items: center; gap: 8px; background: rgba(16,16,20,.65); border-radius: 999px; padding: 4px 12px 4px 4px;
+              font-size: 13px; font-weight: 600; }
+    .ov span { width: 24px; height: 24px; border-radius: 50%; }
+    .ov .talk span { box-shadow: 0 0 0 2px var(--accent); }
+    .ov .muted::after { content: "🔇"; font-size: 11px; }
+
+    .toast { position: absolute; top: 5%; left: 50%; transform: translateX(-50%); width: 62%; display: flex; gap: 10px; align-items: center;
+             background: rgba(30,32,38,.96); border: 1px solid rgba(255,255,255,.1); border-radius: 14px; padding: 10px 12px;
+             box-shadow: 0 10px 30px rgba(0,0,0,.4); animation: drop 3.2s ease-in-out infinite; }
+    .toast span { width: 34px; height: 34px; border-radius: 50%; flex: none; }
+    .toast b { display: block; font-size: 13px; } .toast small { color: var(--muted); font-size: 12.5px; }
+    @keyframes drop { 0% { transform: translate(-50%, -140%); opacity: 0; } 15%, 80% { transform: translate(-50%, 0); opacity: 1; }
+                      100% { transform: translate(-50%, -140%); opacity: 0; } }
+
+    .phonebox { position: absolute; right: 5%; top: 8%; bottom: 8%; width: 31%; background: #17181c; border: 1px solid rgba(255,255,255,.1);
+                border-radius: 14px; display: flex; flex-direction: column; padding: 10px; gap: 7px; font-size: 11.5px; }
+    .phonebox .t { font-weight: 700; font-size: 12.5px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+    .msg { background: #23262d; border-radius: 10px; padding: 6px 8px; color: #dfe2e7; max-width: 88%; }
+    .msg.me { align-self: flex-end; background: var(--accent); color: var(--ink); }
+    .phonebox .input { margin-top: auto; background: #23262d; border-radius: 999px; padding: 7px 10px; color: #6d727c; }
+
+    .search { position: relative; border-radius: 18px; background: var(--panel); border: 1px solid var(--line); padding: 28px 22px 22px;
+              box-shadow: 0 30px 80px rgba(0,0,0,.45); }
+    .bar { display: flex; align-items: center; gap: 10px; background: #23262d; border: 1px solid rgba(201,245,105,.35);
+           border-radius: 12px; padding: 12px 14px; font-size: 16px; }
+    .bar svg { width: 18px; height: 18px; stroke: var(--muted); fill: none; stroke-width: 2; flex: none; }
+    .bar .ghost { color: #6d727c; }
+    .bar .caret { width: 2px; height: 18px; background: var(--accent); animation: blink 1s steps(1) infinite; margin-left: -9px; }
+    @keyframes blink { 50% { opacity: 0; } }
+    .bar .tab { margin-left: auto; }
+    .results { margin-top: 12px; display: grid; gap: 4px; }
+    .res { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 10px; font-size: 14px; color: #dfe2e7; }
+    .res.top { background: rgba(201,245,105,.1); }
+    .res span { width: 26px; height: 26px; border-radius: 50%; flex: none; display: grid; place-items: center; font-size: 13px;
+                color: #111; font-weight: 700; }
+    .res small { margin-left: auto; color: #6d727c; font-size: 12px; }
+    .thumbs { display: flex; justify-content: space-between; margin-top: 18px; padding: 0 10%; }
+    .thumb { display: flex; flex-direction: column; align-items: center; gap: 2px; color: var(--accent); font-size: 12px; font-weight: 600; }
+    .thumb i { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--accent); background: rgba(201,245,105,.15);
+               animation: swipe 1.8s ease-in-out infinite; }
+    .thumb em { font-style: normal; font-size: 18px; line-height: 1; animation: swipe 1.8s ease-in-out infinite; }
+    @keyframes swipe { 0% { transform: translateY(-6px); opacity: .3; } 60% { transform: translateY(8px); opacity: 1; } 100% { transform: translateY(8px); opacity: 0; } }
+
+    .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
+    .tile b { display: block; margin-bottom: 4px; } .tile span { color: var(--muted); font-size: 14px; }
+
+    table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 18px;
+            overflow: hidden; font-size: 15px; }
+    th, td { padding: 13px 16px; text-align: center; border-bottom: 1px solid var(--line); }
+    th:first-child, td:first-child { text-align: left; }
+    thead th { font-size: 13px; letter-spacing: .03em; text-transform: uppercase; color: var(--muted); background: #1c1e23; }
+    tbody tr:last-child td { border-bottom: 0; }
+    td.y { color: var(--accent); font-weight: 700; } td.n { color: #4c5058; }
+    td small { display: block; color: #7d828c; font-size: 12px; font-weight: 400; }
+    .table-wrap { overflow-x: auto; }
+
+    @media (max-width: 900px) {
+      .feature .wrap { grid-template-columns: 1fr; gap: 32px; }
+      .feature:nth-of-type(even) .visual { order: 0; }
+    }
+    @media (max-width: 600px) {
+      .tiles { grid-template-columns: 1fr; }
+      th, td { padding: 11px 10px; font-size: 14px; }
+      .phonebox { width: 42%; }
+      .toast { width: 80%; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <a class="brand" href="/"><img src="/icons/Icon-192.png" alt="">Destinova</a>
+      <nav>
+        <a class="link" href="/features">Features</a>
+        <a class="link" href="/#download">Download</a>
+        <a class="btn small ghost" id="open" href="/app">Sign in</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="page-head">
+      <div class="wrap">
+        <span class="eyebrow">Features</span>
+        <h1>Made for talking while you play</h1>
+        <p class="lead">What Destinova does, how to use it, and where it works. Not every feature is on every platform:
+          each one shows where you can use it.</p>
+        <div class="jump">
+          <a href="#game-sound">Game sound</a>
+          <a href="#overlay">In-game overlay</a>
+          <a href="#notifications">Notifications over games</a>
+          <a href="#chat-box">Chat over your game</a>
+          <a href="#search">Search</a>
+          <a href="#screen-sharing">Screen sharing</a>
+          <a href="#voice">Voice settings</a>
+          <a href="#more">Servers and chat</a>
+          <a href="#platforms">Platform overview</a>
+        </div>
+      </div>
+    </div>
+
+    <section class="feature" id="game-sound">
+      <div class="wrap">
+        <div>
+          <div class="tags"><span class="tag on">Windows</span><span class="tag on">Android</span><span class="tag on">iPhone</span><span class="tag">Browser</span></div>
+          <h2>Your game sound stays loud</h2>
+          <p>Phones treat most voice calls like a phone call and turn every other app down. Destinova plays voice like regular
+            media, so your game keeps its full volume while you talk.</p>
+          <p>On Windows you can stop Windows from lowering other sounds during calls too.</p>
+          <div class="how"><b>Good to know</b>
+            <ul>
+              <li>Headphones are best, so your friends don’t hear your game through your mic.</li>
+              <li>Voice keeps going when you switch to your game.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="visual compare" aria-hidden="true">
+          <div class="row"><span class="label">Other apps</span><span class="meter"><i style="width:32%;background:#5b5f69"></i></span><span class="val">32%</span></div>
+          <div class="row"><span class="label">Destinova</span><span class="meter"><i style="width:100%;background:var(--accent)"></i></span><span class="val">100%</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="feature" id="overlay">
+      <div class="wrap">
+        <div>
+          <div class="tags"><span class="tag on">Windows</span><span class="tag">Android</span><span class="tag">iPhone</span><span class="tag">Browser</span></div>
+          <h2>See who’s talking, in game</h2>
+          <p>The in-game overlay shows who’s in your call in a corner of the screen, on top of your game. Whoever is talking
+            gets a green ring, and you can see who’s muted.</p>
+          <p>Your clicks go straight through it, and it never shows up in screen shares or recordings.</p>
+          <div class="how"><b>How to use it</b>
+            <ul>
+              <li>Turn it on in <b style="display:inline;text-transform:none;letter-spacing:0;color:var(--text);font-size:inherit">Settings → In-game overlay</b>.</li>
+              <li>Pick the corner and size under Settings → Voice &amp; audio.</li>
+              <li>Works over games in borderless or windowed mode.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="visual screen" aria-hidden="true">
+          <div class="ov">
+            <div class="talk"><span style="background:#c9f569"></span>Alex</div>
+            <div><span style="background:#7dd3fc"></span>Sam</div>
+            <div class="muted"><span style="background:#f9a8d4"></span>Jade</div>
+            <div class="talk"><span style="background:#fdba74"></span>Max</div>
+          </div>
+          <i class="cross"></i>
+          <div class="hud"><i></i><i></i><i></i><i></i></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="feature" id="notifications">
+      <div class="wrap">
+        <div>
+          <div class="tags"><span class="tag on">Windows</span><span class="tag">Android</span><span class="tag">iPhone</span><span class="tag">Browser</span></div>
+          <h2>Notifications over your game</h2>
+          <p>New messages slide down as a small card at the top of your screen, even while you’re in a game. You see who
+            wrote and what they said without leaving the game.</p>
+          <div class="how"><b>How to use it</b>
+            <ul>
+              <li>Click the card to open the chat.</li>
+              <li>Drag it up to get rid of it.</li>
+              <li>Settings → Notifications → <em>Destinova style</em>. Turn it off to use Windows’ own notifications.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="visual screen" aria-hidden="true">
+          <div class="toast"><span style="background:#7dd3fc"></span><div><b>Sam</b><small>you on yet? we’re queueing</small></div></div>
+          <i class="cross"></i>
+          <div class="hud"><i></i><i></i><i></i><i></i></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="feature" id="chat-box">
+      <div class="wrap">
+        <div>
+          <div class="tags"><span class="tag on">Windows</span><span class="tag">Android</span><span class="tag">iPhone</span><span class="tag">Browser</span></div>
+          <h2>Chat over your game</h2>
+          <p>Press a shortcut and your messages open in a small phone-shaped box on top of your game. Read and reply to DMs
+            and server channels, then jump straight back in. The app’s main window stays where it is.</p>
+          <div class="how"><b>How to use it</b>
+            <ul>
+              <li>Pick a key in Settings → Shortcuts → <em>Messages over a game</em>.</li>
+              <li>Press it in game to open the box. Press it again, or click back in your game, to close it.</li>
+              <li>The same box sits next to a stream when you watch one full screen, on every platform.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="visual screen" aria-hidden="true">
+          <div class="phonebox">
+            <div class="t"># squad-chat</div>
+            <div class="msg">anyone got a smoke?</div>
+            <div class="msg">B site, 2 left</div>
+            <div class="msg me">rotating now</div>
+            <div class="input">Message #squad-chat</div>
+          </div>
+          <i class="cross" style="left:38%"></i>
+          <div class="hud" style="left:34%"><i></i><i></i><i></i></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="feature" id="search">
+      <div class="wrap">
+        <div>
+          <div class="tags"><span class="tag on">Windows</span><span class="tag on">Android</span><span class="tag on">iPhone</span><span class="tag on">Browser</span></div>
+          <h2>Find anything, fast</h2>
+          <p>One search bar for people, chats, channels, servers and settings. The best match is filled in as you type. With a
+            chat open, it searches that chat’s messages too.</p>
+          <div class="how"><b>How to open it</b>
+            <ul>
+              <li>On a computer: press <kbd>Ctrl</kbd> + <kbd>F</kbd>.</li>
+              <li>On a phone or tablet: put two thumbs on the screen, one on each side, and swipe down together.</li>
+              <li>Or tap the magnifier at the top of a chat.</li>
+            </ul>
+          </div>
+          <div class="how"><b>Tips</b>
+            <ul>
+              <li><kbd>Tab</kbd> takes the suggestion, <kbd>Enter</kbd> opens it.</li>
+              <li>Start with <kbd>@</kbd> for people, <kbd>#</kbd> for channels or <kbd>*</kbd> for servers.</li>
+              <li>Find messages from someone, or from before or after a day.</li>
+              <li>Encrypted DMs are searched on your device, so they stay private.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="visual search" aria-hidden="true">
+          <div class="bar">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <span>@ja</span><i class="caret"></i><span class="ghost">de</span><kbd class="tab">Tab</kbd>
+          </div>
+          <div class="results">
+            <div class="res top"><span style="background:#f9a8d4">J</span>Jade<small>Top hit</small></div>
+            <div class="res"><span style="background:#7dd3fc">J</span>Jamie<small>Friend</small></div>
+            <div class="res"><span style="background:#fdba74">J</span>Jayden<small>In Squad</small></div>
+          </div>
+          <div class="thumbs">
+            <div class="thumb"><i></i><em>↓</em></div>
+            <div class="thumb"><i></i><em>↓</em></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="feature" id="screen-sharing">
+      <div class="wrap">
+        <div>
+          <div class="tags"><span class="tag on">Windows</span><span class="tag on">Android</span><span class="tag on">iPhone</span><span class="tag on">Browser</span></div>
+          <h2>Share your screen</h2>
+          <p>Stream your game or your screen to the call so friends can watch along. Watch full screen, zoom in with the
+            mouse wheel or by pinching, and keep chatting next to it.</p>
+          <div class="how"><b>Good to know</b>
+            <ul>
+              <li>On Windows and in a computer’s browser you pick a screen or a window to share.</li>
+              <li>Browsers on phones can watch streams but can’t share.</li>
+              <li>Choose the quality in Settings → Voice &amp; audio → Screen sharing.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="visual screen" aria-hidden="true" style="display:grid;place-items:center">
+          <div style="background:rgba(16,16,20,.7);border-radius:999px;padding:8px 16px;font-size:13px;font-weight:600;display:flex;gap:8px;align-items:center;position:absolute;top:5%;left:4%">
+            <i style="width:8px;height:8px;border-radius:50%;background:#f0475a"></i>Max is sharing
+          </div>
+          <i class="cross"></i>
+          <div class="hud"><i></i><i></i><i></i><i></i></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="feature" id="voice">
+      <div class="wrap">
+        <div>
+          <h2>Voice the way you like it</h2>
+          <p>Settings to make you sound clear and keep calls comfortable.</p>
+        </div>
+        <div class="visual tiles">
+          <div class="tile">
+            <div class="tags"><span class="tag on">All platforms</span></div>
+            <b>Noise suppression</b><span>Takes out keyboards, fans and background noise. Pick how strong.</span>
+          </div>
+          <div class="tile">
+            <div class="tags"><span class="tag on">All platforms</span></div>
+            <b>Volume for each friend</b><span>Turn someone up or down just for you.</span>
+          </div>
+          <div class="tile">
+            <div class="tags"><span class="tag on">Windows</span><span class="tag on">Browser</span></div>
+            <b>Push to talk</b><span>Hold a key to talk. In the Windows app it works while you’re in a game.</span>
+          </div>
+          <div class="tile">
+            <div class="tags"><span class="tag on">Android</span><span class="tag on">iPhone</span></div>
+            <b>Runs in the background</b><span>Switch to your game and the call keeps going.</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="feature" id="more">
+      <div class="wrap">
+        <div>
+          <div class="tags"><span class="tag on">Windows</span><span class="tag on">Android</span><span class="tag on">iPhone</span><span class="tag on">Browser</span></div>
+          <h2>Servers, chats and the fun stuff</h2>
+          <p>Everything your group needs in one place, the same on every device.</p>
+        </div>
+        <div class="visual tiles">
+          <div class="tile"><b>Servers</b><span>Voice rooms and text channels. Invite friends with a link.</span></div>
+          <div class="tile"><b>DMs and group chats</b><span>End-to-end encrypted. Only the people in them can read them.</span></div>
+          <div class="tile"><b>Soundboard</b><span>Play sounds in your server’s voice rooms.</span></div>
+          <div class="tile"><b>Custom emojis</b><span>Your server’s own emojis, and save ones you like from messages.</span></div>
+          <div class="tile"><b>Polls</b><span>Let your server vote, right in a channel.</span></div>
+          <div class="tile"><b>GIFs, pictures and reactions</b><span>Hold a message on a phone, or right-click it, to react or reply.</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="platforms" style="border-top:1px solid var(--line)">
+      <div class="wrap">
+        <h2>What works where</h2>
+        <p class="sub">Your account, servers and chats are the same everywhere. A few features depend on the device.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Feature</th><th>Windows</th><th>Android</th><th>iPhone</th><th>Browser</th></tr></thead>
+            <tbody>
+              <tr><td>Voice, servers, DMs and group chats</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td></tr>
+              <tr><td>Game sound stays loud</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="n">—</td></tr>
+              <tr><td>In-game overlay</td><td class="y">✓</td><td class="n">—</td><td class="n">—</td><td class="n">—</td></tr>
+              <tr><td>Notifications over games</td><td class="y">✓</td><td class="n">—</td><td class="n">—</td><td class="n">—</td></tr>
+              <tr><td>Chat over your game</td><td class="y">✓</td><td class="n">—</td><td class="n">—</td><td class="n">—</td></tr>
+              <tr><td>Search</td><td class="y">✓<small>Ctrl+F</small></td><td class="y">✓<small>Two-thumb swipe</small></td><td class="y">✓<small>Two-thumb swipe</small></td><td class="y">✓</td></tr>
+              <tr><td>Share your screen</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓<small>On a computer</small></td></tr>
+              <tr><td>Watch streams</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td></tr>
+              <tr><td>Push to talk</td><td class="y">✓<small>Also in game</small></td><td class="n">—</td><td class="n">—</td><td class="y">✓<small>Tab in front</small></td></tr>
+              <tr><td>Noise suppression</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td></tr>
+              <tr><td>Voice in the background</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓<small>On a computer</small></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="wrap">
+        <div class="cta">
+          <h2>Try it with your squad</h2>
+          <p class="sub" style="margin:0 auto 28px">Free on Windows, Android, iPhone and in your browser.</p>
+          <div class="actions">
+            <a class="btn primary" href="/#download">Download Destinova</a>
+            <a class="btn ghost" href="/app">Open in your browser</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>© <span id="year">2026</span> Destinova</span>
+      <nav>
+        <a href="/features">Features</a>
+        <a href="/download">Download</a>
+        <a href="/privacy">Privacy policy</a>
+        <a href="/terms">Terms of use</a>
+      </nav>
+    </div>
+  </footer>
+  <script>
+    // Someone already signed in on this browser (the web app keeps its sign-in in localStorage as "flutter.token"):
+    // the top button opens Destinova instead of offering to sign in.
+    try { if (localStorage.getItem('flutter.token')) document.getElementById('open').textContent = 'Go to Destinova'; } catch (e) {}
+    document.getElementById('year').textContent = new Date().getFullYear();
+  </script>
+</body>
+</html>
