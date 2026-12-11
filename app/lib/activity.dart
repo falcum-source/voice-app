@@ -177,6 +177,10 @@ class _ActivityWatcher {
   Activity? _sent; // what the server was last told (null: nothing)
   DateTime _sentAt = DateTime(0);
   int _missed = 0; // checks in a row without the current one
+  final _recent = RecentActivities();
+  // Programs (lower-case paths) Windows took for a game while they were in front, full screen: they stay games
+  // behind other windows too, for as long as they run.
+  final _windowsGames = <String>{};
   bool _checking = false;
   bool _on = true;
   String _apps = '';
@@ -206,6 +210,7 @@ class _ActivityWatcher {
   Future<void> _check() async {
     if (!state.signedIn) {
       _sent = null;
+      _recent.clear(); // the next account starts clean
       state.setMyActivity(null);
       return;
     }
@@ -215,8 +220,17 @@ class _ActivityWatcher {
     }
     // What's running that counts: by the name it shows with.
     final found = <String, ({String kind, bool inFront, String path})>{};
-    for (final app in await Desktop.runningApps()) {
-      final game = gameName(app.path, app.title, windowsSaysGame: app.game, ownName: app.name);
+    final apps = await Desktop.runningApps();
+    if (apps.isNotEmpty) _windowsGames.retainAll({for (final app in apps) app.path.toLowerCase()});
+    for (final app in apps) {
+      final path = app.path.toLowerCase();
+      if (app.game) _windowsGames.add(path);
+      final game = gameName(
+        app.path,
+        app.title,
+        windowsSaysGame: app.game || _windowsGames.contains(path),
+        ownName: app.name,
+      );
       final added = state.activityApps.where((a) => a.exe == exeOf(app.path)).firstOrNull;
       final name = added?.label ?? game;
       if (name == null) continue;
@@ -237,11 +251,13 @@ class _ActivityWatcher {
       _missed = 0;
     } else if (candidates.isNotEmpty) {
       final pick = candidates.where((f) => f.value.inFront).firstOrNull ?? candidates.first;
-      next = Activity(pick.key, DateTime.now(), kind: pick.value.kind, icon: await appIconPng(pick.value.path));
+      final since = _recent.sinceFor(pick.key, pick.value.kind, DateTime.now());
+      next = Activity(pick.key, since, kind: pick.value.kind, icon: await appIconPng(pick.value.path));
       _missed = 0;
     } else if (current != null && ++_missed < 2) {
       next = current; // a game can close its window for a moment (loading, changing the display mode)
     }
+    if (current != null && !identical(next, current)) _recent.ended(current, DateTime.now());
     state.setMyActivity(next);
     await _send(next);
   }
@@ -253,6 +269,29 @@ class _ActivityWatcher {
     await state.api.setActivity(activity);
     _sent = activity;
     _sentAt = DateTime.now();
+  }
+}
+
+/// What you were doing a moment ago, and since when: something that shows again within [keep] of when it stopped
+/// (a game that was out of sight for a bit, or restarted; an app you added that a game took the place of) counts on
+/// from when it first started instead of starting its time over.
+@visibleForTesting
+class RecentActivities {
+  static const keep = Duration(minutes: 5);
+  final _ended = <String, ({DateTime since, DateTime at})>{};
+
+  /// [activity] stopped showing at [now].
+  void ended(Activity activity, DateTime now) {
+    _ended.removeWhere((_, e) => now.difference(e.at) >= keep);
+    _ended['${activity.kind}:${activity.name}'] = (since: activity.since, at: now);
+  }
+
+  void clear() => _ended.clear();
+
+  /// Since when [name] (of [kind]), found at [now], has been going: [now], or its earlier start if it's back in time.
+  DateTime sinceFor(String name, String kind, DateTime now) {
+    final before = _ended.remove('$kind:$name');
+    return before != null && now.difference(before.at) < keep ? before.since : now;
   }
 }
 
