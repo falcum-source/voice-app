@@ -253,6 +253,19 @@ class Desktop {
     return status == null || status.isEmpty ? null : status;
   }
 
+  /// For the performance report: what's playing on each sound output, with each program's own volume; null where
+  /// nothing is.
+  static Future<String?> soundSessions() async {
+    final sessions = await _call<String>('soundSessions');
+    return sessions == null || sessions.isEmpty ? null : sessions;
+  }
+
+  /// Each time Windows turned other sounds down for a call (or back up) since last asked, and which program did it.
+  static Future<List<String>> soundLog() async {
+    final lines = await _call<List<Object?>>('soundLog');
+    return [for (final line in lines ?? const <Object?>[]) '$line'];
+  }
+
   /// "Run as administrator" (windows/runner/admin.h): [on] the setting, [now] whether the app runs as administrator
   /// right now, [possible] whether this Windows account can open it that way itself. Null where it can't be read.
   static Future<({bool on, bool now, bool possible})?> runAsAdmin() async {

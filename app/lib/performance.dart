@@ -303,6 +303,9 @@ class PerformanceRecorder extends ChangeNotifier {
     _pathReadings.clear();
     _pings.clear();
     _lastScreenSound = null;
+    _lastSoundSessions = null;
+    _windowsDuckingNoted = null;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) Desktop.soundLog();  // only what happens from now
     _wasWatching.clear();
     _lastPlace = null;
     _lastMemory = null;
@@ -491,6 +494,8 @@ class PerformanceRecorder extends ChangeNotifier {
   final _pathReadings = <String, int>{};
   final _pings = <int>[];
   String? _lastScreenSound;
+  String? _lastSoundSessions;
+  bool? _windowsDuckingNoted;
   final _wasWatching = <String>{};
 
   double? _rate(String id, Map<String, Object?> now, String key, double nowMs) {
@@ -660,6 +665,24 @@ class PerformanceRecorder extends ChangeNotifier {
               _event(sample.time, sound == null ? 'Screen sound: off' : 'Screen sound: $sound');
             }
             _lastScreenSound = sound;
+          }
+          // What's playing where, at what volume, and whether Windows turned sounds down for a call (and for whom):
+          // for "other sounds go quieter in calls".
+          final playing = await Desktop.soundSessions();
+          if (playing != _lastSoundSessions) {
+            _event(sample.time, playing == null ? 'Sound playing: nothing' : 'Sound playing: $playing');
+            _lastSoundSessions = playing;
+          }
+          for (final line in await Desktop.soundLog()) {
+            _event(sample.time, line);
+          }
+          if (_windowsDuckingNoted != true) {
+            _windowsDuckingNoted = true;
+            final setting = await Desktop.windowsDucking();
+            const names = ['mute other sounds', 'reduce by 80%', 'reduce by 50%', 'do nothing'];
+            if (setting != null && setting >= 0 && setting < names.length) {
+              _event(sample.time, 'Windows Communications setting: ${names[setting]}');
+            }
           }
         }
         _noteChanges(sample, voice);

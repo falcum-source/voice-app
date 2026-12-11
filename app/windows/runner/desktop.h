@@ -56,6 +56,13 @@ void DontDuckOtherSounds(bool keep);
 // sounds, 1 reduce them by 80% (Windows' default), 2 by 50%, 3 do nothing. For when the app's own opt-out isn't heard
 // (some sound drivers and Windows versions).
 int WindowsDucking();
+
+// For the performance report: what's playing on each sound output now, with each program's own volume ("Speakers:
+// Spotify.exe 100%, destinova.exe 100%"; "" for nothing). Programs that turn others down show here.
+std::wstring SoundSessions();
+// Each time Windows turned other sounds down for a call (and back up) since last asked, with the program whose
+// stream made it do so. Watched from startup (DontDuckOtherSoundsSoon).
+std::vector<std::wstring> TakeSoundLog();
 bool SetWindowsDucking(int setting);
 
 // The id of Windows' default microphone ([input]) or sound output, the ones other apps use; "" if there's none.
