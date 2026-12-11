@@ -201,6 +201,10 @@ void Close() {
     offset = {box.left - monitor.rcMonitor.left, box.top - monitor.rcMonitor.top};
   }
   const bool had_keyboard = GetForegroundWindow() == window;
+  const bool back_to_game = had_keyboard && game && IsWindow(game);
+  // The game gets the keyboard back first, while the box still has it (so Windows lets it): hiding the box while it's
+  // in front made Windows bring the next window forward, the app's main window, which then opened over the game.
+  if (back_to_game) SetForegroundWindow(game);
   HWND old = window;
   window = nullptr;
   ShowWindow(old, SW_HIDE);
@@ -212,8 +216,8 @@ void Close() {
   content = nullptr;
   view_id = -1;
   DestroyWindow(old);
-  // The game gets the keyboard back (the box had it, so Windows lets it).
-  if (had_keyboard && game && IsWindow(game)) SetForegroundWindow(game);
+  // And again if something else (the main window, as the view went) took the front meanwhile.
+  if (back_to_game && IsWindow(game) && GetForegroundWindow() != game) TakeForeground(game);
   game = nullptr;
 }
 
