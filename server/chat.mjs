@@ -122,7 +122,7 @@ export function viewerPlatform(req) {
   return said ? null : /^Mozilla\//.test(req.get('user-agent') ?? '') ? 'web' : null;
 }
 
-export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onPing = () => {}, onMessage = () => {},
+export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onRead = () => {}, onPing = () => {}, onMessage = () => {},
   keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
   rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, media }) {
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
@@ -1114,6 +1114,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (!enc) useEmojis(req.user.id, emojisIn(words));
       setTyping(channel.id, req.user, false);
       bump(channel.id);
+      onRead(group, req.user.id, req.tokenHash); // writing here is having read it
       // DMs and group chats: everyone in it sees the new message (and its unread number) at once.
       if (group.kind !== 'server') {
         onDmActivity(group.id, null);
@@ -1336,6 +1337,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         q.markRead.run(channel.id, req.user.id, seq, now());
         bump(channel.id);
         if (group.kind !== 'server') onDmActivity(group.id, req.user.id); // read here: gone from your other devices too
+        onRead(group, req.user.id, req.tokenHash);
       }
     }));
 
