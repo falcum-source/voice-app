@@ -996,82 +996,108 @@ class _Frame extends CustomPainter {
     );
   }
 
-  /// A blazing, painterly fire: tall soft columns of flame, white-hot and yellow at the bottom, orange, then pink
-  /// and magenta as they rise, heaviest along the sides and bottom so the middle (the card's text) stays readable,
-  /// with pink embers flying up.
+  /// A blazing anime fire: hard-edged, flat-coloured flames in layers (crimson and magenta outside, then orange,
+  /// yellow and a white-hot core) that boil upwards frame by frame, 12 a second, like hand-drawn animation. Heaviest
+  /// along the sides and bottom so the middle (the card's text) stays readable, with glowing out-of-focus dots and
+  /// sparks.
   void _blaze(Canvas canvas, Size size) {
     final scale = _scale(size);
     final rect = Offset.zero & size;
-    // A warm glow over the whole card, brightest at the bottom and the sides.
+    const frames = 72; // 12 a second over the 6-second loop
+    final frame = (time * frames).floor() % frames;
+    final t = frame / frames;
+    // A dark red glow rising from the bottom.
     canvas.drawRect(
       rect,
       Paint()
         ..shader = LinearGradient(
           begin: Alignment.bottomCenter,
           end: Alignment.topCenter,
-          colors: [const Color(0xFFFF9A1F).withValues(alpha: .55), const Color(0xFFE0308C).withValues(alpha: .22), const Color(0x00B0208C)],
+          colors: [const Color(0xFFE02A1E).withValues(alpha: .5), const Color(0xFF9C1A6A).withValues(alpha: .2), const Color(0x00600A40)],
           stops: const [0, .5, 1],
         ).createShader(rect),
     );
-    const white = Color(0xFFFFF6D8), yellow = Color(0xFFFFD21F), orange = Color(0xFFFF7A1A), pink = Color(0xFFFF3FA8), magenta = Color(0xFFC21FD8);
-    Color heat(double h) => h < .15
-        ? Color.lerp(white, yellow, h / .15)!
-        : h < .4
-            ? Color.lerp(yellow, orange, (h - .15) / .25)!
-            : h < .7
-                ? Color.lerp(orange, pink, (h - .4) / .3)!
-                : Color.lerp(pink, magenta, (h - .7) / .3)!;
+    const crimson = Color(0xFFD81E3A), magenta = Color(0xFFD02BD6), orange = Color(0xFFFF7A1A);
+    const yellow = Color(0xFFFFD43A), white = Color(0xFFFFF8E6);
     final random = Random(17);
-    final columns = (size.width / (34 * scale)).ceil().clamp(6, 24);
+    // Soft glowing dots, out of focus, drifting up.
+    for (var i = 0; i < 9; i++) {
+      final x0 = random.nextDouble(), phase = random.nextDouble();
+      final p = (time + phase) % 1;
+      final at = Offset(x0 * size.width + sin((p + phase) * 2 * pi) * 12 * scale, size.height * (1.05 - p * 1.1));
+      final r = (5 + random.nextDouble() * 7) * scale;
+      canvas.drawCircle(
+        at,
+        r,
+        Paint()
+          ..color = (random.nextBool() ? orange : yellow).withValues(alpha: .45 * sin(p * pi))
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * .5),
+      );
+    }
+    // One flame shape: a lumpy blob, pulled up into a point, its outline rippling from frame to frame.
+    Path blob(Offset c, double rx, double ry, double seed) {
+      final path = Path();
+      const steps = 22;
+      for (var j = 0; j <= steps; j++) {
+        final a = j / steps * 2 * pi;
+        final ripple = 1 + .22 * sin(3 * a + seed * 7 + t * 2 * pi * 3) + .14 * sin(5 * a - seed * 11 + t * 2 * pi * 4);
+        final up = sin(a) < 0 ? 1 + .9 * pow(-sin(a), 3) : 1.0; // the top half drawn out into a tongue
+        final pt = c + Offset(cos(a) * rx * ripple, sin(a) * ry * ripple * up);
+        j == 0 ? path.moveTo(pt.dx, pt.dy) : path.lineTo(pt.dx, pt.dy);
+      }
+      return path..close();
+    }
+
+    final columns = (size.width / (40 * scale)).ceil().clamp(5, 20);
     final glow = Paint()..blendMode = BlendMode.plus;
+    final flames = <(Offset, double, double, double, double)>[]; // centre, width, height, seed, how high (0-1)
     for (var c = 0; c < columns; c++) {
-      // Spread across, but the middle columns are much shorter.
-      final x0 = (c + .5) / columns + (random.nextDouble() - .5) * .5 / columns;
+      final x0 = (c + .5) / columns + (random.nextDouble() - .5) * .6 / columns;
       final edge = (x0 - .5).abs() * 2; // 0 in the middle, 1 at the sides
-      final tall = size.height * (.3 + .65 * edge * edge) * (.8 + random.nextDouble() * .4);
+      final tall = size.height * (.2 + .85 * pow(edge, 1.6)) * (.85 + random.nextDouble() * .3);
       final speed = 2 + random.nextInt(2), phase = random.nextDouble();
-      final width = (20 + random.nextDouble() * 16) * scale;
-      // Blobs flowing up the column, shrinking and cooling as they rise.
-      const blobs = 7;
+      final width = (28 + random.nextDouble() * 18) * scale * (.8 + .4 * edge);
+      const blobs = 6;
       for (var k = 0; k < blobs; k++) {
-        final h = (k / blobs + time * speed + phase) % 1; // 0 at the bottom, 1 at the top
-        final y = size.height + 10 * scale - h * tall;
-        final x = x0 * size.width + sin((h * 1.6 + phase + time * speed) * 2 * pi) * 10 * scale;
-        final w = width * (1.2 - h * .7);
-        final alpha = (h < .1 ? h / .1 : 1 - (h - .1) / .9) * .55;
-        glow
-          ..color = heat(h).withValues(alpha: alpha)
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, w * .55);
-        canvas.drawOval(Rect.fromCenter(center: Offset(x, y), width: w * 1.6, height: w * 3), glow);
+        final h = (k / blobs + t * speed + phase) % 1; // 0 at the bottom, 1 at the top
+        final y = size.height + 8 * scale - h * tall;
+        final x = x0 * size.width + sin((h * 1.4 + phase + t * speed) * 2 * pi) * 14 * scale;
+        final grow = h < .12 ? h / .12 : 1 - (h - .12) / .88 * .85; // swells, then shrinks away as it rises
+        flames.add((Offset(x, y), width * grow, width * 1.15 * grow, c * 13.0 + k, h));
       }
     }
-    // White-hot along the very bottom.
-    final floor = Rect.fromLTRB(0, size.height * .82, size.width, size.height);
-    canvas.drawRect(
-      floor,
-      Paint()
-        ..blendMode = BlendMode.plus
-        ..shader = LinearGradient(
-          begin: Alignment.bottomCenter,
-          end: Alignment.topCenter,
-          colors: [white.withValues(alpha: .35), yellow.withValues(alpha: .18), const Color(0x00FFD21F)],
-        ).createShader(floor),
-    );
-    // Embers.
-    final embers = (size.width / 16).clamp(8, 36).round();
-    for (var i = 0; i < embers; i++) {
-      final x0 = random.nextDouble(), phase = random.nextDouble();
-      final speed = 1 + random.nextInt(2);
-      final p = (time * speed + phase) % 1;
-      final y = size.height - p * size.height * 1.05;
-      final x = x0 * size.width + sin((p * 2 + phase) * 2 * pi) * 14 * scale;
-      final flicker = .5 + .5 * sin((time * 14 + i) * 2 * pi);
-      canvas.drawCircle(
-        Offset(x, y),
-        (1.4 + random.nextDouble() * 1.4) * scale,
-        Paint()
-          ..color = (random.nextBool() ? pink : const Color(0xFFFFE680)).withValues(alpha: (1 - p) * (.5 + .5 * flicker))
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 1 * scale),
+    // A soft glow under all the flames.
+    for (final (c, w, _, _, h) in flames) {
+      glow
+        ..color = Color.lerp(orange, magenta, h)!.withValues(alpha: .25)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, w * .8);
+      canvas.drawCircle(c, w * 1.6, glow);
+    }
+    // Then each layer over all the flames, so the colours band like cel shading: outer, orange, yellow, white core.
+    for (final (layer, shrink, lift) in [(0, 1.0, 0.0), (1, .74, .1), (2, .5, .18), (3, .27, .24)]) {
+      for (final (c, w, hgt, seed, h) in flames) {
+        if (w < 1) continue;
+        final color = switch (layer) {
+          0 => Color.lerp(crimson, magenta, (h * 1.3).clamp(0, 1))!,
+          1 => Color.lerp(orange, const Color(0xFFFF4FA0), (h * 1.2).clamp(0, 1))!,
+          2 => yellow,
+          _ => white,
+        };
+        // The inner layers sit lower in the flame, where it's hottest, and fade out higher up.
+        if (layer >= 2 && h > (layer == 2 ? .75 : .5)) continue;
+        canvas.drawPath(blob(c + Offset(0, hgt * lift), w * shrink, hgt * shrink, seed + layer), Paint()..color = color);
+      }
+    }
+    // Sparks: small hard bits flung up, new each frame.
+    final sparks = Random(frame * 41 + 3);
+    for (var i = 0; i < 18; i++) {
+      final x = sparks.nextDouble() * size.width;
+      final edge = (x / size.width - .5).abs() * 2;
+      final y = size.height * (1 - sparks.nextDouble() * (.3 + .6 * edge));
+      final r = (1 + sparks.nextDouble() * 1.6) * scale;
+      canvas.drawRect(
+        Rect.fromCenter(center: Offset(x, y), width: r * 1.4, height: r * 2.4),
+        Paint()..color = (sparks.nextBool() ? const Color(0xFFFF9A3A) : const Color(0xFFFF5AC8)).withValues(alpha: .9),
       );
     }
   }
