@@ -1,26 +1,28 @@
-<!-- id: 2026-12-11-release -->
+<!-- id: 2026-12-11-evening -->
 ## Added
-- In-game overlay: who's in your call and who's talking, over the game (on/off in Settings).
-- In-game chat: a shortcut opens your messages over the game.
-- Notifications in the app's own style, sliding down at the top of the screen.
-- Calls ring outside the app with Answer and Decline.
-- Full screen streams: a chat button opens your DMs in a small box you can drag and minimize, with a Servers tab.
-- Invites can pick the channel new people open in.
-- Pixel card style, and a Pixel frame.
-- Activity finds games wherever they're installed.
+- Streaming now: a screen you share shows on your profile card (with Watch) and under your name in a DM. Linked Twitch and YouTube channels show there too.
+- What people are playing shows in the member list and a DM's header.
+- Profile cards: new effects (dragons, fire, lightning, smoke, snow, rain, glow), and saved looks (Settings, Your account).
+- Run Destinova as administrator (Settings, App settings), for shortcuts in games that run as administrator.
+- Hover a server to see who's in voice there.
+- Noise removal: what was Test is now Standard.
+- Tickets can have videos; GIFs can be bigger (25 MB as a picture, 3 MB as an emoji).
 
 ## Fixed
-- Less blocky H.264 streams (graphics card encoder back to how it was before 9 December).
-- The codec for going live is picked by the app; the H.265 option is gone for now.
-- A stream never goes out bigger than the screen or window shared.
-- Closing the app whose window you stream ends the stream.
-- Screen sound with Wave Link catches games started from Steam or other launchers.
-- Spamming the mute or deafen shortcut no longer crashes the app; the shortcuts do nothing while you type.
-- Voice rooms show who's in them again for people not in the room.
-- Smoother drag-select, dialog blur and call bar.
+- Calls no longer make Windows turn other apps' sound down.
+- In-game chat no longer brings the whole app up over the game.
+- Voice lists update the moment someone joins or leaves.
+- Activity: a game's time no longer starts over after it was minimised; Google Play Games titles show by their own name.
+- The app looks for an update only on its first start after Windows starts, and no longer shows a "closed unexpectedly" box.
+- Lighter on the computer: the Go live picker, chat scrolling and the talking rings.
+- Server order, folders and settings follow your other devices at once; dragging a category takes its channels along.
+- Smaller chat fixes: the New messages line, reactions, drop-downs.
+
+## Removed
+- The setting for where the call buttons sit in full screen: they're always at the bottom.
 
 ## To test
-- In-game overlay and in-game chat.
-- New notifications and calls ringing outside the app.
-- Streaming quality in H.264.
-- The chat box on a full screen stream.
+- Other apps' sound staying at full volume in a call.
+- Run as administrator with shortcuts in a game.
+- Streaming now on a profile card.
+- The new card effects and saved looks.
