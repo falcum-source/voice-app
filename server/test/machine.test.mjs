@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { countTraffic, machineStats, readNetCounters } from '../machine.mjs';
+import { busiestPrograms, countTraffic, machineStats, readCpuTimes, readNetCounters } from '../machine.mjs';
 
 test('network counters add up every interface but loopback', () => {
   const text = `Inter-|   Receive                                                |  Transmit
@@ -35,4 +35,26 @@ test('a snapshot has the machine numbers', () => {
   assert.ok(s.memory.total > 0 && s.memory.used > 0);
   assert.ok(s.disk.total > 0);
   assert.ok(Array.isArray(s.warnings));
+});
+
+test('low-priority work is counted apart from ordinary work', () => {
+  // user nice system idle iowait irq softirq steal
+  const t = readCpuTimes('cpu  100 50 20 800 10 5 15 0\ncpu0 1 2 3 4\n');
+  assert.deepEqual(t, { busy: 140, background: 50, all: 1000 });
+});
+
+test('the busiest programs are added up by name, as a share of the whole machine', () => {
+  const before = new Map([['1', { name: 'livekit-server', ticks: 100 }], ['2', { name: 'ffmpeg', ticks: 0 }], ['3', { name: 'ffmpeg', ticks: 10 }], ['4', { name: 'sleepy', ticks: 5 }]]);
+  const after = new Map([['1', { name: 'livekit-server', ticks: 130 }], ['2', { name: 'ffmpeg', ticks: 40 }], ['3', { name: 'ffmpeg', ticks: 30 }], ['4', { name: 'sleepy', ticks: 5 }], ['5', { name: 'new', ticks: 9 }]]);
+  const list = busiestPrograms(before, after, 200, { name: (_, n) => n });
+  assert.deepEqual(list, [{ name: 'ffmpeg', cpu: 30 }, { name: 'livekit-server', cpu: 15 }]);
+});
+
+test('no warning from a single busy moment', () => {
+  const m = machineStats({ dataDir: mkdtempSync(join(tmpdir(), 'machine-')), everyMs: 60e3 });
+  const s = m.snapshot();
+  m.stop();
+  assert.ok(!s.warnings.some(w => w.includes('processor')));
+  assert.ok(Array.isArray(s.programs));
+  assert.equal(typeof s.cpuBackground, 'number');
 });

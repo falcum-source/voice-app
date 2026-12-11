@@ -193,7 +193,20 @@ List<Widget> _machine(Map<String, dynamic> m, String? voiceServer) {
         ('Sending now (Mbit/s)', speed['outMbps'], Icons.upload_rounded, accent),
         ('Receiving now (Mbit/s)', speed['inMbps'], Icons.download_rounded, accent),
       ],
-      ('Processor (${m['cores']} cores)', '${m['cpu']}%', Icons.memory_rounded, (m['cpu'] as num) > 85 ? danger : accent),
+      // Older servers only send `cpu` (the last 5 seconds).
+      if (m['cpuMinute'] case final num minute)
+        ('Processor, last minute (${m['cores']} cores; now ${m['cpu']}%)', '$minute%', Icons.memory_rounded, minute > 85 ? danger : accent)
+      else
+        ('Processor (${m['cores']} cores)', '${m['cpu']}%', Icons.memory_rounded, (m['cpu'] as num) > 85 ? danger : accent),
+      if (m['cpuBackground'] case final num background)
+        ('Background work now (videos; gives way to voice)', '$background%', Icons.hourglass_bottom_rounded, accent),
+      if (m['load'] case [final num one, final num five, final num fifteen])
+        (
+          'Load, 1 / 5 / 15 min (${m['cores']} = all cores busy)',
+          '${_loadText(one)} / ${_loadText(five)} / ${_loadText(fifteen)}',
+          Icons.speed_rounded,
+          five > (m['cores'] as num) ? danger : accent,
+        ),
       (
         'Memory (${_bytes(memory['used'] as num)} of ${_bytes(memory['total'] as num)})',
         '${percent(memory['used'] as num, memory['total'] as num)}%',
@@ -216,8 +229,25 @@ List<Widget> _machine(Map<String, dynamic> m, String? voiceServer) {
       ('Running for (machine)', _duration((m['uptime'] as num).toInt()), Icons.timer_outlined, accent),
       ('Since the last update', _duration((m['serverUptime'] as num).toInt()), Icons.update_rounded, accent),
     ]),
+    if (m['programs'] case final List programs when programs.isNotEmpty)
+      _Tiles('Busiest programs now (share of the whole processor)', [
+        for (final p in programs.cast<Map<String, dynamic>>())
+          (_programName(p['name'] as String), '${p['cpu']}%', Icons.apps_rounded, (p['cpu'] as num) > 70 ? danger : accent),
+      ]),
   ];
 }
+
+String _loadText(num n) => n.toStringAsFixed(n >= 10 ? 0 : 1);
+
+/// What each program on the server is, in plain words.
+String _programName(String name) => switch (name) {
+  'livekit-server' => 'Voice server (livekit-server)',
+  'ffmpeg' => 'Making videos smaller (ffmpeg)',
+  'caddy' => 'Web server (caddy)',
+  'node (live site)' => 'Live site server (node)',
+  'node (test site)' => 'Test site server (node)',
+  _ => name,
+};
 
 String _ago(int ms) {
   final d = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ms));
