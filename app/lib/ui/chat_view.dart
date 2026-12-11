@@ -189,6 +189,7 @@ class _ChannelTitle extends StatelessWidget {
             custom: custom,
             activity: other.activity,
             person: other.username,
+            onTap: () => personMenu(context, state, other),
           );
         },
       );
@@ -198,72 +199,95 @@ class _ChannelTitle extends StatelessWidget {
 
   /// [person]: in a DM, the other person's username (their name shows in the font they picked for it).
   /// [activity]: what they're playing (or the app they added) right now; shown in place of their custom status.
-  Widget _row(BuildContext context, Widget? picture, {CustomStatus? custom, Activity? activity, String? person}) => Row(
-    children: [
-      if (picture != null)
-        picture
-      else
-        Icon(
-          switch (chat.kind) {
-            'dm' => Icons.alternate_email,
-            'group' => Icons.group_rounded,
-            _ => Icons.tag,
-          },
-          color: mutedText,
-          size: 22,
-        ),
-      SizedBox(width: picture != null ? 10 : 6),
-      Flexible(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              chat.channelName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: person == null ? _titleStyle : nameStyleOf(person, _titleStyle),
-            ),
-            if (activity != null)
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    activity.kind == 'using' ? Icons.apps_rounded : Icons.sports_esports_rounded,
-                    size: 14,
-                    color: mutedText,
-                  ),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      activity.kind == 'using' ? activity.name : 'Playing ${activity.name}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: mutedText, fontSize: 12, height: 1.2),
+  /// [onTap]: in a DM, opens the other person's card from their picture and name (like the Profile button beside it).
+  Widget _row(
+    BuildContext context,
+    Widget? picture, {
+    CustomStatus? custom,
+    Activity? activity,
+    String? person,
+    VoidCallback? onTap,
+  }) {
+    final who = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (picture != null)
+          picture
+        else
+          Icon(
+            switch (chat.kind) {
+              'dm' => Icons.alternate_email,
+              'group' => Icons.group_rounded,
+              _ => Icons.tag,
+            },
+            color: mutedText,
+            size: 22,
+          ),
+        SizedBox(width: picture != null ? 10 : 6),
+        Flexible(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                chat.channelName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: person == null ? _titleStyle : nameStyleOf(person, _titleStyle),
+              ),
+              if (activity != null)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      activity.kind == 'using' ? Icons.apps_rounded : Icons.sports_esports_rounded,
+                      size: 14,
+                      color: mutedText,
                     ),
-                  ),
-                ],
-              )
-            else if (custom != null)
-              CustomStatusLine(custom),
-          ],
-        ),
-      ),
-      if (!chat.isServer)
-        ListenableBuilder(
-          listenable: chat.api.e2ee,
-          builder: (context, _) => chat.api.e2ee.security[chat.chatId] == ChatSecurity.encrypted
-              ? const Padding(
-                  padding: EdgeInsets.only(left: 6),
-                  child: Tooltip(
-                    message: 'End-to-end encrypted: only the people here can read these messages.',
-                    child: Icon(Icons.lock_rounded, size: 16, color: mutedText),
-                  ),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        activity.kind == 'using' ? activity.name : 'Playing ${activity.name}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: mutedText, fontSize: 12, height: 1.2),
+                      ),
+                    ),
+                  ],
                 )
-              : const SizedBox.shrink(),
+              else if (custom != null)
+                CustomStatusLine(custom),
+            ],
+          ),
         ),
-    ],
-  );
+      ],
+    );
+    return Row(
+      children: [
+        Flexible(
+          child: onTap == null
+              ? who
+              : MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: onTap, child: who),
+                ),
+        ),
+        if (!chat.isServer)
+          ListenableBuilder(
+            listenable: chat.api.e2ee,
+            builder: (context, _) => chat.api.e2ee.security[chat.chatId] == ChatSecurity.encrypted
+                ? const Padding(
+                    padding: EdgeInsets.only(left: 6),
+                    child: Tooltip(
+                      message: 'End-to-end encrypted: only the people here can read these messages.',
+                      child: Icon(Icons.lock_rounded, size: 16, color: mutedText),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+      ],
+    );
+  }
 }
 
 /// Under a DM's or group chat's header, when its messages aren't end-to-end encrypted: why, and on a device that
