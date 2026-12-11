@@ -18,6 +18,7 @@ namespace {
 constexpr wchar_t kClassName[] = L"DestinovaBanner";
 constexpr UINT_PTR kTimer = 1;
 constexpr ULONGLONG kStayMs = 5000;    // how long it stays
+constexpr ULONGLONG kCallStayMs = 90000;  // a call's: until it stops ringing (Hide), at most this long
 constexpr ULONGLONG kAfterHoverMs = 2000;  // and after the mouse leaves it
 constexpr ULONGLONG kInMs = 380, kOutMs = 220, kBackMs = 200;
 
@@ -26,6 +27,8 @@ const Gdiplus::Color kEdge(30, 0xFF, 0xFF, 0xFF);
 const Gdiplus::Color kInk(255, 0xF5, 0xF5, 0xF7);
 const Gdiplus::Color kSoft(255, 0xD1, 0xD1, 0xD6);
 const Gdiplus::Color kMuted(255, 0x8E, 0x8E, 0x93);
+const Gdiplus::Color kDecline(255, 0xED, 0x42, 0x45);
+const Gdiplus::Color kAnswer(255, 0x3B, 0xA5, 0x5C);
 
 HWND window = nullptr;
 ULONG_PTR gdiplus_token = 0;
@@ -58,6 +61,10 @@ bool pressed = false;
 bool dragged = false;
 int press_y = 0;
 int press_top = 0;
+// A call's buttons, where they are in the window (empty for a message).
+Gdiplus::RectF answer_box, decline_box;
+
+bool IsCall() { return !content.answer.empty() || !content.decline.empty(); }
 
 bool StartGdiplus() {
   if (gdiplus_token) return true;
@@ -126,7 +133,10 @@ bool Draw() {
 
   const float shadow = 18 * s;  // room around the card for its shadow
   const float card_w = 400 * s, pad = 14 * s, d = 42 * s, gap = 12 * s;
-  const float text_x = pad + d + gap, text_w = card_w - text_x - pad;
+  // A call: room on the right for its two round buttons.
+  const float button = 40 * s, button_gap = 10 * s;
+  const float buttons_w = IsCall() ? 2 * button + button_gap + gap : 0;
+  const float text_x = pad + d + gap, text_w = card_w - text_x - pad - buttons_w;
 
   Gdiplus::FontFamily family(L"Segoe UI");
   Gdiplus::FontFamily semibold_family(L"Segoe UI Semibold");
@@ -233,9 +243,11 @@ bool Draw() {
     g.MeasureString(L"now", -1, &time_font, Gdiplus::PointF(0, 0), &now_box);
     float ty = y + pad - 2 * s;
     const float tx = x + text_x;
-    g.DrawString(L"now", -1, &time_font, Gdiplus::PointF(x + card_w - pad - now_box.Width, ty + 2 * s), &muted);
-    g.DrawString(content.title.c_str(), -1, &title_font, Gdiplus::RectF(tx, ty, text_w - now_box.Width - 6 * s, title_h),
-                 &line, &ink);
+    const float now_w = IsCall() ? 0 : now_box.Width + 6 * s;  // a call has its buttons there instead
+    if (!IsCall()) {
+      g.DrawString(L"now", -1, &time_font, Gdiplus::PointF(x + card_w - pad - now_box.Width, ty + 2 * s), &muted);
+    }
+    g.DrawString(content.title.c_str(), -1, &title_font, Gdiplus::RectF(tx, ty, text_w - now_w, title_h), &line, &ink);
     ty += title_h;
     if (!content.subtitle.empty()) {
       g.DrawString(content.subtitle.c_str(), -1, &subtitle_font, Gdiplus::RectF(tx, ty, text_w, subtitle_h), &line,
@@ -243,6 +255,36 @@ bool Draw() {
       ty += subtitle_h;
     }
     g.DrawString(content.text.c_str(), -1, &text_font, Gdiplus::RectF(tx, ty, text_w, text_h + 2 * s), &lines, &soft);
+
+    // A call: Decline (red, the phone put down) and Answer (green, the phone), in the middle of the card's height.
+    answer_box = decline_box = Gdiplus::RectF();
+    if (IsCall()) {
+      const float by = y + (card_h - button) / 2;
+      answer_box = Gdiplus::RectF(x + card_w - pad - button, by, button, button);
+      decline_box = Gdiplus::RectF(answer_box.X - button_gap - button, by, button, button);
+      // The phone glyphs of Windows 11's icon font, or Windows 10's.
+      Gdiplus::FontFamily fluent(L"Segoe Fluent Icons");
+      Gdiplus::FontFamily mdl2(L"Segoe MDL2 Assets");
+      Gdiplus::FontFamily& icons = fluent.IsAvailable() ? fluent : mdl2;
+      Gdiplus::Font glyph(&icons, button * 0.42f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+      Gdiplus::StringFormat centre;
+      centre.SetAlignment(Gdiplus::StringAlignmentCenter);
+      centre.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+      Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
+      const struct {
+        const Gdiplus::RectF& box;
+        const Gdiplus::Color& color;
+        const wchar_t* glyph;
+        bool shown;
+      } buttons[] = {{decline_box, kDecline, L"\xE778", !content.decline.empty()},
+                     {answer_box, kAnswer, L"\xE717", !content.answer.empty()}};
+      for (const auto& b : buttons) {
+        if (!b.shown) continue;
+        Gdiplus::SolidBrush round(b.color);
+        g.FillEllipse(&round, b.box);
+        g.DrawString(b.glyph, -1, &glyph, b.box, &centre, &white);
+      }
+    }
   }
 
   const RECT& area = screen.rcMonitor;
@@ -399,7 +441,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) 
           stay_until = (std::max)(stay_until, GetTickCount64() + kAfterHoverMs);
         }
       } else if (message == WM_LBUTTONUP) {
-        const std::string target = content.target;
+        // On a call's button: answers or declines; anywhere else opens the chat.
+        const Gdiplus::PointF at(static_cast<float>(static_cast<short>(LOWORD(lparam))),
+                                 static_cast<float>(static_cast<short>(HIWORD(lparam))));
+        const std::string target = !content.answer.empty() && answer_box.Contains(at)     ? content.answer
+                                   : !content.decline.empty() && decline_box.Contains(at) ? content.decline
+                                                                                           : content.target;
         Leave();
         if (clicked && !target.empty()) clicked(target);
       }
@@ -474,7 +521,7 @@ void Show(const Content& given, std::function<void(const std::string&)> on_click
   const bool was_showing = phase == Phase::shown || phase == Phase::moving;
   if (!Draw()) return;
   UpdatePassThrough();
-  stay_until = GetTickCount64() + kInMs + kStayMs;
+  stay_until = GetTickCount64() + kInMs + (IsCall() ? kCallStayMs : kStayMs);
   if (was_showing) {
     // A new one in place of the one showing: it settles where it is, with a small drop.
     now_y = shown_y - static_cast<int>(8 * scale);

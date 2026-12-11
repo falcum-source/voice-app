@@ -102,7 +102,8 @@ class Desktop {
   /// A notification in the app's own style at the top of the screen (windows/runner/banner.cpp), in place of the one
   /// showing: [title] who it's from, [subtitle] where ("" for a DM), [text] the message, the sender's picture
   /// ([rgba], [width] x [height]; none: a circle of [color] with the title's first letter). Clicking it gives
-  /// [target] to [onClick]; [hideBanner] with its [about] takes it away.
+  /// [target] to [onClick]; [hideBanner] with its [about] takes it away. A call ringing for you has [answer] and
+  /// [decline]: its Answer and Decline buttons give those to [onClick] instead, and it stays while the call rings.
   static Future<void> showBanner({
     required String title,
     required String subtitle,
@@ -113,6 +114,8 @@ class Desktop {
     Uint8List? rgba,
     int width = 0,
     int height = 0,
+    String answer = '',
+    String decline = '',
     required void Function(String target) onClick,
   }) async {
     if (!available) return;
@@ -128,6 +131,8 @@ class Desktop {
       'pixels': ?rgba,
       'width': width,
       'height': height,
+      'answer': answer,
+      'decline': decline,
     });
   }
 

@@ -86,6 +86,7 @@ class AppState extends ChangeNotifier {
       ..quiet = (() => user?.status == 'dnd')
       ..openDm = (() => openDm?.id)
       ..onOpen = _openFromNotification
+      ..onCallButton = _callButton
       ..pushActive = (() => push.active)
       ..onDismiss = push.read
       ..onNotificationsChanged = ((on) => unawaited(push.set(on && signedIn)));
@@ -114,6 +115,19 @@ class AppState extends ChangeNotifier {
     final show = showFromNotification;
     if (show != null) return show(target);
     openTarget(target);
+  }
+
+  // Answer or Decline on a call's notification (alerts.dart), if the call still rings.
+  void _callButton(String chatId, bool answer) {
+    final call = incomingCalls.where((c) => c.chatId == chatId).firstOrNull;
+    if (call == null) return;
+    if (!answer) {
+      unawaited(declineCall(call));
+      return;
+    }
+    // On a phone, its chat as its own page (the pages on top closed first), as a tapped notification does.
+    showFromNotification?.call('dm:$chatId');
+    unawaited(answerCall(call).catchError((Object _) {}));
   }
 
   /// Opens a notification's DM ('dm:…') or server ('group:…').
@@ -1313,6 +1327,7 @@ class AppState extends ChangeNotifier {
   set incomingCalls(List<IncomingCall> calls) {
     _incomingCalls = calls;
     alerts.calling(calls.isNotEmpty);
+    unawaited(alerts.callsRinging(calls)); // outside the app: a notification with Answer and Decline
   }
   String _callsMark = '';
 
