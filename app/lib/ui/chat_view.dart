@@ -3909,7 +3909,7 @@ class _Notice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (message.kind == 'audit') return _AuditLine(message, api: api, group: group);
+    if (message.kind == 'audit') return _AuditLine(message, api: api, group: group, onPerson: onPerson);
     if (message.kind == 'update') return _UpdatePost(message);
     if (message.kind == 'level') return _LevelUpNotice(message);
     final joined = message.kind == 'join';
@@ -4034,10 +4034,28 @@ class _LevelUpNotice extends StatelessWidget {
 
 /// A line of a server's audit log: who did what, and when.
 class _AuditLine extends StatelessWidget {
-  const _AuditLine(this.message, {required this.api, this.group});
+  const _AuditLine(this.message, {required this.api, this.group, this.onPerson});
   final ChatMessage message;
   final Api api;
   final Group? group;
+
+  /// Opens the card of whoever did it: their name can be tapped.
+  final void Function(ChatMessage message)? onPerson;
+
+  InlineSpan _name() {
+    final text = group?.nameOf(message.username) ?? shownName(message.username);
+    final style = nameStyleOf(message.username, const TextStyle(fontWeight: FontWeight.w700, color: Colors.white));
+    final open = onPerson == null || message.userId.isEmpty ? null : () => onPerson!(message);
+    if (open == null) return TextSpan(text: text, style: style);
+    return WidgetSpan(
+      alignment: PlaceholderAlignment.baseline,
+      baseline: TextBaseline.alphabetic,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(onTap: open, child: Text(text, style: style)),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -4059,10 +4077,7 @@ class _AuditLine extends StatelessWidget {
                 Text.rich(
                   TextSpan(
                     children: [
-                      TextSpan(
-                        text: group?.nameOf(message.username) ?? shownName(message.username),
-                        style: nameStyleOf(message.username, const TextStyle(fontWeight: FontWeight.w700, color: Colors.white)),
-                      ),
+                      _name(),
                       TextSpan(text: ' ${message.text}'),
                     ],
                   ),
