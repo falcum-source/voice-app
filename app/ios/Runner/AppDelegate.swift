@@ -1,6 +1,7 @@
 import AVFoundation
 import Flutter
 import Photos
+import ReplayKit
 import UIKit
 import UserNotifications
 
@@ -173,6 +174,10 @@ import UserNotifications
         }
       }
       snowChannel = channel
+    }
+    // Streaming the screen to Twitch or YouTube (StreamOutBridge below, lib/stream_out.dart).
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DestinovaStream") {
+      StreamOutBridge.start(messenger: registrar.messenger())
     }
     // The call on the lock screen and in the Dynamic Island (CallActivityManager.swift, lib/call_activity.dart).
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DestinovaCallActivity") {
@@ -480,5 +485,73 @@ final class SnowOverlay: UIView {
       }
     }
     CATransaction.commit()
+  }
+}
+
+/// Streaming the screen to Twitch, YouTube or another RTMP server (lib/stream_out.dart). The screen extension does the
+/// streaming (StreamOut in Broadcast/SampleHandler.swift); the app tells it where to, in a file in the shared app
+/// group, and opens iOS's Start Broadcast sheet. A broadcast started within two minutes of that is a stream, any other
+/// is a screen shared in a call. What the stream is doing comes back in a second file, read here for Dart.
+enum StreamOutBridge {
+  private static let group = "group.com.destinovacall.app"
+  private static var channel: FlutterMethodChannel?
+  private static var picker: RPSystemBroadcastPickerView?
+
+  private static func file(_ name: String) -> URL? {
+    FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?.appendingPathComponent(name)
+  }
+
+  static func start(messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "destinova/stream", binaryMessenger: messenger)
+    channel.setMethodCallHandler { call, result in
+      switch call.method {
+      case "start":
+        // Answers "armed": the stream itself starts when the person taps Start Broadcast.
+        guard var map = call.arguments as? [String: Any], let config = file("stream_out.json") else {
+          result("error: the shared folder is missing")
+          return
+        }
+        map["armedAt"] = Date().timeIntervalSince1970
+        if let status = file("stream_out_status.json") { try? FileManager.default.removeItem(at: status) }
+        do {
+          try JSONSerialization.data(withJSONObject: map).write(to: config, options: .atomic)
+        } catch {
+          result("error: \(error.localizedDescription)")
+          return
+        }
+        showPicker(microphone: map["micButton"] as? Bool ?? false)
+        result("armed")
+      case "disarm":
+        if let config = file("stream_out.json") { try? FileManager.default.removeItem(at: config) }
+        result(nil)
+      case "stop":
+        if let config = file("stream_out.json") { try? FileManager.default.removeItem(at: config) }
+        // The extension listens for this (LiveKit's name for "stop the broadcast").
+        CFNotificationCenterPostNotification(
+          CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(rawValue: "iOS_BroadcastRequestStop" as CFString), nil, nil, true)
+        result(nil)
+      case "status":
+        // {state, at, bitrate?, error?}, or nil before the stream has started.
+        if let status = file("stream_out_status.json"), let data = try? Data(contentsOf: status),
+           let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+          result(map)
+        } else {
+          result(nil)
+        }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    self.channel = channel
+  }
+
+  /// iOS's Start Broadcast sheet for the screen extension, with its microphone button when [microphone].
+  private static func showPicker(microphone: Bool) {
+    let view = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+    view.preferredExtension = Bundle.main.object(forInfoDictionaryKey: "RTCScreenSharingExtension") as? String
+    view.showsMicrophoneButton = microphone
+    picker = view
+    guard let button = view.subviews.compactMap({ $0 as? UIButton }).first else { return }
+    button.sendActions(for: .touchUpInside)
   }
 }

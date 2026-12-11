@@ -35,9 +35,9 @@ Future<void> toggleScreenShare(BuildContext context, VoiceController voice) asyn
     if (!VoiceController.choosesWhatToShare) return voice.setScreenShare(false);
     return showLiveMenu(context, voice);
   }
-  // Android records the screen for one thing at a time: not while it streams to Twitch or YouTube.
+  // The phone records the screen for one thing at a time: not while it streams to Twitch or YouTube.
   if (StreamOut.instance.on) {
-    showMessage(context, 'Stop streaming to ${StreamOut.instance.site.label} first: Android records the screen for one at a time.');
+    showMessage(context, 'Stop streaming to ${StreamOut.instance.site.label} first: the screen is recorded for one at a time.');
     return;
   }
   // The iPhone: the system's "Start Broadcast" sheet.
