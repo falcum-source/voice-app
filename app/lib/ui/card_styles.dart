@@ -863,7 +863,8 @@ class _Frame extends CustomPainter {
     }
   }
 
-  /// Flames licking up from the bottom, with sparks rising above them.
+  /// Flames licking up from the bottom, drawn like a cartoon: flat colours with an ink outline that "boils" (the
+  /// lines wobble a little from frame to frame, a few frames a second, like hand-drawn animation), and sparks rising.
   void _fire(Canvas canvas, Size size) {
     final scale = _scale(size);
     final glow = Rect.fromLTRB(0, size.height * .6, size.width, size.height);
@@ -873,57 +874,83 @@ class _Frame extends CustomPainter {
         ..shader = LinearGradient(
           begin: Alignment.bottomCenter,
           end: Alignment.topCenter,
-          colors: [const Color(0xFFFF5A00).withValues(alpha: .4), const Color(0x00FF5A00)],
+          colors: [const Color(0xFFFF5A00).withValues(alpha: .3), const Color(0x00FF5A00)],
         ).createShader(glow),
     );
-    // Tongues of flame in three layers (red outside, yellow in the middle), each flickering and swaying.
+    const yellow = Color(0xFFFFE08A), orange = Color(0xFFFF8A1A), red = Color(0xFFE5401A), ink = Color(0xFF2A0E06);
+    // Drawn at 24 frames per loop, not smoothly: that's what makes it look hand-drawn. The loop still joins up.
+    const frames = 24;
+    final frame = (time * frames).floor() % frames;
+    final t = frame / frames;
     final random = Random(9);
-    const yellow = Color(0xFFFFE08A), orange = Color(0xFFFF8A1A), red = Color(0xFFD8300C);
-    final gap = 26 * scale;
+    final gap = 30 * scale;
     final tongues = (size.width / gap).ceil() + 1;
-    final base = size.height * .16;
+    final base = size.height * .15;
     final flames = [
       for (var i = 0; i < tongues; i++)
         (
-          x: i * gap + (random.nextDouble() - .5) * gap * .6,
+          x: i * gap + (random.nextDouble() - .5) * gap * .5,
           tall: .7 + random.nextDouble() * .6,
           beat: 2 + random.nextInt(3),
           phase: random.nextDouble(),
+          lean: random.nextBool() ? 1.0 : -1.0,
         ),
     ];
-    for (final (color, height, width, alpha) in [(red, 1.0, 1.0, .7), (orange, .72, .72, .8), (yellow, .42, .45, .85)]) {
-      final paint = Paint()
-        ..color = color.withValues(alpha: alpha)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * scale);
-      for (final f in flames) {
-        final flicker = .75 + .25 * sin((time * f.beat + f.phase) * 2 * pi);
+    final bottom = size.height + 4 * scale;
+    // One flame: a teardrop with wavy sides and a curled tip, its points nudged a little each frame.
+    Path tongue(double x, double h, double w, double sway, double lean, Random wobble) {
+      double j() => (wobble.nextDouble() - .5) * 2.4 * scale;
+      final tip = Offset(x + sway + lean * w * .35 + j(), bottom - h + j());
+      return Path()
+        ..moveTo(x - w + j(), bottom)
+        ..cubicTo(x - w * 1.15 + j(), bottom - h * .3, x - w * .2 + j(), bottom - h * .45, x - w * .55 + j(), bottom - h * .62 + j())
+        ..cubicTo(x - w * .7 + j(), bottom - h * .78, tip.dx - lean * w * .5 + j(), tip.dy + h * .12, tip.dx, tip.dy)
+        ..cubicTo(tip.dx + lean * w * .1 + j(), tip.dy + h * .25, x + w * .6 + j(), bottom - h * .5, x + w * .5 + j(), bottom - h * .35 + j())
+        ..cubicTo(x + w * .9 + j(), bottom - h * .3, x + w * 1.1 + j(), bottom - h * .15, x + w + j(), bottom)
+        ..close();
+    }
+
+    final outline = Paint()
+      ..color = ink.withValues(alpha: .85)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2 * scale
+      ..strokeJoin = StrokeJoin.round
+      ..strokeCap = StrokeCap.round;
+    for (final (color, height, width) in [(red, 1.0, 1.0), (orange, .68, .66), (yellow, .38, .4)]) {
+      final fill = Paint()..color = color;
+      for (var i = 0; i < flames.length; i++) {
+        final f = flames[i];
+        final flicker = .78 + .22 * sin((t * f.beat + f.phase) * 2 * pi);
         final h = base * f.tall * flicker * height;
-        final w = gap * .75 * width;
-        final sway = sin((time * (f.beat - 1) + f.phase * 2) * 2 * pi) * 5 * scale;
-        final bottom = size.height + 2;
-        final tip = Offset(f.x + sway, bottom - h);
-        canvas.drawPath(
-          Path()
-            ..moveTo(f.x - w, bottom)
-            ..cubicTo(f.x - w, bottom - h * .45, tip.dx - w * .15, tip.dy + h * .3, tip.dx, tip.dy)
-            ..cubicTo(tip.dx + w * .15, tip.dy + h * .3, f.x + w, bottom - h * .45, f.x + w, bottom)
-            ..close(),
-          paint,
-        );
+        final w = gap * .62 * width;
+        final sway = sin((t * (f.beat - 1) + f.phase * 2) * 2 * pi) * 4 * scale;
+        final path = tongue(f.x, h, w, sway, f.lean, Random(frame * 977 + i * 31 + (height * 10).round()));
+        canvas.drawPath(path, fill);
+        canvas.drawPath(path, outline);
       }
     }
-    // Sparks.
-    final sparks = (size.width / 30).clamp(4, 20).round();
+    // Sparks: little inked diamonds, on the same frames as the flames.
+    final sparks = (size.width / 34).clamp(3, 16).round();
     for (var i = 0; i < sparks; i++) {
       final x0 = random.nextDouble(), phase = random.nextDouble();
-      final p = (time + phase) % 1;
-      final y = size.height - p * size.height * .65;
+      final p = (t + phase) % 1;
+      final y = size.height - p * size.height * .6;
       final x = x0 * size.width + sin((p * 3 + phase) * 2 * pi) * 10 * scale;
-      final flicker = .6 + .4 * sin((time * 12 + i) * 2 * pi);
-      canvas.drawCircle(
-        Offset(x, y),
-        1.6 * scale,
-        Paint()..color = yellow.withValues(alpha: (1 - p) * flicker),
+      final r = 3 * scale * (1 - p * .6);
+      final spark = Path()
+        ..moveTo(x, y - r)
+        ..lineTo(x + r * .6, y)
+        ..lineTo(x, y + r)
+        ..lineTo(x - r * .6, y)
+        ..close();
+      canvas.drawPath(spark, Paint()..color = yellow.withValues(alpha: 1 - p));
+      canvas.drawPath(
+        spark,
+        Paint()
+          ..color = ink.withValues(alpha: (1 - p) * .8)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2 * scale
+          ..strokeJoin = StrokeJoin.round,
       );
     }
   }
