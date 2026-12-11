@@ -90,3 +90,8 @@ The apps don't need an update: they use the same addresses.
   (`scp AuthKey_XXXX.p8 root@<server>:/etc/destinova/apns.p8`, then `chown root:destinova /etc/destinova/apns.p8`
   and `chmod 640 /etc/destinova/apns.p8`), add `APNS_KEY_ID=`, `APNS_TEAM_ID=` and
   `APNS_KEY_FILE=/etc/destinova/apns.p8` to `live.env` (and `test.env` if wanted), and restart that site.
+- Twitch channels people link (Settings → Privacy & safety): whether they're live is asked from Twitch's own API
+  with a Twitch app's keys. Make the app at dev.twitch.tv → Your Console → Register Your Application (any name,
+  redirect URL `http://localhost`, category "Application Integration", client type "Confidential"), then add
+  `TWITCH_CLIENT_ID=` and `TWITCH_CLIENT_SECRET=` (Manage → New Secret) to `test.env` and `live.env` and restart that
+  site. Without them the channels' public pages are read instead (see `server/live-channels.mjs`).
