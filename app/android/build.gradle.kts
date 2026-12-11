@@ -2,6 +2,11 @@ allprojects {
     repositories {
         google()
         mavenCentral()
+        // RootEncoder (streaming to Twitch and YouTube, StreamService.kt): only that from JitPack.
+        maven {
+            url = uri("https://jitpack.io")
+            content { includeGroupByRegex("com\\.github\\.pedroSG94.*") }
+        }
     }
 }
 

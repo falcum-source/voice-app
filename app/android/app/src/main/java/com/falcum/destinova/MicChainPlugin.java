@@ -202,6 +202,8 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
         settle(numFrames);
       }
       if (!voice) Arrays.fill(block, 0, numFrames, 0f);
+      // Your voice on a stream to Twitch or YouTube (StreamSound.kt), as the call hears it.
+      StreamSound.tap(block, numFrames, (int) rate);
       screenSound.mixInto(block, numFrames, (int) rate);
       samples.position(0);
       samples.put(block, 0, numFrames);

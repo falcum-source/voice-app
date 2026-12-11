@@ -18,6 +18,7 @@ import '../desktop.dart';
 import '../hevc_extension.dart';
 import '../main.dart' show AppScope;
 import '../page_title.dart' show setPageFullScreen;
+import '../stream_out.dart';
 import '../track_volume.dart' show maxPersonVolume;
 import '../voice.dart';
 import 'phone_chat_box.dart';
@@ -33,6 +34,11 @@ Future<void> toggleScreenShare(BuildContext context, VoiceController voice) asyn
   if (voice.sharingScreen) {
     if (!VoiceController.choosesWhatToShare) return voice.setScreenShare(false);
     return showLiveMenu(context, voice);
+  }
+  // Android records the screen for one thing at a time: not while it streams to Twitch or YouTube.
+  if (StreamOut.instance.on) {
+    showMessage(context, 'Stop streaming to ${StreamOut.instance.site.label} first: Android records the screen for one at a time.');
+    return;
   }
   // The iPhone: the system's "Start Broadcast" sheet.
   if (!VoiceController.choosesWhatToShare) return voice.setScreenShare(true);

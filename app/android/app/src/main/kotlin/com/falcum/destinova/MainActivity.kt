@@ -41,6 +41,15 @@ class MainActivity : FlutterActivity() {
         return true
     }
 
+    // Android's answer to "Start recording or casting?" for a stream to Twitch or YouTube (StreamService.kt).
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == StreamService.REQUEST_CODE) {
+            StreamService.consent(applicationContext, resultCode, data)
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     private fun videoFrame(path: String, size: Int): ByteArray? {
         val retriever = MediaMetadataRetriever()
         try {
@@ -71,6 +80,7 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "inVoice" -> {
                     inVoice = call.arguments == true
+                    StreamSound.inVoice = inVoice
                     result.success(null)
                 }
                 // A voice room as a call Android knows about (VoiceCall.kt), with game audio mode off.
@@ -99,6 +109,8 @@ class MainActivity : FlutterActivity() {
         MicChainPlugin.start(this, flutterEngine.dartExecutor.binaryMessenger)
         // Sharing your screen in a call (ScreenShareService.kt).
         ScreenShareService.register(this, flutterEngine.dartExecutor.binaryMessenger)
+        // Streaming your screen to Twitch or YouTube (StreamService.kt).
+        StreamService.register(this, flutterEngine.dartExecutor.binaryMessenger)
         // Choosing the speaker, earpiece, headphones or Bluetooth, and the microphone (AudioRoutes.kt).
         AudioRoutes.register(this, flutterEngine.dartExecutor.binaryMessenger)
         // The app asks at its start why it last closed (see lib/crash_reports.dart).
