@@ -24,6 +24,9 @@ class Desktop {
   static void Function()? _onTrayCheckUpdates;
   static void Function(String target)? _onBannerClicked;
 
+  /// The in-game chat's window asked to close (Alt+F4 in it).
+  static void Function()? onGameChatCloseAsked;
+
   // What the Windows side sends: push to talk going down or up, the performance graph window closed.
   static void _listen() => _channel.setMethodCallHandler((call) async {
     if (call.method == 'pushToTalk') _onPushToTalk?.call(call.arguments == true);
@@ -32,6 +35,7 @@ class Desktop {
     if (call.method == 'trayQuit') _onTrayQuit?.call();
     if (call.method == 'trayCheckUpdates') _onTrayCheckUpdates?.call();
     if (call.method == 'bannerClicked' && call.arguments is String) _onBannerClicked?.call(call.arguments as String);
+    if (call.method == 'gameChatCloseAsked') onGameChatCloseAsked?.call();
   });
 
   static Future<T?> _call<T>(String method, [Map<String, Object?>? args]) async {
@@ -135,11 +139,18 @@ class Desktop {
   /// Whether the window in front is one of this app's (its own dialogs and file pickers count); null where unknown.
   static Future<bool?> foregroundIsOurs() => _call<bool>('foregroundOurs');
 
-  /// The in-game chat (lib/ui/game_overlay.dart): [on] makes the window a [width] x [height] box (at 100% scaling)
-  /// over the game in front, above it with the keyboard; off puts the window back as it was and gives the game the
-  /// keyboard back. False when that didn't happen (the window full screen, or already as asked).
-  static Future<bool> gameChat({required bool on, int width = 0, int height = 0}) async =>
-      await _call<bool>('gameChat', {'on': on, 'width': width, 'height': height}) ?? false;
+  /// The in-game chat (lib/ui/game_overlay.dart), in a window of its own (windows/runner/chat_window.h): [on] makes
+  /// it ([width] x [height] at 100% scaling, over the window in front, invisible until [revealGameChat]) with a new
+  /// view of this app in it ([engine]: `PlatformDispatcher.engineId`), and gives the view's id; null when it couldn't.
+  /// Off closes it (stop drawing its view first) and gives the game the keyboard back.
+  static Future<int?> gameChat({required bool on, int engine = 0, int width = 0, int height = 0}) async {
+    _listen();
+    final view = await _call<int>('gameChat', {'on': on, 'engine': engine, 'width': width, 'height': height});
+    return view == null || view < 0 ? null : view;
+  }
+
+  /// Moves the in-game chat's window with the mouse (from its top bar, while the button is down).
+  static Future<void> dragGameChat() => _call('gameChatDrag');
 
   /// Puts the app's icon in the system tray ([tooltip] when hovered) or takes it away (windows/runner/tray.cpp).
   /// Clicking it brings the window back; [onQuit] hears Quit in its menu, [onCheckUpdates] Check for updates (the

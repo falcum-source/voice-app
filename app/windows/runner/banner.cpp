@@ -269,8 +269,41 @@ void Leave() {
   Move(hidden_y, 0, kOutMs, false);
 }
 
+// A game has the mouse: it hid the cursor (aiming in a shooter) or keeps it inside its window. Then the card lets the
+// mouse go through to the game (no hand cursor appearing over the game, no click landing on the card by accident).
+bool GameHasMouse() {
+  CURSORINFO info = {sizeof(info)};
+  if (GetCursorInfo(&info) && info.flags == 0) return true;  // hidden (not just suppressed for touch or a pen)
+  RECT clip;
+  if (GetClipCursor(&clip)) {
+    const LONG x = GetSystemMetrics(SM_XVIRTUALSCREEN), y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const LONG w = GetSystemMetrics(SM_CXVIRTUALSCREEN), h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (clip.left > x || clip.top > y || clip.right < x + w || clip.bottom < y + h) return true;
+  }
+  return false;
+}
+
+// Clicks go through the card while a game has the mouse (see GameHasMouse). Looked at only while the cursor isn't on
+// the card: there, the cursor is the card's own and says nothing about the game.
+void UpdatePassThrough() {
+  if (!window || hovered || pressed) return;
+  const LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+  const bool through = (style & WS_EX_TRANSPARENT) != 0;
+  POINT cursor;
+  RECT card;
+  if (!through && IsWindowVisible(window) && GetCursorPos(&cursor) && GetWindowRect(window, &card) &&
+      PtInRect(&card, cursor)) {
+    return;
+  }
+  const bool want = GameHasMouse();
+  if (want != through) {
+    SetWindowLongPtrW(window, GWL_EXSTYLE, want ? (style | WS_EX_TRANSPARENT) : (style & ~WS_EX_TRANSPARENT));
+  }
+}
+
 void Tick() {
   const ULONGLONG now = GetTickCount64();
+  UpdatePassThrough();
   if (phase == Phase::moving || phase == Phase::leaving) {
     const double t =
         move_ms ? (std::min)(1.0, static_cast<double>(now - move_start) / static_cast<double>(move_ms)) : 1.0;
@@ -440,6 +473,7 @@ void Show(const Content& given, std::function<void(const std::string&)> on_click
   if (GetCapture() == window) ReleaseCapture();
   const bool was_showing = phase == Phase::shown || phase == Phase::moving;
   if (!Draw()) return;
+  UpdatePassThrough();
   stay_until = GetTickCount64() + kInMs + kStayMs;
   if (was_showing) {
     // A new one in place of the one showing: it settles where it is, with a small drop.

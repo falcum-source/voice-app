@@ -6,15 +6,15 @@
 // also on the main Settings page); kept on this device only.
 //
 // Its shortcut ([GameChat]) opens your messages over the game in the same phone-style box as on a stream watched full
-// screen (phone_chat_box.dart): the app's own window becomes the box, above the game with the keyboard, and goes back
-// as it was (behind, minimized or in the tray) when it's closed, the shortcut is pressed again or the game is clicked.
+// screen (phone_chat_box.dart), in a small window of its own above the game with the keyboard (another view of the same
+// app; the main window stays as it is, so Alt+Tab and the taskbar still show the whole app). It closes with its close
+// button, the shortcut again or a click back in the game.
 import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:window_manager/window_manager.dart';
 
 import '../avatars.dart';
 import '../desktop.dart';
@@ -173,13 +173,18 @@ class GameOverlay extends ChangeNotifier {
 
 /// The in-game chat: see the top of this file.
 class GameChat extends ChangeNotifier {
-  GameChat._();
+  GameChat._() {
+    Desktop.onGameChatCloseAsked = () => unawaited(close());
+  }
   static final instance = GameChat._();
 
   /// The box's size at 100% scaling (the same as on a stream).
   static const size = Size(420, 640);
 
   bool open = false;
+
+  /// The view the box is drawn in (its own window, windows/runner/chat_window.h) while it's open.
+  int? viewId;
 
   /// What's open in the box, kept for next time.
   final place = ChatBoxPlace();
@@ -188,42 +193,44 @@ class GameChat extends ChangeNotifier {
   bool _hadKeyboard = false;
 
   /// The shortcut: opens the box over the window in front, or closes it. Nothing while the app itself is in front
-  /// (it's already there) or full screen.
+  /// (it's already there).
   Future<void> toggle() async {
     if (!GameOverlay.available || _busy) return;
     _busy = true;
     try {
       if (open) {
         await _close();
-      } else if (!Desktop.isFullScreen.value && await Desktop.foregroundIsOurs() != true) {
-        // The box first, so the whole app isn't drawn small for a moment.
+      } else if (await Desktop.foregroundIsOurs() != true) {
+        final engine = ui.PlatformDispatcher.instance.engineId;
+        if (engine == null) return;
+        final view = await Desktop.gameChat(
+          on: true,
+          engine: engine,
+          width: size.width.round(),
+          height: size.height.round(),
+        );
+        if (view == null) return;
         open = true;
+        viewId = view;
         _hadKeyboard = false;
         notifyListeners();
         windowActive.addListener(_activeChanged);
-        if (!await Desktop.gameChat(on: true, width: size.width.round(), height: size.height.round())) {
-          windowActive.removeListener(_activeChanged);
-          open = false;
-          notifyListeners();
+        // Shown once the box has been drawn (till then its window is invisible). Two frames; at most a quarter
+        // second.
+        final binding = WidgetsBinding.instance;
+        Future<void> frame() {
+          binding.scheduleForcedFrame();
+          return binding.endOfFrame;
         }
-        // Shown once the box has been drawn at its size (till then the window is invisible: its last picture was the
-        // whole app). Two frames, the first can still be the old size; at most a quarter second.
-        if (open) {
-          final binding = WidgetsBinding.instance;
-          Future<void> frame() {
-            binding.scheduleForcedFrame();
-            return binding.endOfFrame;
-          }
 
-          await Future.any([
-            () async {
-              await frame();
-              await frame();
-            }(),
-            Future<void>.delayed(const Duration(milliseconds: 250)),
-          ]);
-          await Desktop.revealGameChat();
-        }
+        await Future.any([
+          () async {
+            await frame();
+            await frame();
+          }(),
+          Future<void>.delayed(const Duration(milliseconds: 250)),
+        ]);
+        if (open) await Desktop.revealGameChat();
       }
     } finally {
       _busy = false;
@@ -242,9 +249,14 @@ class GameChat extends ChangeNotifier {
 
   Future<void> _close() async {
     windowActive.removeListener(_activeChanged);
-    await Desktop.gameChat(on: false);
+    // The box stops being drawn first, then its window and view go.
     open = false;
+    viewId = null;
     notifyListeners();
+    final binding = WidgetsBinding.instance;
+    binding.scheduleFrame();
+    await Future.any([binding.endOfFrame, Future<void>.delayed(const Duration(milliseconds: 100))]);
+    await Desktop.gameChat(on: false);
   }
 
   // Clicking back into the game closes it (not the app's own file pickers and dialogs).
@@ -261,53 +273,87 @@ class GameChat extends ChangeNotifier {
   }
 }
 
-/// While the in-game chat is open, the window shows only its box ([child], the rest of the app, stays as it was,
-/// hidden, and comes back when it closes).
-class GameChatHost extends StatelessWidget {
-  const GameChatHost({super.key, required this.child});
-  final Widget child;
+/// The app's views: the main window's ([app]) and, while the in-game chat is open, the chat's own window ([chat]).
+/// Used in place of runApp on Windows.
+class GameChatViews extends StatefulWidget {
+  const GameChatViews({super.key, required this.app, required this.chat});
+  final Widget app;
+  final WidgetBuilder chat;
+
+  @override
+  State<GameChatViews> createState() => _GameChatViewsState();
+}
+
+class _GameChatViewsState extends State<GameChatViews> with WidgetsBindingObserver {
+  ui.FlutterView? _chat;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    GameChat.instance.addListener(_update);
+    _chat = _find();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    GameChat.instance.removeListener(_update);
+    super.dispose();
+  }
+
+  ui.FlutterView? _find() {
+    final id = GameChat.instance.viewId;
+    if (id == null) return null;
+    for (final view in WidgetsBinding.instance.platformDispatcher.views) {
+      if (view.viewId == id) return view;
+    }
+    return null;
+  }
+
+  void _update() {
+    final chat = _find();
+    if (chat != _chat) setState(() => _chat = chat);
+  }
+
+  // A view added or removed.
+  @override
+  void didChangeMetrics() => _update();
 
   @override
   Widget build(BuildContext context) {
-    if (!GameOverlay.available) return child;
+    final chat = _chat;
+    return ViewCollection(
+      views: [
+        // The main window's, as runApp has it.
+        WidgetsBinding.instance.wrapWithDefaultView(widget.app),
+        if (chat != null) View(view: chat, child: Builder(builder: widget.chat)),
+      ],
+    );
+  }
+}
+
+/// The in-game chat's box, filling its window.
+class GameChatBox extends StatelessWidget {
+  const GameChatBox({super.key});
+
+  @override
+  Widget build(BuildContext context) {
     final chat = GameChat.instance;
-    return ListenableBuilder(
-      listenable: chat,
-      child: child,
-      builder: (context, child) => Stack(
-        children: [
-          // Always first in the stack, so the app underneath keeps its place (and what's open in it).
-          Positioned.fill(
-            child: ExcludeFocus(
-              excluding: chat.open,
-              child: Offstage(offstage: chat.open, child: child),
-            ),
-          ),
-          if (chat.open)
-            // A navigator of its own, for the box's menus and dialogs.
-            Positioned.fill(
-              child: Navigator(
-                onGenerateRoute: (_) => PageRouteBuilder<void>(
-                  pageBuilder: (context, _, _) => Material(
-                    type: MaterialType.transparency,
-                    child: LayoutBuilder(
-                      builder: (context, size) => PhoneChatBox(
-                        size: size.biggest,
-                        place: chat.place,
-                        small: false,
-                        fillsWindow: true,
-                        onMinimize: chat.close,
-                        onRestore: () {},
-                        onClose: chat.close,
-                        // The top bar moves the window.
-                        onDragStart: (_) => unawaited(windowManager.startDragging()),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
+    return Material(
+      color: const Color(0xFF111215),
+      child: LayoutBuilder(
+        builder: (context, size) => PhoneChatBox(
+          size: size.biggest,
+          place: chat.place,
+          small: false,
+          fillsWindow: true,
+          onMinimize: () => unawaited(chat.close()),
+          onRestore: () {},
+          onClose: () => unawaited(chat.close()),
+          // The top bar moves the window.
+          onDragStart: (_) => unawaited(Desktop.dragGameChat()),
+        ),
       ),
     );
   }
