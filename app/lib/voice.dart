@@ -1155,10 +1155,15 @@ class VoiceController extends ChangeNotifier {
     onLeftAlone?.call();
   }
 
-  /// "Stay" in the "Still there?" popup: the time alone starts again.
+  /// Tells the server you chose to stay (it takes people alone too long out itself; see server/alone.mjs).
+  void Function(String roomId)? onStayAlone;
+
+  /// "Stay" in the "Still there?" popup: the time alone starts again, here and on the server.
   void stayAlone() {
     _stopAloneTimer();
     _checkAlone();
+    final id = roomId;
+    if (_room != null && !dmCall && id != null) onStayAlone?.call(id);
   }
 
   void _stopAloneTimer() {

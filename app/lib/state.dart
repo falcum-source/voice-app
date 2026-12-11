@@ -40,6 +40,7 @@ class AppState extends ChangeNotifier {
           .catchError((Object _) {})
           .then((_) => loadDms().catchError((Object _) {})),
     );
+    voice.onStayAlone = (roomId) => unawaited(api.stayInVoice(roomId).catchError((Object _) {}));
     // Muted or deafened in a server's room: everyone with the server open sees it (a DM call shows only to those in it).
     voice.onAnnounce = (roomId, {required micOff, required deafened}) {
       if (!voice.dmCall) unawaited(api.voiceState(roomId, micOff: micOff, deafened: deafened).catchError((Object _) {}));

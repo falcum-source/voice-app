@@ -2738,6 +2738,9 @@ class Api {
   /// Tells the server you're now in a room's voice, so the others see you at once.
   Future<void> joinedVoice(String roomId) => _send('POST', '/api/rooms/$roomId/joined');
 
+  /// "Stay" in the "Still there?" popup: the server's own time alone in [roomId] starts again too (server/alone.mjs).
+  Future<void> stayInVoice(String roomId) => _send('POST', '/api/rooms/$roomId/stay');
+
   /// Whether your microphone is off or you're deafened in a room's voice, for the people who aren't in it.
   Future<void> voiceState(String roomId, {required bool micOff, required bool deafened}) =>
       _send('POST', '/api/rooms/$roomId/state', {'micOff': micOff, 'deafened': deafened});
