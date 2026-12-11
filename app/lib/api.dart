@@ -3532,9 +3532,15 @@ class Api {
   /// Adds a GIF sent as a picture ([bytes], as the chat shows it) to your favourites: the server keeps a copy at a
   /// link of its own (given with them), which is sent like any GIF link.
   Future<(FavouriteGifs, String)> favouriteGifFile(Uint8List bytes) async {
-    final json =
-        jsonDecode(utf8.decode((await _bytes('POST', '/api/me/gif-favourites/file', body: bytes, type: 'image/gif'))!))
-            as Map<String, dynamic>;
+    // Up to 25 MB goes up: given longer than a small picture.
+    final sent = await _bytes(
+      'POST',
+      '/api/me/gif-favourites/file',
+      body: bytes,
+      type: 'image/gif',
+      timeout: const Duration(minutes: 3),
+    );
+    final json = jsonDecode(utf8.decode(sent!)) as Map<String, dynamic>;
     return (FavouriteGifs.fromJson(json), json['added'] as String);
   }
 

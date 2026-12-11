@@ -221,5 +221,14 @@ test('a GIF sent as a picture can be favourited: a copy at its own public link, 
     // The favourites list's preview loads the same way.
     const preview = await fetch(base + r.body.gifs[0].preview, { headers: { authorization: 'Bearer ' + token } });
     assert.equal(preview.status, 200);
+    // Up to 25 MB: a big one is kept whole, a bigger one is refused.
+    const big = Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(24 * 1024 * 1024, 3)]);
+    const kept = await upload(big);
+    assert.equal(kept.status, 200);
+    assert.equal(kept.body.gifs.length, 2);
+    assert.equal((await fetch(kept.body.added)).headers.get('content-length'), String(big.length));
+    const tooBig = await upload(Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(25 * 1024 * 1024, 3)]));
+    assert.equal(tooBig.status, 413);
+    assert.equal(tooBig.body.error, 'GIFs can be up to 25 MB to favourite.');
   } finally { server.close(); }
 });
