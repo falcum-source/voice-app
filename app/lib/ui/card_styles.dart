@@ -21,6 +21,9 @@ enum CardDecor {
   inksmoke,
   voidorb,
   blaze,
+  waterdragon,
+  firedragon,
+  thunderdragon,
   fire,
   water,
   dice,
@@ -40,7 +43,7 @@ enum CardDecor {
   };
 
   /// Drawn behind the card's text instead of over it (flames and waves fill the bottom, where the card has text).
-  bool get behind => this == fire || this == water || this == voidorb || this == blaze;
+  bool get behind => const {fire, water, voidorb, blaze, waterdragon, firedragon, thunderdragon}.contains(this);
 
   /// The effect whose styles also unlock this one (a hand-drawn take on an effect comes with that effect).
   CardDecor get unlockedBy => this == inksmoke ? smoke : this;
@@ -55,6 +58,9 @@ enum CardDecor {
     inksmoke => 'Hand-drawn smoke',
     voidorb => 'Purple orb',
     blaze => 'Blazing fire',
+    waterdragon => 'Water dragon',
+    firedragon => 'Fire dragon',
+    thunderdragon => 'Lightning dragon',
     fire => 'Flames',
     water => 'Waves',
     dice => 'Rolling die',
@@ -403,6 +409,7 @@ class CardParts {
     ('Nature', [CardDecor.none, CardDecor.snow, CardDecor.lightning, CardDecor.smoke, CardDecor.fire, CardDecor.water]),
     ('Hand-drawn', [CardDecor.inksmoke]),
     ('Energy', [CardDecor.voidorb, CardDecor.blaze]),
+    ('Dragons', [CardDecor.waterdragon, CardDecor.firedragon, CardDecor.thunderdragon]),
     (
       'Fun and games',
       [CardDecor.lights, CardDecor.dice, CardDecor.slots, CardDecor.cards, CardDecor.roulette, CardDecor.bullets, CardDecor.pixels],
@@ -667,6 +674,8 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   }
 }
 
+enum _DragonKind { water, fire, lightning }
+
 class _Frame extends CustomPainter {
   _Frame(
     this.colors,
@@ -719,6 +728,12 @@ class _Frame extends CustomPainter {
         _voidOrb(canvas, size);
       case CardDecor.blaze:
         _blaze(canvas, size);
+      case CardDecor.waterdragon:
+        _dragon(canvas, size, _DragonKind.water);
+      case CardDecor.firedragon:
+        _dragon(canvas, size, _DragonKind.fire);
+      case CardDecor.thunderdragon:
+        _dragon(canvas, size, _DragonKind.lightning);
       case CardDecor.fire:
         _fire(canvas, size);
       case CardDecor.water:
@@ -1058,6 +1073,213 @@ class _Frame extends CustomPainter {
           ..color = (random.nextBool() ? pink : const Color(0xFFFFE680)).withValues(alpha: (1 - p) * (.5 + .5 * flicker))
           ..maskFilter = MaskFilter.blur(BlurStyle.normal, 1 * scale),
       );
+    }
+  }
+
+  /// A long eastern dragon of water, fire or lightning, winding round the card in a figure of eight: a glowing
+  /// body that tapers to the tail with fins along its back, a head with horns, whiskers and bright eyes, and spray,
+  /// embers or crackles trailing it.
+  void _dragon(Canvas canvas, Size size, _DragonKind kind) {
+    final scale = _scale(size);
+    final (glowColor, bodyColor, coreColor, eyeColor) = switch (kind) {
+      _DragonKind.water => (const Color(0xFF1E8CFF), const Color(0xFF63CCFF), const Color(0xFFF0FBFF), const Color(0xFF3CFFB4)),
+      _DragonKind.fire => (const Color(0xFFFF4A00), const Color(0xFFFF9A2A), const Color(0xFFFFF2B8), const Color(0xFFFFF04A)),
+      _DragonKind.lightning => (const Color(0xFF7A62FF), const Color(0xFFB8AAFF), const Color(0xFFFFFFFF), const Color(0xFFFFFFFF)),
+    };
+    // The path it swims: a figure of eight over the card, once round per loop.
+    // A small, quicker wave on top makes it slither.
+    Offset along(double u) => Offset(
+          size.width * (.5 + .38 * sin(2 * pi * u)) + sin(2 * pi * u * 9) * 7 * scale,
+          size.height * (.52 + .32 * sin(4 * pi * u + .6)) + cos(2 * pi * u * 9) * 7 * scale,
+        );
+    const points = 70, length = .42; // how much of the path the body covers
+    final spine = [for (var i = 0; i <= points; i++) along(time - i / points * length)];
+    final widest = 17 * scale;
+    double widthAt(double t) => widest * (t < .06 ? .75 + t / .06 * .25 : pow(1 - (t - .06) / .94, .8).toDouble()) + .6 * scale;
+    final normals = <Offset>[];
+    for (var i = 0; i <= points; i++) {
+      final d = spine[min(i + 1, points)] - spine[max(i - 1, 0)];
+      final n = d.distance == 0 ? const Offset(0, 1) : Offset(d.dy, -d.dx) / d.distance;
+      normals.add(n);
+    }
+    final body = Path()..moveTo(spine[0].dx + normals[0].dx * widthAt(0), spine[0].dy + normals[0].dy * widthAt(0));
+    for (var i = 1; i <= points; i++) {
+      final w = widthAt(i / points);
+      body.lineTo(spine[i].dx + normals[i].dx * w, spine[i].dy + normals[i].dy * w);
+    }
+    for (var i = points; i >= 0; i--) {
+      final w = widthAt(i / points);
+      body.lineTo(spine[i].dx - normals[i].dx * w, spine[i].dy - normals[i].dy * w);
+    }
+    body.close();
+    // Glow, then the body, then fins, then a bright line down the middle and streaks along the sides.
+    canvas.drawPath(
+      body,
+      Paint()
+        ..color = glowColor.withValues(alpha: .7)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 12 * scale),
+    );
+    final fins = Path();
+    for (var i = 6; i < points - 6; i += 5) {
+      final w = widthAt(i / points);
+      final back = spine[i] + normals[i] * w;
+      final tip = spine[i + 2] + normals[i + 2] * (w + 7 * scale * (1 - i / points));
+      final next = spine[i + 4] + normals[i + 4] * widthAt((i + 4) / points);
+      fins
+        ..moveTo(back.dx, back.dy)
+        ..lineTo(tip.dx, tip.dy)
+        ..lineTo(next.dx, next.dy)
+        ..close();
+    }
+    canvas.drawPath(fins, Paint()..color = bodyColor.withValues(alpha: .85));
+    canvas.drawPath(body, Paint()..color = bodyColor.withValues(alpha: .9));
+    final spineLine = Path()..moveTo(spine[0].dx, spine[0].dy);
+    for (var i = 1; i <= points * .9; i++) {
+      spineLine.lineTo(spine[i].dx, spine[i].dy);
+    }
+    canvas.drawPath(
+      spineLine,
+      Paint()
+        ..color = coreColor.withValues(alpha: .9)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.4 * scale
+        ..strokeCap = StrokeCap.round
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 1.2 * scale),
+    );
+    final streak = Paint()
+      ..color = coreColor.withValues(alpha: .6)
+      ..strokeWidth = 1.1 * scale
+      ..strokeCap = StrokeCap.round;
+    for (var i = 4; i < points - 4; i += 3) {
+      final w = widthAt(i / points) * .55 * (i.isEven ? 1 : -1);
+      canvas.drawLine(spine[i] + normals[i] * w, spine[i + 2] + normals[i + 2] * w * .7, streak);
+    }
+    // The head, drawn pointing along +x, then turned to face the way it swims.
+    final head = spine[0];
+    final ahead = along(time + .004) - head;
+    final angle = atan2(ahead.dy, ahead.dx);
+    canvas.save();
+    canvas.translate(head.dx, head.dy);
+    canvas.rotate(angle);
+    canvas.scale(scale * 1.5);
+    final skull = Path()
+      ..moveTo(26, 0) // snout
+      ..lineTo(18, -7)
+      ..lineTo(6, -11)
+      ..lineTo(-6, -14)
+      ..lineTo(-10, -8)
+      ..lineTo(-12, 0)
+      ..lineTo(-10, 8)
+      ..lineTo(-6, 14)
+      ..lineTo(6, 11)
+      ..lineTo(18, 7)
+      ..close();
+    canvas.drawPath(skull, Paint()..color = glowColor.withValues(alpha: .8)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8));
+    canvas.drawPath(skull, Paint()..color = bodyColor);
+    canvas.drawPath(
+      skull,
+      Paint()
+        ..color = coreColor.withValues(alpha: .8)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2
+        ..strokeJoin = StrokeJoin.miter,
+    );
+    final wave = sin(time * 8 * 2 * pi);
+    final lines = Paint()
+      ..color = coreColor.withValues(alpha: .85)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6
+      ..strokeCap = StrokeCap.round;
+    // Horns sweeping back, and a spiky mane.
+    for (final side in [-1.0, 1.0]) {
+      canvas.drawPath(
+        Path()
+          ..moveTo(-4, side * 11)
+          ..quadraticBezierTo(-16, side * 20, -30, side * (16 + 2 * wave)),
+        lines..strokeWidth = 2.2,
+      );
+      for (var k = 0; k < 4; k++) {
+        canvas.drawLine(Offset(-8 - k * 3.0, side * (9 - k)), Offset(-20 - k * 5.0, side * (18 + k * 3 - wave * 2)), lines..strokeWidth = 1.2);
+      }
+      // Whiskers trailing from the snout.
+      canvas.drawPath(
+        Path()
+          ..moveTo(20, side * 5)
+          ..cubicTo(26, side * 18, 6, side * (26 + 4 * wave), -14, side * (30 + 6 * wave)),
+        lines..strokeWidth = 1,
+      );
+      // An eye.
+      final eye = Offset(8, side * 6);
+      canvas.drawCircle(eye, 3.6, Paint()..color = eyeColor.withValues(alpha: .7)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3));
+      canvas.drawCircle(eye, 1.7, Paint()..color = eyeColor);
+    }
+    canvas.restore();
+    // What it trails.
+    final random = Random(23);
+    switch (kind) {
+      case _DragonKind.water:
+        // Spray: streaks and drops flung off the body.
+        for (var i = 0; i < 26; i++) {
+          final at = random.nextDouble(), phase = random.nextDouble();
+          final p = (time * 4 + phase) % 1;
+          final idx = (at * points * .9).round();
+          final side = random.nextBool() ? 1.0 : -1.0;
+          final from = spine[idx] + normals[idx] * side * (widthAt(idx / points) + p * 26 * scale);
+          final dir = normals[idx] * side;
+          canvas.drawLine(
+            from,
+            from + dir * 6 * scale + Offset(-dir.dy, dir.dx) * 3 * scale,
+            Paint()
+              ..color = coreColor.withValues(alpha: .7 * (1 - p))
+              ..strokeWidth = 1.4 * scale
+              ..strokeCap = StrokeCap.round,
+          );
+        }
+      case _DragonKind.fire:
+        // Embers drifting up off the body.
+        for (var i = 0; i < 30; i++) {
+          final at = random.nextDouble(), phase = random.nextDouble();
+          final p = (time * 3 + phase) % 1;
+          final idx = (at * points).round().clamp(0, points);
+          final from = spine[idx] + Offset((random.nextDouble() - .5) * 20 * scale, -p * 50 * scale);
+          canvas.drawCircle(
+            from,
+            1.6 * scale,
+            Paint()
+              ..color = (random.nextBool() ? coreColor : const Color(0xFFFF6A2A)).withValues(alpha: 1 - p)
+              ..maskFilter = MaskFilter.blur(BlurStyle.normal, .8 * scale),
+          );
+        }
+      case _DragonKind.lightning:
+        // Crackles jumping off the body, new ones 12 times a second.
+        final frame = (time * 72).floor();
+        final r = Random(frame * 37 + 1);
+        final crackle = Path();
+        for (var i = 0; i < 4; i++) {
+          final idx = r.nextInt(points);
+          var at = spine[idx];
+          final out = normals[idx] * (r.nextBool() ? 1 : -1);
+          crackle.moveTo(at.dx, at.dy);
+          for (var k = 0; k < 5; k++) {
+            at += out * (6 + r.nextDouble() * 6) * scale + Offset(-out.dy, out.dx) * (r.nextDouble() - .5) * 14 * scale;
+            crackle.lineTo(at.dx, at.dy);
+          }
+        }
+        canvas.drawPath(
+          crackle,
+          Paint()
+            ..color = glowColor
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 4 * scale
+            ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * scale),
+        );
+        canvas.drawPath(
+          crackle,
+          Paint()
+            ..color = Colors.white
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1 * scale,
+        );
     }
   }
 
